@@ -55,6 +55,16 @@ namespace hc::search
             return Result;
         }
 
+        // 다른 PC의 파일은 원본을 받지 않은 것을 함께 알린다.
+        QString partName(const QtViewerSurface::DocumentInfo& Info)
+        {
+            if (Info.kind_ == "pdf" && Info.current_ && Info.total_)
+                return QObject::tr("%1 / %2쪽 · 보이는 쪽만 받음").arg(Info.current_).arg(Info.total_);
+            if (Info.kind_ == "image") return QObject::tr(" · 줄인 그림만 받음");
+            if (Info.kind_ == "text") return QObject::tr(" · 보이는 줄만 받음");
+            return {};
+        }
+
         QString formatName(const index::SearchRow& Row, const QtViewerSurface::DocumentInfo& Info)
         {
             const auto Ext = QFileInfo(Row.path_).suffix().toLower();
@@ -81,8 +91,9 @@ namespace hc::search
         }
     }
 
-    PreviewController::PreviewController(QWidget* Window, QWidget* View, QString Config, ResolvePath Resolve, int Limit)
-        : QObject(View), window_(Window), view_(View), config_(std::move(Config)), resolve_(std::move(Resolve)), limit_(Limit)
+    PreviewController::PreviewController(QWidget* Window, QWidget* View, QString Config, ResolvePath Resolve, int Limit, OpenPeer Peer)
+        : QObject(View), window_(Window), view_(View), config_(std::move(Config)), resolve_(std::move(Resolve)),
+            peer_(std::move(Peer)), limit_(Limit)
     {
         delay_.setSingleShot(true);
         delay_.setTimerType(Qt::PreciseTimer);
@@ -129,7 +140,7 @@ namespace hc::search
         connect(surface_,&QtViewerSurface::Ready,this,[this] {
             if (opening_ != generation_ || !surface_->isVisible()) return;
             if (phrase_.isEmpty()) {
-                format_ = formatName(row_,surface_->CurrentDocument());
+                format_ = Describe(row_,surface_->CurrentDocument(),!uri_.isEmpty());
                 emit opened(format_,surface_->SelectedPluginName());
             }
             else {
@@ -139,7 +150,7 @@ namespace hc::search
         });
         connect(surface_,&QtViewerSurface::DocumentInfoChanged,this,[this] {
             if (!Ready() || !phrase_.isEmpty()) return;
-            const auto Format = formatName(row_,surface_->CurrentDocument());
+            const auto Format = Describe(row_,surface_->CurrentDocument(),!uri_.isEmpty());
             if (Format == format_) return;
             format_ = Format;
             emit formatChanged(Format);
@@ -156,6 +167,12 @@ namespace hc::search
         });
         connect(surface_,&QtViewerSurface::FollowSelectionRequested,this,&PreviewController::followRequested);
         connect(surface_,&QtViewerSurface::ReturnFocusRequested,this,&PreviewController::restoreFocus);
+    }
+
+    QString PreviewController::Describe(const index::SearchRow& Row, const QtViewerSurface::DocumentInfo& Info, bool Peer)
+    {
+        const auto Name = formatName(Row,Info), Part = Peer ? partName(Info) : QString{};
+        return Part.startsWith(' ') ? Name + Part : Part.isEmpty() ? Name : Part;
     }
 
     bool PreviewController::Pinned() const { return surface_ && surface_->IsPinned(); }
@@ -201,6 +218,7 @@ namespace hc::search
     void PreviewController::Stop()
     {
         ++generation_;
+        stop_.request_stop();
         delay_.stop();
         focus_.stop();
         row_ = {};
@@ -224,12 +242,15 @@ namespace hc::search
         if (surface_) {
             if (auto* Text = surface_->findChild<QWidget*>("hc.viewer.text")) Text->setFont(Font);
         }
-        if (Previous!=Limit && !row_.path_.isEmpty() && view_->isVisible() && !Pinned()) Select(row_,phrase_);
+        if (Previous!=Limit && !row_.path_.isEmpty() && view_->isVisible() && !Pinned()) Select(row_,phrase_,uri_);
     }
 
-    void PreviewController::Select(index::SearchRow Row, QString Phrase)
+    void PreviewController::Select(index::SearchRow Row, QString Phrase, QString Uri)
     {
         ++generation_;
+        stop_.request_stop();
+        stop_ = {};
+        uri_ = std::move(Uri);
         delay_.stop();
         closing_ = false;
         row_ = std::move(Row);
@@ -251,10 +272,12 @@ namespace hc::search
             return;
         }
         if (!view_->isVisible() || Pinned()) return;
-        const auto Path = QDir::fromNativeSeparators(resolve_ ? resolve_(row_.path_) : row_.path_);
+        const bool Peer = !uri_.isEmpty();
+        const auto Path = Peer ? uri_ : QDir::fromNativeSeparators(resolve_ ? resolve_(row_.path_) : row_.path_);
         const auto Limit = quint64(std::max(0,limit_))*1024*1024;
         const bool Folder = row_.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
-        const bool Large = row_.size_ > Limit;
+        // 다른 PC의 파일은 보이는 부분만 받으므로 크기로 막지 않는다. 원본이 필요한 형식은 뷰어가 먼저 묻는다.
+        const bool Large = !Peer && row_.size_ > Limit;
         auto* Watch = new QFutureWatcher<Resolved>(this);
         connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Path,Folder,Large,G = generation_] {
             Watch->deleteLater();
@@ -286,7 +309,8 @@ namespace hc::search
             emit openedPath(row_.path_);
             surface_->OpenPreview(Result.source_,std::move(Choices),QtViewerSurface::PreviewMode::Compact);
         });
-        Watch->setFuture(QtConcurrent::run([Path,Folder,Large,Limit] {
+        Watch->setFuture(QtConcurrent::run([Path,Folder,Large,Limit,Peer,Read = peer_,Stop = stop_.get_token()] {
+            if (Peer) return Resolved{Folder || !Read ? nullptr : Read(Path,Stop)};
             if (Folder || Large || Path.isEmpty()) return Resolved{{},QFileInfo(Path).birthTime()};
             return resolveFile(Path,Limit);
         }));

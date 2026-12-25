@@ -126,7 +126,7 @@ target_include_directories(hc_document_explorer_core PUBLIC ${PROJECT_SOURCE_DIR
     ${PROJECT_SOURCE_DIR}/HyperCommander
     ${PROJECT_SOURCE_DIR}/commonLibs
     ${PROJECT_SOURCE_DIR}/commonLibs/fmt-10.2.0/include)
-target_link_libraries(hc_document_explorer_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE netapi32)
+target_link_libraries(hc_document_explorer_core PUBLIC Qt6::Widgets Qt6::Concurrent PRIVATE netapi32 hc_remote_wire)
 target_precompile_headers(hc_document_explorer_core PRIVATE "${PROJECT_SOURCE_DIR}/HyperCommander/stdafx.h")
 target_compile_options(hc_document_explorer_core PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 
@@ -212,6 +212,7 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/explorerFileOps.hpp
     ../UniqueLibs/document/explorerPanel.cpp
     ../UniqueLibs/document/explorerPanel.hpp
+    ../UniqueLibs/document/explorerPanelRemote.cpp
     ../UniqueLibs/document/documentWorkspaceWidget.cpp
     ../UniqueLibs/document/documentWorkspaceWidget.hpp
     ../UniqueLibs/document/currentLineSettingsPage.cpp ../UniqueLibs/document/currentLineSettingsPage.hpp
@@ -221,6 +222,11 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/documentSettingsDialog.hpp
     ../UniqueLibs/document/documentShortcutRegistry.hpp
     ../UniqueLibs/document/documentShortcutRouter.hpp
+    ../UniqueLibs/document/remoteDocument.cpp
+    ../UniqueLibs/document/remoteSource.cpp
+    ../UniqueLibs/document/remoteSource.hpp
+    ../UniqueLibs/document/remoteWorkspaceState.hpp
+    ../UniqueLibs/nativeIconExtractor.cpp
     ../UniqueLibs/document/documentStorageAdapter.cpp
     ../UniqueLibs/document/documentStorageAdapter.hpp
 )
@@ -230,7 +236,7 @@ target_include_directories(hc_document_widgets PRIVATE
     ${PROJECT_SOURCE_DIR}/commonLibs/fmt-10.2.0/include
 )
 add_dependencies(hc_document_widgets hc-markdown-render hc-rst-preview)
-target_link_libraries(hc_document_widgets PRIVATE Qt6::Network hc_document_search_core hc_lz4)
+target_link_libraries(hc_document_widgets PRIVATE hc_remote_client hc_remote_shell hc_pair hc_peer_jobs hc_remote_ui hc_peer_ui Qt6::Network hc_document_search_core hc_lz4)
 # Preview helpers that an older updater delivered under Libs/RootFiles are copied beside the program
 # (updatePromotion) when a preview starts before HyperCommander did it.
 target_link_libraries(hc_document_widgets PRIVATE hc_update_core)
@@ -244,6 +250,8 @@ target_link_libraries(hc_document_widgets PUBLIC hc_document_explorer_core)
 # SQLite 데이터베이스 작업 창(설계 261113).
 target_link_libraries(hc_document_widgets PUBLIC hc_sqlite_core)
 target_compile_options(hc_document_widgets PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+set_property(SOURCE ../UniqueLibs/document/documentWorkspaceWidget.cpp APPEND PROPERTY COMPILE_OPTIONS
+    $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj>)
 # As for the editor sources: a 64-bit document position stored in an int must not compile.
 set_property(SOURCE ../UniqueLibs/document/documentViewPane.cpp ../UniqueLibs/document/documentStorageAdapter.cpp
     ../UniqueLibs/document/documentRecoveryStore.cpp APPEND PROPERTY COMPILE_OPTIONS "/we4244" "/we4267")

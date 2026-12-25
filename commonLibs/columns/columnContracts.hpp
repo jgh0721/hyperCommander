@@ -265,7 +265,7 @@ namespace hc::columns
         if (Id.startsWith("tag.")) return IsTagField(Id);
         const auto Parts = Id.split('.');
         if (Parts.size() < 2) return false;
-        if (Parts.front() != "file" && Parts.front() != "tag" && Parts.front() != "wdx" && Parts.front() != "dopus" && Parts.front() != "dopusviewer" && Parts.front() != "dopusvfs" && Parts.front() != "lua") return false;
+        if (Parts.front() != "file" && Parts.front() != "tag" && Parts.front() != "wdx" && Parts.front() != "wfx" && Parts.front() != "dopus" && Parts.front() != "dopusviewer" && Parts.front() != "dopusvfs" && Parts.front() != "lua") return false;
         if (Parts.front() != "file" && Parts.front() != "tag" && Parts.size() < 3) return false;
         for (const auto& Part : Parts) {
             if (Part.isEmpty()) return false;

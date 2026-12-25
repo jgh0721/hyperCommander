@@ -4,6 +4,9 @@
 
 /// Unique libraries
 #include "UniqueLibs/storageProviders.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
 
 /// External libraries
 #include <fmstyle/Glyphs.h>
@@ -75,6 +78,50 @@ PanelPathBar::~PanelPathBar() { menuStop_.request_stop(); }
 
 void PanelPathBar::setFullPath(const QString& Path, bool NativePath)
 {
+    if (remote::panel::IsRemote(Path)) {
+        const auto Profiles = settings::AppSettings().CommittedObject()["connections"].toObject();
+        auto At = remote::panel::ParsePath(Path);
+        auto Display = At ? remote::panel::Label(*At, Profiles) : Path;
+        setToolTip(remote::panel::Readable(Path));
+        if (fullPath_ == Path && remoteDisplay_ == Display) return;
+        remoteDisplay_ = Display;
+        clickTimer_.stop(); dismissMenu();
+        fullPath_ = Path; crumbs_.clear();
+        while (At && crumbs_.size() < 64) {
+            auto Label = remote::panel::LastSegment(*At, Profiles);
+            crumbs_.prepend({Label, remote::panel::Path(*At), {}, {}});
+            At = remote::panel::UpVisible(*At);
+        }
+        // 접힌 모습은 바탕 막대가 '\\'로 나눈 조각으로 그린다. 그래야 마지막 조각만 굵다.
+        QStringList Names;
+        for (const auto& Crumb : std::as_const(crumbs_)) Names.append(Crumb.label_);
+        BreadcrumbBar::setFullPath(Names.isEmpty() ? Display : Names.join('\\'));
+        revealed_ = false; hover_ = pressed_ = -1; keyboard_ = qMax(0, int(crumbs_.size() - 1) * 2);
+        layoutCrumbs(); update();
+        return;
+    }
+    if (const auto Mounted = wfx::Mounts::Shared().Find(Path)) {
+        // 연결 번호 대신 플러그인 이름을 보인다. 조각의 path_는 그대로 이 연결의 위치다.
+        const auto Shown = wfx::DisplayPath(Path);
+        if (fullPath_ == Path && remoteDisplay_ == Shown) return;
+        remoteDisplay_ = Shown;
+        clickTimer_.stop(); dismissMenu();
+        fullPath_ = Path; crumbs_.clear();
+        crumbs_.append({Mounted->Name(), wfx::Locator(*Mounted, "\\"), {}, {}});
+        QString At;
+        for (const auto& Name : wfx::RemotePath(Path).split('\\', Qt::SkipEmptyParts)) {
+            At += '\\' + Name;
+            crumbs_.append({wfx::PlainText(Name), wfx::Locator(*Mounted, At), {}, {}});
+        }
+        QStringList Names;
+        for (const auto& Crumb : std::as_const(crumbs_)) Names.append(Crumb.label_);
+        BreadcrumbBar::setFullPath(Names.join('\\'));
+        setToolTip(wfx::ToolTip(Shown));
+        revealed_ = false; hover_ = pressed_ = -1; keyboard_ = qMax(0, int(crumbs_.size() - 1) * 2);
+        layoutCrumbs(); update();
+        return;
+    }
+    remoteDisplay_.clear();
     const auto Display = NativePath ? QDir::toNativeSeparators(Path) : Path;
     BreadcrumbBar::setFullPath(Display);
     if (fullPath_ == Display && !named_) return;
@@ -180,7 +227,7 @@ bool PanelPathBar::overPath(const QPoint& Position) const
     const auto TextRect = rect().adjusted(4, 2, -4, -2);
     const QFontMetrics Metrics(fm::style::pixelFont(font(), PathPx()));
     if (named_) return TextRect.contains(Position) && Position.x() <= crumbs_.back().text_.right();
-    return TextRect.contains(Position) && Position.x() < 4 + qMin(TextRect.width(), Metrics.horizontalAdvance(fullPath_));
+    return TextRect.contains(Position) && Position.x() < 4 + qMin(TextRect.width(), Metrics.horizontalAdvance(remoteDisplay_.isEmpty() ? fullPath_ : remoteDisplay_));
 }
 
 void PanelPathBar::updateHover(const QPoint& Position)
@@ -188,7 +235,9 @@ void PanelPathBar::updateHover(const QPoint& Position)
     if (enabled_ && !crumbs_.isEmpty() && overPath(Position)) revealed_ = true;
     hover_ = revealed_ ? hitAt(Position) : -1;
     setCursor(hover_ != -1 ? Qt::PointingHandCursor : Qt::IBeamCursor);
-    setToolTip(hover_ >= 0 && !crumbs_[hover_ / 2].path_.startsWith(QStringLiteral("::")) ? crumbs_[hover_ / 2].path_ : named_ && fullPath_.startsWith(QStringLiteral("::")) ? QString{} : fullPath_);
+    const auto Hint = hover_ >= 0 && !crumbs_[hover_ / 2].path_.startsWith(QStringLiteral("::")) ? crumbs_[hover_ / 2].path_
+        : named_ && fullPath_.startsWith(QStringLiteral("::")) ? QString{} : fullPath_;
+    setToolTip(wfx::Mounts::Shared().Find(Hint) ? wfx::ToolTip(wfx::DisplayPath(Hint)) : Hint);
     update();
 }
 
@@ -275,6 +324,16 @@ void PanelPathBar::EditPath()
     clickTimer_.stop(); dismissMenu(); revealed_ = false; pressed_ = -1;
     BreadcrumbBar::EditPath();
     if (auto* Editor = findChild<QLineEdit*>()) {
+        if (auto At = remote::panel::ParsePath(fullPath_)) {
+            const auto Profiles = settings::AppSettings().CommittedObject()["connections"].toObject();
+            auto Text = remote::panel::Label(*At, Profiles, true);
+            // Retain byte-exact spelling for ambiguous percent and archive delimiters.
+            // Names of another PC are plain text there; only a name ending in '!' looks like an archive.
+            if (remote::panel::IsPeer(fullPath_) ? fullPath_.contains("%21/") || fullPath_.endsWith("%21")
+                                                 : Text.contains('%') || Text.contains('!')) Text = fullPath_;
+            Editor->setText(Text); Editor->selectAll();
+        }
+        if (wfx::Mounts::Shared().Find(fullPath_)) { Editor->setText(remoteDisplay_); Editor->selectAll(); }
         Editor->setObjectName("hc.panelPath.editor"); Editor->setAccessibleName(tr("전체 경로 입력"));
         Editor->installEventFilter(this); Editor->raise();
     }
@@ -392,6 +451,18 @@ void PanelPathBar::openMenu(int Hit)
     }
     const auto Index = Hit / 2;
     const auto Path = crumbs_[Index].path_;
+    if (remote::panel::IsRemote(Path)) {
+        if (Index + 1 < crumbs_.size()) AddPath(crumbs_[Index + 1].label_, crumbs_[Index + 1].path_);
+        else Menu->addAction(tr("연결 안 됨"))->setEnabled(false);
+        Menu->popup(mapToGlobal(crumbs_[Index].arrow_.bottomLeft()));
+        return;
+    }
+    if (wfx::Mounts::Shared().Find(Path)) {
+        // 폴더를 미리 읽으면 플러그인이 다른 서버에 연결할 수 있다. 이미 지나온 폴더만 보인다.
+        if (Index + 1 < crumbs_.size()) { AddPath(crumbs_[Index + 1].label_, crumbs_[Index + 1].path_); Menu->popup(mapToGlobal(crumbs_[Index].arrow_.bottomLeft())); }
+        else dismissMenu();
+        return;
+    }
     const auto Selected = Index + 1 < crumbs_.size() ? crumbs_[Index + 1].label_ : QString{};
     Menu->addAction(tr("폴더 목록을 불러오는 중…"))->setEnabled(false);
     Menu->popup(mapToGlobal(crumbs_[Index].arrow_.bottomLeft()));

@@ -1,0 +1,22 @@
+[
+  {
+    "file": "libssh-0.12.2.tar.xz",
+    "url": "https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz",
+    "sha256": "49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f"
+  },
+  {
+    "file": "libssh-0.12.2.tar.xz.asc",
+    "url": "https://www.libssh.org/files/0.12/libssh-0.12.2.tar.xz.asc",
+    "sha256": "f9f3708372d86771bd0b1db96d0e3adfb2b51075cd14b849e3747f3ac406c713"
+  },
+  {
+    "file": "key.asc",
+    "url": "https://www.libssh.org/files/0x03D5DF8CFDD3E8E7_libssh_libssh_org_gpgkey.asc",
+    "sha256": "7c59d0fdea72cdfbaca82f77eb6e6e416fd4c5aacf1c853bc7f911ce4e4dc051"
+  },
+  {
+    "file": "OpenSSL-LICENSE.txt",
+    "url": "https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.9/LICENSE.txt",
+    "sha256": "7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a"
+  }
+]

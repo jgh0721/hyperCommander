@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "largeText.hpp"
+#include "compareStorage.hpp"
 #include "requestFile.hpp"
 #include "directoryPlan.hpp"
 #include "UniqueLibs/storageProviders.hpp"
@@ -14,7 +15,7 @@ namespace hc::compare
         template<class T> T require(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
+        { return CompareLocation(Path); }
         storage::OperationContext context(const Budget& Limits)
         { storage::OperationContext value; value.workerRead_ = true; value.denyConcurrentMutation_ = true; value.deadline_ = Limits.deadline_; return value; }
         LargeTextDocument range(const LargeTextDocument& Source, std::uint64_t Begin, std::uint64_t End, const Budget& Limits)
@@ -161,7 +162,7 @@ namespace hc::compare
                 }
                 session.result_ = 2; session.documents_.push_back(std::move(output)); session.titles_ << "RESULT";
             }
-            auto& original = session.documents_[session.result_].original_; original.path_.clear(); original.exists_ = false; original.entry_ = {};
+            auto& original = session.documents_[session.result_].original_; original.path_.clear(); original.streamedHash_.clear(); original.exists_ = false; original.entry_ = {};
             auto result = PairLargeTextSession(std::move(session), {0, Input.base_.isEmpty() ? 2 : 3}, Limits);
             if (!Input.output_.isEmpty()) result = BindLargeTextOutput(*result, Input.output_, Input.overwrite_ || !Input.headless_, Input, Limits);
             return result;
@@ -206,9 +207,18 @@ namespace hc::compare
         auto session = *Previous.session_; const auto path = CheckedDirectoryPath(Path); auto protectedInput = Input;
         for (int i = 0; i < session.result_; ++i) protectedInput.protectedInputs_.append(session.documents_[i].original_.path_);
         CheckProtectedInputs(protectedInput, {path}, Limits);
-        const auto at = locator(path); const auto writer = storage::MakeNativeWritableStorage(at.kind_, storage::MakeNativeReadProvider(at.kind_)); const auto entry = require(writer->Inspect(at, context(Limits)));
+        const auto at = locator(path); const auto writer = CompareWriter(at); const auto entry = require(writer->Inspect(at, context(Limits)));
         if (entry && (!ReplaceExisting || entry->directory_ || entry->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) throw Failure("LargeTextOutputOverwriteRequired");
         auto& original = session.documents_[session.result_].original_; original.path_ = path; original.exists_ = bool(entry); original.entry_ = entry.value_or(storage::EntrySnapshot{});
+        if (entry && RemotePath(path)) {
+            auto Existing = ReadLargeText(path, {}, Limits);
+            if (Existing.original_.entry_.id_.revision_ != entry->id_.revision_) throw Failure("InputChangedBeforeSave");
+            auto Encoding = original.encoding_;
+            auto Bom = original.bom_;
+            original = std::move(Existing.original_);
+            original.encoding_ = Encoding;
+            original.bom_ = Bom;
+        }
         return PairLargeTextSession(std::move(session), Previous.session_->pair_, Limits);
     }
     std::size_t LargeTextUnresolved(const LargeTextComparison& Value)
@@ -217,7 +227,7 @@ namespace hc::compare
     {
         for (std::size_t i = 0; i < Session.documents_.size(); ++i) {
             if (int(i) == Session.result_) continue; Limits.Check(); const auto& original = Session.documents_[i].original_; const auto at = locator(original.path_);
-            const auto writer = storage::MakeNativeWritableStorage(at.kind_, storage::MakeNativeReadProvider(at.kind_)); const auto current = require(writer->Inspect(at, context(Limits)));
+            const auto writer = CompareWriter(at); const auto current = require(writer->Inspect(at, context(Limits)));
             if (bool(current) != original.exists_ || (current && current->id_.revision_ != original.entry_.id_.revision_)) throw Failure("InputChangedBeforeSave");
         }
     }

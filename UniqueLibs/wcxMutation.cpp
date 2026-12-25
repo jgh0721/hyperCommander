@@ -11,8 +11,10 @@
 #include "nativeWritableStorage.hpp"
 #include "storageProviders.hpp"
 #include <QtCore>
+#include <chrono>
 #include <set>
 #include <array>
+#include <thread>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -247,6 +249,18 @@ namespace hc::storage
                 if (state_ != State::Prepared || (!output_ && !parent_)) return Invalid("archive-session-not-prepared");
                 if (const auto Failure = Context.Check({"wcx"})) return *Failure;
                 auto Result = parent_ ? parent_->Commit(Context) : output_->Commit(Context);
+                // A list of the same archive or a virus check can hold the original for
+                // a moment. It is not replaced yet then, and the prepared file is kept.
+                const auto Until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (output_ && !Result.HasValue() && Result.Failure().code_ == "win32:32"
+                    && std::chrono::steady_clock::now() < Until && !Context.Check({"wcx"}))
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    auto Again = output_->Commit(Context);
+                    // Past the point where it can start again. The first failure is the reason.
+                    if (!Again.HasValue() && Again.Failure().code_ == "write-session-closed") break;
+                    Result = std::move(Again);
+                }
                 if (Result.HasValue()) { state_ = State::Committed; output_.reset(); parent_.reset(); }
                 else
                 {

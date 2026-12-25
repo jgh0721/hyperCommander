@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "../../commonLibs/Qt/sha256.hpp"
+#include "../../commonLibs/remote/path/location.hpp"
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -29,6 +30,12 @@ public:
             + '|' + qEnvironmentVariable("SESSIONNAME");
         return "HyperCommander-" + QString::fromLatin1(hc::crypto::Sha256::Hash(Identity.toUtf8()).toHex());
     }
+    // Keep canonical server paths intact in both startup and forwarded requests.
+    static bool ServerPath(const QString& Path) {
+        if (!Path.startsWith("sftp://") && !Path.startsWith("hc://")) return false;
+        const auto At = remote::Parse(Path);
+        return At && At->nesting_.empty() && remote::Uri(*At) == Path;
+    }
     static QJsonArray Paths(const QStringList& Arguments) {
         QJsonArray Paths; QString Side = "active";
         for (int Index = 1; Index < Arguments.size() && Paths.size() < 64; ++Index) {
@@ -41,7 +48,7 @@ public:
                 const int At = Arg.indexOf('='); Side = Arg.mid(2, At - 2); Arg = Arg.mid(At + 1);
             } else if (Arg.startsWith('-')) continue;
             if (Arg.isEmpty()) continue;
-            Paths.append(QJsonObject{{"side", Side}, {"path", QDir::cleanPath(QFileInfo(Arg).absoluteFilePath())}});
+            Paths.append(QJsonObject{{"side", Side}, {"path", ServerPath(Arg) ? Arg : QDir::cleanPath(QFileInfo(Arg).absoluteFilePath())}});
             Side = "active";
         }
         return Paths;
@@ -89,7 +96,7 @@ public:
                     bool Valid = Object["version"] == QJsonValue(1) && Object["paths"].isArray() && Object["paths"].toArray().size() <= 64;
                     for (const auto& Value : Object["paths"].toArray()) {
                         const auto Path = Value.toObject();
-                        Valid = Valid && Path["path"].isString() && QDir::isAbsolutePath(Path["path"].toString())
+                        Valid = Valid && Path["path"].isString() && (QDir::isAbsolutePath(Path["path"].toString()) || ServerPath(Path["path"].toString()))
                             && QStringList{"active", "left", "right"}.contains(Path["side"].toString());
                     }
                     const bool Accepted = Valid && ((!Object["show"].toBool(true) && Object["paths"].toArray().isEmpty()) || Receive(Object["paths"].toArray()));

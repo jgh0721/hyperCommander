@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "guiIpc.hpp"
+#include "compareStorage.hpp"
 #include <QCoreApplication>
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
@@ -10,32 +11,17 @@
 #include <QThread>
 #include <QUuid>
 #include <Windows.h>
-#include <sddl.h>
+#include "../../commonLibs/remote/ipc/identity.hpp"
 
 namespace hc::compare
 {
     namespace
     {
-        QByteArray securityIdentity(HANDLE Process)
-        {
-            HANDLE token = nullptr; if (!OpenProcessToken(Process, TOKEN_QUERY, &token)) return {};
-            DWORD size = 0; GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-            std::vector<std::byte> user(size); TOKEN_STATISTICS stats{}; TOKEN_ELEVATION elevation{}; DWORD session = 0;
-            const bool ok = size && GetTokenInformation(token, TokenUser, user.data(), size, &size) &&
-                GetTokenInformation(token, TokenStatistics, &stats, sizeof(stats), &size) &&
-                GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &size) &&
-                GetTokenInformation(token, TokenSessionId, &session, sizeof(session), &size);
-            CloseHandle(token); if (!ok) return {};
-            wchar_t* sid = nullptr; if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid, &sid)) return {};
-            auto result = QString::fromWCharArray(sid).toUtf8(); LocalFree(sid);
-            return result + ':' + QByteArray::number(stats.AuthenticationId.HighPart) + ':' + QByteArray::number(stats.AuthenticationId.LowPart)
-                + ':' + QByteArray::number(elevation.TokenIsElevated) + ':' + QByteArray::number(session);
-        }
         QString executable() { return QCoreApplication::applicationDirPath() + "/HyperCompare.exe"; }
     }
     QString GuiEndpoint()
     {
-        const auto identity = securityIdentity(GetCurrentProcess()); if (identity.isEmpty()) throw Failure("GuiIdentityUnavailable");
+        const auto identity = ipc::Identity(GetCurrentProcess()); if (identity.isEmpty()) throw Failure("GuiIdentityUnavailable");
         return "HyperCompare.gui.v1." + QString::fromLatin1(hc::crypto::Sha256::Hash(
             QFileInfo(executable()).absoluteFilePath().toCaseFolded().toUtf8() + ':' + identity).toHex());
     }
@@ -44,14 +30,10 @@ namespace hc::compare
         ULONG pid = 0; const auto pipe = reinterpret_cast<HANDLE>(Socket.socketDescriptor());
         if (!(ServerPeer ? GetNamedPipeServerProcessId(pipe, &pid) : GetNamedPipeClientProcessId(pipe, &pid))) return false;
         const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid); if (!process) return false;
-        const auto own = securityIdentity(GetCurrentProcess()), peer = securityIdentity(process);
+        const auto own = ipc::Identity(GetCurrentProcess()), peer = ipc::Identity(process);
         bool valid = !own.isEmpty() && own == peer;
         if (valid && ServerPeer)
-        {
-            wchar_t path[32768]{}; DWORD count = DWORD(std::size(path));
-            valid = QueryFullProcessImageNameW(process, 0, path, &count) &&
-                QFileInfo(QString::fromWCharArray(path, count)).absoluteFilePath().compare(QFileInfo(executable()).absoluteFilePath(), Qt::CaseInsensitive) == 0;
-        }
+            valid = ipc::Image(process).compare(QFileInfo(executable()).absoluteFilePath(), Qt::CaseInsensitive) == 0;
         CloseHandle(process); return valid;
     }
     QByteArray GuiFrame(const QJsonObject& Value)
@@ -72,9 +54,9 @@ namespace hc::compare
                 const auto equal = name.indexOf('='); const auto value = equal < 0 ? QString{} : name.mid(equal + 1); if (equal >= 0) name.truncate(equal);
                 if (name == "reuse" || name == "wait" || name == "exitcode") continue;
                 if (name == "wait-timeout-ms") { if (equal < 0) ++i; continue; }
-                if (paths.contains(name) && equal >= 0) { args << '-' + name << QFileInfo(value).absoluteFilePath(); continue; }
+                if (paths.contains(name) && equal >= 0) { args << '-' + name << ComparePath(value); continue; }
                 args << Arguments[i];
-                if (paths.contains(name) && i + 1 < Arguments.size()) args << QFileInfo(Arguments[++i]).absoluteFilePath();
+                if (paths.contains(name) && i + 1 < Arguments.size()) args << ComparePath(Arguments[++i]);
             }
             if (!args.contains("-gui") && !args.contains("--gui")) args << "-gui";
             const auto token = QUuid::createUuid().toString(QUuid::Id128);

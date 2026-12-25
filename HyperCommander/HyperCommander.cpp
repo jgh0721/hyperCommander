@@ -1,4 +1,6 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/remote/peer/host/model.hpp"
+#include "commonLibs/remote/client/client.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #include <QMenu>
 #include "UniqueLibs/settings/singleInstance.hpp"
@@ -257,12 +259,15 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     inputIndicator_ = std::make_unique<hc::ui::InputIndicatorSettings>(Config.directory_, hc::ui::InputIndicatorSettings::Commander);
 
     if (!QStandardPaths::isTestModeEnabled()) {
-        background_=new hc::rules::BackgroundController(Settings,Jobs,this);
+        hc::remote::peer::StartHost(this, Config.directory_, Settings, Jobs);
+        background_=new hc::rules::BackgroundController(Settings,Jobs,this,hc::remote::peer::Current());
         connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
         auto* Updates=hc::update::UpdateController::Attach(nullptr,[]{return !hc::settings::AppSettings().Editing();});
+        Updates->stopBroker_ = [Directory = Config.directory_] { return hc::remote::StopBrokerForUpdate(Directory); };
+        Updates->preparePeers_ = hc::remote::peer::PrepareUpdate;
         Updates->suspendAutomation_=[this](bool Stop){
             if (Stop) background_->PrepareUpdate();
-            else background_->Restore();
+            else { hc::remote::peer::RestoreAfterUpdate(); background_->Restore(); }
         };
         background_->open_=[this]{ showMain(); };
         background_->close_=[this]{return !mainUI || mainUI->RequestExit();};

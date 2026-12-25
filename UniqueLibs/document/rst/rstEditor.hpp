@@ -57,6 +57,10 @@ public:
 
     void                                setFilePath( const QString& Path );
     [[nodiscard]] QString               currentFilePath() const;
+    /// The file on this PC is an empty stand-in of a document on another computer: the preview takes the text from
+    /// here also without edits, and the language server, which reads files, gets nothing.
+    void                                setStandIn( const bool On ) { standIn_ = On; }
+    [[nodiscard]] bool                  isStandIn() const { return standIn_; }
 
     [[nodiscard]] QString               text() const;
     /// Length of the text in UTF-8 bytes.
@@ -138,6 +142,7 @@ private:
     bool                                marksReady_ = false;
     bool                                servicesAvailable_ = false;
     bool                                servicesDeferred_ = false;
+    bool                                standIn_ = false;
     quint64                             revision_ = 0;
 };
 

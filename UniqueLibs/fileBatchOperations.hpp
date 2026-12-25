@@ -278,6 +278,9 @@ class CreateTask final : public operations::IJobTask {
 public:
     CreateTask(std::shared_ptr<storage::IWritableStorage> Writer, storage::Locator Target, QByteArray Data, std::shared_ptr<operations::IFileElevationService> Elevation = {}, bool AskForName = false)
         : writer_(std::move(Writer)), target_(std::move(Target)), data_(std::move(Data)), elevation_(std::move(Elevation)), askForName_(AskForName) {}
+    // A remote name must pass through the same codec on initial creation and conflict retry.
+    using ResolveName = std::function<std::optional<storage::Locator>(const QString&)>;
+    ResolveName resolveName_;
     operations::JobStep Advance(operations::JobStepContext Context) override {
         using namespace storage; using namespace operations;
         const auto Fail = [&](Error E) {
@@ -303,7 +306,11 @@ public:
             const auto End=target_.root_.find_last_of("/\\");
             if(End==std::string::npos)return Fail(Error{ErrorCategory::InvalidRequest,"destination-parent-required"});
             auto Target=target_;
-            Target.root_.resize(End+1);Target.root_+=Name.toStdString();
+            if (resolveName_) {
+                const auto Next = resolveName_(Name);
+                if (!Next) return Fail(Error{ErrorCategory::InvalidRequest,"unsafe-destination-name"});
+                Target = *Next;
+            } else { Target.root_.resize(End+1);Target.root_+=Name.toStdString(); }
             if(Context.tryReserveWrite_ && !Context.tryReserveWrite_(FileOperationLane(Target))) {
                 JobStep Step{JobState::WaitingForUser};
                 Step.interaction_=InteractionRequest{"",InteractionKind::Rename,"destination-reserved",
@@ -368,7 +375,8 @@ private:
     int phase_ = 0; bool committed_ = false, askForName_ = false;
 };
 inline storage::Result<operations::PreparedJob> PrepareCreate(std::shared_ptr<storage::IWritableStorage> Writer, storage::Locator Parent,
-    const QString& Name, int Type, bool Bom, storage::OperationContext Context = {}, std::shared_ptr<operations::IFileElevationService> Elevation = {}, bool AskForName = false) {
+    const QString& Name, int Type, bool Bom, storage::OperationContext Context = {}, std::shared_ptr<operations::IFileElevationService> Elevation = {}, bool AskForName = false,
+    CreateTask::ResolveName Resolve = {}) {
     using namespace storage; using namespace operations;
     if (!Writer || !NameError(Name).isEmpty() || Type < 0 || Type >= Templates().size()
         || (Parent.kind_ != LocatorKind::Local && Parent.kind_ != LocatorKind::Smb && Parent.kind_ != LocatorKind::Plugin))
@@ -377,13 +385,22 @@ inline storage::Result<operations::PreparedJob> PrepareCreate(std::shared_ptr<st
     auto Target = Parent;
     // Plugin locators are provider names, not OS filenames. QDir normalization
     // would destroy their root prefix or change separators rejected by WFX.
-    if (!Target.root_.ends_with('/') && !Target.root_.ends_with('\\')) Target.root_ += '\\';
-    Target.root_ += Name.toStdString();
+    if (Resolve) {
+        const auto Next = Resolve(Name);
+        if (!Next) return Error{ErrorCategory::InvalidRequest, "unsafe-destination-name"};
+        Target = *Next;
+    } else {
+        if (!Target.root_.ends_with('/') && !Target.root_.ends_with('\\')) Target.root_ += '\\';
+        Target.root_ += Name.toStdString();
+    }
     PreparedJob Job; Job.request_.operation_ = Context; Job.request_.maxItemResults_ = 256;
     Job.request_.resourceLanes_ = {FileOperationLane(Target)};
     Job.request_.metadata_.destination_ = Target.root_; Job.request_.metadata_.options_ = "create-new; template=" + std::to_string(Type) + (Bom && Type ? "; UTF-8 BOM" : "; UTF-8");
     Job.request_.metadata_.kind_ = JobKind::MakeFile;
-    Job.task_ = std::make_unique<CreateTask>(std::move(Writer), std::move(Target), Data, std::move(Elevation), AskForName); return Job;
+    auto Task = std::make_unique<CreateTask>(std::move(Writer), std::move(Target), Data, std::move(Elevation), AskForName);
+    Task->resolveName_ = std::move(Resolve);
+    Job.task_ = std::move(Task);
+    return Job;
 }
 enum class MaskGroup : quint8 { Literal, Name, Folder, Counter, Date, Case, Meta, Function, String, Escape, Replace, Manual, Error };
 struct MaskPart { QString text_; MaskGroup group_ = MaskGroup::Literal; };

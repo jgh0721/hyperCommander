@@ -6,6 +6,7 @@ namespace hc::compare
     struct InputSaveResult
     {
         Snapshot snapshot_;
+        std::optional<Snapshot> current_;
         QString error_;
         QJsonArray warnings_, recovery_;
         bool committed_ = false;

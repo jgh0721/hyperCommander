@@ -1943,7 +1943,15 @@ void QTextView::performSearch()
 
 }
 
-void QTextView::performFindNext() { navigateMatch(true); }
+void QTextView::performFindNext()
+{
+    if (property("remoteStart").isValid() && m_findWidget && !m_findWidget->searchText().isEmpty()
+        && !m_findWidget->isSearchInSelection()) {
+        emit RemoteFindNext();
+        return;
+    }
+    navigateMatch(true);
+}
 void QTextView::performFindPrev() { navigateMatch(false); }
 
 void QTextView::navigateMatch(bool Forward)

@@ -243,11 +243,40 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
     hc::navigation::ContainerRequest Request; const auto FullPath = GetFileFullPath(Index);
     if (Node->storageEntry_) { Request.entry_ = *Node->storageEntry_; Request.source_ = ProviderFor(Request.entry_); }
     else {
+        if (hc::remote::panel::IsRemote(FullPath) || hc::remote::panel::IsRemote(WorkspaceLocation()))
+            return Error{ErrorCategory::Unsupported, "file-container-source-unavailable"};
         Request.entry_.locator_ = {FullPath.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local, FullPath.toStdString()};
         Request.entry_.name_ = Node->Name_.toStdString(); Request.source_ = MakeNativeReadProvider(Request.entry_.locator_.kind_);
     }
     if (!Request.source_) return Error{ErrorCategory::Unsupported, "file-container-source-unavailable"};
+    // A WCX reader owns its staged copy. Only its original remote location
+    // may cross the boundary into the tab, navigation history or workspace.
+    QString RemoteMount;
+    const auto Here = WorkspaceLocation();
+    if (hc::remote::panel::IsRemote(Request.entry_.locator_))
+        RemoteMount = hc::remote::panel::Path(Request.entry_.locator_);
+    else if (hc::remote::panel::IsRemote(Here) && !Here.nesting_.empty() && !Request.entry_.locator_.nesting_.empty()) {
+        auto Member = Here;
+        auto Name = Request.entry_.locator_.nesting_.back().entry_;
+        if (Name.starts_with('/')) Name.erase(0, 1);
+        Member.nesting_.back().entry_ = Name;
+        RemoteMount = hc::remote::panel::Path(Member);
+    }
+    if (RemoteMount.isEmpty() && (hc::remote::panel::IsRemote(Here) || hc::remote::panel::IsRemote(Request.entry_.locator_)))
+        return Error{ErrorCategory::InvalidRequest, "archive-location"};
+    if (!RemoteMount.isEmpty()) {
+        RemoteMount += "!/";
+        if (!hc::remote::panel::ParsePath(RemoteMount)) return Error{ErrorCategory::InvalidRequest, "archive-location"};
+    }
+    if (hc::remote::panel::IsPeer(Request.entry_.locator_) && Request.entry_.locator_.kind_ == LocatorKind::Plugin
+        && GetRoot() && RemoteMount.startsWith(GetRoot()->GetRoot() + '/')) {
+        // 다른 PC의 압축 파일은 그 PC가 열어 목록만 보낸다. 압축 파일을 여기로 받지 않는다.
+        if (BeforeMount) BeforeMount();
+        ChangeDirectory(RemoteMount.mid(GetRoot()->GetRoot().size()).replace('/', '\\'));
+        return Unit{};
+    }
     Request.candidates_ = hc::navigation::FileContainerCandidates();
+    if (!RemoteMount.isEmpty()) std::erase_if(Request.candidates_, [](const auto& Candidate) { return Candidate.dopus_; });
     if (Request.candidates_.empty()) return Error{ErrorCategory::Unsupported, "file-container-not-supported"};
     if (const auto* Pack = dynamic_cast<nsHC::CFSPack*>(GetRoot().get())) Request.ancestors_ = Pack->ArchiveBackends();
     const auto Roots = vecFs_; const auto ParentPath = path_;
@@ -264,7 +293,7 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
     using OpenResult = Result<hc::navigation::OpenedContainer>;
     auto* Watcher = new QFutureWatcher<OpenResult>(this); auto Stop = navigationStop_;
     connect(Watcher, &QObject::destroyed, [Stop]() mutable { Stop.request_stop(); });
-    connect(Watcher, &QFutureWatcher<OpenResult>::finished, this, [this, Watcher, Generation, Roots, ParentPath, FullPath, Rebase, BeforeMount = std::move(BeforeMount)] {
+    connect(Watcher, &QFutureWatcher<OpenResult>::finished, this, [this, Watcher, Generation, Roots, ParentPath, FullPath, Rebase, RemoteMount, BeforeMount = std::move(BeforeMount)] {
         auto Result = Watcher->future().takeResult(); Watcher->deleteLater(); if (Generation != generation_) return;
         loading_ = false; updateDirectoryWatchBusy();
         if (!Result.HasValue()) {
@@ -290,6 +319,7 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
             const auto Wcx = TySpWCX(new CTCPlugInWCX);
             Wcx->LoadWCX(Opened.choice_.wcx_, Opened.backend_); Wcx->OpenArchive(QString::fromStdString(Opened.location_.root_));
             auto* Pack = new nsHC::CFSPack(FullPath, Wcx); Pack->SetParent(path_);
+            if (!RemoteMount.isEmpty()) Pack->setProperty("hc.remoteMount", RemoteMount);
             Pack->SetArchiveChain(Opened.location_, Opened.ancestors_); Pack->UseReadProvider(Opened.reader_);
             AppendRoot(nsHC::TySpFileSystem(Pack)); SetCurrentPath("/");
         }

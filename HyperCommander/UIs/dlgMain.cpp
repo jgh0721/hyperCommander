@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dlgMain.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/settings/openRequest.hpp"
 #include "UniqueLibs/automation/backgroundController.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
@@ -48,6 +49,7 @@
 #include "UniqueLibs/builtInFsModel.hpp"
 #include "UniqueLibs/builtInFsModel.hpp"
 #include "UniqueLibs/solFavoriteDirMgr.hpp"
+#include "UniqueLibs/remote/linkFailure.hpp"
 
 QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     : QMainWindow( parent, flags )
@@ -77,25 +79,10 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     ui.verticalLayout->addWidget(commandLine_);
     commandLine_->setVisible(hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["showCommandLine"].toBool(hc::defaults::DefaultValue("general/showCommandLine").toBool()));
     connect(commandLine_, &fm::ui::CommandLine::commandEntered, this, [this](const QString& Command) { executeCommandLine(Command, false); });
-    const auto RefreshCommandHelp = [this] {
-        const auto Overrides = hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject();
-        const auto Candidates = hc::ui::EffectiveCommandLineShortcuts(Overrides).keys();
-        QStringList Run, Keep;
-        for (const auto Key : Candidates) {
-            const QKeyEvent Event(QEvent::KeyPress, Key.key(), Key.keyboardModifiers());
-            const auto Id = hc::ui::CommandLineShortcut(Event, Overrides);
-            const auto Label = QKeySequence(Key).toString(QKeySequence::NativeText);
-            if (Id == "hc.commandLine.execute") Run.append(Label);
-            if (Id == "hc.commandLine.keepOpen") Keep.append(Label);
-        }
-        Run.removeDuplicates(); Keep.removeDuplicates(); Run.sort(); Keep.sort();
-        const auto None = tr("단축키 없음");
-        commandLine_->lineEdit()->setPlaceholderText(tr("명령 입력 — %1 실행 · %2 창 유지 · Ctrl+↓ 기록")
-            .arg(Run.isEmpty() ? None : Run.join(", "), Keep.isEmpty() ? None : Keep.join(", ")));
-        commandLine_->setToolTip(tr("외부 명령은 별도 창에서 독립 실행합니다. cmd는 셸 하나를 열고 명시한 /C·/K 옵션을 따릅니다. Ctrl+C는 입력 텍스트를 복사합니다."));
-    };
-    connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, RefreshCommandHelp);
-    RefreshCommandHelp();
+    connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &QMainUI::syncCommandLine);
+    refreshCommandHelp();
+    initializeTerminals();
+    initializePeerCommandLine();
     updateWindowFrame();
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &QMainUI::updateWindowFrame);
     applyChromeMetrics();
@@ -659,6 +646,13 @@ void QMainUI::OnAddCurrentDirToFavorite()
         return;
 
     auto Current = Model->GetCurrentPathWithRoot();
+    QString RemoteName;
+    if (const auto* Fs = qobject_cast<CFSModel*>(Model);
+        Fs && hc::remote::panel::IsRemote(Fs->WorkspaceLocation())) {
+        Current = hc::remote::panel::Path(Fs->WorkspaceLocation());
+        RemoteName = hc::remote::panel::TabText(Fs->WorkspaceLocation(),
+            hc::settings::AppSettings().Read(hc::settings::Section::Connections).toObject());
+    }
     if (const auto* FileModel = qobject_cast<CFSModel*>(Model);
         FileModel && FileModel->WorkspaceLocation().kind_ == hc::storage::LocatorKind::Shell)
         Current = QString::fromStdString(FileModel->WorkspaceLocation().root_);
@@ -668,7 +662,7 @@ void QMainUI::OnAddCurrentDirToFavorite()
     Ui.setLabelText( tr( "항목의 이름을 지정해 주세요:" ) );
     Ui.setOkButtonText( tr( "확인(&O)" ) );
     Ui.setCancelButtonText( tr( "취소(&C)" ) );
-    auto Leaf = QFileInfo(QDir::cleanPath(QDir::fromNativeSeparators(Current))).fileName();
+    auto Leaf = RemoteName.isEmpty() ? QFileInfo(QDir::cleanPath(QDir::fromNativeSeparators(Current))).fileName() : RemoteName;
     if (Current.startsWith("::{")) {
         for (const auto& Choice : CFavoriteDirMgr::ShellPathChoices())
             if (CFavoriteDirMgr::ResolveShellPath(Choice.Id).compare(Current, Qt::CaseInsensitive) == 0) { Leaf = Choice.Name; break; }
@@ -699,12 +693,13 @@ void QMainUI::on_acShowMainOpts_triggered( bool checked )
 
 }
 
-void QMainUI::oo_notifyCurrentDirectory( const QString& CurrentPath )
+void QMainUI::oo_notifyCurrentDirectory( const QString& )
 {
     const auto* Panel = qobject_cast<CmpPanel*>(sender());
     if (Panel && Panel != retrieveSrcPanel()) return;
-    updateCommandLinePrompt(CurrentPath);
-    setWindowTitle(CurrentPath.isEmpty() ? QCoreApplication::applicationName() : QDir::toNativeSeparators(CurrentPath) + " — " + QCoreApplication::applicationName());
+    syncCommandLine();
+    syncPeerCommandLine();
+    syncWindowTitle();
 }
 
 void QMainUI::setActivePanel(int Index)
@@ -715,8 +710,9 @@ void QMainUI::setActivePanel(int Index)
     ui.cmpLeftPanel->setActivePanel(currentPanelIndex == 0);
     ui.cmpRightPanel->setActivePanel(currentPanelIndex == 1);
     auto* Panel = currentPanelIndex ? ui.cmpRightPanel : ui.cmpLeftPanel;
-    updateCommandLinePrompt(Panel->CurrentPath());
-    setWindowTitle(Panel->CurrentPath().isEmpty() ? QCoreApplication::applicationName() : QDir::toNativeSeparators(Panel->CurrentPath()) + " — " + QCoreApplication::applicationName());
+    syncCommandLine();
+    syncPeerCommandLine();
+    syncWindowTitle();
     emit sigActivePanelChanged(Panel);
 }
 
@@ -823,7 +819,7 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Commands = TyStCommandMgr::GetInstance();
             const auto Id = hc::ui::ShortcutCommand(*Key, Commands->Retrieve());
-            if (Id == "hc.tab.close" || Id == "hc.tab.moveToLeft" || Id == "hc.tab.moveToRight" || Id == "hc.navigate.favorites") {
+            if (Id == "hc.terminal.toggle" || Id == "hc.connection.add" || Id == "hc.tab.close" || Id == "hc.tab.moveToLeft" || Id == "hc.tab.moveToRight" || Id == "hc.navigate.favorites") {
                 if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
                 Key->accept();
                 return true;
@@ -869,6 +865,7 @@ void QMainUI::closeEvent( QCloseEvent* Event )
 {
     const bool Updating = update_ && update_->RestartRequested();
     auto* Background=hc::rules::BackgroundController::Instance();
+    if (!Updating && exiting_ && Background && !Background->ConfirmExit(this)) { Event->ignore(); return; }
     if (!Updating && !exiting_ && Background && Background->HideToTray()) {
         qApp->setQuitOnLastWindowClosed(false);
         Event->ignore();
@@ -955,8 +952,8 @@ void QMainUI::initialize()
 
     connect( StColorSchemeMgr, &CColorSchemeMgr::sigColorSchemeChanged, this, &QMainUI::OnColorSchemeChanged );
 
-    //connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
-    //connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
+    connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
+    connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
     connect(ui.cmpLeftPanel,&CmpPanel::sigTagDetailRequested,ui.cmpRightPanel,&CmpPanel::ToggleTagDetail);
     connect(ui.cmpRightPanel,&CmpPanel::sigTagDetailRequested,ui.cmpLeftPanel,&CmpPanel::ToggleTagDetail);
     connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyPanelActivated, this, &QMainUI::oo_notifyPanelActivated );
@@ -1098,15 +1095,36 @@ CmpPanel* QMainUI::retrieveDstPanel() const
     return nullptr;
 }
 
+void QMainUI::refreshCommandHelp()
+{
+    const auto Overrides = hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject();
+    const auto Candidates = hc::ui::EffectiveCommandLineShortcuts(Overrides).keys();
+    QStringList Run, Keep;
+    for (const auto Key : Candidates) {
+        const QKeyEvent Event(QEvent::KeyPress, Key.key(), Key.keyboardModifiers());
+        const auto Id = hc::ui::CommandLineShortcut(Event, Overrides);
+        const auto Label = QKeySequence(Key).toString(QKeySequence::NativeText);
+        if (Id == "hc.commandLine.execute") Run.append(Label);
+        if (Id == "hc.commandLine.keepOpen") Keep.append(Label);
+    }
+    Run.removeDuplicates(); Keep.removeDuplicates(); Run.sort(); Keep.sort();
+    const auto None = tr("단축키 없음");
+    commandLine_->lineEdit()->setPlaceholderText(tr("명령 입력 — %1 실행 · %2 창 유지 · Ctrl+↓ 기록")
+        .arg(Run.isEmpty() ? None : Run.join(", "), Keep.isEmpty() ? None : Keep.join(", ")));
+    commandLine_->setToolTip(tr("외부 명령은 별도 창에서 독립 실행합니다. cmd는 셸 하나를 열고 명시한 /C·/K 옵션을 따릅니다. Ctrl+C는 입력 텍스트를 복사합니다."));
+}
+
 void QMainUI::updateCommandLinePrompt(const QString& Path)
 {
     commandLine_->setPrompt(Path);
     auto* Prompt = commandLine_->findChild<QLabel*>();
     if (!Prompt) return;
     constexpr int MaximumWidth = 240;
-    auto Text = hc::ui::CommandLinePrompt(Path);
-    for (int Limit = 35; Limit >= 8 && Prompt->fontMetrics().horizontalAdvance(Text) > MaximumWidth; --Limit)
-        Text = hc::ui::CommandLinePrompt(Path, Limit);
+    const auto At = hc::remote::panel::IsRemote(Path) ? hc::remote::panel::ParsePath(Path) : std::nullopt;
+    const auto Remote = At ? hc::remote::panel::Prompt(*At, hc::settings::AppSettings().CommittedObject()["connections"].toObject()) : QString();
+    const auto Shown = [&](int Limit) { return At ? hc::ui::ShortenedPrompt(Remote, Limit) : hc::ui::CommandLinePrompt(Path, Limit); };
+    auto Text = Shown(36);
+    for (int Limit = 35; Limit >= 8 && Prompt->fontMetrics().horizontalAdvance(Text) > MaximumWidth; --Limit) Text = Shown(Limit);
     Prompt->setMaximumWidth(MaximumWidth);
     Prompt->setText(Text);
     Prompt->setAccessibleName(Path);
@@ -1138,20 +1156,29 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
         return;
     }
     if (Panel->CurrentTabIndex() < 0) return;
+    if (Panel->Terminal()) { runInTerminal(Command); return; }
+    if (Panel->RunInPlugin(Command)) return;
     const auto State = Panel->CaptureWorkspace(Panel->CurrentTabIndex());
     if (State.tabs_.isEmpty()) return;
     const auto Location = State.tabs_.front().location_;
-    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(Panel->CurrentPath()); return; }
+    const bool Remote = hc::remote::panel::IsRemote(Location);
+    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(hc::remote::panel::Readable(Panel->CurrentPath())); return; }
     if (Command.startsWith("cd ", Qt::CaseInsensitive) && !hc::ui::commandLine::HasShellSyntax(Command)) {
         auto Path = Command.mid(3).trimmed();
         if (Path.startsWith("/d ", Qt::CaseInsensitive)) Path = Path.mid(3).trimmed();
         if (Path.startsWith('"') && Path.endsWith('"')) Path = Path.mid(1, Path.size() - 2);
         if (Path.isEmpty()) { statusBar()->showMessage(tr("이동할 경로를 입력하십시오.")); return; }
-        if ((Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb) && QDir::isRelativePath(Path)) Path = QDir(Panel->CurrentPath()).absoluteFilePath(Path);
+        if (Remote && !hc::remote::panel::IsRemote(Path)) {
+            const auto Target = hc::remote::panel::Within(Location, Path, hc::settings::AppSettings().CommittedObject()["connections"].toObject());
+            if (!Target) { statusBar()->showMessage(tr("이동할 경로를 확인하십시오: %1").arg(Path)); return; }
+            Path = hc::remote::panel::Path(*Target);
+        }
+        if ((Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb) && !hc::remote::panel::IsRemote(Path) && QDir::isRelativePath(Path)) Path = QDir(Panel->CurrentPath()).absoluteFilePath(Path);
         Panel->ChangeCurrentPath(Path, {}); return;
     }
+    if (Remote && (holdPeerCommand(Command) || runInTerminal(Command))) return;
     if (Location.kind_ != hc::storage::LocatorKind::Local && Location.kind_ != hc::storage::LocatorKind::Smb) {
-        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg(QDir::toNativeSeparators(Panel->CurrentPath()))); return;
+        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg((hc::remote::panel::IsRemote(Panel->CurrentPath()) ? Panel->CurrentPath() : QDir::toNativeSeparators(Panel->CurrentPath())))); return;
     }
     const auto Directory = Panel->CurrentPath();
     const auto Error = hc::ui::commandLine::Launch(hc::ui::commandLine::Plan(Command, Directory, KeepOpen), Directory);
@@ -1167,6 +1194,10 @@ int QMainUI::ActiveTabCount() const
 
 void QMainUI::ShowSearchSettings(const QString& Page)
 {
+    if (Page == "addPc") {
+        if (auto* Panel = retrieveSrcPanel(); Panel && !QApplication::activeModalWidget()) Panel->AddPeerComputer();
+        return;
+    }
     if (Page != "fileIndex" && Page != "theme") return;
     QMainOpts Dialog(this);
     if (auto* Panel = retrieveSrcPanel())
@@ -1185,10 +1216,10 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
     for (const auto& Value : Paths) {
         const auto Item = Value.toObject();
         const auto Side = Item["side"].toString();
-        if (Item.contains("cursor") && (!hc::settings::ChildName(Item["cursor"].toString())
-            || !hc::settings::AbsoluteFolder(Item["path"].toString()))) return false;
-        if (Item.contains("newTab") && (!Item["newTab"].isBool()
-            || !hc::settings::AbsoluteFolder(Item["path"].toString()))) return false;
+        const auto Folder = Item["path"].toString();
+        const bool Known = hc::settings::PeerFolder(Folder) || hc::settings::AbsoluteFolder(Folder);
+        if (Item.contains("cursor") && (!Known || !hc::settings::ChildName(Item["cursor"].toString()))) return false;
+        if (Item.contains("newTab") && (!Known || !Item["newTab"].isBool())) return false;
         if (!Item["newTab"].toBool(true)) continue;
         const bool IsLeft = Side == "left" || (Side == "active" && currentPanelIndex == 0);
         if (++(IsLeft ? LeftCount : RightCount) > 64) return false;
@@ -1198,7 +1229,10 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
         auto* Panel = Side == "left" ? Left : Side == "right" ? Right : Active;
         if (Record["newTab"].toBool(true)) Panel->AddTab();
         const auto Folder = Record["path"].toString();
-        if (Record.contains("cursor")) Panel->RevealFile(QDir(Folder).filePath(Record["cursor"].toString()));
+        const auto Cursor = Record["cursor"].toString();
+        if (Cursor.isEmpty()) Panel->ChangeCurrentPath(Folder, {});
+        else if (!hc::settings::PeerFolder(Folder)) Panel->RevealFile(QDir(Folder).filePath(Cursor));
+        else if (const auto File = hc::remote::Child(*hc::remote::Parse(Folder), Cursor.toUtf8())) Panel->RevealFile(hc::remote::Uri(*File));
         else Panel->ChangeCurrentPath(Folder, {});
     }
     if (isMinimized()) showNormal(); else show();

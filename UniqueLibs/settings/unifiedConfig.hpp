@@ -12,11 +12,26 @@
 #include <QMutex>
 #include <QSaveFile>
 #include <QSettings>
+#include <QThread>
 #include <chrono>
 #include <filesystem>
 #include <optional>
 
 namespace hc::settings {
+// 연결 중개자 같은 다른 프로세스가 설정 파일을 읽는 순간에는 저장이 거절된다. 읽기는 금방 끝나므로 잠깐 기다린다.
+inline constexpr int SaveWaitMs = 300;
+inline bool WriteAtomically(const QString& Path, const QByteArray& Bytes)
+{
+    constexpr int StepMs = 30;
+    for (int Waited = 0;; Waited += StepMs) {
+        QSaveFile File(Path); File.setDirectWriteFallback(false);
+        if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size()) return false;
+        if (File.commit()) return true;
+        if (Waited >= SaveWaitMs) return false;
+        QThread::msleep(StepMs);
+    }
+}
+
 // All product writers share this lock and merge only their changed leaves.
 // Arrays are atomic: concurrent edits to the same list require explicit resolution.
 class UnifiedConfig {
@@ -104,7 +119,7 @@ public:
         QJsonObject Initial; if (!Load(Path, Initial, Error)) return false;
         if (!QDir().mkpath(QFileInfo(Path).absolutePath())) { Error = "create-directory-failed"; return false; }
         QLockFile Lock(Path + ".lock"); Lock.setStaleLockTime(0);
-        if (!Lock.tryLock(0)) { Error = "file-locked"; return false; }
+        if (!Lock.tryLock(SaveWaitMs)) { Error = "file-locked"; return false; }
         QJsonObject Disk = hc::defaults::edit::DefaultDocument();
         if (QFileInfo::exists(Path) && !read(Path, 2, Disk, Error)) return false;
         QStringList Conflicts;
@@ -176,8 +191,7 @@ private:
     {
         auto Bytes = QJsonDocument(Object).toJson(QJsonDocument::Indented); Bytes.replace("\n", "\r\n");
         if (Bytes.size() > MaxBytes) { Error = "document-too-large"; return false; }
-        QSaveFile File(Path); File.setDirectWriteFallback(false);
-        if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) { Error = Path + ": atomic-save-failed"; return false; }
+        if (!WriteAtomically(Path, Bytes)) { Error = Path + ": atomic-save-failed"; return false; }
         Error.clear(); return true;
     }
 };

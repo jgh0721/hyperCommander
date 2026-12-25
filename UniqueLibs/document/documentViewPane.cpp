@@ -1,5 +1,9 @@
 ﻿#include "stdafx.h"
 #include "documentViewPane.hpp"
+#include "remoteViewport.hpp"
+#include "peerCanvas.hpp"
+#include <fmstyle/Glyphs.h>
+#include <fmwidgets/ConnectionChip.h>
 #include "startupTrace.hpp"
 #include <QPlainTextEdit>
 #include <QTextBlock>
@@ -222,6 +226,7 @@ namespace hc::document
         if(reading_){delete reading_;reading_=nullptr;}
         if(markdown_){delete markdown_;markdown_=nullptr;view_=nullptr;text_=nullptr;}
         if(rst_){delete rst_;rst_=nullptr;view_=nullptr;text_=nullptr;}
+        if (canvas_) { delete canvas_; canvas_ = nullptr; }
         if(view_) {delete view_;view_=nullptr;text_=nullptr;pdf_=nullptr;image_=nullptr;}
         if(toolbar_) {delete toolbar_;toolbar_=nullptr;}
         if(hwp_){delete hwp_;hwp_=nullptr;}
@@ -341,6 +346,19 @@ namespace hc::document
             QTimer::singleShot(0,sqlite_,[View=sqlite_, Key=SqliteKey?*SqliteKey:sqlite::ProtectedKey{}]{View->Open(Key);});
             return true;
         }
+        if (Input.sheet_) {
+            readOnly_ = true;
+            toolbar_ = new QToolBar(this);
+            toolbar_->setObjectName("viewToolbar");
+            layout()->addWidget(toolbar_);
+            canvas_ = new PeerCanvas(this, toolbar_, *Input.sheet_, [this] { emit ViewStateChanged(); });
+            layout()->addWidget(canvas_->Widget());
+            canvas_->Widget()->show();
+            contribution_.viewId_ = viewId_;
+            contribution_.menuTitle_ = Input.sheet_->pdf_ ? tr("PDF(&P)") : tr("이미지(&I)");
+            contribution_.menuActions_ = toolbar_->actions();
+            return true;
+        }
         bool Success=true;
         if(viewId_=="pdf") {pdf_=new QPDFView(this);view_=pdf_;Success=pdf_->LoadContent(Input.bytes_,Input.path_,Input.pdfBacking_,Input.pdfBacking_ ? Input.hash_ : QByteArray{});}
         else if(viewId_=="image") {
@@ -363,7 +381,7 @@ namespace hc::document
             const auto Endings = Input.textSnapshot_ ? std::optional(Input.textSnapshot_->LineEndings()) : std::nullopt;
             Success = text_->LoadContent(Input.text_, Input.path_, Input.encoding_, Input.utf8_, Input.eol_, Endings, Input.utf16Count_, Input.loaded_);
             if (Success && Input.parts_) text_->SetLineParts(*Input.parts_, Input.longestLine_ <= hc::text::Scale::Current().editableLine_, *Input.textSnapshot_);
-            if (Success && Input.prefixTotal_ >= 0) text_->SetPrefixPreview(Input.prefixTotal_);
+            if (Success && Input.prefixTotal_ >= 0 && (!RemotePath(Input.path_) || (property("hc.quickPreview").toBool() && !Input.path_.startsWith("hc://")))) text_->SetPrefixPreview(Input.prefixTotal_);
             connect(text_, &QTextView::WholeDocumentRequested, this, &DocumentViewPane::WholeDocumentRequested);
             connect(text_, &QTextView::LongLineEditingRequested, this, &DocumentViewPane::LongLineEditingRequested);
             // With lines shown in parts the snapshot is still the file, so searches report its positions.
@@ -552,8 +570,8 @@ namespace hc::document
         connect(view_,&QBaseView::OpenRequested,this,&DocumentViewPane::OpenRequested);
         connect(view_,&QBaseView::SaveRequested,this,&DocumentViewPane::SaveRequested);
         markdownEditing_=ImageEditing;
-        if(text_ && (MarkdownDocumentView::IsHtmlPath(Input.path_) || QStringList{"md","markdown"}.contains(QFileInfo(Input.path_).suffix().toLower())))attachMarkdown(Input.path_);
-        else if(text_ && QStringList{"rst","rest"}.contains(QFileInfo(Input.path_).suffix().toLower()))attachRst(Input.path_);
+        if(text_ && !(RemotePath(Input.path_) && Input.prefixTotal_ >= 0) && (MarkdownDocumentView::IsHtmlPath(Input.path_) || QStringList{"md","markdown"}.contains(QFileInfo(Input.path_).suffix().toLower())))attachMarkdown(Input.path_);
+        else if(text_ && !(RemotePath(Input.path_) && Input.prefixTotal_ >= 0) && QStringList{"rst","rest"}.contains(QFileInfo(Input.path_).suffix().toLower()))attachRst(Input.path_);
         if (Prefix && text_ && text_->Backend()) {
             auto* Backend = text_->Backend();
             Backend->restoreViewState(PrefixCaret, PrefixLine);
@@ -724,6 +742,7 @@ namespace hc::document
         return DocumentViewKind::Text;
     }
     bool DocumentViewPane::CanRunViewCommand(const QString& Id)const {
+        if (canvas_) return canvas_->CanRun(Id);
         if(Id=="text.goToLine")return text_ && text_->findChild<QAction*>("text.goToLine");
         // pdf.zoom* and image.zoom* are the keyboard commands of the shared view zoom.
         if(Id=="pdf.zoomIn" || Id=="pdf.zoomOut" || Id=="pdf.zoomReset")return pdf_ != nullptr;
@@ -761,7 +780,14 @@ namespace hc::document
         slideshow_->start();emit ViewStateChanged();
     }
     bool DocumentViewPane::SlideshowRunning() const { return slideshow_ && slideshow_->isActive(); }
+    bool DocumentViewPane::BuildRemoteProject(const RemoteSphinxProject& Project)
+    {
+        if (!rst_) return false;
+        rst_->BuildRemoteProject(Project);
+        return true;
+    }
     bool DocumentViewPane::RunViewCommand(const QString& Id) {
+        if (canvas_) return canvas_->Run(Id);
         if(!CanRunViewCommand(Id))return false;
         // A manual step ends the slideshow; its own timer steps with slideshowStep_ set.
         if(!slideshowStep_ && (Id==QLatin1String("image.next") || Id==QLatin1String("image.previous")))SetSlideshow(false);
@@ -963,6 +989,33 @@ namespace hc::document
         if (markdown_) markdown_->Refresh(true);
         emit ViewStateChanged(); return true;
     }
+    void DocumentViewPane::AttachRemote(std::shared_ptr<RemoteDocument> Document, bool Viewer, const TextInput& Input)
+    {
+        if (!toolbar_) {
+            toolbar_ = new QToolBar(this);
+            toolbar_->setObjectName("viewToolbar");
+            static_cast<QVBoxLayout*>(layout())->insertWidget(0, toolbar_);
+        }
+        auto* Spacer = new QWidget(toolbar_);
+        Spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        toolbar_->addWidget(Spacer);
+        auto* Server = new fm::ui::ConnectionChip(Viewer ? Document->name_ : tr("%1에 저장").arg(Document->name_),
+            Document->server_.peer_ ? fm::style::Glyph::Network : Viewer ? fm::style::Glyph::None : fm::style::Glyph::Server, !Viewer, toolbar_);
+        Server->setObjectName(Viewer ? "remoteViewerConnection" : "documentRemoteServer");
+        Server->setToolTip(Document->display_);
+        if (!Viewer) connect(Server, &QPushButton::clicked, this, [this] { emit SaveRequested(); });
+        toolbar_->addWidget(Server);
+        // Count the pane border and toolbar layout in the 16 DIP window inset.
+        constexpr int PaneBorder = 1;
+        auto Margins = toolbar_->contentsMargins();
+        Margins.setRight(qMax(0, 16 - PaneBorder - toolbar_->layout()->contentsMargins().right()));
+        toolbar_->setContentsMargins(Margins);
+        if (canvas_) canvas_->Attach(Document);
+        if (text_ && Document->paged_)
+            new RemoteViewport(text_, toolbar_, std::move(Document), Input,
+                [this] { emit TextMetricsChanged(); }, [this] { emit RetryRequested(); });
+    }
+
     void DocumentViewPane::LockText()
     {
         if (text_) text_->setProperty("documentReadOnlySource", true);
@@ -1126,6 +1179,7 @@ namespace hc::document
             if(QApplication::activeWindow()!=window())QApplication::setActiveWindow(window());
             SetActiveWindow(GetAncestor(Native,GA_ROOT));
         }
+        if (canvas_) { canvas_->Widget()->setFocus(); return; }
         if(markdown_){markdown_->Focus();return;}
         if(rst_){rst_->Focus();return;}
         if(IsEpubEditing())epubEditor_->SourceInput()->isVisible()?epubEditor_->SourceInput()->setFocus():epubEditor_->setFocus();else if(epub_)currentEpub()->FocusInput();else if(hwp_)hwp_->setFocus(Qt::OtherFocusReason);else if(sqlite_)sqlite_->FocusInput();else if(reading_&&!reading_->isHidden())reading_->setFocus();else if(text_)text_->Backend()->widget()->setFocus();else if(image_){image_->show();image_->setFocus(Qt::OtherFocusReason);}else if(view_)view_->setFocus();
@@ -1252,12 +1306,30 @@ namespace hc::document
             if(Text.isEmpty())return;Fields.append(DocumentStatusField{Id,Text,Compact,Detail,{},Essential,Trailing,true});
         };
         const auto Number = [](qint64 Value) { return QLocale().toString(Value); };
+        if (canvas_) {
+            const auto &Sheet = canvas_->sheet_;
+            if (Sheet.pdf_) Add("page", tr("쪽 %1 / %2").arg(Sheet.page_ + 1).arg(Sheet.pages_));
+            else Add("size", tr("%1 × %2 px").arg(Sheet.original_.width()).arg(Sheet.original_.height()));
+            Add("zoom", QString::number(canvas_->Percent()) + " %");
+            return Fields;
+        }
         if(text_) {
             auto* Backend=static_cast<ScintillaQtDirectBackend*>(text_->Backend());
             const auto Position=Backend->Send(SCI_GETCURRENTPOS);
             const int Line=int(Backend->Send(SCI_LINEFROMPOSITION,Position))+1, Column=int(Backend->Send(SCI_GETCOLUMN,Position))+1;
             const auto Total=text_->isContentTruncated()?tr("부분"):Number(int(Backend->Send(SCI_GETLINECOUNT)));
-            Pick("position",tr("줄 %1 / %2 · 열 %3").arg(Line).arg(Total).arg(Column),true,false,QString("%1:%2 / %3").arg(Line).arg(Column).arg(Total),tr("전체 %1자 · UTF-16 코드 단위").arg(Number(text_->characterCount())));
+            if (text_->property("remoteStart").isValid()) {
+                const auto Base = text_->property("remoteLine").toLongLong();
+                auto Bytes = qint64(Position);
+                if (Base < 0 && encoding_ != "UTF-8") {
+                    QStringEncoder Encoder(encoding_.toLatin1().constData());
+                    const QByteArray Raw = Encoder(QString::fromUtf8(Backend->textRangeUtf8(0, Position)));
+                    Bytes = Raw.size();
+                }
+                Add("position", Base < 0
+                    ? tr("%1바이트 · 열 %2").arg(Number(text_->property("remoteStart").toLongLong() + Bytes)).arg(Column)
+                    : tr("줄 %1 · 열 %2").arg(Number(Base + Line)).arg(Column));
+            } else Pick("position",tr("줄 %1 / %2 · 열 %3").arg(Line).arg(Total).arg(Column),true,false,QString("%1:%2 / %3").arg(Line).arg(Column).arg(Total),tr("전체 %1자 · UTF-16 코드 단위").arg(Number(text_->characterCount())));
             const auto Selected=text_->selectedCharacterCount();
             if(Selected<0)Add("selection",tr("선택 계산 중"),true,{},tr("선택한 글자 수를 세고 있습니다."));
             else if(Selected)Add("selection",tr("선택 %1자").arg(Number(Selected)),true,{},tr("선택 문자 수 · UTF-16 코드 단위"));
@@ -1387,6 +1459,13 @@ namespace hc::document
         auto* Input=InputWidget();
         QJsonObject State{{"viewId",viewId_},{"canUndo",CanUndo()},{"canRedo",CanRedo()},
             {"inputFocused",Input&&(Input->hasFocus()||Input->isAncestorOf(QApplication::focusWidget()))}};
+        if (canvas_) {
+            State["page"] = canvas_->sheet_.page_;
+            State["pageCount"] = canvas_->sheet_.pages_;
+            State["readOnly"] = true;
+            State["width"] = canvas_->sheet_.original_.width();
+            State["height"] = canvas_->sheet_.original_.height();
+        }
         if(markdown_)State["markdown"]=markdown_->State();
         if(rst_)State["rst"]=rst_->State();
         if(text_){State["encoding"]=encoding_;State["bom"]=bom_;State["language"]=text_->currentLanguage();State["readOnly"]=text_->isReadOnly();State["lineCount"]=text_->lineCount();}
@@ -1560,7 +1639,7 @@ void DocumentViewPane::SelectSearchRange(qint64 Start, qint64 Length) {
     const auto Begin = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, 0, Start), End = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, Begin, Length);
     Backend->Send(SCI_SETSEL, Begin, End); Backend->Send(SCI_SCROLLCARET); text_->setFocus();
 }
-QWidget* DocumentViewPane::InputWidget() const {if(sqlite_)return sqlite_->InputWidget();if(markdown_)return markdown_->InputWidget();if(rst_)return rst_->InputWidget();return IsEpubEditing()?static_cast<QWidget*>(epubEditor_):epub_?static_cast<QWidget*>(currentEpub()):hwp_?static_cast<QWidget*>(hwp_):reading_&&!reading_->isHidden()?static_cast<QWidget*>(reading_):text_?text_->Backend()->widget():view_;}
+QWidget* DocumentViewPane::InputWidget() const {if(canvas_)return canvas_->Widget();if(sqlite_)return sqlite_->InputWidget();if(markdown_)return markdown_->InputWidget();if(rst_)return rst_->InputWidget();return IsEpubEditing()?static_cast<QWidget*>(epubEditor_):epub_?static_cast<QWidget*>(currentEpub()):hwp_?static_cast<QWidget*>(hwp_):reading_&&!reading_->isHidden()?static_cast<QWidget*>(reading_):text_?text_->Backend()->widget():view_;}
 QJsonObject DocumentViewPane::CaptureSelection() const
 {
     if (sqlite_) return {{"mime", "text/plain"}, {"text", sqlite_->SelectionText()}};
@@ -1621,10 +1700,11 @@ void DocumentViewPane::ApplyClipboard(const QString& Mode, const QString& Text, 
 }
 }
 
-namespace hc::document {void DocumentViewPane::Cancel(){ShowLoadingPreview({});if(epub_){epubClosing_=true;epub_->RequestClose();if(epubEditor_)epubEditor_->RequestPreviewClose();}if(hwp_&&hwp_->Document())hwp_->Document()->Cancel();if(sqlite_)sqlite_->Cancel();if(image_)image_->CancelWork();if(reading_)reading_->Cancel();if(animation_)animation_->Clear();}}
+namespace hc::document {void DocumentViewPane::Cancel(){if(canvas_)canvas_->Cancel();ShowLoadingPreview({});if(epub_){epubClosing_=true;epub_->RequestClose();if(epubEditor_)epubEditor_->RequestPreviewClose();}if(hwp_&&hwp_->Document())hwp_->Document()->Cancel();if(sqlite_)sqlite_->Cancel();if(image_)image_->CancelWork();if(reading_)reading_->Cancel();if(animation_)animation_->Clear();}}
 
 namespace hc::document {
 DocumentViewPane::~DocumentViewPane(){
+    delete canvas_; canvas_ = nullptr;
     if(reading_)reading_->Cancel();
     if(image_)image_->CancelWork();
     // QWidget deletes children after this derived vtable has gone away.

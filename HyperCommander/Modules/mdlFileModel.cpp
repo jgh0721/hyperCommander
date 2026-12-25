@@ -191,6 +191,17 @@ void CFsModelT::ChangeDirectory( const QModelIndex& Child )
         return;
     }
 
+    if (Node->storageEntry_ && hc::remote::panel::IsRemote(Node->storageEntry_->locator_)) {
+        const auto& Entry = *Node->storageEntry_;
+        const auto Linked = Entry.hints_.find("linkDirectory");
+        if (Entry.directory_ || (Linked != Entry.hints_.end() && Linked->second == "1")) {
+            const auto Uri = hc::remote::panel::Path(Entry.locator_);
+            const auto Root = GetRoot();
+            if (!Root || !Uri.startsWith(Root->GetRoot() + '/')) return;
+            ChangeDirectory(Uri.mid(Root->GetRoot().size()).replace('/', '\\'));
+        }
+        return;
+    }
     if (const auto* Own = Node->storageEntry_ ? hc::storage::FilesystemPath(*Node->storageEntry_) : nullptr; Own && (Node->Attributes_ & FILE_ATTRIBUTE_DIRECTORY))
     {
         const auto Path = QString::fromStdString(*Own);
@@ -378,6 +389,8 @@ QString CFsModelT::GetFileFullPath( const QModelIndex& Index ) const
         return "";
 
     const auto& Item = vecNode_.at( Index.row() );
+    if (Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_))
+        return hc::remote::panel::Path(Item->storageEntry_->locator_);
     if (const auto* Own = Item->storageEntry_ ? hc::storage::FilesystemPath(*Item->storageEntry_) : nullptr)
         return QString::fromStdString(*Own);
     return QString( "%1%2%3" ).arg( GetCurrentPathWithRoot() ).arg( IsRoot() ? "" : "\\" ).arg( Item->Name_ );

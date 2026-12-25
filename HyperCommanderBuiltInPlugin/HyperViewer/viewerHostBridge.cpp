@@ -182,7 +182,7 @@ namespace hc::document
         const auto LocalPath = QString::fromWCharArray(Path);
         const auto Prefix = qApp->property("hc.readPrefix").toJsonObject();
         qApp->setProperty("hc.readPrefix", QVariant{});
-        const auto Result = state_->window_->Handle({{"action", "openHost"}, {"path", LocalPath}, {"readPrefix", Prefix}});
+        const auto Result = state_->window_->Handle({{"action", "openHost"}, {"path", Prefix["remoteUri"].toString(LocalPath)}, {"readPrefix", Prefix}});
         return !Result.contains("error");
     }
 

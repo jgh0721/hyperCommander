@@ -10,6 +10,8 @@ class ImageArchiveBroker final
     ~ImageArchiveBroker();
     QJsonObject Endpoint() const;
     void Allow(const QString &Path);
+    // The lease, not the pipe, owns this immutable snapshot.
+    QString Share(const std::shared_ptr<storage::IContentSource> &Source);
     void Clear();
     void BindClient(std::uint32_t Process);
 

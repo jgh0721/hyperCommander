@@ -5,9 +5,11 @@
 #include <QTimeZone>
 namespace hc::columns {
     inline bool IsPluginField(const QString& Id) {
-        static const QRegularExpression Pattern("^(wdx|dopusviewer)\\.[a-f0-9]{32}\\.[0-9]{1,3}\\.[0-9]{1,4}$");
+        static const QRegularExpression Pattern("^(wdx|wfx|dopusviewer)\\.[a-f0-9]{32}\\.[0-9]{1,3}\\.[0-9]{1,4}$");
         return Pattern.match(Id).hasMatch();
     }
+    // 파일 시스템 플러그인의 열. 그 플러그인이 연 위치에서만 값이 있다.
+    inline bool IsWfxField(const QString& Id) { return Id.startsWith("wfx.") && IsPluginField(Id); }
     inline bool IsVfsColumn(const QString& Id) {
         static const QRegularExpression Pattern("^dopusvfs\\.[a-f0-9]{32}\\.[0-9]+$"); return Pattern.match(Id).hasMatch();
     }

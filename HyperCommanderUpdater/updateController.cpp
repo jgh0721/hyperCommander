@@ -482,6 +482,7 @@ void UpdateController::offer() {
         if (!ready_) { download(); return; }
         const auto Root = Native(root_);
         bool ServiceStopped = false;
+        if (preparePeers_ && !preparePeers_()) return;
         if (suspendAutomation_) suspendAutomation_(true);
         // A refused update must not leave the writable installation's service stopped.
         const auto RestartService = [&] {
@@ -520,6 +521,15 @@ void UpdateController::offer() {
             if (!Ready || OtherProductProcesses(Root, 0, ProductProcessCheck::BeforeRestart)) {
                 RestartService();
                 hc::ui::MessageDialog(QMessageBox::Information, tr("업데이트"), tr("파일 작업·명령 실행을 마치고 다른 HyperCommander·편집기·플러그인 창을 닫으십시오.\n업데이트는 아직 적용되지 않았습니다. 정보창에서 ‘업데이트 확인’을 다시 선택하십시오."), QMessageBox::Ok, window_).exec(); return;
+            }
+            if (stopBroker_ && RunResponsive([this] {
+                    return PromotionResult{stopBroker_() ? PromotionStatus::Done : PromotionStatus::Failed};
+                }).status_ != PromotionStatus::Done) {
+                RestartService();
+                hc::ui::MessageDialog(QMessageBox::Information, tr("업데이트"),
+                    tr("원격 연결 중개자가 종료되지 않아 업데이트를 적용하지 않았습니다. 원격 작업을 마친 후 다시 시도하십시오."),
+                    QMessageBox::Ok, window_).exec();
+                return;
             }
         } catch (const std::exception& Error) { RestartService(); fail(Error.what()); return; }
         restartRequested_ = true;

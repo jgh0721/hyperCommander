@@ -118,6 +118,10 @@ namespace hc::search
                 ResultCache::Ticket Ticket, std::stop_token Stop) -> IndexReply {
                 IndexReply Reply;
                 if (Action == Operation::Everything) {
+                    if (index::RemotePipe(Pipe)) {
+                        Reply.error_ = Error::Rejected;
+                        return Reply;
+                    }
                     if (!Ticket.offset_ && !Session->everything(Input, Stop)) {
                         Reply.error_ = Error::Rejected;
                         Reply.detail_ = QObject::tr("Everything 검색 응답이 완료되지 않았습니다. Everything 실행 상태를 확인하십시오.");
@@ -146,7 +150,7 @@ namespace hc::search
                             }
                     }
                     if (!Stats) {
-                        Reply.error_ = Reason == ERROR_FILE_NOT_FOUND ? Error::Disconnected : Error::Communication;
+                        Reply.error_ = !Client.Remote() && Reason == ERROR_FILE_NOT_FOUND ? Error::Disconnected : Error::Communication;
                         if (Reason) Reply.detail_ = QObject::tr(R"(\\.\pipe\%1 연결 실패 · 오류 %2 (%3))")
                             .arg(Name).arg(Reason).arg(qt_error_string(Reason));
                         return Reply;
@@ -156,6 +160,11 @@ namespace hc::search
                     Reply.caps_ = Client.NegotiateSearch(Session->pipe_, Stop);
                     if (!Reply.caps_) { Reply.error_ = Error::Communication; return Reply; }
                     if (Input.query_.Media() || Action == Operation::Values) {
+                        if (Client.Remote() && Reply.caps_->service_) {
+                            Reply.error_ = Error::Rejected;
+                            Reply.detail_ = QObject::tr("이 PC의 색인기가 서비스 모드라서 태그를 검색할 수 없습니다.");
+                            return Reply;
+                        }
                         if (SupportsTags(*Reply.caps_)) Session->tags_ = OpenTagReader(Pipe, Config, Tags);
                         if (!Session->tags_) {
                             Reply.error_ = Error::Rejected;
@@ -166,7 +175,10 @@ namespace hc::search
                 }
                 SearchRequest Request{Input.query_.expression_, Action == Operation::Values ? "props" : Input.query_.Match(), Input.scope_, Ticket.offset_,
                     Ticket.limit_, Ticket.revision_, Input.sort_, Input.descending_, Input.query_.options_};
-                const auto Prepare = [&](SearchPage& Page) { Session->filter(Input, Page, Stop); };
+                const auto Prepare = [&](SearchPage& Page) {
+                    if (Client.Remote()) Cursor::conditions(Input, Page);
+                    else Session->filter(Input, Page, Stop);
+                };
                 const auto& TagsQuery = Input.query_.tags_;
                 auto Result = Request.match_ == "props"
                     ? TagSearchFilter{TagsQuery, Session->tags_, Input.field_, Input.field_.isEmpty() ? nullptr : &Reply.values_}
@@ -296,7 +308,8 @@ namespace hc::search
     void IndexSession::receive(ResultCache::Ticket Ticket, IndexReply Reply)
     {
         busy_ = false;
-        elapsed_ = clock_.elapsed();
+        elapsed_ = clock_.nsecsElapsed();
+        error_ = Reply.error_;
         if (Reply.caps_) caps_ = Reply.caps_;
         if (!Ticket.offset_) stats_ = Reply.stats_;
         detail_ = Reply.detail_;

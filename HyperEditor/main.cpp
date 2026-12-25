@@ -3,6 +3,7 @@
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "UniqueLibs/document/workspace/workspaceDiscovery.hpp"
 #include "UniqueLibs/document/workspace/workspacePaths.hpp"
+#include "UniqueLibs/document/remotePath.hpp"
 #include "UniqueLibs/document/documentRecoveryMaintenance.hpp"
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
@@ -138,6 +139,7 @@ int main(int Argc, char** Argv)
         || !Parser.positionalArguments().isEmpty())) return 10;
     const bool OfficeCopy = Parser.isSet("office-edit-copy");
     const bool DirectOffice = Parser.positionalArguments().size() == 1
+        && !hc::document::RemotePath(Parser.positionalArguments().first())
         && hc::document::IsOfficeDocumentFormat(QFileInfo(Parser.positionalArguments().first()).suffix().toLower())
         && !Parser.isSet("find-in-files") && !ViewWebDocument && !Parser.isSet("rhwp-edit") && !Parser.isSet("rhwp-edit-copy");
     const bool OfficeEdit = DirectOffice || OfficeCopy || Parser.isSet("office-edit");
@@ -320,21 +322,24 @@ int main(int Argc, char** Argv)
     const bool Route=WorkspaceValue("routeFiles").toString()!="newWindow";
     for (const auto& File : Files) {
         const QFileInfo Info(File);
-        if (!File.isEmpty() && SessionId.isEmpty() && Info.isDir()) {
+        const auto RemoteFolder = hc::document::RemoteFolder(File);
+        const bool Remote = hc::document::RemotePath(File);
+        const auto Path = !RemoteFolder.isEmpty() ? RemoteFolder : Remote ? File : Info.absoluteFilePath();
+        if (!File.isEmpty() && SessionId.isEmpty() && (!RemoteFolder.isEmpty() || (!Remote && Info.isDir()))) {
             auto& Registry=hc::document::workspace::Registry::Instance();
-            if(auto* Owner=qobject_cast<hc::document::DocumentWorkspaceWidget*>(Registry.WindowFor(hc::document::workspace::NormalizeRoot(Info.absoluteFilePath())))){
+            if(auto* Owner=qobject_cast<hc::document::DocumentWorkspaceWidget*>(Registry.WindowFor(RemoteFolder.isEmpty() ? hc::document::workspace::NormalizeRoot(Path) : Path))){
                 Raise(Owner); FolderWindow=Owner; continue;
             }
             auto Window=MakeWindow(); auto* Current=Window.get(); Windows.push_back(std::move(Window));
             hc::document::startup::Scope OpenTrace("editor.openRequest");
-            Current->OpenWorkspace(Info.absoluteFilePath(), hc::document::DocumentWorkspaceWidget::WorkspaceOrigin::Startup);
+            Current->OpenWorkspace(Path, hc::document::DocumentWorkspaceWidget::WorkspaceOrigin::Startup);
             FolderWindow=Current; continue;
         }
         if (!File.isEmpty() && SessionId.isEmpty()) {
             auto* Target=FolderWindow;
-            if(!Target && Route) Target=qobject_cast<hc::document::DocumentWorkspaceWidget*>(hc::document::workspace::Registry::Instance().WindowContaining(Info.absoluteFilePath()));
+            if(!Target && Route) Target=qobject_cast<hc::document::DocumentWorkspaceWidget*>(hc::document::workspace::Registry::Instance().WindowContaining(Path));
             if(Target){
-                if (Target->Handle({{"action", "open"}, {"path", Info.absoluteFilePath()},{"copyOnly",Parser.isSet("document-copy")}}).contains("error"))
+                if (Target->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")}}).contains("error"))
                     Target->ShowShellError(QObject::tr("문서 한도 때문에 파일을 열지 못했습니다: %1").arg(File));
                 Raise(Target); continue;
             }
@@ -342,14 +347,14 @@ int main(int Argc, char** Argv)
         auto Window=MakeWindow(); auto* Current=Window.get();
         hc::document::startup::Scope OpenTrace("editor.openRequest");
         if (!SessionId.isEmpty() && !Current->RestoreHotExit(SessionId, Documents)) continue;
-        if (!File.isEmpty() && Current->Handle({{"action", "open"}, {"path", Info.absoluteFilePath()},{"copyOnly",Parser.isSet("document-copy")},{"ancestors",AncestorMode}}).contains("error"))
+        if (!File.isEmpty() && Current->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")},{"ancestors",AncestorMode}}).contains("error"))
             Current->ShowShellError(QObject::tr("문서 한도 때문에 파일을 열지 못했습니다: %1").arg(File));
         Windows.push_back(std::move(Window));
     }
     };
     // 워크스페이스가 있는 창에서 다른 폴더를 열면 새 창에 연다(지금 창의 탭을 닫지 않는다).
     hc::document::DocumentWorkspaceWidget::SetWindowRequestHandler([&](const QString& Root, const QStringList& Files) {
-        const auto Before=Windows.size(); OpenFiles(QStringList{Root}+Files); return Windows.size()>Before || hc::document::workspace::Registry::Instance().WindowFor(Root);
+        const auto Before=Windows.size(); OpenFiles(QStringList{hc::document::RemoteFolderArgument(Root)}+Files); return Windows.size()>Before || hc::document::workspace::Registry::Instance().WindowFor(Root);
     });
     Instance.SetOpenHandler([&](const QStringList& Files) { OpenFiles(Files); });
     // Show a shell first. Restoration itself reads snapshots off the GUI thread.
@@ -380,7 +385,7 @@ int main(int Argc, char** Argv)
                 Restored = true;
                 for (const auto& Item : Session.Value()["documents"].toArray()) {
                     const auto Path = Item.toObject()["path"].toString();
-                    if (!Path.isEmpty()) RestoredPaths.insert(QDir::cleanPath(QFileInfo(Path).absoluteFilePath()).toCaseFolded());
+                    if (!Path.isEmpty()) RestoredPaths.insert(hc::document::workspace::PathKey(Path));
                 }
                 return true;
             };
@@ -423,7 +428,7 @@ int main(int Argc, char** Argv)
             }
         }
         QStringList Files; for (const auto& File : Parser.positionalArguments())
-            if (!RestoredPaths.contains(QDir::cleanPath(QFileInfo(File).absoluteFilePath()).toCaseFolded())) Files.append(File);
+            if (!RestoredPaths.contains(hc::document::workspace::PathKey(File))) Files.append(File);
         // 인자도 HotExit 복원도 없으면 마지막 워크스페이스를 다시 연다(workspace/reopenLast).
         if (Files.isEmpty() && !Restored && !EpubEdit && !NewEpub && WorkspaceValue("reopenLast").toBool())
             if (const auto Last=WorkspaceValue("lastRoot").toString(); !Last.isEmpty() && QFileInfo(Last).isDir()) Files.append(Last);

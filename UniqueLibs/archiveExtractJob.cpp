@@ -68,6 +68,17 @@ public:
     explicit ExtractTask(ExtractRequest Request) : request_(std::move(Request)) {}
     JobStep Advance(JobStepContext Context) override {
         if (const auto Error = Context.operation_.Check({"archive-extract"})) return failed(*Error);
+        if (request_.saved_ && Context.operation_.interactionStart_) {
+            Context.operation_.interactionStart_ = [Lookup = request_.saved_, Ask = Context.operation_.interactionStart_](
+                const ProviderInteractionRequest& Query, const OperationContext& C) {
+                if (Query.kind_ == ProviderInteractionKind::Password) {
+                    auto Candidate = Lookup(Query.subject_, Query.attempt_, C);
+                    if (Candidate.HasValue())
+                        return Ready<ProviderInteractionReply>(ProviderInteractionReply{true, std::move(Candidate.Value())});
+                }
+                return Ask(Query, C);
+            };
+        }
         if (request_.selection_) {
             const auto Count = request_.selection_->Count();
             if (selectionOffset_ < Count) {
@@ -152,6 +163,21 @@ public:
             target_ = std::move(Target.Value());
             return JobStep{JobState::Preparing};
         }
+        auto Selected = request_.members_.find(Source.entry_.locator_.root_);
+        if (!listed_ && Selected != request_.members_.end()) {
+            auto At = root_;
+            for (const auto& Name : Selected->second) {
+                At.nesting_.back().entry_ = "/" + Name;
+                auto Item = reader_->Resolve(At, Context.operation_).get();
+                if (!Item.HasValue()) return failed(Item.Failure());
+                if (Item.Value().locator_ != At || (Item.Value().attributes_ & 0x400)
+                    || Item.Value().hints_.contains("virtualArchiveRoot"))
+                    return failed({ErrorCategory::AccessDenied, "extract-unsafe-member"});
+                entries_.push_back({std::move(Item.Value()), reader_, {}});
+            }
+            if (entries_.empty()) return failed({ErrorCategory::InvalidRequest, "extract-empty-selection"});
+            listed_ = true;
+        }
         if (!listed_) {
             auto Page = cursor_->Next(256, Context.operation_).get(); if (!Page.HasValue()) return failed(Page.Failure());
             if (entries_.size() + Page.Value().entries_.size() > Context.operation_.EnumerationLimit()) return failed({ErrorCategory::BudgetExceeded, "extract-entry-budget"});
@@ -167,6 +193,7 @@ public:
         }
         else {
             FileOperationRequest Copy; Copy.sources_ = std::move(entries_); Copy.destination_ = target_; Copy.destinationWriter_ = request_.writer_;
+            Copy.copyOptions_.metadata_ = request_.preserveTime_;
             Copy.preservePaths_ = request_.preservePaths_; Copy.includePattern_ = request_.includePattern_;
             Copy.protectedInputPaths_ = protectedPaths_;
             Copy.conflict_ = request_.conflict_; Copy.createParents_ = true; Copy.elevation_ = request_.elevation_; Copy.maxEntries_ = Context.operation_.EnumerationLimit();

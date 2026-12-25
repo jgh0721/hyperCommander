@@ -12,7 +12,8 @@ namespace hc::search
     {
         Q_OBJECT
     public:
-        explicit SnippetRequests(OpenIndex Open, QObject* Parent = nullptr);
+        // Source의 행만 맡는다. 다른 PC의 같은 경로를 이 PC의 색인기에 묻지 않는다.
+        explicit SnippetRequests(OpenIndex Open, QObject* Parent = nullptr, quint32 Source = 0);
         ~SnippetRequests() override;
         void Visible(const Query& Search, const QList<index::SearchRow>& Rows, int First, int Last, bool Supported);
         index::SnippetRow At(int Row) const;
@@ -24,6 +25,7 @@ namespace hc::search
         using Key = QPair<QString,quint64>;
         void request();
         OpenIndex open_;
+        quint32 source_;
         QTimer quiet_;
         std::stop_source stop_;
         QString phrase_;

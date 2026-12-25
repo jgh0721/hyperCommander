@@ -8,6 +8,8 @@ struct CreateJobRequest {
     std::vector<operations::OperationSource> sources_;
     std::shared_ptr<storage::ISelectionManifest> selection_;
     std::set<std::string> completedOutputs_;
+    // Delay secret input until the job owns its lanes and has an interaction ID.
+    bool requestPassword_ = false;
 };
 storage::Result<operations::PreparedJob> PrepareCreation(CreateJobRequest Request, storage::OperationContext Context = {},
     std::optional<storage::Password> Secret = {});

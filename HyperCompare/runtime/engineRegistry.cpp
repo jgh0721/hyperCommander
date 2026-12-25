@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "engineRegistry.hpp"
+#include "compareStorage.hpp"
 #include "session.hpp"
 #include "largeText.hpp"
 #include "nativeArchive.hpp"
@@ -136,9 +137,9 @@ namespace hc::compare
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         QJsonObject probeOne(const QString& Path, const QString& Encoding, const Budget& Limits)
         {
-            Limits.Check(); const auto path = QDir::cleanPath(QFileInfo(Path).absoluteFilePath());
-            const storage::Locator locator{path.startsWith("//") || path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, path.toUtf8().toStdString()};
-            const auto provider = storage::MakeNativeReadProvider(locator.kind_);
+            Limits.Check(); const auto path = ComparePath(Path);
+            const auto locator = CompareLocation(path);
+            const auto provider = CompareReader(locator);
             storage::OperationContext context; context.deadline_ = Limits.deadline_; context.workerRead_ = true; context.denyConcurrentMutation_ = true;
             const auto entry = require(provider->Resolve(locator, context).get());
             if (entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("ReparseInputUnsupported");
@@ -153,7 +154,7 @@ namespace hc::compare
             }
             QJsonObject result{{"path", path}, {"format", format}, {"size", QString::number(entry.size_)},
                 {"revision", entry.id_.revision_ ? QString::fromStdString(entry.id_.revision_->token_) : QString{}},
-                {"provider", locator.kind_ == storage::LocatorKind::Smb ? "smb" : "local"}, {"access", entry.directory_ ? "directory-enumeration" : "streaming-read"},
+                {"provider", RemotePath(path) ? path.section(':', 0, 0) : locator.kind_ == storage::LocatorKind::Smb ? "smb" : "local"}, {"access", entry.directory_ ? "directory-enumeration" : "streaming-read"},
                 {"materialization", "none"}, {"validation", validation}, {"available", false}};
             const auto* engine = FindComparisonEngine(format);
             if (!engine) { result["reason"] = "NoRegisteredEngine"; return result; }
@@ -202,8 +203,8 @@ namespace hc::compare
     }
     QString InspectResourceFormat(const QString& Path, const Budget& Limits)
     {
-        Limits.Check(); const storage::Locator locator{Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()};
-        const auto provider = storage::MakeNativeReadProvider(locator.kind_); storage::OperationContext context;
+        Limits.Check(); const auto locator = CompareLocation(Path);
+        const auto provider = CompareReader(locator); storage::OperationContext context;
         context.deadline_ = Limits.deadline_; context.workerRead_ = true; context.denyConcurrentMutation_ = true;
         const auto entry = require(provider->Resolve(locator, context).get());
         if (entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("ReparseInputUnsupported");

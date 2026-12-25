@@ -182,6 +182,7 @@ namespace hc::search
                 const auto Dir = QDir::toNativeSeparators(Row.path_.left(Row.path_.size() - Name.size() - 1));
                 const Range Hit = Match.hasMatch() && Neg.isEmpty() ? Range{Match.capturedStart(), Match.capturedLength()} : Range{};
                 Items.append({Cho ? text::InitialJump : text::Jump, text::File, Name, Dir, Hit, {}, Row.path_});
+                Items.last().jumpSource_ = Row.source_;
                 if (!--Remaining) break;
             }
         }

@@ -149,7 +149,7 @@ namespace hc::search
         for (const auto& Chip : Chips)
             for (const auto& G : std::as_const(groups_))
                 for (const auto& O : G.options_)
-                    if (O.expression_ == Chip.expression_) counter_.Toggle(G.id_,O.id_);
+                    if (O.expression_ == Chip.expression_ && O.source_ == Chip.source_) counter_.Toggle(G.id_,O.id_);
         chips_ = std::move(Chips);
         syncConditions();
     }
@@ -173,7 +173,7 @@ namespace hc::search
             B->hint_ = Item.key_;
             B->move(X,0);
             X += Width+8;
-            B->setToolTip(Item.expression_);
+            B->setToolTip(Item.expression_.isEmpty() ? Item.value_ : Item.expression_);
             B->setAccessibleName(tr("%1 %2 조건 지우기").arg(Item.key_, Item.value_));
             connect(B, &QToolButton::clicked, this, [this,I] { chips_.removeAt(I); SetConditions(chips_); });
         }
@@ -186,18 +186,6 @@ namespace hc::search
         else if (!query_.trimmed().isEmpty()) Terms << query_.trimmed();
         Terms << input_.conditions_;
         return Terms.join(' ');
-    }
-
-    QString SearchWindow::scopeLabel() const
-    {
-        if (!scope_.isEmpty()) return QDir::toNativeSeparators(scope_);
-        QStringList Drives;
-        for (const auto& Volume : services_.volumes_) {
-            auto Root = Volume.toObject()["root"].toString();
-            if (Root.size() >= 2 && Root[1] == ':') Root.truncate(2);
-            if (!Root.isEmpty() && !Drives.contains(Root)) Drives << Root;
-        }
-        return Drives.empty() ? tr("모든 볼륨") : tr("모든 볼륨 (%1)").arg(Drives.join(' '));
     }
 
     void SearchWindow::search(bool Now)
@@ -229,6 +217,10 @@ namespace hc::search
             input_.descending_ = false;
         }
         input_.scope_ = scope_;
+        const auto Place = SearchScope::Parse(scope_);
+        // 다른 PC의 색인기는 쓸 수 있는 옵션을 스스로 알린다. 내 PC만 찾을 때 PC 열로는 정렬하지 않는다.
+        if (Place.LocalOnly()) input_.byPc_ = false;
+        session_->SetScope(Place);
         edit_->SetSyntax(input_.query_);
     }
 
@@ -238,7 +230,8 @@ namespace hc::search
         const auto Complete = Key("complete");
         edit_->setPlaceholderText(input_.query_.content_ ? tr("파일 내용에서 찾을 문구 — 두 글자 이상")
             : tr("이름 · 초성(ㅅㅇㄱㅎ) · ext: size: dm: path: 조건") + (Complete.isEmpty() ? QString() : tr(" — %1 도움").arg(Complete)));
-        const auto Known = prefs_.pages_["layout"].toObject()["knownOptions"].toInt(index::SdkOptions);
+        const bool Many = !SearchScope::Parse(scope_).LocalOnly();
+        const auto Known = Many ? int(index::SdkOptions) : prefs_.pages_["layout"].toObject()["knownOptions"].toInt(index::SdkOptions);
         for (int I = 0; I < Options.size(); ++I) {
             auto* B = buttons_[Options[I].id_];
             B->setChecked(options_ & (1u << I));
@@ -251,10 +244,13 @@ namespace hc::search
         buttons_["content"]->setToolTip(tr("파일 내용")+KeySuffix(prefs_,"content")+tr(" · 서비스 모드에서는 쓸 수 없음"));
         buttons_["preview"]->setToolTip(tr("미리 보기 창 보이기 · 숨기기")+KeySuffix(prefs_,"preview"));
         buttons_["recent"]->setAccessibleName(tr("최근 · 저장한 검색")+KeySuffix(prefs_,"recent"));
-        buttons_["content"]->setEnabled(!prefs_.pages_["layout"].toObject()["knownService"].toBool());
+        // 내 PC가 서비스 모드여도 다른 PC의 내용은 찾을 수 있다. 찾지 못한 PC는 까닭을 띠로 알린다.
+        buttons_["content"]->setEnabled(Many || !prefs_.pages_["layout"].toObject()["knownService"].toBool());
         buttons_["content"]->setChecked(input_.query_.content_);
         buttons_["name"]->setChecked(!input_.query_.content_);
         buttons_["scope"]->setText(scopeLabel());
+        static_cast<BarButton*>(buttons_["scope"])->glyph_ = Many ? G::Computer : G::Drive;
+        if (!computers_.empty()) buttons_["scope"]->setToolTip(Many ? peerScopeTip() : tr("찾을 범위 — 볼륨 전체 · HC 현재 폴더 · 즐겨찾기 폴더 · 등록한 PC"));
         buttons_["send"]->setEnabled(selected() && services_.bridge_);
         const auto State = session_->Status();
         const auto& Cache = session_->Cache();

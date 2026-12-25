@@ -9,13 +9,16 @@
 #include "Components/cmpView.hpp"
 #include "Modules/mdlFileSystem.hpp"
 
-namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class SegmentedControl; class PanelStatusBar; class ProgressBar; class ErrorPanel; }
+namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class CommandLine; class SegmentedControl; class PanelStatusBar; class ProgressBar; class ErrorPanel; class StatusBand; }
+namespace hc::remote::panel { enum class State; }
+namespace hc::wfx { class Mount; }
 class CFsModelT;
 class QMainUI;
 class CFSProxyModel;
 class CFSModel;
 class CViewT;
 class CSystemView;
+class CTerminalPage;
 namespace hc::tag { class TagView; class TagDetailView; }
 class CEnvironmentView;
 class CEnvironmentDetailView;
@@ -88,6 +91,8 @@ class CmpPanel : public QWidget
         // 평면 보기 중 패널 메뉴에서 고른 평면 폴더 세트. 평면을 끝내면 지운다.
         QUuid flatChosen_;
         bool                       pending_ = false, restoreSelection_ = false;
+        // 뒤에 있는 동안 끊겼던 연결이 돌아왔다. 앞으로 올 때 목록을 새로 읽는다.
+        bool                       remoteStale_ = false;
         // 파일 목록 없이 QuickView 자리의 화면만 보이는 탭(만화 정보). 작업공간에 저장하지 않고, 화면을 닫으면 탭도 닫는다.
         bool                       tool_ = false;
         QString                    toolFrom_;
@@ -112,6 +117,8 @@ public:
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
     QString                         CurrentPath() const;
+    // 보고 있는 위치를 사람이 읽는 이름으로 돌려준다. 터미널 탭이면 셸의 폴더다.
+    QString                         PlaceText() const;
     QString                         SearchScopePath() const;
     // The status line shows a job of this panel. Owner is the job; only it can take the line back (Line == nullptr).
     void                            ShowJobProgress(const QString& Owner, const hc::jobs::JobProgressLine* Line, std::function<void()> Stop = {});
@@ -185,6 +192,16 @@ public:
     void                            ShowRecycleNotice(hc::ui::RecycleNotice Notice);
     void                            ClearRecycleNotice();
     bool                            IsToolTab(int TabIndex = -1) const;
+    // 서버나 다른 PC의 셸 탭. At 폴더에서 시작한다. 원격 위치가 아니거나 탭을 만들 수 없으면 nullptr.
+    CTerminalPage*                  OpenTerminal(const hc::storage::Locator& At);
+    CTerminalPage*                  Terminal(int TabIndex = -1) const;
+    // Key 연결의 셸 탭. 살아 있는 셸이 먼저다. Key가 비면 아무 연결이나 찾는다.
+    CTerminalPage*                  FindTerminal(const QString& Key) const;
+    // 파일 시스템 플러그인 위치의 명령 줄과 속성 창(cmpPanelPlugin.cpp). 플러그인 위치가 아니면 false.
+    bool                            RunInPlugin(const QString& Command);
+    void                            DescribePluginCommandLine(fm::ui::CommandLine* Line) const;
+    bool                            ShowPluginProperties(CFSModel* Model, const QModelIndex& Index);
+    static void                     ApplyPluginConsent();
     // 저장하지 않은 내용이 있으면 묻는다. 취소하면 false.
     bool                            CloseToolTab(const CViewT* Page);
     // 화면만 보이는 탭이 앞에 있으면 옆 파일 탭으로 옮긴다. 파일 보기를 덮거나 옮기는 명령이 먼저 부른다.
@@ -206,6 +223,8 @@ public:
     void                            ShowLocationMenu();
     // 파일이 있는 폴더로 이동해 그 파일에 커서를 둔다. 시스템 보기는 걷는다.
     void                            RevealFile( const QString& Path );
+    // 'PC 추가' 창을 연다. 등록하면 그 PC로 이동한다.
+    void                            AddPeerComputer();
 
     void                            RefreshSource( int TabIndex );
     void                            SelectRowOnCurrentTab( const QModelIndex& SrcIndex, bool IsMoveDown );
@@ -232,6 +251,10 @@ signals:
     void                            sigTagDetailRequested(hc::tag::TagView* Source,bool On);
     void                            sigEnvironmentCommandRequested(const QString& Command);
     void                            sig_NotifyCurrentDirectory( const QString& CurrentPath );
+    void                            sigTerminalRequested(const QString& Path);
+    void                            sigTerminalFolderRequested(const QString& Path);
+    void                            sigTerminalToggle();
+    void                            sigTerminalChanged();
 
 private:
     friend class QMainUI;
@@ -259,7 +282,55 @@ private:
     void                            materializeTab(int Index);
     QJsonObject                     workspaceDefaults_;
     void                            updateWorkspaceStatus();
-    void                            placeWorkspaceError(bool Page);
+    void                            placeError(fm::ui::ErrorPanel* Panel, bool Page);
+    // 원격 위치의 상태 표시(cmpPanelRemote.cpp).
+    void                            initializeRemote();
+    hc::remote::panel::State         remoteState(int Index) const;
+    void                            remoteFailure(CFSModel* Model, const QString& Target, const QString& Code);
+    void                            remoteChanged(const QString& Key);
+    void                            resumeRemote(int Index);
+    void                            activateRemote(int Index);
+    bool                            showRemoteStatus();
+    void                            remoteAction(const QString& Id);
+    void                            disconnectRemote(const QString& Key);
+    void                            syncRemoteTab(int Index);
+    void                            syncRemoteHeader();
+    bool                            remoteStatusText();
+    // 다른 PC의 드라이브와 상태 줄(cmpPanelPeer.cpp).
+    void                            addPeerLocations(QMenu* Menu);
+    void                            fillPeerDrives(QMenu* Menu, QAction* End, const QString& Id, const QString& Name);
+    bool                            syncPeerDrive(const hc::storage::Locator& Where);
+    bool                            openRemoteFile(const QModelIndex& Index);
+    QString                         peerStatusText(const hc::storage::Locator& Where) const;
+    void                            setRemoteVolume(const QString& Text);
+    QObject*                        remoteVolume_ = nullptr;
+    QLabel*                         remoteDot_ = nullptr;
+    fm::ui::StatusBand*              remoteBand_ = nullptr;
+    fm::ui::ErrorPanel*              remoteError_ = nullptr;
+    // 터미널 탭의 머리 줄과 상태 줄(cmpPanelTerminal.cpp).
+    void                            initializeTerminal();
+    bool                            syncTerminal();
+    QPushButton*                    terminalOpen_ = nullptr;
+    QPushButton*                    terminalFolder_ = nullptr;
+    QPushButton*                    terminalNew_ = nullptr;
+    // 파일 시스템 플러그인(WFX) 위치의 머리 줄과 동작(cmpPanelPlugin.cpp).
+    void                            initializePlugin();
+    std::shared_ptr<hc::wfx::Mount> pluginMount(QString* Path = nullptr) const;
+    void                            pluginMessage(const QString& Text);
+    void                            pluginChanged(const QString& Key);
+    void                            askPluginBackground(const hc::wfx::Mount& At);
+    void                            syncPluginHeader();
+    void                            syncPluginLocation();
+    bool                            setPluginTabText(int Index, const QString& Path);
+    bool                            openPluginEntry(CFSModel* Model, const QModelIndex& Index);
+    void                            openPluginLocal(const std::shared_ptr<hc::wfx::Mount>& At, const QString& Path);
+    void                            followPluginTarget(CFSModel* Model, const std::shared_ptr<hc::wfx::Mount>& At, const QString& Target, const QString& Name);
+    void                            disconnectPlugin();
+    void                            leavePlugin(const hc::wfx::Mount& At, const QString& Name);
+    void                            showPluginEvents();
+    QLabel*                         pluginDot_ = nullptr;
+    QPushButton*                    pluginEvents_ = nullptr;
+    QPushButton*                    pluginDisconnect_ = nullptr;
     void                            workspaceErrorAction(const QString& Id);
     // 이동 실패를 탭이 어떻게 보이는가(Carbon 시안 er-01..04): 빈 상태(page_) · 알림 띠(inline_), 대체 목록(이미 실패 위치),
     // 실패한 경로 · 탭 제목 · 이전 위치(모델이 머문 곳). 표시만 정하고 모델 · 이동은 건드리지 않는다.

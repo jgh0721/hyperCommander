@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "documentSearchPanel.hpp"
 #include "UniqueLibs/document/documentStorageAdapter.hpp"
+#include "UniqueLibs/document/remotePath.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QAbstractTableModel>
@@ -19,6 +20,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QApplication>
 #include <QGridLayout>
 #include <fmwidgets/CardForm.h>
@@ -125,7 +127,7 @@ Panel::Panel(QWidget* Parent) : QWidget(Parent) {
     replacement_ = Field(1, tr("바꿀 내용(&W)"), "documentSearchReplacement"); replacementLabel_ = qobject_cast<QLabel*>(Grid->itemAtPosition(1, 0)->widget());
     root_ = Field(2, tr("루트(&D)"), "documentSearchRoot");
     auto* Folder = new QPushButton(tr("폴더(&H)…"), this); Folder->setMinimumWidth(form::kLabelWidth); Grid->addWidget(Folder, 2, 5);
-    connect(Folder, &QPushButton::clicked, this, [this] { if (book_) return; const auto Path = QFileDialog::getExistingDirectory(this, tr("검색 루트"), root_->text()); if (!Path.isEmpty()) root_->setText(Path); });
+    connect(Folder, &QPushButton::clicked, this, [this] { if (book_) return; const auto Path = QFileDialog::getExistingDirectory(this, tr("검색 루트"), RemotePath(rootPath()) ? QString() : root_->text()); if (!Path.isEmpty()) showRoot(Path); });
     include_ = Field(3, tr("포함(&I)"), "documentSearchInclude"); include_->setPlaceholderText(tr("예: *.cpp;*.h;*.md (비어 있으면 모든 파일)"));
     exclude_ = Field(4, tr("제외(&B)"), "documentSearchExclude"); exclude_->setText(".git;.svn;*.exe;*.dll;*.lib;*.obj;*.pdb;*.png;*.jpg;*.zip;*.7z");
     auto* Options = new QHBoxLayout; Options->setSpacing(16); Grid->addLayout(Options, 5, 1, 1, 5);
@@ -204,29 +206,47 @@ Panel::Panel(QWidget* Parent) : QWidget(Parent) {
 }
 Panel::~Panel() { engine_->RequestStop(); QMetaObject::invokeMethod(engine_, &Engine::Shutdown); }
 void Panel::Open(bool Replace, QString DefaultRoot, bool Book, QJsonArray Buffers) {
-    const bool Refresh=generation_==0 || book_!=Book || defaultRoot_!=QDir::toNativeSeparators(DefaultRoot);
+    const bool Refresh=generation_==0 || book_!=Book || defaultRoot_!=DefaultRoot;
     starting_ = true;
-    if (root_->text().isEmpty() || root_->text()==defaultRoot_ || Book || book_ != Book) root_->setText(QDir::toNativeSeparators(DefaultRoot));
-    defaultRoot_=QDir::toNativeSeparators(DefaultRoot);
+    if (root_->text().isEmpty() || rootPath()==defaultRoot_ || Book || book_ != Book) showRoot(DefaultRoot);
+    defaultRoot_=DefaultRoot;
     book_ = Book; buffers_ = std::move(Buffers); root_->setReadOnly(Book); recursive_->setEnabled(!Book); target_->setEnabled(Book); replaceMode_->setChecked(Replace); starting_ = false;
     show(); query_->setFocus(); query_->selectAll(); if(Refresh)schedule();
 }
 void Panel::SetReadOnly(bool Value) { readOnly_ = Value; for (auto* Button : {selected_, file_, all_}) Button->setEnabled(true); undo_->setEnabled(!Value); }
 void Panel::SetRoot(const QString& Folder) {
     if (book_ || Folder.isEmpty()) return;
-    const auto Native = QDir::toNativeSeparators(Folder);
-    if (root_->text() == Native) return;
-    root_->setText(Native); schedule();
+    if (rootPath() == Folder) return;
+    showRoot(Folder); schedule();
+}
+void Panel::SetRemote(RemoteSearch Search, std::function<QString(const QString&)> Display) {
+    display_ = std::move(Display);
+    QMetaObject::invokeMethod(engine_, [Engine = engine_, Search = std::move(Search)] { Engine->SetRemote(Search); });
+}
+void Panel::showRoot(const QString& Folder) {
+    remoteRoot_ = RemotePath(Folder) ? Folder : QString();
+    remoteText_ = remoteRoot_.isEmpty() || !display_ ? remoteRoot_ : display_(remoteRoot_);
+    root_->setText(remoteRoot_.isEmpty() ? QDir::toNativeSeparators(Folder) : remoteText_);
+}
+QString Panel::rootPath() const {
+    const auto Text = root_->text();
+    if (RemotePath(Text) || remoteRoot_.isEmpty() || !Text.startsWith(remoteText_)) return QDir::fromNativeSeparators(Text);
+    // 보이는 위치 뒤에 하위 폴더를 적어 넣을 수 있다.
+    auto At = remote::Parse(remoteRoot_);
+    const auto Rest = Text.mid(remoteText_.size());
+    if (!Rest.isEmpty() && !Rest.startsWith('\\') && !Rest.startsWith('/')) return Text;
+    for (const auto& Name : Rest.split(QRegularExpression("[\\\\/]"), Qt::SkipEmptyParts)) if (At) At = remote::Child(*At, Name.toUtf8());
+    return At ? remote::Uri(*At) : Text;
 }
 void Panel::SetQuery(const QString& Text) { query_->setText(Text); query_->setFocus(); query_->selectAll(); }
 QJsonObject Panel::Context() const {
-    return {{"query",query_->text()},{"replacement",replacement_->text()},{"root",root_->text()},
+    return {{"query",query_->text()},{"replacement",replacement_->text()},{"root",RemotePath(rootPath()) ? rootPath() : root_->text()},
         {"include",include_->text()},{"exclude",exclude_->text()},{"regex",regex_->isChecked()},
         {"case",case_->isChecked()},{"recursive",recursive_->isChecked()},{"body",target_->currentData()=="body"}};
 }
 void Panel::RestoreContext(const QJsonObject& Context) {
     starting_=true; query_->setText(Context["query"].toString()); replacement_->setText(Context["replacement"].toString());
-    if(!book_ && !Context["root"].toString().isEmpty())root_->setText(Context["root"].toString());
+    if(!book_ && !Context["root"].toString().isEmpty())showRoot(Context["root"].toString());
     include_->setText(Context["include"].toString()); exclude_->setText(Context["exclude"].toString());
     regex_->setChecked(Context["regex"].toBool()); case_->setChecked(Context["case"].toBool()); recursive_->setChecked(Context["recursive"].toBool(true));
     target_->setCurrentIndex(Context["body"].toBool()?1:0); starting_=false; schedule(); query_->setFocus();
@@ -240,7 +260,17 @@ void Panel::start() {
     if (applying_) return; debounce_.stop(); ++generation_; ++previewVersion_; complete_ = false; model_->Reset(); all_->setEnabled(false);
     if (sources_ && !book_) buffers_ = sources_();
     const auto BookSources = book_ && bookSources_ ? bookSources_() : std::function<QJsonArray()>{};
-    const QJsonObject Request{{"query", query_->text()}, {"root", QDir::fromNativeSeparators(root_->text())}, {"book", book_}, {"body", target_->currentData().toString() == "body"}, {"regex", regex_->isChecked()}, {"case", case_->isChecked()}, {"recursive", recursive_->isChecked()}, {"include", include_->text()}, {"exclude", exclude_->text()}};
+    const auto Root = rootPath(); const bool Remote = !book_ && RemotePath(Root);
+    // 다른 PC 의 파일은 찾기만 한다. 열린 문서도 함께 바꾸지 않아야 결과가 일부만 바뀌는 일이 없다.
+    replaceMode_->setEnabled(!Remote); replaceMode_->setToolTip(Remote ? tr("다른 PC의 파일은 찾기만 할 수 있습니다.") : QString());
+    if (Remote) {
+        replaceMode_->setChecked(false);
+        for (auto&& Value : buffers_) {
+            auto Buffer = Value.toObject(); const auto Path = Buffer["path"].toString();
+            if (Path.startsWith(Root + '/')) { Buffer["relative"] = QString::fromUtf8(QByteArray::fromPercentEncoding(Path.mid(Root.size() + 1).toLatin1())); Value = Buffer; }
+        }
+    }
+    const QJsonObject Request{{"query", query_->text()}, {"root", Root}, {"remote", Remote}, {"book", book_}, {"body", target_->currentData().toString() == "body"}, {"regex", regex_->isChecked()}, {"case", case_->isChecked()}, {"recursive", recursive_->isChecked()}, {"include", include_->text()}, {"exclude", exclude_->text()}};
     status_->setText(tr("검색 시작…")); const auto Generation = generation_; const auto Buffers = buffers_;
     QMetaObject::invokeMethod(engine_, [Engine = engine_, Generation, Request, Buffers, BookSources] { Engine->Begin(Generation, Request, Buffers, BookSources); });
 }
@@ -289,7 +319,7 @@ void Panel::showResultMenu(const QPoint& Position) {
     Menu.addSeparator();
     if (!book_) {
         Menu.addAction(tr("경로 복사"), this, [Rows] {
-            QStringList Paths; for (const auto& Row : Rows) { const auto Path = QDir::toNativeSeparators(Row["path"].toString()); if (!Paths.contains(Path)) Paths << Path; }
+            QStringList Paths; for (const auto& Row : Rows) { const auto Where = Row["path"].toString(), Path = RemotePath(Where) ? Where : QDir::toNativeSeparators(Where); if (!Paths.contains(Path)) Paths << Path; }
             QGuiApplication::clipboard()->setText(Paths.join('\n'));
         })->setEnabled(!Rows.isEmpty());
     }

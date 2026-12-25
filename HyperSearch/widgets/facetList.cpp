@@ -13,7 +13,7 @@ namespace hc::search
             : QAbstractButton(Parent), group_(Group.id_), id_(Option.id_), radio_(!Group.multi_)
         {
             setObjectName("facet."+group_+'.'+id_);
-            setToolTip(Option.expression_);
+            setToolTip(Option.expression_.isEmpty() ? Option.label_ : Option.expression_);
             setText(Option.label_.simplified());
             setCheckable(true);
             setFixedHeight(32);
@@ -95,6 +95,7 @@ namespace hc::search
                 P.setFont(face(this,12,true));
                 P.setPen(C[T::Fg3]);
                 P.drawText(R.adjusted(16,8,-right_,0),Qt::AlignVCenter,Group.title_);
+                if (Group.key_.isEmpty()) return;
                 P.setFont(searchMono());
                 P.drawText(R.adjusted(16,8,-right_,0),Qt::AlignVCenter | Qt::AlignRight,Group.key_+':');
             });

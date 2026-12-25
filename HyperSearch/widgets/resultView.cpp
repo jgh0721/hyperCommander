@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "searchStyle.hpp"
+#include "core/searchText.hpp"
 #include "runtime/snippetRequests.hpp"
 #include "runtime/fontBinding.hpp"
 
@@ -20,7 +21,7 @@
 
 namespace hc::search
 {
-    ResultView::ResultView(IndexSession* Session, const QJsonObject& Pages, const QJsonObject& Product, QWidget* Parent)
+    ResultView::ResultView(SearchSession* Session, const QJsonObject& Pages, const QJsonObject& Product, QWidget* Parent)
         : QWidget(Parent), session_(Session), list_(Pages["list"].toObject())
     {
         using namespace fm::filelist;
@@ -33,7 +34,8 @@ namespace hc::search
         Layout->addWidget(head_);
         grid_ = new FileListView(this);
         model_ = new ResultModel(session_->Cache(),this);
-        model_->snippets_ = new SnippetRequests(session_->Reader(),this);
+        model_->snippets_[0] = new SnippetRequests(session_->Reader(),this);
+        connect(session_,&SearchSession::rearranging,this,[this] { Remember(); moved_ = true; });
         grid_->setObjectName("resultGrid");
         delegate_ = new ResultDelegate(grid_,model_);
         grid_->setFlatDelegate(delegate_);
@@ -49,7 +51,9 @@ namespace hc::search
         grid_->focusProxy()->installEventFilter(this);
         grid_->cellViewport()->installEventFilter(this);
         Layout->addWidget(grid_,1);
-        connect(model_->snippets_,&SnippetRequests::changed,this,[this] { grid_->cellViewport()->update(); });
+        connect(model_->snippets_[0],&SnippetRequests::changed,this,[this] { grid_->cellViewport()->update(); });
+        // 격자는 새 목록의 스크롤 범위를 조금 뒤에 정한다. 그때 다시 맞춘다.
+        connect(grid_,&fm::filelist::FileListView::visibleRowsChanged,this,[this] { if (offset_ >= 0) scrollTo(offset_); });
         connect(grid_,&FileListView::visibleRowsChanged,this,&ResultView::visibleRows);
         connect(grid_,&FileListView::visibleRowsChanged,this,&ResultView::requestPage);
         foot_ = new Strip(this,"resultFooter",24,[this](QPainter& P,const Colors& C,QRect R) {
@@ -100,7 +104,6 @@ namespace hc::search
     {
         const auto State = session_->Status();
         const bool Active = State == IndexSession::State::Results || State == IndexSession::State::Reading;
-        const auto& Caps = session_->Capabilities();
         auto* View = grid_->cellViewport();
         const bool Visible = Active && View->isVisible() && View->height() > 0 && Pitch() > 0
             && (delegate_->two_ || this->Visible(ResultModel::Path));
@@ -108,7 +111,94 @@ namespace hc::search
         const int Offset = grid_->scrollOffset();
         const int First = Visible ? Offset/Pitch() : -1;
         const int Last = Visible ? (Offset+View->height()-1)/Pitch() : -1;
-        model_->snippets_->Visible(query_,session_->Cache().Rows(),First,Last,!Caps || Caps->snippet_);
+        for (auto It = model_->snippets_.cbegin(); It != model_->snippets_.cend(); ++It)
+            It.value()->Visible(query_,session_->Cache().Rows(),First,Last,session_->Snippets(It.key()));
+    }
+
+    ResultView::Mark ResultView::markAt(int Row) const
+    {
+        const auto& Rows = session_->Cache().Rows();
+        if (Row < 0 || Row >= Rows.size()) return {};
+        Mark Found{Rows[Row].source_,Rows[Row].path_};
+        while (--Row >= 0 && Rows[Row].source_ == Found.source_ && Rows[Row].path_ == Found.path_) ++Found.occurrence_;
+        return Found;
+    }
+
+    void ResultView::Remember()
+    {
+        // 앞서 적어 둔 것을 아직 다 찾지 못했으면 그대로 둔다. 지금 목록에는 그 행이 없다.
+        if (kept_) return;
+        const int Offset = grid_->scrollOffset(), Row = Offset/std::max(1,Pitch());
+        Kept Now;
+        for (const int I : Selected()) Now.selection_.append(markAt(I));
+        Now.current_ = markAt(Current());
+        Now.anchor_ = markAt(anchor_);
+        // 아무것도 고르지 않고 맨 위를 보고 있었다면 새 목록도 맨 위부터 보인다.
+        if (Offset || !Now.selection_.empty()) {
+            Now.top_ = markAt(Row);
+            Now.inset_ = Offset-Row*Pitch();
+        }
+        kept_ = Now;
+    }
+
+    void ResultView::restore()
+    {
+        if (!kept_) return;
+        const auto& Rows = session_->Cache().Rows();
+        qsizetype Wanted = kept_->selection_.size() + int(!kept_->top_.path_.isEmpty());
+        QMultiHash<QString,int> Where;
+        QSet<QString> Paths{kept_->top_.path_};
+        for (const auto& Item : std::as_const(kept_->selection_)) Paths.insert(Item.path_);
+        if (Wanted) for (int I = 0; I < Rows.size(); ++I)
+            if (Paths.contains(Rows[I].path_)) Where.insert(Rows[I].path_,I);
+        const auto Row = [&](const Mark& Item) {
+            if (!Item.path_.isEmpty()) for (auto [It,End] = Where.equal_range(Item.path_); It != End; ++It)
+                if (markAt(*It) == Item) return *It;
+            return -1;
+        };
+        for (const auto& Item : std::as_const(kept_->selection_)) {
+            const int Now = Row(Item);
+            if (Now < 0) continue;
+            delegate_->selection_.insert(Now);
+            --Wanted;
+        }
+        if (const int Now = Row(kept_->current_); Now >= 0) {
+            delegate_->current_ = Now;
+            grid_->setCursorRow(Now);
+        }
+        if (const int Now = Row(kept_->anchor_); Now >= 0) anchor_ = Now;
+        if (const int Now = Row(kept_->top_); Now >= 0) {
+            scrollTo(Now*Pitch()+kept_->inset_);
+            --Wanted;
+        }
+        // 다음 쪽에 있을 행은 그 쪽이 올 때까지 기다린다.
+        moved_ = Wanted > 0 && !session_->Cache().Complete();
+        if (!moved_) kept_.reset();
+    }
+
+    void ResultView::scrollTo(int Offset)
+    {
+        grid_->setScrollOffset(Offset);
+        // 격자가 새 행의 높이를 아직 재지 않았으면 끝에서 멈춘다. 행이 충분할 때만 재고 난 뒤 다시 옮긴다.
+        const bool Enough = qint64(Pitch())*model_->rowCount()-grid_->cellViewport()->height() >= Offset;
+        offset_ = Enough && grid_->scrollOffset() != Offset ? Offset : -1;
+    }
+
+    void ResultView::syncPeers()
+    {
+        delegate_->lost_.clear();
+        model_->names_.clear();
+        for (const auto& Pc : session_->Computers()) {
+            model_->names_.insert(Pc.number_,Pc.name_);
+            if (Pc.Lost()) delegate_->lost_.insert(Pc.number_);
+            if (model_->snippets_.contains(Pc.number_)) continue;
+            auto* Requests = new SnippetRequests(session_->Reader(Pc.number_),this,Pc.number_);
+            connect(Requests,&SnippetRequests::changed,this,[this] { grid_->cellViewport()->update(); });
+            model_->snippets_.insert(Pc.number_,Requests);
+        }
+        if (many_ == session_->Many()) return;
+        many_ = session_->Many();
+        layoutColumns();
     }
 
     void ResultView::requestPage()
@@ -119,12 +209,14 @@ namespace hc::search
             pending_ = false;
             if (!grid_->isVisible() || session_->Status() != IndexSession::State::Results || !session_->Cache().Next()) return;
             // 합쳐진 범위 변경 후 현재 화면을 다시 본다. 한 번에 한 페이지만, 변경된 세대는 제외한다.
-            if (grid_->scrollOffset()+2*grid_->height() >= qint64(Pitch())*model_->rowCount()) session_->Next();
+            // 밀려난 선택이나 맨 위 행이 다음 쪽에 있으면 화면이 차 있어도 이어 받는다.
+            if (kept_ || grid_->scrollOffset()+2*grid_->height() >= qint64(Pitch())*model_->rowCount()) session_->Next();
         });
     }
 
-    void ResultView::ResetSelection()
+    void ResultView::ResetSelection(bool Keep)
     {
+        if (!Keep) { kept_.reset(); moved_ = false; offset_ = -1; }
         anchor_ = delegate_->current_ = -1;
         delegate_->selection_.clear();
     }
@@ -134,13 +226,16 @@ namespace hc::search
         using State = IndexSession::State;
         const auto& Cache = session_->Cache();
         const auto Status = session_->Status();
-        if (Cache.Rows().empty()) ResetSelection();
+        if (Cache.Rows().empty()) ResetSelection(Cache.Received());
         query_ = Input.query_;
         const bool Content = model_->Content();
+        syncPeers();
+        model_->SetCache(Cache);
         model_->Sync(query_);
         if (Content != model_->Content()) layoutColumns();
+        restore();
         delegate_->dim_ = Status == State::Syntax;
-        sort_ = int(Input.sort_);
+        sort_ = many_ && Input.byPc_ ? int(ResultModel::Pc) : int(Input.sort_);
         descending_ = Input.descending_;
         head_->setVisible(!Service);
         grid_->setVisible(!Service);
@@ -148,7 +243,8 @@ namespace hc::search
         grid_->cellViewport()->update();
         head_->update();
         const bool Changed = Status == State::Changed;
-        const auto Count = QLocale(QLocale::Korean).toString(model_->rowCount());
+        const auto Number = [](qsizetype N) { return QLocale(QLocale::Korean).toString(N); };
+        const auto Count = Number(model_->rowCount());
         left_ = Service ? tr("연결 안 됨") : delegate_->dim_ ? tr("이전 결과 %1개").arg(Count) :
             Changed ? tr("받은 결과 %1개").arg(Count) : tr("일치 %1개").arg(Count);
         const auto Progress = Changed ? tr("남은 페이지를 받지 못함") : Cache.Complete() ? tr("모두 받음") :
@@ -157,6 +253,25 @@ namespace hc::search
         if (Input.query_.content_ && !Service && !Changed && !delegate_->dim_ && Status != State::Failed) {
             left_ = Cache.Complete() ? tr("내용 · 일치 %1개").arg(Count) : tr("내용 · 일치 약 %1개 (세는 중)").arg(Count);
             right_ = tr("이름순");
+        }
+        if (many_ && !delegate_->dim_) {
+            if (view_ != Cache.View() || counted_ > Cache.Rows().size()) { perPc_.clear(); counted_ = 0; }
+            view_ = Cache.View();
+            for (; counted_ < Cache.Rows().size(); ++counted_) ++perPc_[Cache.Rows()[counted_].source_];
+            QStringList Lost;
+            QString PerPc;
+            for (const auto& Pc : session_->Computers()) {
+                if (Pc.Lost() && Pc.seen_) Lost << Pc.name_;
+                if (Pc.link_ == SearchSession::Pc::Link::Skipped || (!Pc.seen_ && Pc.Lost())) continue;
+                PerPc += " · " + Pc.name_ + ' ' + (Pc.seen_ ? Number(perPc_.value(Pc.number_))
+                    + (Pc.complete_ || Pc.Lost() ? "" : "+") : tr("찾는 중"));
+            }
+            if (!Lost.empty()) {
+                left_ = tr("받은 결과 %1개").arg(Count);
+                right_ = text::LostRows.arg(Lost.join(" · ")) + " · " + right_.section(" · ",-1);
+            }
+            left_ += PerPc;
+            if (Status == State::Failed && Cache.Rows().empty()) { left_ = tr("연결 안 됨"); right_.clear(); }
         }
         if (Steps && Status == State::Results) left_ += tr(" · 결과 안에서 %1단계").arg(Steps);
         if (Status == State::Idle && !Cache.Received()) {
@@ -177,28 +292,44 @@ namespace hc::search
 
     QString ResultView::widthKey() const
     {
+        if (many_) return delegate_->two_ ? "peerTwoLineWidths" : screen_ ? "peerScreenWidths" : "peerWidths";
         return delegate_->two_ ? "twoLineWidths" : screen_ ? "screenWidths" : "widths";
+    }
+
+    QJsonArray ResultView::ratios() const
+    {
+        const auto Saved = list_[widthKey()].toArray();
+        if (!many_) return Saved;
+        const auto Default = defaults::search::PeerWidths()[widthKey()].toArray();
+        return Saved.size() == Default.size() ? Saved : Default;
     }
 
     bool ResultView::Visible(int Column) const
     {
+        if (Column == ResultModel::Pc) return many_;
         return !Column || (!(Column == 1 && delegate_->two_) && list_["visible"].toArray().at(Column).toBool());
     }
 
     QRect ResultView::Header(int Column) const
     {
         int X = 0;
-        for (int I = 0; I < Column; ++I) X += widths_[I];
+        for (const int I : std::as_const(delegate_->order_)) {
+            if (I == Column) break;
+            X += widths_[I];
+        }
         return QRect(X,0,widths_[Column],head_->height());
     }
 
     void ResultView::layoutColumns()
     {
         using namespace fm::filelist;
-        const auto Ratios = list_[widthKey()].toArray();
+        const auto Ratios = ratios();
+        using C = ResultModel::Column;
+        delegate_->order_ = many_ ? QList<int>{C::Name,C::Pc,C::Path,C::Size,C::Modified,C::Attributes} :
+            QList<int>{C::Name,C::Path,C::Size,C::Modified,C::Attributes,C::Pc};
         widths_.fill(0,ResultModel::Columns);
         double Total = 0;
-        for (int I = 0; I < widths_.size(); ++I) {
+        for (const int I : std::as_const(delegate_->order_)) {
             if (!Visible(I)) continue;
             widths_[I] = Ratios.at(I - int(delegate_->two_ && I > 1)).toInt(1);
             Total += widths_[I];
@@ -207,17 +338,17 @@ namespace hc::search
         ListColumnLayout Layout;
         int Start = 0;
         double Sum = 0;
-        for (int I = 0; I < widths_.size(); ++I) {
+        for (const int I : std::as_const(delegate_->order_)) {
             Sum += widths_[I];
             const int End = qRound((width()-2)*Sum/Total);
             widths_[I] = End-Start;
             Start = End;
             ListColumn Col;
-            Col.modelColumn = I;
+            Col.modelColumn = int(Layout.columns.size());
             Col.role = I ? ListColumn::Role::Meta : ListColumn::Role::Name;
             Col.oneLine = Visible(I);
             Col.width = widths_[I];
-            Col.sortable = I < ResultModel::Attributes && !(I == ResultModel::Path && model_->Content());
+            Col.sortable = I != ResultModel::Attributes && !(I == ResultModel::Path && model_->Content());
             Layout.columns.append(Col);
         }
         grid_->setColumnLayout(Layout);
@@ -244,9 +375,9 @@ namespace hc::search
             auto Text = Area.adjusted(8,0,-8,-1);
             P.setPen(C[T::Fg]);
             const auto Caption = model_->Heading(I,delegate_->two_);
-            const int W = P.fontMetrics().horizontalAdvance(Caption) + (sort_ == I ? 4 + P.fontMetrics().horizontalAdvance("↑") : I < 4 ? 4 : 0);
+            const int W = P.fontMetrics().horizontalAdvance(Caption) + (sort_ == I ? 4 + P.fontMetrics().horizontalAdvance("↑") : I != ResultModel::Attributes ? 4 : 0);
             if (I == ResultModel::Size) Text.setLeft(std::max(Text.left(),Text.right()-W));
-            if (I > ResultModel::Size) Text.adjust(std::max(0,(Text.width()-W)/2),0,0,0);
+            if (I == ResultModel::Modified || I == ResultModel::Attributes) Text.adjust(std::max(0,(Text.width()-W)/2),0,0,0);
             P.drawText(Text,Qt::AlignVCenter,Caption);
             if (sort_ == I) {
                 Text.setLeft(Text.left()+P.fontMetrics().horizontalAdvance(Caption)+4);
@@ -268,7 +399,7 @@ namespace hc::search
 
     void ResultView::Toggle(int Column)
     {
-        if (Column <= 0 || Column >= ResultModel::Columns) return;
+        if (Column <= 0 || Column > ResultModel::Attributes) return;
         auto Show = list_["visible"].toArray();
         Show[Column] = !Show.at(Column).toBool();
         list_["visible"] = Show;
@@ -279,7 +410,7 @@ namespace hc::search
     void ResultView::ResetWidths()
     {
         const auto Key = widthKey();
-        list_[Key] = defaults::search::Settings()["list"].toObject()[Key];
+        list_[Key] = many_ ? defaults::search::PeerWidths()[Key] : defaults::search::Settings()["list"].toObject()[Key];
         layoutColumns();
         emit preferencesChanged({{Key,list_.value(Key)}});
     }
@@ -287,13 +418,14 @@ namespace hc::search
     void ResultView::saveWidths()
     {
         const auto Key = widthKey();
-        auto Values = list_[Key].toArray();
+        auto Values = ratios();
         const auto Sum = std::accumulate(widths_.cbegin(),widths_.cend(),0.);
         if (Sum <= 0) return;
         double Weight = 0;
-        for (int I = 0; I < widths_.size(); ++I)
+        const int Count = int(Values.size()) + int(delegate_->two_);
+        for (int I = 0; I < Count; ++I)
             if (Visible(I)) Weight += Values.at(I - int(delegate_->two_ && I > 1)).toInt();
-        for (int I = 0; I < widths_.size(); ++I) {
+        for (int I = 0; I < Count; ++I) {
             if (delegate_->two_ && I == 1) continue;
             const int Slot = I - int(delegate_->two_ && I > 1);
             Values[Slot] = std::max(1,qRound(10000.*(Visible(I) ? widths_[I]/Sum : Values.at(Slot).toDouble()/Weight)));
@@ -309,7 +441,7 @@ namespace hc::search
         const int Last = std::min(model_->rowCount(),First+grid_->height()/std::max(1,Pitch())+2);
         for (int I = 0; I < widths_.size(); ++I) {
             if (!Visible(I) || (Column >= 0 && I != Column)) continue;
-            const QFontMetrics Metrics(I == 0 ? delegate_->name_ : I == 4 ? delegate_->mono_ : delegate_->meta_);
+            const QFontMetrics Metrics(I == ResultModel::Name ? delegate_->name_ : I == ResultModel::Attributes ? delegate_->mono_ : delegate_->meta_);
             int W = QFontMetrics(header_).horizontalAdvance(model_->Heading(I,delegate_->two_))+32;
             for (int Row = First; Row < Last; ++Row) {
                 const int Pad = 16 + (I ? 0 : delegate_->two_ ? 56 : 30) + int(I == ResultModel::Path && model_->Content())*38;
@@ -339,6 +471,9 @@ namespace hc::search
     void ResultView::Select(int Row, Qt::KeyboardModifiers Mods)
     {
         if (Row < 0 || Row >= model_->rowCount()) return;
+        kept_.reset();
+        moved_ = false;
+        offset_ = -1;
         auto& Set = delegate_->selection_;
         if (!(Mods & Qt::ControlModifier)) Set.clear();
         if ((Mods & Qt::ShiftModifier) && anchor_ >= 0) {
@@ -421,8 +556,10 @@ namespace hc::search
         if (Object == head_) {
             if (drag_ >= 0) {
                 if (Type == QEvent::MouseButtonRelease) {
-                    int Next = drag_+1;
-                    while (!Visible(Next)) ++Next;
+                    const auto& Order = delegate_->order_;
+                    auto Slot = Order.indexOf(drag_)+1;
+                    while (!Visible(Order[Slot])) ++Slot;
+                    const int Next = Order[Slot];
                     const int Total = original_ + widths_[Next];
                     if (Total >= 64) {
                         widths_[drag_] = std::clamp(original_+At.x()-start_,32,Total-32);
@@ -447,7 +584,7 @@ namespace hc::search
                 }
                 if (!R.contains(At) || Type != QEvent::MouseButtonPress) continue;
                 if (Right) emit contextRequested(I,Mouse->globalPosition().toPoint());
-                else if (I < 4 && !(I == ResultModel::Path && model_->Content())) emit sortRequested(I,sort_ == I && !descending_);
+                else if (I != ResultModel::Attributes && !(I == ResultModel::Path && model_->Content())) emit sortRequested(I,sort_ == I && !descending_);
                 return true;
             }
             return false;

@@ -34,6 +34,7 @@ struct DialogFrameOptions
     fm::ui::glyph::Glyph glyph_ = fm::ui::glyph::App;
     bool header_ = true;
     bool caption_ = true;                               // the header band is the title bar (board option B)
+    bool minimize_ = true;
 };
 
 /// 대화상자 골격 치수. 종이색은 Carbon 시안 결정 2(SPEC 규칙 7, hc-carbon-v11.css .dh · .db · .df):
@@ -124,19 +125,19 @@ protected:
 /// Puts Header into a header band at the top of the dialog's layout. With Caption the band is the title bar:
 /// it moves the window and carries minimize · close, so the dialog has no Windows title bar repeating the title.
 /// Call before the dialog is first shown (MessageDialog · InputDialog set the frameless flag in setVisible).
-inline QWidget* PlaceHeaderBand( QDialog* Dialog, QWidget* Header, bool Caption = true )
+inline QWidget* PlaceHeaderBand( QDialog* Dialog, QWidget* Header, bool Caption = true, bool Minimize = true )
 {
     auto* Band = new detail::HeaderBand( Dialog ); Band->setObjectName( QStringLiteral( "hc.dialog.headerBand" ) );
     auto* BandLayout = new QVBoxLayout( Band );
     // The right margin keeps the title clear of the caption buttons in the band's top-right corner.
-    ApplyFrameMetrics( Band, [Band, BandLayout, Caption] {
+    ApplyFrameMetrics( Band, [Band, BandLayout, Caption, Minimize] {
         const auto Metrics = FrameMetrics( Band );
-        BandLayout->setContentsMargins( HeaderBandMargins( Metrics, Caption, DialogCaption::kButtonsWidth ) );
+        BandLayout->setContentsMargins( HeaderBandMargins( Metrics, Caption, Minimize ? DialogCaption::kButtonsWidth : DialogCaption::kButtonWidth ) );
         Band->setMinimumHeight( Metrics.headerMinimum_ );
     } );
     Header->setParent( Band ); BandLayout->addWidget( Header );
     if( auto* Layout = qobject_cast< QBoxLayout* >( Dialog->layout() ) ) Layout->insertWidget( 0, Band );
-    if( Caption ) DialogCaption::Attach( Dialog, Band );
+    if( Caption ) DialogCaption::Attach( Dialog, Band, Minimize );
     return Band;
 }
 
@@ -158,7 +159,7 @@ inline QHBoxLayout* ApplyDialogFrame( QDialog* Dialog, const DialogFrameOptions&
         auto* Header = new fm::ui::DialogHeader( Dialog ); Header->setObjectName( QStringLiteral( "hc.dialog.header" ) );
         Header->setTitle( Options.title_.isEmpty() ? Dialog->windowTitle() : Options.title_ );
         Header->setSubtitle( Options.subtitle_ ); Header->setSubtitleWrap( true ); Header->setGlyph( Options.glyph_ );
-        PlaceHeaderBand( Dialog, Header, Options.caption_ );
+        PlaceHeaderBand( Dialog, Header, Options.caption_, Options.minimize_ );
     }
     auto* Footer = new fm::ui::DialogFooter( Dialog ); Footer->setObjectName( QStringLiteral( "hc.dialog.footer" ) );
     auto* Row = new QHBoxLayout( Footer ); Row->setSpacing( 8 ); Row->addStretch( 1 );

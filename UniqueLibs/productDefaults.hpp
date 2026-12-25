@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "commonLibs/columns/columnContracts.hpp"
 #include "ProductContants.hpp"
+#include "remote/profiles/defaults.hpp"
 #include "comic/comicCommands.hpp"
 #include "recycle/recycleCommands.hpp"
 #include "tag/tagCommands.hpp"
@@ -284,6 +285,12 @@ DECLARE_CMD( BuiltInCMD_OPs_Move,                 QObject::tr( "동작" ),    "h
              Qt::Key_unknown,                                           QObject::tr( "다른 패널로 이동" ) );
 DECLARE_CMD( BuiltInCMD_Jobs,                     QObject::tr( "기타" ),    "hc.jobs.show",
              Qt::ControlModifier | Qt::Key_J,                           QObject::tr( "작업관리자" ) );
+DECLARE_CMD( BuiltInCMD_AddConnection, QObject::tr( "도구" ), "hc.connection.add",
+             Qt::ControlModifier | Qt::AltModifier | Qt::Key_N, QObject::tr( "연결 추가" ) );
+DECLARE_CMD( BuiltInCMD_ToggleTerminal, QObject::tr( "도구" ), "hc.terminal.toggle",
+             Qt::ControlModifier | Qt::Key_QuoteLeft, QObject::tr( "파일 패널과 터미널 오가기" ) );
+DECLARE_CMD( BuiltInCMD_OpenTerminal, QObject::tr( "도구" ), "hc.terminal.open",
+             Qt::Key_unknown, QObject::tr( "이 폴더에서 새 터미널 열기" ) );
 DECLARE_CMD( BuiltInCMD_Settings,                 QObject::tr( "기타" ),    "hc.settings.show",
              Qt::ControlModifier | Qt::Key_Comma,                       QObject::tr( "환경 설정" ) );
 DECLARE_CMD( BuiltInCMD_ReloadMenu,               QObject::tr( "기타" ),    "hc.menu.reload",
@@ -658,6 +665,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Etc_ExternalMenu,
     BuiltInCMD_OPs_Move,
     BuiltInCMD_Jobs,
+    BuiltInCMD_AddConnection,
     BuiltInCMD_Settings,
     BuiltInCMD_ReloadMenu,
     BuiltInCMD_Back,
@@ -1747,6 +1755,7 @@ namespace hc::defaults
                  // shortcuts는 사용자 차이만 저장한다. 제품 키는 위 명령·프리셋에서 설정한다.
                  { "shortcuts",               QJsonObject{} },
                  { "favorites",               QJsonObject{ { "drivesOn", "none" }, { "items", QJsonArray{} } } },
+                 { "connections",             hc::remote::profiles::Defaults() },
                  { "fileSets",                QJsonArray{} },
                  { "editors",                 QJsonObject{ { "items", QJsonArray{} } } },
                  { "plugins",

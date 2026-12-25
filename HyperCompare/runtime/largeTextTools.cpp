@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "largeText.hpp"
+#include "compareStorage.hpp"
 #include "directoryPlan.hpp"
 #include "requestFile.hpp"
 #include "saveRecovery.hpp"
@@ -20,7 +21,7 @@ namespace hc::compare
         template<class T> T require(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
+        { return CompareLocation(Path); }
         storage::OperationContext context(const Budget& Limits)
         { storage::OperationContext result; result.workerRead_ = true; result.denyConcurrentMutation_ = true; result.deadline_ = Limits.deadline_; return result; }
         QString revision(const Snapshot& Snapshot)
@@ -35,7 +36,7 @@ namespace hc::compare
             if (Value.session_) { for (const auto& document : Value.session_->documents_) if (!document.original_.path_.isEmpty()) protectedInput.protectedInputs_.append(document.original_.path_); }
             else { for (const auto& document : Value.documents_) protectedInput.protectedInputs_.append(document.original_.path_); }
             CheckProtectedInputs(protectedInput, {path}, Limits);
-            const auto at = locator(path); const auto writer = storage::MakeNativeWritableStorage(at.kind_, storage::MakeNativeReadProvider(at.kind_)); auto ctx = context(Limits);
+            const auto at = locator(path); const auto writer = CompareWriter(at); auto ctx = context(Limits);
             const auto entry = require(writer->Inspect(at, ctx)); if (entry && (!ReplaceExisting || entry->directory_)) throw Failure("LargeTextArtifactOverwriteRequired");
             SaveRecoveryJournal journal; ctx.writeCheckpoint_ = journal.Checkpoint(); std::unique_ptr<storage::IWriteSession> output; bool committed = false;
             try {

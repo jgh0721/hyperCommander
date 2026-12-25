@@ -64,6 +64,8 @@ if(HC_TAG_TMDB AND (NOT EXISTS "${HC_TAG_TMDB_LOGO}" OR IS_DIRECTORY "${HC_TAG_T
 endif()
 
 set(PROJECT_SOURCES
+        ../UniqueLibs/remote/peer/host/host.cpp
+        ../UniqueLibs/document/rst/sphinxBuilders.cpp
         ../UniqueLibs/tag/online/servicePolicy.cpp
         ../UniqueLibs/tag/online/servicePolicy.hpp
         ../UniqueLibs/tag/online/lookupClient.cpp
@@ -170,6 +172,16 @@ set(PROJECT_UI_SRC
         UIs/cmnUiUtils.cpp
         UIs/cmnUiUtils.hpp
         UIs/cmpPanel.cpp
+        UIs/cmpPanelRemote.cpp
+        UIs/cmpPanelPeer.cpp
+        UIs/cmpPanelTerminal.cpp
+        UIs/cmpPanelPlugin.cpp
+        UIs/unixModeDialog.hpp
+        UIs/unixModeDialog.cpp
+        UIs/dlgMainTerminal.cpp
+        UIs/dlgMainPeer.cpp
+        UIs/Components/terminalPage.cpp
+        UIs/Components/terminalPage.hpp
         UIs/cmpPanelRecycle.cpp
         UIs/recycleBar.cpp
         UIs/recycleBar.hpp
@@ -224,6 +236,11 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/columnNativeFields.cpp
         ../UniqueLibs/columnNativeFields.hpp
         ../UniqueLibs/columnPluginFields.cpp
+        ../UniqueLibs/commandPluginFiles.cpp
+        ../UniqueLibs/plugin/wfxMount.hpp
+        ../UniqueLibs/plugin/wfxMount.cpp
+        ../UniqueLibs/plugin/wfxPictures.hpp
+        ../UniqueLibs/plugin/wfxPictures.cpp
         ../UniqueLibs/columnPluginFields.hpp
         ../commonLibs/storage/search.cpp
         ../commonLibs/storage/search.hpp
@@ -375,6 +392,15 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/meta/companionJob.cpp
         ../UniqueLibs/meta/companionPlanner.cpp
         ../UniqueLibs/meta/companionDialog.cpp
+        ../UniqueLibs/commandUiBridgePeer.cpp
+        ../UniqueLibs/remote/pcNames.cpp
+        ../UniqueLibs/remote/peerCommands.cpp
+        ../UniqueLibs/remote/peerCommands.hpp
+        ../UniqueLibs/remote/peerDrives.hpp
+        ../UniqueLibs/remote/peerJobs.cpp
+        ../UniqueLibs/remote/peerJobs.hpp
+        ../UniqueLibs/remote/peerWatch.cpp
+        ../UniqueLibs/remote/peerWatch.hpp
         ../UniqueLibs/fileJobUi.cpp
         ../UniqueLibs/fileJobInteraction.cpp
         ../UniqueLibs/fileJobInteraction.hpp
@@ -484,7 +510,8 @@ hc_add_bundled_fonts(HyperCommander)
 
 target_precompile_headers( HyperCommander PRIVATE stdafx.h )
 include("${PROJECT_SOURCE_DIR}/cmake/ScriptEditor.cmake")
-target_link_libraries(HyperCommander PRIVATE hc_script_editor_core)
+target_link_libraries(HyperCommander PRIVATE hc_script_editor_core hc_peer_receiver hc_peer_ui hc_peer_index hc_peer_archive
+    hc_peer_view hc_peer_edit hc_peer_compare hc_conpty hc_admin_runtime)
 
 include("${PROJECT_SOURCE_DIR}/cmake/MediaConverter.cmake")
 qt_add_library(hc_tag_fingerprint STATIC ../UniqueLibs/tag/online/fingerprint.cpp)
@@ -536,6 +563,8 @@ set_target_properties(HyperCommander
 target_link_libraries(HyperCommander
         PRIVATE
         hc_script_runtime
+        hc_remote_ui hc_remote_shell hc_remote_client
+        hc_terminal_view
         hc_registry_models
         hc_registry_editors
         hc_environment_editors
@@ -608,6 +637,15 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
         $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj>
     )
     get_target_property(HC_PRODUCT_LIBRARIES HyperCommander LINK_LIBRARIES)
+    if(TARGET hc_remote_fixture_client)
+        list(REMOVE_ITEM HC_PRODUCT_LIBRARIES hc_remote_client)
+        list(APPEND HC_PRODUCT_LIBRARIES hc_remote_fixture_client)
+        add_dependencies(hc_smb_tests hc_remote_test_host hc_remote_loopback)
+        # The panel tests start the receiving PC from this executable.
+        if(TARGET hc_remote_10b_tests)
+            add_dependencies(hc_smb_tests hc_remote_10b_tests)
+        endif()
+    endif()
     target_link_libraries(hc_smb_tests PRIVATE ${HC_PRODUCT_LIBRARIES} Qt6::Test hc_tag_fingerprint)
     add_dependencies(hc_smb_tests hc_tag_translation hc_wcx_fixture hc-plugin-host-x64)
     hc_enable_qt_deployment(hc_smb_tests TEST PLUGINS)

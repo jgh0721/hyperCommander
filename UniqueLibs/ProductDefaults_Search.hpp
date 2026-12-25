@@ -9,6 +9,14 @@ namespace hc::defaults::search
     inline constexpr auto ConfigFileName = "HyperSearch.json";
     inline constexpr int Schema = 1, HistoryLimit = 20, CandidateLimit = 8;
 
+    // 여러 PC의 결과에만 쓰는 열 너비. 이름 · 경로 · 크기 · 수정한 날짜 · 속성 · PC 순서이며 두 줄 보기에는 경로가 없다.
+    // Settings()에 넣으면 이 값이 없는 예전 설정 파일을 손상본으로 읽으므로 따로 둔다.
+    inline QJsonObject PeerWidths()
+    {
+        return {{"peerWidths", QJsonArray{520,470,210,430,150,220}}, {"peerScreenWidths", QJsonArray{540,500,210,380,150,220}},
+            {"peerTwoLineWidths", QJsonArray{470,120,210,80,120}}};
+    }
+
     inline QJsonObject Settings()
     {
         const auto Font = [](QString Mode, QString Family, int Pixels) {

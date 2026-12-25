@@ -181,6 +181,15 @@ namespace hc::operations
                         ++CommittedWrites;
                         continue;
                     }
+                    if (Record.Value().destination_.kind_ == LocatorKind::Plugin
+                        && Record.Value().destination_.root_.starts_with("sftp://")) {
+                        // Startup must never sign in, remove a remote stage, or
+                        // replay a publication with an unknown outcome.
+                        if (Record.Value().phase_ == WritePhase::Published) ++CommittedWrites;
+                        else Job.cleanupErrors_.push_back({ErrorCategory::Unavailable, "recovery-artifact-preserved",
+                            {}, {}, false, Record.Value().stage_.root_});
+                        continue;
+                    }
                     auto Recovered = RecoverNativeWrite(Record.Value());
                     if (!Recovered.HasValue()) { Job.cleanupErrors_.push_back(Recovered.Failure()); continue; }
                     // Keep the interrupted checkpoint: recovery is idempotent and

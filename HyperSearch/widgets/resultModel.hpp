@@ -19,7 +19,8 @@ namespace hc::search
     class ResultModel final : public QAbstractTableModel
     {
     public:
-        enum Column { Name, Path, Size, Modified, Attributes, Columns };
+        // Pc는 여러 PC를 찾을 때만 이름 바로 뒤에 보인다. 저장한 열 번호를 바꾸지 않으려고 끝에 둔다.
+        enum Column { Name, Path, Size, Modified, Attributes, Pc, Columns };
         ResultModel(const ResultCache& Cache, QObject* Parent);
         int rowCount(const QModelIndex& Parent = {}) const override { return Parent.isValid() ? 0 : count_; }
         int columnCount(const QModelIndex& Parent = {}) const override { return Parent.isValid() ? 0 : Columns; }
@@ -36,10 +37,15 @@ namespace hc::search
         QString Heading(int Column, bool Two = false) const;
         bool Content() const { return query_.content_; }
         index::SnippetRow Snippet(int Row) const;
-        SnippetRequests* snippets_ = nullptr;
+        // 목록이 읽는 캐시를 바꾼다. 내 PC만 찾을 때와 여러 PC를 찾을 때의 캐시가 다르다.
+        void SetCache(const ResultCache& Cache);
+        quint32 Source(int Row) const { return Row >= 0 && Row < cache_->Rows().size() ? cache_->Rows()[Row].source_ : 0; }
+        QHash<quint32,SnippetRequests*> snippets_;
+        QHash<quint32,QString> names_;
         std::function<QIcon(QString,bool,int)> icon_;
     private:
-        const ResultCache& cache_;
+        const ResultCache* cache_;
+        bool replaced_ = false;
         int count_ = 0;
         quint64 view_ = 0;
         Query query_;

@@ -21,6 +21,7 @@
 #include <QJsonArray>
 #include <QFileInfo>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
 #include <QDir>
 #include <QJsonDocument>
 #include <QDateTime>
@@ -76,6 +77,37 @@ namespace hc::plugins
         // Only the approved built-in reader may borrow the original archive.
         // Keep a read-only handle without write/delete sharing for the complete
         // viewer lifetime; neither a copy nor a full archive hash is needed.
+        bool IsRemoteDocument(const EntrySnapshot& Entry)
+        {
+            return Entry.locator_.kind_ == LocatorKind::Plugin && (Entry.locator_.root_.starts_with("sftp://") || Entry.locator_.root_.starts_with("hc://"))
+                && Entry.locator_.nesting_.empty() && !Entry.directory_ && Entry.size_ <= INT64_MAX;
+        }
+
+        // The legacy DOpus entry point requires a local file for identification.
+        // Give it an empty carrier, never access to a remote path or a writable copy.
+        class RemoteLease final : public IMaterializedFileLease
+        {
+        public:
+            RemoteLease(std::shared_ptr<IContentSource> Source, ImageArchiveBroker& Broker)
+                : source_(std::move(Source)), id_(Broker.Share(source_)) {}
+            std::string LocalPath() const override { return Describe().locator_.root_; }
+            EntrySnapshot Describe() const override { return source_->Describe(); }
+            std::size_t Depth() const override { return 0; }
+            QJsonObject Prefix() const
+            {
+                const auto E = Describe();
+                return {{"remoteId", id_}, {"remoteUri", QString::fromStdString(E.locator_.root_)},
+                    {"name", QString::fromStdString(E.name_)}, {"length", qint64(E.size_)}};
+            }
+        private:
+            std::shared_ptr<IContentSource> source_;
+            QString id_;
+        };
+        Result<std::shared_ptr<IMaterializedFileLease>> ShareRemote(const std::shared_ptr<IContentSource>& Source,
+                                                                   ImageArchiveBroker& Broker)
+        {
+            return std::shared_ptr<IMaterializedFileLease>(std::make_shared<RemoteLease>(Source, Broker));
+        }
         class SourceLease final : public IMaterializedFileLease
         {
         public:
@@ -549,6 +581,10 @@ namespace hc::plugins
                     Lease = std::move(Borrowed);
                     return Unit{};
                 }
+                if (DirectInputAllowed && ArchiveBroker && IsRemoteDocument(Source->Describe())) {
+                    Lease = ShareRemote(Source, *ArchiveBroker).Value();
+                    return Unit{};
+                }
                 if(DirectInputAllowed && IsDirectBook(Source->Describe())){
                     auto Borrowed=BorrowBook(Source,WorkContext);if(!Borrowed.HasValue())return Borrowed.Failure();
                     Lease=std::move(Borrowed.Value());
@@ -682,7 +718,7 @@ namespace hc::plugins
                         && Native->Id() == Entry->id_.providerId_ && Entry->id_.revision_.has_value()
                         && !(Resolved.Value().attributes_ & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_REPARSE_POINT));
                 }
-                if (PreviousDirectOriginal != DirectOriginal || (!DirectInputAllowed && !DirectOriginal && dynamic_cast<SourceLease*>(Lease.get()))) Lease.reset();
+                if (PreviousDirectOriginal != DirectOriginal || (!DirectInputAllowed && !DirectOriginal && (dynamic_cast<SourceLease*>(Lease.get()) || dynamic_cast<RemoteLease*>(Lease.get())))) Lease.reset();
                 if (!Policy && !DirectInputAllowed)
                 {
                     auto Prepared = Materialize(Context); if (!Prepared.HasValue()) return Prepared.Failure();
@@ -850,6 +886,13 @@ namespace hc::plugins
                     OpenRequest["compactPreview"] = true;
                 if (!Options.textFont_.isEmpty()) OpenRequest["textFont"] = Options.textFont_;
                 if (DirectInputAllowed) { const auto Prefix = ReadPrefix(Source); if (!Prefix.isEmpty()) OpenRequest["readPrefix"] = Prefix; }
+                QTemporaryFile Carrier(QDir::tempPath() + "/hc-view-XXXXXX.txt");
+                if (auto* Remote = dynamic_cast<RemoteLease*>(Lease.get())) {
+                    if (!Carrier.open()) return Invalid("document-view-carrier");
+                    Carrier.close();
+                    OpenRequest["file"] = Carrier.fileName();
+                    OpenRequest["readPrefix"] = Remote->Prefix();
+                }
                 auto Opened = UiCall([&](OperationContext Calls){ return Host->ViewerCall(WireKind::ViewerOpen, OpenRequest, Calls); });
                 if (!Opened.HasValue())
                 {
@@ -883,8 +926,10 @@ namespace hc::plugins
                         // overwrite the original-provider binding with a read-only slot.
                         if (Slots.size() == 1) {
                             const auto Slot = Slots[0].toObject();
-                            if (Slot["hostSlot"].toBool() && QFileInfo(Slot["path"].toString()).absoluteFilePath().compare(
-                                QFileInfo(QString::fromStdString(Lease->LocalPath())).absoluteFilePath(), Qt::CaseInsensitive) == 0) {
+                            if (Slot["hostSlot"].toBool() && (IsRemoteDocument(*Entry)
+                                ? Slot["path"].toString() == QString::fromStdString(Lease->LocalPath())
+                                : QFileInfo(Slot["path"].toString()).absoluteFilePath().compare(
+                                    QFileInfo(QString::fromStdString(Lease->LocalPath())).absoluteFilePath(), Qt::CaseInsensitive) == 0)) {
                                 // The selection moved on. The slot exists, so its replacement can close it even while it loads.
                                 if (State->Replaced()) { Replaced = true; break; }
                                 if (!Slot["error"].toString().isEmpty()) return Error{ErrorCategory::Unavailable, Slot["error"].toString().toStdString()};
@@ -912,7 +957,7 @@ namespace hc::plugins
                     WaitTrace.reset();
                     if (Replaced) ReplacedLease = Lease;
                     else {
-                    const bool ReadOnlyBook = DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry));
+                    const bool ReadOnlyBook = DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry) || IsRemoteDocument(*Entry));
                     auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Options.writer_;
                     if (!ReadOnlyBook && !Writer && (Entry->locator_.kind_ == LocatorKind::Local || Entry->locator_.kind_ == LocatorKind::Smb) && !(Entry->attributes_ & 1u))
                         Writer = MakeNativeWritableStorage(Entry->locator_.kind_, MakeNativeReadProvider(Entry->locator_.kind_));
@@ -1057,7 +1102,8 @@ namespace hc::plugins
                             PreparationStage("materialize");
                             const bool DirectBook=bool(ArchiveBroker) && IsDirectBook(Input.source_->Describe());
                             const bool DirectImage=bool(ArchiveBroker) && IsDirectNative(Input.source_->Describe());
-                            if(!DirectBook && !DirectImage && !Materializer){auto Created=Factory();if(!Created.HasValue()){Result=Created.Failure();break;}Materializer=std::move(Created.Value());}
+                            const bool Remote = ArchiveBroker && IsRemoteDocument(Input.source_->Describe());
+                            if(!Remote && !DirectBook && !DirectImage && !Materializer){auto Created=Factory();if(!Created.HasValue()){Result=Created.Failure();break;}Materializer=std::move(Created.Value());}
                             hc::document::ImageTraceSpan PrepareTrace("viewer.prepare-input",QString::fromUtf8(Input.source_->Describe().locator_.root_));
                             MaterializationRequest Extraction{Input.source_, {}, {}};
                             if (Replacing && IsRemoteNestedBook(Input.source_->Describe()) && NestedBookFront::Supports(QString::fromUtf8(Input.source_->Describe().name_))) {
@@ -1072,12 +1118,12 @@ namespace hc::plugins
                                 });
                                 Extraction.onWritten_ = [Front](const std::vector<std::byte>& Bytes) { Front->Add(Bytes); };
                             }
-                            auto Materialized = DirectBook?BorrowBook(Input.source_,Reading):DirectImage?BorrowNative(Input.source_,Reading):Materializer->Materialize(std::move(Extraction), PreparationContext(Reading, Input.source_->Describe())).get();
+                            auto Materialized = Remote ? ShareRemote(Input.source_, *ArchiveBroker) : DirectBook?BorrowBook(Input.source_,Reading):DirectImage?BorrowNative(Input.source_,Reading):Materializer->Materialize(std::move(Extraction), PreparationContext(Reading, Input.source_->Describe())).get();
                             ClearPreparation();
                             if (!Materialized.HasValue()) { Result = Materialized.Failure(); break; }
                             const auto Entry = Input.source_->Describe();
-                            if(ArchiveBroker){ArchiveBroker->Allow(QString::fromStdString(Materialized.Value()->LocalPath()));const auto Origin=ReadingSource(Entry);if(!Origin.isEmpty())ArchiveBroker->Allow(Origin["path"].toString());}
-                            const bool ReadOnlyBook = DirectBook || IsNestedBook(Entry);
+                            if(ArchiveBroker && !Remote){ArchiveBroker->Allow(QString::fromStdString(Materialized.Value()->LocalPath()));const auto Origin=ReadingSource(Entry);if(!Origin.isEmpty())ArchiveBroker->Allow(Origin["path"].toString());}
+                            const bool ReadOnlyBook = Remote || DirectBook || IsNestedBook(Entry);
                             auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Input.writer_;
                             if (!ReadOnlyBook && !Writer && (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) && !(Entry.attributes_ & 1u))
                                 Writer = MakeNativeWritableStorage(Entry.locator_.kind_, MakeNativeReadProvider(Entry.locator_.kind_));
@@ -1086,7 +1132,7 @@ namespace hc::plugins
                             const auto Token = Document->Bind(Input.source_, Writer, Writeback, Materialized.Value(), {}, Selected->purpose_ != ViewerPurpose::QuickPreview);
                             if (Token.isEmpty()) { Result = Invalid("document-source-binding"); break; }
                             Inputs.append(QJsonObject{{"path", QString::fromStdString(Materialized.Value()->LocalPath())},
-                                {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", ReadPrefix(Input.source_)}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
+                                {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", Remote ? static_cast<RemoteLease*>(Materialized.Value().get())->Prefix() : ReadPrefix(Input.source_)}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
                                 {"archiveFolder", Document->HasArchiveFolder(Token)}});
                         }
                         // A newer selection is already queued. Nothing of this one was opened and its end is not an error.

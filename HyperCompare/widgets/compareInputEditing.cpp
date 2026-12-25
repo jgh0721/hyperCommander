@@ -1,5 +1,14 @@
 ﻿#include "stdafx.h"
 #include "compareWindow.hpp"
+#include "remoteCompareSave.hpp"
+#include "runtime/binarySession.hpp"
+#include <QPointer>
+#include "runtime/compareStorage.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/document/remoteSaveIssues.hpp"
+#include <QFileDialog>
+#include <QTemporaryDir>
+#include <QSaveFile>
 #include "comparePalette.hpp"
 #include "largeTextView.hpp"
 #include "boundedEditor.hpp"
@@ -21,8 +30,134 @@
 
 namespace hc::compare
 {
+    static QString remoteChangedMessage(const QString &Path)
+    {
+        return Path.startsWith("hc:", Qt::CaseInsensitive) ? QObject::tr("그사이 다른 PC의 파일이 바뀌었습니다")
+            : QObject::tr("그사이 서버의 파일이 바뀌었습니다");
+    }
+
+    void ReviewRemoteSave(QWidget *Owner, QLabel *Status, const Snapshot &Source, QString Error,
+        SaveEditedDocument Save, std::function<void(const Snapshot &)> Installed)
+    {
+        Error = Error.section('\n', 0, 0);
+        const bool Changed = Error == "InputChangedBeforeSave" || Error == "save.changed" || Error == "stream.stale";
+        Status->setText(Changed ? remoteChangedMessage(Source.path_) : CompareRemoteError(Error));
+        auto *Read = new QFutureWatcher<std::optional<Snapshot>>(Owner);
+        QObject::connect(Read, &QFutureWatcherBase::finished, Owner, [=, Guard = QPointer<QWidget>(Owner)] {
+            auto Current = Read->result();
+            Read->deleteLater();
+            document::RemoteDocument Doc;
+            Doc.path_ = Source.path_;
+            Doc.entry_ = Source.entry_;
+            Doc.name_ = CompareConnectionName(Doc.path_);
+            Doc.display_ = CompareDisplay(Doc.path_).mid(Doc.name_.size() + 1);
+            for (auto Profile : CompareProfiles()["items"].toArray())
+                if (Profile.toObject()["id"] == Doc.path_.section('/', 2, 2)) Doc.user_ = Profile.toObject()["user"].toString();
+            using Category = storage::ErrorCategory;
+            const auto Kind = Changed ? Category::StaleRevision : Error == "save.denied" || Error == "file.denied" ?
+                Category::AccessDenied : Category::Unavailable;
+            document::SaveIssue(Owner, Doc, {Kind, Error.toStdString()}, Current ? std::optional(Current->entry_) : std::nullopt,
+                bool(Current), [=](document::RemoteChoice Choice) {
+                    using Action = document::RemoteChoice;
+                    if (!Guard || Choice == Action::Cancel) return;
+                    Snapshot Target = Source;
+                    std::shared_ptr<QTemporaryDir> Temp;
+                    if (Choice == Action::Replace) {
+                        if (!Current) return;
+                        Target.entry_ = Current->entry_;
+                        Target.streamedHash_ = Current->RawHash();
+                    } else {
+                        Target.exists_ = false;
+                        Target.entry_ = {};
+                        Target.streamedHash_.clear();
+                        if (Choice == Action::Compare) {
+                            Temp = std::make_shared<QTemporaryDir>();
+                            if (!Temp->isValid()) { Status->setText(QObject::tr("임시 폴더를 만들 수 없습니다.")); return; }
+                            Target.path_ = Temp->filePath("edited-" + Doc.display_.section('/', -1));
+                        } else if (Choice == Action::Local) {
+                            Target.path_ = QFileDialog::getSaveFileName(Owner, QObject::tr("이 PC에 저장"));
+                            if (Target.path_.isEmpty()) return;
+                        } else if (Choice == Action::Rename) {
+                            bool Ok = false;
+                            const auto Name = hc::ui::InputDialog::getText(Owner, QObject::tr("다른 이름으로 저장"),
+                                QObject::tr("새 파일 이름"), QLineEdit::Normal, Doc.display_.section('/', -1), &Ok);
+                            if (!Ok) return;
+                            auto Raw = remote::NameBytes(Name, CompareCharset(Source.path_));
+                            auto Parent = remote::Parent(CompareLocation(Source.path_));
+                            auto Other = Raw && Parent ? remote::Child(*Parent, *Raw) : std::nullopt;
+                            if (!Other || CompareKey(remote::Uri(*Other)) == CompareKey(Source.path_)) {
+                                Status->setText(QObject::tr("이 폴더에 쓸 수 있는 다른 파일 이름을 입력하세요."));
+                                return;
+                            }
+                            Target.path_ = remote::Uri(*Other);
+                        } else return;
+                    }
+                    if (!Guard) return;
+                    using Reply = QPair<Snapshot, QString>;
+                    auto *Write = new QFutureWatcher<Reply>(Owner);
+                    QObject::connect(Write, &QFutureWatcherBase::finished, Owner, [=] {
+                        const auto Result = Write->result();
+                        Write->deleteLater();
+                        if (!Result.second.isEmpty()) { Status->setText(CompareRemoteError(Result.second)); return; }
+                        if (Temp) {
+                            Request Pair;
+                            Pair.file1_ = Target.path_;
+                            Pair.file2_ = Source.path_;
+                            Pair.resourceLifetime_ = Temp;
+                            auto *Window = new CompareWindow(Pair);
+                            Window->setAttribute(Qt::WA_DeleteOnClose);
+                            Window->show();
+                        } else if (Choice == Action::Replace) Installed(Result.first);
+                        else Status->setText(QObject::tr("사본을 저장했습니다."));
+                    });
+                    Write->setFuture(QtConcurrent::run([Save, Target] {
+                        try { return Reply{Save(Target, Budget{}), QString{}}; }
+                        catch (const std::exception &Failure) { return Reply{Snapshot{}, QString::fromUtf8(Failure.what())}; }
+                    }));
+                });
+        });
+        Read->setFuture(QtConcurrent::run([Source, Changed]() -> std::optional<Snapshot> {
+            if (Changed) try { return OpenBinary(Source.path_, {}).original_; }
+            catch (const std::exception &) {}
+            return {};
+        }));
+    }
+
     namespace
     {
+        // Save a separate sibling without changing the open buffer or its overwrite baseline.
+        void saveRemoteCopy(QWidget *Owner, QLabel *Status, Snapshot Source, QByteArray Text)
+        {
+            bool Accepted = false;
+            const auto Name = hc::ui::InputDialog::getText(Owner, QObject::tr("다른 이름으로 저장"), QObject::tr("새 파일 이름"),
+                QLineEdit::Normal, CompareDisplay(Source.path_).section('/', -1), &Accepted);
+            if (!Accepted) return;
+            const auto At = remote::Parse(Source.path_, CompareCharset(Source.path_));
+            const auto Parent = At ? remote::Parent(*At) : std::nullopt;
+            const auto Encoded = remote::NameBytes(Name, CompareCharset(Source.path_));
+            const auto Child = Parent && Encoded ? remote::Child(*Parent, *Encoded) : std::nullopt;
+            if (!Child || CompareKey(remote::Uri(*Child)) == CompareKey(Source.path_)) {
+                Status->setText(QObject::tr("이 폴더에 쓸 수 있는 다른 파일 이름을 입력하세요."));
+                return;
+            }
+            Source.path_ = remote::Uri(*Child);
+            Source.exists_ = false;
+            Source.entry_ = {};
+            auto *Watcher = new QFutureWatcher<InputSaveResult>(Owner);
+            const auto Peer = Source.path_.startsWith("hc:", Qt::CaseInsensitive);
+            QObject::connect(Watcher, &QFutureWatcherBase::finished, Owner, [Watcher, Status, Peer] {
+                const auto Saved = Watcher->result();
+                Watcher->deleteLater();
+                Status->setText(Saved.error_.isEmpty() ? (Peer ? QObject::tr("다른 PC에 사본을 저장했습니다.") : QObject::tr("서버에 사본을 저장했습니다.")) : CompareRemoteError(Saved.error_));
+            });
+            Status->setText(Peer ? QObject::tr("다른 PC에 사본을 저장하는 중…") : QObject::tr("서버에 사본을 저장하는 중…"));
+            Watcher->setFuture(QtConcurrent::run([Source = std::move(Source), Text = std::move(Text)] {
+                Budget Limits;
+                Limits.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+                return SaveInputBuffer(Source, Text, Limits);
+            }));
+        }
+
         QByteArray bytes(ScintillaEditBase* Editor)
         {
             QByteArray value(qsizetype(Editor->send(SCI_GETLENGTH)) + 1, '\0');
@@ -76,17 +211,69 @@ namespace hc::compare
                 result_.inputs_[side] = saved.snapshot_; editors_[side]->send(SCI_SETSAVEPOINT);
                 inputError_.clear(); invalidateInputComparison();
             }
+            else if (RemotePath(saved.snapshot_.path_)) inputSaveError_ =
+                saved.error_ == "save.changed" ? remoteChangedMessage(saved.snapshot_.path_) :
+                saved.error_ == "save.denied" ? tr("이 파일을 저장할 권한이 없습니다") : CompareRemoteError(saved.error_);
             else inputSaveError_ = tr("FILE %1 저장 실패: %2").arg(side + 1).arg(saved.error_);
             updateMerge();
             state_->setToolTip(QString::fromUtf8(QJsonDocument(QJsonObject{{"error", saved.error_}, {"committed", saved.committed_}, {"warnings", saved.warnings_}, {"recovery", saved.recovery_}}).toJson()));
             if (saved.error_.isEmpty() && (!saved.warnings_.isEmpty() || !saved.recovery_.isEmpty())) state_->setText(tr("저장 완료 — 복구 기록·임시 파일 정리 확인 필요"));
+            if (!closing_ && !saved.committed_ && RemotePath(saved.snapshot_.path_) && !saved.error_.isEmpty()) {
+                const auto &Source = saved.snapshot_;
+                document::RemoteDocument Doc;
+                Doc.path_ = Source.path_;
+                Doc.entry_ = Source.entry_;
+                Doc.name_ = CompareConnectionName(Doc.path_);
+                Doc.display_ = CompareDisplay(Doc.path_).mid(Doc.name_.size() + 1);
+                for (auto Profile : CompareProfiles()["items"].toArray())
+                    if (Profile.toObject()["id"] == Doc.path_.section('/', 2, 2))
+                        Doc.user_ = Profile.toObject()["user"].toString();
+                const auto Category = saved.error_ == "save.changed" ? storage::ErrorCategory::StaleRevision :
+                    saved.error_ == "save.denied" ? storage::ErrorCategory::AccessDenied : storage::ErrorCategory::Unavailable;
+                document::SaveIssue(this, Doc, {Category, saved.error_.toStdString()},
+                    saved.current_ ? std::optional(saved.current_->entry_) : std::nullopt, true,
+                    [this, side, saved](document::RemoteChoice Choice) {
+                        using ChoiceType = document::RemoteChoice;
+                        if (Choice == ChoiceType::Cancel || busy() || side >= result_.inputs_.size() ||
+                            result_.inputs_[side].path_ != saved.snapshot_.path_) return;
+                        if (Choice == ChoiceType::Replace && saved.current_) {
+                            result_.inputs_[side] = *saved.current_;
+                            saveInput(side);
+                            return;
+                        }
+                        if (Choice == ChoiceType::Rename) {
+                            saveRemoteCopy(this, state_, saved.snapshot_, bytes(editors_[side]));
+                            return;
+                        }
+                        auto Data = document::EncodeDocumentText(QString::fromUtf8(bytes(editors_[side])),
+                            saved.snapshot_.encoding_, saved.snapshot_.bom_);
+                        if (!Data.HasValue()) { state_->setText(tr("문자 인코딩을 확인하세요.")); return; }
+                        const bool Merge = Choice == ChoiceType::Compare;
+                        auto Folder = Merge ? std::make_shared<QTemporaryDir>() : nullptr;
+                        if (Folder && !Folder->isValid()) { state_->setText(tr("임시 폴더를 만들 수 없습니다.")); return; }
+                        const auto Path = Merge ? Folder->filePath("edited.txt") : QFileDialog::getSaveFileName(this, tr("다른 이름으로 저장"));
+                        if (Path.isEmpty()) return;
+                        QSaveFile File(Path);
+                        if (!File.open(QIODevice::WriteOnly) || File.write(Data.Value()) != Data.Value().size() || !File.commit()) {
+                            state_->setText(tr("이 PC에 저장하지 못했습니다.")); return;
+                        }
+                        if (!Merge) { state_->setText(tr("이 PC에 사본을 저장했습니다.")); return; }
+                        Request Next;
+                        Next.file1_ = Path;
+                        Next.file2_ = saved.snapshot_.path_;
+                        Next.resourceLifetime_ = Folder;
+                        auto *Window = new CompareWindow(Next);
+                        Window->setAttribute(Qt::WA_DeleteOnClose);
+                        Window->show();
+                    });
+            }
             if (closing_) close();
         });
     }
     void CompareWindow::bindInputEditors()
     {
         changedInputs_.fill(false);
-        sourceEditing_ = !request_.readOnlyInputs_ && !merge_ && result_.extension_.isEmpty() && !result_.operation_.startsWith("directory") && result_.inputs_.size() >= 2;
+        sourceEditing_ = std::none_of(result_.inputs_.cbegin(), result_.inputs_.cend(), [](const auto &Item) { return Item.entry_.locator_.kind_ == storage::LocatorKind::Archive; }) && !request_.readOnlyInputs_ && !merge_ && result_.extension_.isEmpty() && !result_.operation_.startsWith("directory") && result_.inputs_.size() >= 2;
         sourcePending_ = false; sourceValid_ = true; activeInput_ = 0; inputError_.clear(); inputSaveError_.clear(); ++bufferGeneration_;
         if (!sourceEditing_) return;
         for (int i = 0; i < editors_.size(); ++i)

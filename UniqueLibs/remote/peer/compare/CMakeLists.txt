@@ -1,0 +1,5 @@
+qt_add_library(hc_peer_compare STATIC compare.cpp)
+target_include_directories(hc_peer_compare PRIVATE ${PROJECT_SOURCE_DIR}/commonLibs/remote)
+target_link_libraries(hc_peer_compare PUBLIC hc_peer_executor)
+target_compile_definitions(hc_peer_compare PRIVATE NOMINMAX HC_REMOTE_SIGNED=$<AND:$<BOOL:${HC_PRODUCT_SIGNING}>,$<CONFIG:Release>>)
+target_compile_options(hc_peer_compare PRIVATE /utf-8)

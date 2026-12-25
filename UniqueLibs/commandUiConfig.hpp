@@ -93,14 +93,14 @@ inline bool IsViewScopedCommand(const QString& Id)
 inline bool IsSystemViewGlobalCommand(const QString& Id)
 {
     const auto Command = CommandId(Id);
-    static const QStringList Prefixes{"hc.tab.", "hc.system.", "hc.service.", "hc.process.", "hc.registry.", "hc.systemEnvironment.", "hc.audio.", "hc.panel.",
+    static const QStringList Prefixes{"hc.tab.", "hc.system.", "hc.service.", "hc.process.", "hc.registry.", "hc.systemEnvironment.", "hc.audio.", "hc.panel.", "hc.terminal.",
                                       "hc.navigate.gotoDrive", "hc.commandLine.", "hc.app.", "hc.menu."};
     for (const auto& Prefix : Prefixes)
         if (Command.startsWith(Prefix)) return true;
     static const QStringList Exact{"hc.navigate.systemProcesses", "hc.navigate.systemServices", "hc.navigate.systemRegistry", "hc.navigate.systemEnvironment",
                                    "hc.navigate.refresh", "hc.navigate.forceRefresh", "hc.navigate.back", "hc.navigate.forward",
                                    "hc.navigate.path", "hc.navigate.favorites", "hc.search.focus", "hc.search.everything", "hc.search.window",
-                                   "hc.viewer.quick", "hc.viewer.close", "hc.settings.show", "hc.jobs.show", "hc.automation.show"};
+                                   "hc.viewer.quick", "hc.viewer.close", "hc.settings.show", "hc.connection.add", "hc.jobs.show", "hc.automation.show"};
     return Exact.contains(Command);
 }
 
@@ -358,9 +358,8 @@ inline QString CommandLineShortcut(const QKeyEvent& Event, const QJsonObject& Ov
     return CommandId(Values.value(Key));
 }
 
-inline QString CommandLinePrompt(const QString& Path, int MaxCharacters = 36)
+inline QString ShortenedPrompt(const QString& Full, int MaxCharacters)
 {
-    const auto Full = Path.endsWith(u'>') ? Path : Path + u'>';
     const auto Characters = Full.toUcs4();
     MaxCharacters = qMax(8, MaxCharacters);
     if (Characters.size() <= MaxCharacters) return Full;
@@ -369,6 +368,11 @@ inline QString CommandLinePrompt(const QString& Path, int MaxCharacters = 36)
     // Count Unicode code points so an emoji/supplementary character is intact.
     return QString::fromUcs4(Characters.constData(), Prefix) + "..."
         + QString::fromUcs4(Characters.constData() + Characters.size() - Suffix, Suffix);
+}
+
+inline QString CommandLinePrompt(const QString& Path, int MaxCharacters = 36)
+{
+    return ShortenedPrompt(Path.endsWith(u'>') ? Path : Path + u'>', MaxCharacters);
 }
 
 // RegisterHotKey form of a key: virtual key and MOD_* flags without MOD_NOREPEAT. A punctuation key also

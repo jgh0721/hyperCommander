@@ -12,6 +12,8 @@ namespace hc::search
     struct FacetOption {
         QString id_, label_, expression_;
         bool enabled_ = true;
+        // 이 번호의 PC에서 온 행만 센다. 조건식이 비면 그 PC의 모든 행이다.
+        std::optional<quint32> source_ = {};
         bool operator==(const FacetOption&) const = default;
     };
     struct FacetGroup {

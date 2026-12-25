@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "batch.hpp"
+#include "compareStorage.hpp"
 #include "controllerMemory.hpp"
 #include "requestFile.hpp"
 #include "decisionPlan.hpp"
@@ -35,11 +36,11 @@ namespace hc::compare
             QSet<QString> ids; std::vector<Job> result; QVector<Access> accesses;
             const auto add = [&](const QString& Path, int Job, bool Write) {
                 if (Path.isEmpty() || Path == "-") return; Limits.Check(); Access item{CheckedDirectoryPath(Path), {}, Job, Write};
-                if (QFileInfo::exists(item.path_))
+                if (!RemotePath(item.path_) && QFileInfo::exists(item.path_))
                 {
                     storage::OperationContext ctx; ctx.deadline_ = Limits.deadline_; ctx.workerRead_ = true;
-                    const storage::Locator locator{item.path_.startsWith("//") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, item.path_.toUtf8().toStdString()};
-                    const auto entry = storage::MakeNativeReadProvider(locator.kind_)->Resolve(locator, ctx).get(); if (!entry.HasValue()) throw Failure(entry.Failure().code_);
+                    const auto locator = CompareLocation(item.path_);
+                    const auto entry = CompareReader(locator)->Resolve(locator, ctx).get(); if (!entry.HasValue()) throw Failure(entry.Failure().code_);
                     if (entry.Value().id_.revision_) { const auto token = QString::fromStdString(entry.Value().id_.revision_->token_); const auto at = token.indexOf(":identity:"); if (at >= 0) item.identity_ = token.mid(at); }
                 }
                 for (const auto& previous : accesses)

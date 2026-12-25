@@ -28,21 +28,6 @@ struct Handle {
     Handle& operator=(const Handle&) = delete;
     ~Handle() { if (value_ && value_ != INVALID_HANDLE_VALUE) CloseHandle(value_); }
 };
-// An incomplete inventory must never cause partial publication or retirement.
-void CheckPluginCarriers(const std::vector<Json>& Files) {
-    const auto Prefix = std::string(layout::RootCarrier) + '/';
-    const auto Package = Prefix + layout::HyperTagPackage + '/';
-    std::vector<std::string_view> Found;
-    for (const auto& File : Files) {
-        const std::string_view Relative = File.At("path", Json::Kind::String).text_;
-        if (!Relative.starts_with(Package)) continue;
-        const auto Name = Relative.substr(Prefix.size());
-        if (std::ranges::find(policy::CarriedRootFiles, Name) == policy::CarriedRootFiles.end()
-            || std::ranges::find(Found, Name) != Found.end()) throw std::runtime_error("update-plugin-carriers");
-        Found.push_back(Name);
-    }
-    if (!Found.empty() && Found.size() != 3) throw std::runtime_error("update-plugin-carriers");
-}
 struct Carried { std::string name_, relative_, hash_; std::uint64_t size_ = 0; Path carrier_, target_; };
 // Debug builds are unsigned; their inventory hash alone ties a copy to the build.
 void VerifyCarried(const Path& File, const Carried& Item, std::string_view Relative) {
@@ -78,8 +63,14 @@ void Place(const Carried& Item, bool ProtectedService, bool Aside) {
     CheckPlainPath(Item.target_.parent_path());
     std::filesystem::create_directories(Item.target_.parent_path());
     CheckPlainPath(Item.target_.parent_path());
-    const auto Temp = Path(Item.target_.wstring() + L".hc-promote"); CheckPlainPath(Temp);
-    if (std::filesystem::exists(Temp) && !Retried([&] { return DeleteFileW(Temp.c_str()) != FALSE; })) Fail("update-promote-temp", Temp);
+    auto Temp = Path(Item.target_.wstring() + L".hc-promote"); CheckPlainPath(Temp);
+    const bool Nested = Item.name_.find('/') != std::string::npos;
+    // Leave a pre-existing WFX scratch file alone, including after an interrupted copy.
+    if (Item.name_.starts_with(std::string(layout::HyperSshPackage) + '/') && std::filesystem::is_regular_file(Temp)) {
+        Temp += L"." + std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(GetTickCount64());
+        CheckPlainPath(Temp);
+    }
+    if (!Item.name_.starts_with(std::string(layout::HyperSshPackage) + '/') && std::filesystem::exists(Temp) && !Retried([&] { return DeleteFileW(Temp.c_str()) != FALSE; })) Fail("update-promote-temp", Temp);
     // A read-only folder fails at once instead of after the transient-lock retries.
     { Handle Probe; Probe.value_ = CreateFileW(Temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (Probe.value_ == INVALID_HANDLE_VALUE) Fail("update-promote-access", Temp); }
@@ -92,7 +83,7 @@ void Place(const Carried& Item, bool ProtectedService, bool Aside) {
         }
         { Handle Flush; Flush.value_ = CreateFileW(Temp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
           if (Flush.value_ == INVALID_HANDLE_VALUE || !FlushFileBuffers(Flush.value_)) Fail("update-promote-flush", Temp); }
-        if (!Retried([&] { return MoveFileExW(Temp.c_str(), Item.target_.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE; })) {
+        if (!Retried([&] { return MoveFileExW(Temp.c_str(), Item.target_.c_str(), (Nested ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH) != FALSE; })) {
             if (!Aside || GetLastError() != ERROR_ACCESS_DENIED) Fail("update-promote-move", Item.target_);
             MoveOverRunningImage(Temp, Item.target_);
         }
@@ -175,7 +166,7 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
         }
         if (Stale.empty()) return Result;
         for (const auto* Item : Stale)
-            if (std::filesystem::exists(Item->target_) && !ProductSigned(Item->target_, Item->name_)) return Stop(PromotionStatus::Foreign);
+            if (std::filesystem::exists(Item->target_) && (Item->name_.find('/') != std::string::npos || !ProductSigned(Item->target_, Item->name_))) return Stop(PromotionStatus::Foreign);
         for (const auto* Item : Stale) VerifyCarried(Item->carrier_, *Item, Item->relative_);
         const auto Indexer = std::ranges::find_if(Stale, [](const Carried* Item) { return Item->name_ == "hc-indexd.exe"; });
         const bool ChangesIndexer = Indexer != Stale.end();
@@ -210,7 +201,25 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
         }
         // An accepted writable installation takes the same atomic placement as any portable copy: the new
         // file belongs to this user, which its recorded acceptance covers (index-service-owner).
-        const auto PlaceAll = [&] { for (const auto* Item : Stale) Place(*Item, ProtectedService, IndexerAside && Item->name_ == "hc-indexd.exe"); };
+        const auto PlaceAll = [&] {
+            std::vector<const Carried*> Created;
+            Created.reserve(Stale.size());
+            try {
+                for (const auto* Item : Stale) {
+                    Place(*Item, ProtectedService, IndexerAside && Item->name_ == "hc-indexd.exe");
+                    if (Item->name_.find('/') != std::string::npos) Created.push_back(Item);
+                }
+            } catch (...) {
+                // Nested targets were created exclusively. Preserve any subsequent user change.
+                for (const auto* Item : Created) {
+                    try {
+                        CheckPlainPath(Item->target_);
+                        if (HashFile(Item->target_) == Item->hash_) DeleteFileW(Item->target_.c_str());
+                    } catch (const std::exception&) {}
+                }
+                throw;
+            }
+        };
         if (std::filesystem::exists(Root / L".update/active.json")) {
             // An elevated process never changes a transaction (update-contract.json elevatedInstall).
             if (Elevated()) return Stop(PromotionStatus::Pending);
@@ -277,10 +286,12 @@ RetireResult RetireCarriers(const Path& InputRoot) {
         }
         std::error_code Ignored;
         const auto Folder = Root / Wide(std::string(layout::RootCarrier));
-        for (auto Dir = Folder / Wide(layout::HyperTagPackage); Dir != Folder; Dir = Dir.parent_path()) {
-            CheckPlainPath(Dir);
-            if (!std::filesystem::is_directory(Dir, Ignored) || !std::filesystem::is_empty(Dir, Ignored)) break;
-            RemoveDirectoryW(Dir.c_str());
+        for (const auto Package : {layout::HyperTagPackage, layout::HyperSshPackage}) {
+            for (auto Dir = Folder / Wide(Package); Dir != Folder; Dir = Dir.parent_path()) {
+                CheckPlainPath(Dir);
+                if (!std::filesystem::is_directory(Dir, Ignored) || !std::filesystem::is_empty(Dir, Ignored)) break;
+                RemoveDirectoryW(Dir.c_str());
+            }
         }
         if (std::filesystem::is_directory(Folder, Ignored) && std::filesystem::is_empty(Folder, Ignored)) std::filesystem::remove(Folder, Ignored);
         Result.retired_ = true;

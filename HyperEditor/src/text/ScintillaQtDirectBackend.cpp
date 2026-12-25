@@ -443,7 +443,8 @@ ScintillaQtDirectBackend::ScintillaQtDirectBackend(QWidget* editorParent, QObjec
 	m_editor->send(sciMessage(SCI_SETCONTROLCHARSYMBOL), static_cast<sptr_t>(' '));
 
 	m_editor->send(sciMessage(SCI_SETCODEPAGE), Scintilla::CpUtf8);
-	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, static_cast<sptr_t>(Scintilla::MarginType::Number));
+	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, property("remoteLine").isValid()
+        ? SC_MARGIN_RTEXT : static_cast<sptr_t>(Scintilla::MarginType::Number));
 	configureBraceHighlightIndicators();
 	configureCodeFolding(m_codeFoldingEnabled);
 	updateLineNumberMargin();
@@ -573,7 +574,8 @@ void ScintillaQtDirectBackend::applySettings(const ScintillaEditorSettings& sett
 
     static_cast<CurrentLineEditBase*>(m_editor.data())->SetCaretOptions(settings.caret_);
 	m_editor->send(sciMessage(SCI_SETCODEPAGE), settings.useUtf8 ? Scintilla::CpUtf8 : 0);
-	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, static_cast<sptr_t>(Scintilla::MarginType::Number));
+	m_editor->send(sciMessage(SCI_SETMARGINTYPEN), 0, property("remoteLine").isValid()
+        ? SC_MARGIN_RTEXT : static_cast<sptr_t>(Scintilla::MarginType::Number));
 	m_editor->send(sciMessage(SCI_SETINDENTATIONGUIDES),
 		settings.showIndentationGuides ? static_cast<sptr_t>(settings.indentGuideStyle) : static_cast<sptr_t>(Scintilla::IndentView::None));
 	m_editor->send(sciMessage(SCI_SETINDENT), settings.tabWidth);
@@ -1609,7 +1611,10 @@ void ScintillaQtDirectBackend::paintCurrentLine(const QPaintEvent* Event)
 		const qreal Baseline = Band.number.top() + std::floor(QFontMetricsF(Font, Viewport).ascent())
 			+ static_cast<qreal>(Send(SCI_GETEXTRAASCENT));
         Font.setBold(Paint.bold_);
-		const QString Text = QString::number(Band.line + 1);
+        // A partial remote document has no absolute number until the server has counted its prefix.
+        const auto First = property("remoteLine");
+        const QString Text = !First.isValid() ? QString::number(Band.line + 1)
+            : First.toLongLong() < 0 ? QString() : QLocale().toString(First.toLongLong() + Band.line + 1);
 		const qreal Right = Band.number.left() + Band.number.width() - kMarginNumberPadding;
 		Painter.setFont(Font);
         const auto Normal = Send(SCI_STYLEGETFORE, STYLE_LINENUMBER);
@@ -1796,6 +1801,13 @@ void ScintillaQtDirectBackend::updateLineNumberMargin(int minimumDigits)
 		return;
 	}
 
+    const auto Base = property("remoteLine");
+    if (Base.isValid()) {
+        const auto Largest = QLocale().toString(qMax(0LL, Base.toLongLong()) + lineCount()).toUtf8();
+        const auto Width = Send(SCI_TEXTWIDTH, STYLE_LINENUMBER, reinterpret_cast<qintptr>(Largest.constData()));
+        Send(SCI_SETMARGINWIDTHN, 0, Width + 12);
+        return;
+    }
 	const int digits = qMax(minimumDigits, QString::number(qMax(1, lineCount())).size());
 	const QFontMetrics metrics(m_editorFont.resolve(m_editor->font()));
 	const int width = metrics.horizontalAdvance(QString(digits, QLatin1Char('9'))) + 12;

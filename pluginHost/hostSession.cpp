@@ -85,10 +85,12 @@ namespace hc::plugins
             Context.reportProgress_ = [Job](const OperationContext::Progress& Value) { std::lock_guard Lock(Job->mutex_); Job->detail_ = Value; };
             Context.interactionPrompt_ = [Job](const ProviderInteractionRequest& Request, const OperationContext& Operation) -> Result<ProviderInteractionReply> {
                 std::unique_lock Lock(Job->mutex_);
+                if (Job->result_) return Error{ErrorCategory::Cancelled, "session-ended"};
                 if (Job->prompt_) return HostError("session-interaction-busy");
                 Job->prompt_ = Request; Job->prompt_->id_ = std::to_string(++Job->promptSerial_);
                 while (!Job->answer_)
                 {
+                    if (Job->result_) { Job->prompt_.reset(); return Error{ErrorCategory::Cancelled, "session-ended"}; }
                     if (const auto Cancel = Operation.Check({"plugin-host"})) { Job->prompt_.reset(); return *Cancel; }
                     Job->changed_.wait_for(Lock, std::chrono::milliseconds(20));
                 }
@@ -152,7 +154,17 @@ namespace hc::plugins
             if (Prompt && QString::fromStdString(Prompt->id_) != SentPrompt)
             {
                 SentPrompt = QString::fromStdString(Prompt->id_);
-                auto Sent = Send(WireKind::InteractionRequest, Json({{"id", SentPrompt}, {"kind", int(Prompt->kind_)}, {"subject", QString::fromStdString(Prompt->subject_)}, {"attempt", int(Prompt->attempt_)}}));
+                QJsonObject Query{{"id", SentPrompt}, {"kind", int(Prompt->kind_)}, {"subject", QString::fromStdString(Prompt->subject_)}, {"attempt", int(Prompt->attempt_)}};
+                if (Prompt->kind_ == ProviderInteractionKind::WfxRequest || Prompt->kind_ == ProviderInteractionKind::WfxCrypt) {
+                    Query["type"] = Prompt->type_;
+                    Query["capacity"] = int(Prompt->capacity_);
+                    Query["title"] = QString::fromStdString(Prompt->title_);
+                    Query["text"] = QString::fromStdString(Prompt->text_);
+                    Query["initial"] = QString::fromStdString(Prompt->initial_);
+                }
+                auto Bytes = Json(Query);
+                auto Sent = Send(WireKind::InteractionRequest, Bytes);
+                Bytes.fill(0);
                 if (!Sent.HasValue()) { Job->stop_.request_stop(); return Sent; }
             }
             const auto Now = std::chrono::steady_clock::now();

@@ -85,17 +85,18 @@ namespace hc::search
         P.drawText(Area,Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine,Value);
     }
 
-    void ResultDelegate::paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Cell) const
+    void ResultDelegate::paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Slot) const
     {
         using namespace fm::filelist;
         const auto& C = themeColorsFor(view_);
-        const int Column = Cell.column();
+        const int Column = order_.value(Slot.column(),Slot.column());
+        const auto Cell = Slot.siblingAtColumn(Column);
         const auto R = Option.rect;
         auto& P = *Painter;
         P.save();
         P.setClipRect(R,Qt::IntersectClip);
         P.fillRect(R,C[T::Surface]);
-        if (dim_) P.setOpacity(.45);
+        if (dim_ || lost_.contains(model_->Source(Cell.row()))) P.setOpacity(.45);
         if (selection_.contains(Cell.row())) P.fillRect(R,C[T::AccentSoft]);
         const auto First = Cell.siblingAtColumn(0);
         const auto Value = Cell.data().toString();
@@ -103,7 +104,7 @@ namespace hc::search
         const auto Pair = colors_.value(Ext);
         const auto Ink = C.isDark() ? Pair.second : Pair.first;
         const bool Aux = Column == ResultModel::Path || Column == ResultModel::Attributes;
-        P.setPen(Aux ? C[T::Fg2] : Ink.isValid() ? Ink : C[T::Fg]);
+        P.setPen(Aux ? C[T::Fg2] : Column != ResultModel::Pc && Ink.isValid() ? Ink : C[T::Fg]);
         auto Area = R.adjusted(8,0,-8,0);
         if (Column == ResultModel::Name) {
             const auto Icon = ResultDelegate::Icon(R,two_);
@@ -132,7 +133,7 @@ namespace hc::search
             if (Column == ResultModel::Path && model_->Content()) snippet(P,Area,Cell.row());
             else if (Column == ResultModel::Path) text(P,Area,Value,true);
             else {
-                const auto Align = Column == ResultModel::Size ? Qt::AlignRight : Qt::AlignHCenter;
+                const auto Align = Column == ResultModel::Size ? Qt::AlignRight : Column == ResultModel::Pc ? Qt::AlignLeft : Qt::AlignHCenter;
                 P.drawText(Area,Align | Qt::AlignVCenter,P.fontMetrics().elidedText(Value,Qt::ElideRight,Area.width()));
             }
         }

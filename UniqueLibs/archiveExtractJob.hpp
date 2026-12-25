@@ -16,6 +16,10 @@ struct ExtractRequest {
     std::string includePattern_ = "*.*";
     ConflictPolicy conflict_ = ConflictPolicy::Ask;
     std::shared_ptr<IFileElevationService> elevation_;
+    // Exact member names per outer archive. Empty means the entire archive.
+    std::map<std::string, std::vector<std::string>> members_;
+    storage::PasswordPrompt saved_;
+    bool preserveTime_ = true;
 };
 storage::Result<PreparedJob> PrepareExtract(ExtractRequest Request, storage::OperationContext Context = {});
 }

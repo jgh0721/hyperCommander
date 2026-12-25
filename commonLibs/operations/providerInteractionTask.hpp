@@ -52,7 +52,9 @@ namespace hc::operations
                 };
                 Context.operation_.interactionStart_ = [Shared, Stop = closing_.get_token(), Committing = Context.committing_](const storage::ProviderInteractionRequest& Request, const storage::OperationContext&) {
                     if (Stop.stop_requested()) return storage::Ready<storage::ProviderInteractionReply>(storage::Error{storage::ErrorCategory::Cancelled, "cancelled"});
-                    if (Committing || Request.kind_ != storage::ProviderInteractionKind::Password)
+                    const bool Wfx = Request.kind_ == storage::ProviderInteractionKind::WfxRequest
+                        || Request.kind_ == storage::ProviderInteractionKind::WfxResume;
+                    if (Committing || (!Wfx && Request.kind_ != storage::ProviderInteractionKind::Password))
                         return storage::Ready<storage::ProviderInteractionReply>(storage::Error{storage::ErrorCategory::Unsupported, "job-provider-interaction-unavailable"});
                     std::lock_guard Lock(Shared->mutex_);
                     if (Stop.stop_requested()) return storage::Ready<storage::ProviderInteractionReply>(storage::Error{storage::ErrorCategory::Cancelled, "cancelled"});
@@ -110,6 +112,14 @@ namespace hc::operations
         {
             promptShown_ = true;
             JobStep Step{JobState::WaitingForUser};
+            if (pending_->prompt_->kind_ != storage::ProviderInteractionKind::Password) {
+                // No plugin text, default, or answer in source/destination, job
+                // events or journal. Crypt operations stay in the vault channel.
+                Step.interaction_ = InteractionRequest{{}, InteractionKind::Provider, "wfx-interaction-required",
+                    {InteractionChoice::Confirm, InteractionChoice::Skip, InteractionChoice::Cancel}};
+                Step.interaction_->provider_ = std::make_shared<const storage::ProviderInteractionRequest>(*pending_->prompt_);
+                return Step;
+            }
             Step.interaction_ = InteractionRequest{{}, InteractionKind::Password, "provider-password-required", {InteractionChoice::Confirm, InteractionChoice::Cancel}};
             Step.interaction_->source_ = pending_->prompt_->subject_;
             Step.interaction_->passwordAttempt_ = pending_->prompt_->attempt_;

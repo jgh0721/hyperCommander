@@ -12,7 +12,7 @@ namespace hc::operations
     const char* StateName(JobState State);
     // Logical absolute paths; no filesystem access on the submitting/UI thread.
     std::string FileOperationPath(std::string Path);
-    enum class InteractionKind { Overwrite, Rename, Elevation, Password, DeleteConfirmation, RetryFailure, ReadOnlyRemoval };
+    enum class InteractionKind { Overwrite, Rename, Elevation, Password, DeleteConfirmation, RetryFailure, ReadOnlyRemoval, Provider };
     enum class InteractionChoice { Replace, Skip, Rename, Retry, Elevate, Confirm, Cancel, ConfirmAll, ElevateAll, SkipAll, CopyOnly,
         ReplaceAll, RenameIncoming, RenameExisting, RenameIncomingAll };
     struct InteractionRequest
@@ -24,6 +24,7 @@ namespace hc::operations
         std::optional<storage::ResourceId> resource_;
         std::string source_, destination_;
         unsigned passwordAttempt_ = 1;
+        std::shared_ptr<const storage::ProviderInteractionRequest> provider_;
     };
     struct InteractionAnswer
     {
@@ -59,6 +60,7 @@ namespace hc::operations
         std::optional<std::uint64_t> mediaDoneUs_, mediaTotalUs_;
         double mediaSpeed_ = 0;
         std::string mediaEncoding_;
+        bool noTransferProgress_ = false;
         // One unit for a job of several stages. Never decreases within a job;
         // bytesDone_ and bytesTotal_ then describe the current stage only.
         std::optional<std::uint64_t> workDone_, workTotal_;
@@ -80,6 +82,7 @@ namespace hc::operations
         // Display-only policy summary. Never serialize credentials or callbacks.
         std::string label_, source_, destination_, options_, retryOf_;
         JobKind kind_ = JobKind::Unknown;
+        std::string requestedBy_; // display name of the submitting PC, when remote
     };
     enum class JobControl { Start, Pause, Resume, Cancel, ForcePathWait };
     enum class JobWaitReason { None, BackgroundLimit, Resource };
@@ -114,6 +117,9 @@ namespace hc::operations
         JobMetadata metadata_;
         std::string retriedAs_;
         JobWait wait_;
+        // Runs in another process or PC. Nonzero lostUtcMs_: its last known state is from that time.
+        bool external_ = false;
+        std::int64_t lostUtcMs_ = 0;
     };
     bool CanForcePathWait(const JobSnapshot& Snapshot);
     struct JobResult
@@ -215,6 +221,16 @@ namespace hc::operations
         // Cleanup must not inherit user cancellation; report every failed cleanup.
         virtual std::vector<Error> Finalize(JobState State) = 0;
     };
+    // Work this process only observes. The other side owns execution and state;
+    // a request changes nothing here until that side reports the result.
+    class IExternalJob
+    {
+    public:
+        virtual ~IExternalJob() = default;
+        // Called outside scheduler locks, on the requesting thread. Must not block.
+        virtual void Control(JobControl Action) = 0;
+        virtual void Reply(InteractionAnswer Answer) = 0;
+    };
     struct PreparedJob
     {
         JobRequest request_;
@@ -255,8 +271,14 @@ namespace hc::operations
         JobScheduler(const JobScheduler&) = delete;
         JobScheduler& operator=(const JobScheduler&) = delete;
         std::shared_ptr<void> TryReadPath(std::string Path);
+        // Subscribe to scheduler events without polling idle jobs.
+        std::shared_ptr<commands::EventHub> Events() const;
         std::vector<JobHandle> Handles() const;
         Result<JobHandle> Submit(JobRequest Request, std::unique_ptr<IJobTask> Task);
+        // External jobs hold no worker, path claim or background slot, and Shutdown leaves them running.
+        Result<JobHandle> Attach(JobRequest Request, std::shared_ptr<IExternalJob> Owner);
+        Result<storage::Unit> Report(const std::string& Id, const std::function<void(JobSnapshot&)>& Update);
+        Result<storage::Unit> Complete(const std::string& Id, JobState State, std::vector<ItemOutcome> Items = {}, std::optional<Error> Failure = {});
         Result<JobSnapshot> Snapshot(const std::string& Id) const;
         std::vector<JobSnapshot> Snapshots() const;
         Result<storage::Unit> Cancel(const std::string& Id);
@@ -277,6 +299,7 @@ namespace hc::operations
         void Shutdown();
     private:
         struct State;
+        Result<JobHandle> add(JobRequest Request, std::unique_ptr<IJobTask> Task, std::shared_ptr<IExternalJob> Owner);
         static void run(const std::shared_ptr<State>& Shared);
         static void flushEvents(const std::shared_ptr<State>& Shared);
         std::shared_ptr<State> state_;

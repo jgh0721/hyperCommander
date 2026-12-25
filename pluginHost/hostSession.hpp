@@ -9,7 +9,7 @@ namespace hc::plugins
 {
     QByteArray EncodeSessionPayload(const QJsonObject& Envelope, const QByteArray& Binary = {});
     storage::Result<std::pair<QJsonObject, QByteArray>> DecodeSessionPayload(const QByteArray& Payload);
-    // One persistent SDK worker per approved process. Only Run owns pipe I/O;
+    // One persistent SDK worker per negotiated session. Only Run owns pipe I/O;
     // the worker exchanges prompts/results through bounded in-memory slots.
     class HostSession final
     {

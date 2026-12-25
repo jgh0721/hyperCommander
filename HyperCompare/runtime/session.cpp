@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "session.hpp"
+#include "compareStorage.hpp"
 #include "largeText.hpp"
 #include "nativeArchive.hpp"
 #include "controllerMemory.hpp"
@@ -116,9 +117,9 @@ namespace hc::compare
             return result;
         }
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
+        { return CompareLocation(Path); }
         std::shared_ptr<storage::IStorageProvider> reader(const QString& Path)
-        { return storage::MakeNativeReadProvider(locator(Path).kind_); }
+        { return CompareReader(locator(Path)); }
         template<class T> T require(storage::Result<T> Value)
         {
             if (!Value.HasValue()) throw Failure(Value.Failure().code_);
@@ -142,16 +143,20 @@ namespace hc::compare
         {
             const auto provider = reader(Path);
             if (!AllowMissing) return require(provider->Resolve(locator(Path), context(Limits)).get());
-            return require(storage::MakeNativeWritableStorage(locator(Path).kind_, provider)->Inspect(locator(Path), context(Limits)));
+            return require(CompareWriter(locator(Path))->Inspect(locator(Path), context(Limits)));
         }
         Snapshot readSnapshot(const QString& Path, qsizetype MaxBytes, const Budget& Limits, bool AllowMissing = false, QIODevice* Output = nullptr)
         {
             Limits.Check(); const auto provider = reader(Path); auto ctx = context(Limits);
             Snapshot result; result.path_ = Path;
-            const auto entry = AllowMissing ? require(storage::MakeNativeWritableStorage(locator(Path).kind_, provider)->Inspect(locator(Path), ctx)) :
-                std::optional<storage::EntrySnapshot>{require(provider->Resolve(locator(Path), ctx).get())};
-            if (!entry) { result.exists_ = false; return result; }
-            result.entry_ = *entry;
+            // A resource ID belongs to the reader that resolved it, including a previously pending side.
+            auto Entry = provider->Resolve(locator(Path), ctx).get();
+            if (AllowMissing && !Entry.HasValue() && Entry.Failure().category_ == storage::ErrorCategory::NotFound) {
+                result.exists_ = false;
+                return result;
+            }
+            result.entry_ = require(std::move(Entry));
+            ObserveRemote(result);
             if (result.entry_.directory_) throw Failure("ExpectedFile");
             if (result.entry_.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("ReparseInputUnsupported");
             if (result.entry_.size_ > std::uint64_t(MaxBytes)) throw Failure("InputSizeLimit");
@@ -201,11 +206,11 @@ namespace hc::compare
                 {Input.decisions_, false}, {Input.output_, true}, {Input.planOut_, true}, {Input.report_ == "-" ? QString{} : Input.report_, true}})
             {
                 if (entry.first.isEmpty()) continue; Limits.Check(); const QFileInfo info(entry.first);
-                const auto canonical = info.canonicalFilePath();
+                const auto canonical = RemotePath(entry.first) ? ComparePath(entry.first) : info.canonicalFilePath();
                 Path path{canonical.isEmpty() ? info.absoluteFilePath() : canonical, {}, entry.second};
-                if (info.exists()) path.identity_ = identity(require(reader(entry.first)->Resolve(locator(entry.first), context(Limits)).get()));
+                if (!RemotePath(entry.first) && info.exists()) path.identity_ = identity(require(reader(entry.first)->Resolve(locator(entry.first), context(Limits)).get()));
                 for (const auto& previous : paths)
-                    if ((previous.write_ || path.write_) && (previous.path_.compare(path.path_, Qt::CaseInsensitive) == 0 ||
+                    if ((previous.write_ || path.write_) && (CompareKey(previous.path_) == CompareKey(path.path_) ||
                         (!path.identity_.isEmpty() && path.identity_ == previous.identity_))) throw Failure("ArtifactPathAlias");
                 paths.push_back(std::move(path));
             }
@@ -215,11 +220,11 @@ namespace hc::compare
             CheckProtectedInputs(Input, {Input.planOut_}, Limits);
             auto data = QJsonDocument(MakeDecisionPlan(Input, Value, Limits)).toJson(); data.replace("\n", "\r\n");
             if (data.size() > decisionPlanBytes) throw Failure("DecisionPlanSizeLimit");
-            const auto provider = reader(Input.planOut_); const auto writer = storage::MakeNativeWritableStorage(locator(Input.planOut_).kind_, provider);
+            const auto writer = CompareWriter(locator(Input.planOut_));
             if (require(writer->Inspect(locator(Input.planOut_), context(Limits)))) throw Failure("PlanAlreadyExists");
             // Plan export never inherits -overwrite, which authorizes RESULT only.
             SaveRecoveryJournal journal; auto ctx = context(Limits); ctx.writeCheckpoint_ = journal.Checkpoint();
-            const auto saved = document::SaveDocumentBytes(*writer, locator(Input.planOut_), {},
+            const auto saved = SaveCompareBytes(*writer, locator(Input.planOut_), {},
                 {reinterpret_cast<const std::byte*>(data.constData()), std::size_t(data.size())}, ctx);
             journal.Track(Value.recovery_); const auto receipt = require(saved);
             if (!receipt.destinationCommitted_) throw Failure("PlanNotCommitted");
@@ -228,15 +233,14 @@ namespace hc::compare
         }
         void inspectOutput(const Request& Request, Result& Result, const Budget& Limits)
         {
-            const auto provider = reader(Request.output_);
-            const auto writer = storage::MakeNativeWritableStorage(locator(Request.output_).kind_, provider);
+            const auto writer = CompareWriter(locator(Request.output_));
             const auto existing = require(writer->Inspect(locator(Request.output_), context(Limits)));
             if (existing)
             {
                 if (!Request.overwrite_) throw Failure("OutputExists");
                 if (existing->directory_) throw Failure("OutputIsDirectory");
                 for (const auto& input : Result.inputs_)
-                    if (Request.output_.compare(input.path_, Qt::CaseInsensitive) == 0 ||
+                    if (CompareKey(Request.output_) == CompareKey(input.path_) ||
                         (!identity(*existing).isEmpty() && identity(*existing) == identity(input.entry_))) throw Failure("InPlaceNotSupported");
                 if (Result.decisionsSnapshot_ && identity(*existing) == identity(Result.decisionsSnapshot_->entry_)) throw Failure("ArtifactPathAlias");
                 Result.expected_ = {true, existing->id_.revision_};
@@ -478,7 +482,7 @@ namespace hc::compare
     {
         CheckProtectedInputs(Input, {Path}, Limits);
         auto paths = Input; paths.planOut_ = Path; checkArtifactPaths(paths, Limits);
-        const auto provider = reader(Path); const auto writer = storage::MakeNativeWritableStorage(locator(Path).kind_, provider);
+        const auto writer = CompareWriter(locator(Path));
         auto expected = Expected.value_or(storage::DestinationExpectation{});
         if (!Expected && ReplaceExisting)
         {
@@ -489,7 +493,7 @@ namespace hc::compare
         // A checkpoint may preserve work based on old inputs. Loading requires a
         // matching live input generation; saving does not discard such work.
         MergeWorkFile file; SaveRecoveryJournal journal; auto ctx = context(Limits); ctx.writeCheckpoint_ = journal.Checkpoint();
-        const auto saved = document::SaveDocumentBytes(*writer, locator(Path), expected,
+        const auto saved = SaveCompareBytes(*writer, locator(Path), expected,
             {reinterpret_cast<const std::byte*>(data.constData()), std::size_t(data.size())}, ctx);
         journal.Track(file.recovery_);
         if (!saved.HasValue()) throw SaveRecoveryFailure(saved.Failure().code_, file.recovery_);
@@ -542,11 +546,10 @@ namespace hc::compare
         const auto decoded = require(document::DecodeDocumentText(Utf8, "UTF-8"));
         const auto& format = Value.inputs_[Input.takeAll_ == "right" ? 1 : 0];
         const auto encoded = require(document::EncodeDocumentText(decoded.text_, format.encoding_, format.bom_));
-        const auto provider = reader(Input.output_);
-        const auto writer = storage::MakeNativeWritableStorage(locator(Input.output_).kind_, provider);
+        const auto writer = CompareWriter(locator(Input.output_));
         Value.commit_ = "NotStarted";
         SaveRecoveryJournal journal; ctx.writeCheckpoint_ = journal.Checkpoint();
-        const auto saved = document::SaveDocumentBytes(*writer, locator(Input.output_), Value.expected_,
+        const auto saved = SaveCompareBytes(*writer, locator(Input.output_), Value.expected_,
             {reinterpret_cast<const std::byte*>(encoded.constData()), std::size_t(encoded.size())}, ctx);
         if (journal.Exists()) Value.recovery_.append(journal.Path());
         const auto receipt = require(saved);
@@ -645,8 +648,8 @@ namespace hc::compare
         CheckProtectedInputs(protectedInput, {target}, Limits);
         auto paths = Input; paths.planOut_ = target; paths.report_.clear(); checkArtifactPaths(paths, Limits);
         for (const auto& path : {Input.file1_, Input.file2_, Input.file3_, Input.base_, Input.output_})
-            if (!path.isEmpty() && QFileInfo(path).isDir() && DirectoryPathsOverlap(target, CheckedDirectoryPath(path))) throw Failure("ReportInsideComparedTree");
-        const auto provider = reader(target); const auto writer = storage::MakeNativeWritableStorage(locator(target).kind_, provider);
+            if (!path.isEmpty() && (RemotePath(path) || QFileInfo(path).isDir()) && DirectoryPathsOverlap(target, CheckedDirectoryPath(path))) throw Failure("ReportInsideComparedTree");
+        const auto writer = CompareWriter(locator(target));
         storage::DestinationExpectation expected;
         if (const auto entry = require(writer->Inspect(locator(target), context(Limits))))
         {
@@ -664,7 +667,7 @@ namespace hc::compare
         if (!writeJsonReport(buffer, std::move(report), Session.entries_, Limits, 64 * 1024 * 1024)) throw Failure("ReportWriteFailed");
         Limits.Check();
         ReportFile file; SaveRecoveryJournal journal; auto ctx = context(Limits); ctx.writeCheckpoint_ = journal.Checkpoint();
-        const auto saved = document::SaveDocumentBytes(*writer, locator(target), expected,
+        const auto saved = SaveCompareBytes(*writer, locator(target), expected,
             {reinterpret_cast<const std::byte*>(data.constData()), std::size_t(data.size())}, ctx);
         journal.Track(file.recovery_);
         if (!saved.HasValue()) throw SaveRecoveryFailure(saved.Failure().code_, file.recovery_);
@@ -700,7 +703,7 @@ namespace hc::compare
                     CheckProtectedInputs(Input, {Input.report_}, {});
                     const auto report = CheckedDirectoryPath(Input.report_);
                     for (const auto& path : {Input.file1_, Input.file2_, Input.base_, Input.output_})
-                        if (!path.isEmpty() && QFileInfo(path).isDir() && DirectoryPathsOverlap(report, CheckedDirectoryPath(path))) return 2;
+                        if (!path.isEmpty() && (RemotePath(path) || QFileInfo(path).isDir()) && DirectoryPathsOverlap(report, CheckedDirectoryPath(path))) return 2;
                     if (Input.mode_ == "apply")
                     {
                         // Apply reports are written outside the reviewed input/output trees.
@@ -714,6 +717,19 @@ namespace hc::compare
                     }
                 }
                 catch (...) { return 2; }
+                if (RemotePath(Input.report_)) {
+                    auto At = locator(Input.report_);
+                    auto Writer = CompareWriter(At);
+                    auto Existing = CompareInspect(Input.report_, limits);
+                    storage::DestinationExpectation Expected;
+                    if (Existing) Expected = {true, Existing->id_.revision_};
+                    QBuffer Buffer;
+                    if (!Buffer.open(QIODevice::WriteOnly) || !write(Buffer, data)) return 2;
+                    const auto &Bytes = Buffer.buffer();
+                    auto Saved = SaveCompareBytes(*Writer, At, Expected,
+                        {reinterpret_cast<const std::byte*>(Bytes.constData()), std::size_t(Bytes.size())}, context(limits));
+                    return Saved.HasValue() && Saved.Value().destinationCommitted_ ? Value.exitCode_ : 2;
+                }
                 // Never replace a report that aliases source content through a hard link.
                 if (QFileInfo::exists(Input.report_))
                 {

@@ -9,6 +9,9 @@ namespace hc::layout
     // License notices and source archives, one folder per component.
     inline constexpr auto Licenses           = "Licenses";
     // A plugin package folder is its manifest root and may hold no unpinned DLLs.
+    inline constexpr auto HyperSshPackage    = "Addons/WFX/HyperSsh";
+    inline constexpr auto SshLibrary         = "Libs/ssh.dll";
+    inline constexpr auto TerminalLibrary    = "Libs/ghostty-vt.dll";
     inline constexpr auto HyperTagPackage    = "Addons/WDX/HyperTag";
     inline constexpr auto HeifLibraries      = "Libs/libheif";
     inline constexpr auto ExifToolLibraries = "Libs/ExifTool";

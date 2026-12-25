@@ -3,6 +3,7 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/meta/tagSettings.hpp"
+#include "UniqueLibs/remote/indexTags.hpp"
 
 namespace hc::search
 {
@@ -14,6 +15,11 @@ namespace hc::search
 
     TagLookup OpenTagReader(const QString& Pipe, const QString& Config, const QJsonObject& Settings)
     {
+        if (index::RemotePipe(Pipe)) {
+            return [Pipe](const QStringList& Paths, const QStringList& Fields, std::stop_token Stop) {
+                return remote::IndexTags(Pipe, Paths, Fields, Stop);
+            };
+        }
         if (Pipe.isEmpty()) {
             if (!Settings.isEmpty() && !meta::TagsEnabled(Settings)) return {};
             return TagReader(meta::Service::Shared(Config, Settings));

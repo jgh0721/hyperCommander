@@ -10,14 +10,20 @@
 #include "searchStyle.hpp"
 #include "runtime/hcBridge.hpp"
 
+/// 고유 라이브러리
+#include "UniqueLibs/remote/locationMime.hpp"
+
 /// 외부 라이브러리
 #include <fmstyle/FmStyle.h>
 #include <fmstyle/MenuIcons.h>
+#include <fmwidgets/StatusDot.h>
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QHelpEvent>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -25,6 +31,7 @@
 #include <QMenu>
 #include <QShortcut>
 #include <QStyleOptionMenuItem>
+#include <QToolTip>
 
 namespace hc::search
 {
@@ -42,6 +49,11 @@ namespace hc::search
         {
         public:
             PopupStyle() : FmStyle(fm::style::Design::PaperFluent) {}
+            int styleHint(StyleHint H, const QStyleOption* O, const QWidget* W, QStyleHintReturn* Out) const override
+            {
+                // 묶음 머리글을 구분선으로 줄이지 않는다.
+                return H == SH_Menu_SupportsSections ? 1 : FmStyle::styleHint(H,O,W,Out);
+            }
             int pixelMetric(PixelMetric M, const QStyleOption* O, const QWidget* W) const override
             {
                 if (M == PM_MenuPanelWidth) return 1;
@@ -54,7 +66,7 @@ namespace hc::search
             {
                 const auto* Item = qstyleoption_cast<const QStyleOptionMenuItem*>(O);
                 if (Type == CT_MenuItem && Item)
-                    return {W->width()-2, Item->menuItemType == QStyleOptionMenuItem::Separator ? 9 : 32};
+                    return {W->width()-2, Item->menuItemType != QStyleOptionMenuItem::Separator ? 32 : Item->text.isEmpty() ? 9 : 24};
                 return FmStyle::sizeFromContents(Type,O,S,W);
             }
         };
@@ -73,6 +85,24 @@ namespace hc::search
             }
 
         protected:
+            void mouseReleaseEvent(QMouseEvent* Event) override
+            {
+                auto* A = actionAt(Event->position().toPoint());
+                if (A && A->isEnabled() && A->property("keep").toBool()) A->trigger();
+                else QMenu::mouseReleaseEvent(Event);
+            }
+
+            bool event(QEvent* Event) override
+            {
+                if (Event->type() != QEvent::ToolTip) return QMenu::event(Event);
+                auto* Tip = static_cast<QHelpEvent*>(Event);
+                const auto* A = actionAt(Tip->pos());
+                const auto Reason = A ? A->property("reason").toString() : QString{};
+                if (Reason.isEmpty()) QToolTip::hideText();
+                else QToolTip::showText(Tip->globalPos(),Reason,this);
+                return true;
+            }
+
             void paintEvent(QPaintEvent*) override
             {
                 QPainter P(this);
@@ -80,6 +110,18 @@ namespace hc::search
                 frame(P, rect(), C[T::Surface], C[T::Line], 8);
                 for (auto* A : actions()) {
                     const auto R = actionGeometry(A);
+                    if (A->isSeparator() && !A->text().isEmpty()) {
+                        P.setPen(C[T::Fg3]);
+                        P.setFont(face(this,12));
+                        P.drawText(R.adjusted(12,0,-12,0),Qt::AlignVCenter,A->text());
+                        const auto State = A->property("state").toString();
+                        if (State.isEmpty()) continue;
+                        const int X = R.x()+12+P.fontMetrics().horizontalAdvance(A->text())+8;
+                        P.drawText(R.adjusted(X-R.x()+16,0,-12,0),Qt::AlignVCenter,State);
+                        fm::ui::paintStatusDot(P,QPointF(X+4,R.y()+12),
+                            fm::ui::statusColor(this,T(A->property("tone").toInt())),A->property("hollow").toBool());
+                        continue;
+                    }
                     if (A->isSeparator()) {
                         P.fillRect(R.x(),R.center().y(),R.width(),1,C[T::Grid]);
                         continue;
@@ -172,7 +214,7 @@ namespace hc::search
 
     void SearchWindow::openLocation(const QString& Path)
     {
-        if (prefs_.pages_["general"].toObject()["location"] == "explorer") {
+        if (prefs_.pages_["general"].toObject()["location"] == "explorer" && !Path.startsWith("hc://")) {
             if (services_.fileAction_) services_.fileAction_("explorer",{Path});
             else if (auto* Item = ILCreateFromPathW(reinterpret_cast<LPCWSTR>(Path.utf16()))) {
                 SHOpenFolderAndSelectItems(Item,0,nullptr,0);
@@ -193,7 +235,9 @@ namespace hc::search
     void SearchWindow::showMenu(int Index)
     {
         auto* B = Index < 8 ? menus_[Index] : buttons_["scope"];
-        auto* Menu = new Popup(this, Index < 8 ? Titles[Index].popup_ : 280);
+        reloadPeers();
+        const bool Peers = Index == 8 && !computers_.empty();
+        auto* Menu = new Popup(this, Peers ? 400 : Index < 8 ? Titles[Index].popup_ : 280);
         fillMenu(Menu,Index);
         if (Menu->isEmpty()) { Menu->deleteLater(); return; }
         B->setProperty("active",true);
@@ -203,8 +247,8 @@ namespace hc::search
             B->update();
             Menu->deleteLater();
         });
-        auto At = B->mapToGlobal(QPoint(0,B->height()+2));
-        if (Index == 7) At.rx() += B->width() - Menu->width();
+        auto At = B->mapToGlobal(QPoint(0,B->height()+(Peers ? 4 : 2)));
+        if (Index == 7 || Peers) At.rx() += B->width() - Menu->width() + (Peers ? 3 : 0);
         Menu->popup(At);
     }
 
@@ -216,7 +260,9 @@ namespace hc::search
             auto* A = Menu->addAction(Label);
             A->setProperty("keyLabel",Key);
             A->setObjectName(Id);
-            A->setEnabled(!Id.isEmpty() && Enabled && (!buttons_.contains(Id) || buttons_[Id]->isEnabled()));
+            const auto Reason = Id.isEmpty() ? QString{} : denied(Id);
+            A->setProperty("reason",Reason);
+            A->setEnabled(!Id.isEmpty() && Enabled && Reason.isEmpty() && (!buttons_.contains(Id) || buttons_[Id]->isEnabled()));
             if (!Icon.isEmpty()) A->setIcon(fm::style::menuIcon(Icon,Menu));
             connect(A,&QAction::triggered,this,[this,Id] { run(Id); });
             return A;
@@ -227,7 +273,7 @@ namespace hc::search
             A->setProperty("radio",Radio);
         };
         auto Sub = [&](QString Label, int Id, QString Icon = {}) {
-            auto* Child = new Popup(Menu, Id == 8 || Id == 12 ? 280 : 240);
+            auto* Child = new Popup(Menu, Id == 8 && !computers_.empty() ? 400 : Id == 8 || Id == 12 ? 280 : 240);
             Child->setTitle(Label);
             if (!Icon.isEmpty()) Child->setIcon(fm::style::menuIcon(Icon, Menu));
             Menu->addMenu(Child);
@@ -312,25 +358,18 @@ namespace hc::search
             for (auto Label : {"일반 · 시작","검색","자동 완성 · 기록","결과 목록","글꼴","필터 · 미리 보기","모양","단축키","색인 · 정보"})
                 Add(Label);
             break;
-        case 8: {
-            auto Scope = [&](QString Label, QString Path, bool Enabled) {
-                auto* A = Menu->addAction(Label,this,[this,Path] { scope_ = Path; search(true); });
-                Check(A,Enabled && scope_ == Path,true);
-                A->setEnabled(Enabled);
-            };
-            Scope("모든 볼륨",{},true);
-            Scope("HC 현재 폴더",hcScope_,!hcScope_.isEmpty());
-            for (const auto& Path : services_.folders_) Scope(QDir::toNativeSeparators(Path),Path,true);
+        case 8:
+            fillScopes(Menu);
             break;
-        }
         case 10:
-            for (int I = 0; I < Sorts.size(); ++I) Check(Add(Sorts[I],"sort"+QString::number(I),{},{},!(input_.query_.content_ && I == 1)),int(input_.sort_) == I,true);
+            for (int I = 0; I < Sorts.size(); ++I) Check(Add(Sorts[I],"sort"+QString::number(I),{},{},!(input_.query_.content_ && I == 1)),int(input_.sort_) == I && !input_.byPc_,true);
+            if (session_->Many()) Check(Add("PC","sort"+QString::number(ResultModel::Pc)),input_.byPc_,true);
             Menu->addSeparator();
             Check(Add("오름차순","asc"),!input_.descending_,true);
             Check(Add("내림차순","desc"),input_.descending_,true);
             break;
         case 11:
-            for (int I = 0; I < ResultModel::Columns; ++I)
+            for (int I = 0; I <= ResultModel::Attributes; ++I)
                 Check(Add(results_->Model()->Heading(I),"column"+QString::number(I),{},{},
                     I && !(I == 1 && results_->IsTwoLine())),results_->Visible(I));
             break;
@@ -363,8 +402,8 @@ namespace hc::search
             break;
         }
         case 14:
-            Add("오름차순 정렬","headAsc",{},{},headColumn_ < 4 && !(input_.query_.content_ && headColumn_ == 1))->setIcon(fm::style::themedGlyphIcon(G::SortAscending,Menu));
-            Add("내림차순 정렬","headDesc",{},{},headColumn_ < 4 && !(input_.query_.content_ && headColumn_ == 1));
+            Add("오름차순 정렬","headAsc",{},{},sortable(headColumn_))->setIcon(fm::style::themedGlyphIcon(G::SortAscending,Menu));
+            Add("내림차순 정렬","headDesc",{},{},sortable(headColumn_));
             Menu->addSeparator();
             Sub("열 표시",11,"table");
             Menu->addSeparator();
@@ -377,7 +416,14 @@ namespace hc::search
 
     void SearchWindow::restore(const SavedSearch& Saved)
     {
-        scope_ = Saved.scope_;
+        const auto Before = scope_;
+        chooseScope(Saved.scope_);
+        // 저장한 PC가 모두 등록 해제되었으면 다른 곳을 대신 찾지 않고 범위를 고르게 한다.
+        const bool Gone = notice_ == PeerNotice::Dropped && scope_.isEmpty() && !SearchScope::Parse(Saved.scope_).Find({});
+        if (Gone) {
+            notice_ = PeerNotice::Unregistered;
+            scope_ = Before;
+        }
         options_ = Saved.options_;
         content_ = Saved.content_;
         auto Source = Saved.query_;
@@ -403,6 +449,14 @@ namespace hc::search
         }
         edit_->setText(Source);
         SetConditions(Restored);
+        if (Gone) {
+            readQuery(true);
+            session_->Cancel();
+            updateBar();
+            updateStatus();
+            showMenu(8);
+            return;
+        }
         search(true);
     }
 
@@ -413,23 +467,40 @@ namespace hc::search
         persist(History);
     }
 
-    void SearchWindow::fileAction(const QString& Id, QString PreviewPath)
+    void SearchWindow::fileAction(const QString& Id, bool Preview)
     {
-        if (!selected() && PreviewPath.isEmpty()) return;
+        if (!selected() && !Preview) return;
+        // 다른 PC의 항목은 언제나 hc 주소로 다룬다. 같은 경로가 이 PC에도 있을 수 있다.
+        const auto Address = [this](const index::SearchRow& Row) {
+            const auto Uri = originOf(&Row).uri_;
+            return Uri.isEmpty() ? QDir::toNativeSeparators(Row.path_) : Uri;
+        };
+        const auto& Shown = preview_->Origin().uri_;
+        const auto Current = !Preview ? Address(*selected()) :
+            Shown.isEmpty() ? QDir::toNativeSeparators(preview_->Current().path_) : Shown;
         QStringList Paths;
-        const auto Current = QDir::toNativeSeparators(PreviewPath.isEmpty() ? selected()->path_ : PreviewPath);
         const bool Multiple = Id == "copyFiles" || Id == "full" || Id == "fileName" || Id == "parent" || Id == "shell";
-        if (Multiple && PreviewPath.isEmpty()) {
-            for (const auto I : results_->Selected())
-                Paths << QDir::toNativeSeparators(session_->Cache().Rows().at(I).path_);
-        }
+        if (Multiple && !Preview)
+            for (const auto I : results_->Selected()) Paths << Address(session_->Cache().Rows().at(I));
         if (Paths.isEmpty()) Paths << Current;
+        const auto Remote = [](const QString& Path) { return Path.startsWith("hc://"); };
         if (Id == "full" || Id == "fileName" || Id == "parent") {
             for (auto& Path : Paths) {
-                if (Id == "fileName") Path = QFileInfo(Path).fileName();
-                if (Id == "parent") Path = QDir::toNativeSeparators(QFileInfo(Path).absolutePath());
+                if (Id == "fileName") Path = QFileInfo(Remote(Path) ? PeerPath(Path) : Path).fileName();
+                else if (Id == "parent") Path = Remote(Path) ? Path.section('/',0,-2) :
+                    QDir::toNativeSeparators(QFileInfo(Path).absolutePath());
             }
             QApplication::clipboard()->setText(Paths.join("\r\n"));
+        } else if (Id == "copyFiles" && std::any_of(Paths.cbegin(),Paths.cend(),Remote)) {
+            auto* Data = new QMimeData;
+            Data->setData(remote::LocationMime,remote::EncodeLocations(Paths));
+            QApplication::clipboard()->setMimeData(Data);
+        } else if (Remote(Current)) {
+            // 이 PC에서만 쓰는 명령은 denied가 먼저 막는다. 여기서는 여는 일만 한다.
+            if (Id != "open") return;
+            const bool Opened = services_.openPeer_ && services_.openPeer_(Current);
+            if (!Opened && services_.bridge_) services_.bridge_->OpenLocation(Current);
+            if ((Opened || services_.bridge_) && input_.query_.Valid()) recordOpen(query_);
         } else if (Id == "copyFiles") {
             QList<QUrl> Urls;
             for (const auto& Path : Paths) Urls << QUrl::fromLocalFile(Path);
@@ -462,7 +533,7 @@ namespace hc::search
 
     void SearchWindow::run(const QString& Id)
     {
-        if (buttons_.contains(Id) && !buttons_[Id]->isEnabled()) return;
+        if ((buttons_.contains(Id) && !buttons_[Id]->isEnabled()) || !denied(Id).isEmpty()) return;
         if (Id == "follow") preview_->ToggleFollow();
         else if (Id == "pvMore") {
             auto* More = preview_->findChild<QAbstractButton*>("pvMore");
@@ -476,12 +547,13 @@ namespace hc::search
         } else if (Id.startsWith("pv")) {
             const auto& Item = preview_->Current();
             if (Item.path_.isEmpty()) return;
-            const auto Path = QDir::toNativeSeparators(Item.path_);
+            const auto& Uri = preview_->Origin().uri_;
+            const auto Path = Uri.isEmpty() ? QDir::toNativeSeparators(Item.path_) : Uri;
             if (Id == "pvLocation") {
                 openLocation(Path);
             } else if (Id == "pvOpen" && (Item.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
                 if (services_.bridge_) services_.bridge_->SendToPanel(Path,true,true);
-            } else fileAction(Id == "pvCopy" ? "full" : Id == "pvOpenWith" ? "openWith" : "open",Path);
+            } else fileAction(Id == "pvCopy" ? "full" : Id == "pvOpenWith" ? "openWith" : "open",true);
         } else if (Id == "close") close();
         else if (Id == "exit") emit closed();
         else if (Id == "filter" || Id == "preview" || Id == "refine") toggleDock(Id);
@@ -492,10 +564,7 @@ namespace hc::search
         else if (Id == "fit" || Id == "fitAll") results_->Fit(Id == "fit" ? headColumn_ : -1);
         else if (Id == "resetWidths") results_->ResetWidths();
         else if (Id == "headAsc" || Id == "headDesc") {
-            if (headColumn_ < 0 || headColumn_ >= 4 || (input_.query_.content_ && headColumn_ == 1)) return;
-            input_.sort_ = index::SortColumn(headColumn_);
-            input_.descending_ = Id == "headDesc";
-            search(true);
+            sortBy(headColumn_,Id == "headDesc");
         } else if (Id == "settings") RequestSettings();
         else if (Id == "save") save();
         else if (Id == "undo") edit_->undo();
@@ -527,20 +596,26 @@ namespace hc::search
             content_ = Id == "content";
             if (!content_ && query_.trimmed().startsWith("content:",Qt::CaseInsensitive)) edit_->setText(input_.query_.expression_);
             search(true);
-        } else if (Id.startsWith("sort") || Id == "asc" || Id == "desc") {
-            if (Id.startsWith("sort")) input_.sort_ = index::SortColumn(Id.mid(4).toInt());
-            else input_.descending_ = Id == "desc";
+        } else if (Id.startsWith("sort")) sortBy(Id.mid(4).toInt(),input_.descending_);
+        else if (Id == "asc" || Id == "desc") {
+            input_.descending_ = Id == "desc";
             search(true);
+        } else if (Id == "reconnect" || Id == "dropPc") reconnectPeers(Id == "dropPc");
+        else if (Id == "dismiss") {
+            notice_ = PeerNotice::None;
+            updateStatus();
         } else if (Id == "refresh") search(true);
         else if (Id == "start") session_->Retry(true);
         else if (Id == "fallback") session_->Fallback();
         else if (Id == "unfilter") SetConditions({});
-        else if (Id == "index" || Id == "theme" || Id == "hc") {
+        else if (Id == "index" || Id == "theme" || Id == "hc" || Id == "addPc") {
             if (!services_.bridge_) return;
             if (Id == "hc") services_.bridge_->OpenCommander();
+            else if (Id == "addPc") services_.bridge_->OpenSettings(HcBridge::Page::AddPc);
             else services_.bridge_->OpenSettings(Id == "index" ? HcBridge::Page::FileIndex : HcBridge::Page::Theme);
         } else if (const auto* Row = selected()) {
-            const auto Path = QDir::toNativeSeparators(Row->path_);
+            const auto Uri = originOf(Row).uri_;
+            const auto Path = Uri.isEmpty() ? QDir::toNativeSeparators(Row->path_) : Uri;
             if (Id == "location") openLocation(Path);
             else if (Id == "send" && services_.bridge_)
                 services_.bridge_->SendToPanel(Path,Row->attributes_ & FILE_ATTRIBUTE_DIRECTORY,

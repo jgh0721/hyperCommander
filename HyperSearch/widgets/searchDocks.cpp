@@ -133,7 +133,7 @@ namespace hc::search
             chips_.clear();
             for (const auto& G : std::as_const(groups_))
                 for (const auto& O : G.options_)
-                    if (counter_.Selected().value(G.id_).contains(O.id_)) chips_.append({G.chip_,O.label_,O.expression_});
+                    if (counter_.Selected().value(G.id_).contains(O.id_)) chips_.append({G.chip_,O.label_,O.expression_,O.source_});
             syncConditions();
         });
         connect(refine_,&RefineBar::changed,this,&SearchWindow::refine);
@@ -253,6 +253,7 @@ namespace hc::search
         results_->Model()->SetSteps({});
         fetching_ = remote_ = pendingSearch_ = false;
         searchDefaults();
+        chooseScope(scope_);
         edit_->clear();
         // 빈 검색을 실행하면 전체 목록을 다시 받으므로 입력 상태만 갱신한다.
         readQuery(true);
@@ -262,10 +263,24 @@ namespace hc::search
         edit_->setFocus();
     }
 
-    void SearchWindow::setGroups()
+    bool SearchWindow::setGroups()
     {
         auto Next = prefs_.facets_;
-        for (auto& G : Next) {
+        const auto Add = [](FacetGroup& Group, const SearchSession::Pc& Pc) {
+            for (const auto& V : Pc.volumes_) {
+                auto Drive = QDir::fromNativeSeparators(V.toObject()["root"].toString());
+                if (Drive.endsWith('/')) Drive.chop(1);
+                if (Drive.isEmpty()) continue;
+                Group.options_.append({QString::number(Pc.number_)+'.'+Drive,Pc.name_+' '+Drive,Drive+"\\",true,Pc.number_});
+            }
+        };
+        if (session_->Many()) {
+            for (auto& G : Next) if (G.id_ == "vol" && G.options_.empty())
+                for (const auto& Pc : session_->Computers()) Add(G,Pc);
+            FacetGroup Pcs{"pc",tr("PC"),{},tr("PC")};
+            for (const auto& Pc : session_->Computers()) Pcs.options_.append({QString::number(Pc.number_),Pc.name_,{},true,Pc.number_});
+            Next.prepend(Pcs);
+        } else for (auto& G : Next) {
             if (G.id_ != "vol" || !G.options_.empty()) continue;
             for (const auto& V : std::as_const(services_.volumes_)) {
                 const auto Volume = V.toObject();
@@ -277,13 +292,24 @@ namespace hc::search
                 G.options_.append({Drive,(Drive+" "+Label).trimmed(),Drive+"\\"});
             }
         }
-        if (groups_ == Next) return;
+        if (groups_ == Next) return false;
         const auto Previous = counter_.Selected();
         groups_ = Next;
         counter_ = FacetCounter(Next);
         for (auto It = Previous.cbegin(); It != Previous.cend(); ++It)
             for (const auto& Id : It.value()) counter_.Toggle(It.key(),Id);
         panel_->List()->SetGroups(groups_);
+        if (counter_.Selected() == Previous) return true;
+        // 범위에서 빠진 PC에 걸어 둔 필터는 함께 없앤다.
+        const auto All = chips_;
+        chips_.clear();
+        for (const auto& Chip : All)
+            for (const auto& G : std::as_const(groups_))
+                for (const auto& O : G.options_)
+                    if (O.expression_ == Chip.expression_ && O.source_ == Chip.source_
+                        && counter_.Selected().value(G.id_).contains(O.id_)) chips_.append(Chip);
+        updateChips();
+        return true;
     }
 
     void SearchWindow::syncConditions()
@@ -293,7 +319,8 @@ namespace hc::search
         for (const auto& G : std::as_const(groups_)) {
             QStringList Options;
             for (const auto& O : G.options_)
-                if (counter_.Selected().value(G.id_).contains(O.id_)) Options << O.expression_;
+                // PC를 가리는 조건은 색인기의 식으로 쓸 수 없어 따로 다룬다.
+                if (!O.source_ && counter_.Selected().value(G.id_).contains(O.id_)) Options << O.expression_;
             if (!Options.empty()) input_.conditions_ << (Options.size() == 1 ? Options.first() : "<"+Options.join(" | ")+">");
         }
         updateChips();
@@ -341,7 +368,7 @@ namespace hc::search
         if (Stack.IsOpen()) refine_->Edit()->setFocus();
     }
 
-    void SearchWindow::filterRows(bool Reset)
+    void SearchWindow::filterRows(bool Reset, bool Keep)
     {
         const auto& Cache = session_->Cache();
         const auto& Source = Cache.ReceivedRows();
@@ -350,7 +377,7 @@ namespace hc::search
             processed_ = 0;
             facets_ = {};
             if (!remote_) stepCounts_.clear();
-            results_->ResetSelection();
+            results_->ResetSelection(Keep);
             selected_ = -1;
             Reset = true;
         }

@@ -19,6 +19,10 @@
 #include <QDir>
 #include <QStringConverter>
 #include "UniqueLibs/fileJobInteraction.hpp"
+#include <fmwidgets/JobDelegate.h>
+#include "UniqueLibs/remote/peerCommands.hpp"
+#include "commonLibs/remote/storage/computers.hpp"
+#include "remote/peer/panelBench.hpp"
 #include "UniqueLibs/media/mediaDialog.hpp"
 #include "UniqueLibs/media/mediaJob.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -36,6 +40,7 @@
 #include "HyperCommander/UIs/fileColorRulesPage.hpp"
 #include "UniqueLibs/settings/singleInstance.hpp"
 #include "UniqueLibs/settings/openRequest.hpp"
+#include "UniqueLibs/remote/locationMime.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
 #include "UniqueLibs/jobProgressRow.hpp"
@@ -97,16 +102,26 @@
 #include <QtConcurrent/QtConcurrentRun>
 #include "HyperCommander.hpp"
 #include "UIs/dlgMain.hpp"
+#include "wfxPanelCase.hpp"
+#include "UniqueLibs/plugin/wfxPictures.hpp"
+#include "UIs/Components/terminalPage.hpp"
+#include "UniqueLibs/terminal/terminalView.hpp"
 #include "UIs/dlgOpts.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
 #include "UIs/dlgFavoriteDir.hpp"
 #include "solFavoriteDirMgr.hpp"
 #include "UIs/menuBarSettingsPage.hpp"
+#include "remote/settingsCapture.hpp"
+#include "remote/loopback.hpp"
+#include "UniqueLibs/remote/panelSessions.hpp"
+#include "UniqueLibs/nativeWritableStorage.hpp"
+#include "UniqueLibs/storageProviders.hpp"
 #include "UIs/themeSettingsPage.hpp"
 #include "UIs/keyboardSettingsPage.hpp"
 #include "UIs/settingsSearch.hpp"
 #include "UIs/osIntegrationSettings.hpp"
 #include <fmwidgets/Tag.h>
+#include <fmwidgets/StatusBand.h>
 #include "UIs/cmpPanel.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/tag/online/lookupClient.hpp"
@@ -590,7 +605,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi","zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi","fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi","navigationEnterRepeatUi","navigationLargeFolderScrollUi","fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi"};
+            const QStringList Allowed{"remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -635,6 +650,10 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileIconRefreshUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "firstRunProductDefaultsUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "mediaConversionFileJobUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "remoteFavoritesUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "wfxJobsUi"
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("remotePeer")
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("remoteLive")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileJobInteractionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "inlineRenameWhileTransferringUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "dialogOutlineUi"
@@ -3651,6 +3670,145 @@ private slots:
         QCOMPARE(Favorites->GetCount(), qsizetype(0));
     }
 
+    void remoteFavoritesUi()
+    {
+        namespace P = hc::remote::profiles;
+        namespace R = hc::remote::panel;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        auto* Favorites = TyStFavoriteDirMgr::GetInstance();
+        auto& Theme = fm::style::ThemeManager::instance();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Original = Theme.scheme();
+        const auto Restore = qScopeGuard([&] {
+            Theme.setScheme(Original);
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+            Settings.Replace(Before);
+            Settings.Commit();
+            Favorites->Refresh();
+        });
+        auto Build = P::NewItem(tr("빌드 서버"), "build-01.example.com", "dev");
+        auto Web = P::NewItem(tr("웹 운영"), "web-01.example.com", "deploy");
+        auto Spare = P::NewItem(tr("웹 예비"), "web-02.example.com", "deploy");
+        auto Nas = P::NewItem("NAS", "192.0.2.20", "admin");
+        auto Demo = P::NewItem(tr("연습용 서버"), "192.0.2.31", "user");
+        const auto Office = P::NewId(), Home = P::NewId();
+        for (auto* I : {&Build, &Web, &Spare}) (*I)["folder"] = Office;
+        for (auto* I : {&Nas, &Demo}) (*I)["folder"] = Home;
+        auto Connections = P::Defaults();
+        Connections["folders"] = QJsonArray{
+            QJsonObject{{"id", Office}, {"name", tr("업무")}, {"order", 0}, {"parent", QJsonValue::Null}},
+            QJsonObject{{"id", Home}, {"name", tr("개인")}, {"order", 1}, {"parent", QJsonValue::Null}}};
+        Connections["items"] = QJsonArray{Build, Web, Spare, Nas, Demo};
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Connections));
+        QVERIFY2(Settings.Commit(), qPrintable(Settings.Error()));
+        const auto Dist = "sftp://" + Build["id"].toString() + "/srv/www/app/dist";
+        const auto Logs = "sftp://" + Web["id"].toString() + "/var/log/nginx";
+        const auto Local = QStringLiteral("C:\\Projects\\HyperCommander");
+        const auto Docs = tr("D:\\업무\\회의 자료");
+        QVERIFY(Favorites->ApplyConfiguration({
+            {tr("소스"), "cd " + Local, Local}, {tr("회의 자료"), "cd " + Docs, Docs},
+            {tr("빌드 결과"), "cd " + Dist, Dist}, {tr("웹 로그"), "cd " + Logs, Logs}},
+            CFavoriteDirMgr::DRIVES_ON_BOTTOM, CFavoriteDirMgr::DRIVES_ON_BOTTOM, {"downloads", "desktop"}));
+        QVERIFY(!R::Sessions::Shared().client_);
+        QTemporaryDir Work;
+        QVERIFY(Work.isValid());
+        const auto Old = main_->CaptureWorkspace();
+        const auto Geometry = main_->geometry();
+        const auto RestoreView = qScopeGuard([&] {
+            main_->RestoreWorkspace(Old);
+            main_->setGeometry(Geometry);
+        });
+        for (auto* Panel : panels_) {
+            Panel->ChangeCurrentPath(QDir::toNativeSeparators(Work.path()), {});
+            QTRY_VERIFY(!model(Panel)->IsLoading());
+        }
+        main_->resize(1440, 900);
+        auto Save = [&](QPixmap Shot, QString Name, bool Dark) {
+            if (Out.isEmpty()) return;
+            QVERIFY(Shot.save(QDir(Out).filePath(Name + (Dark ? "-dark-" : "-light-") +
+                QString::number(qRound(100 * Shot.devicePixelRatio())) + ".png")));
+        };
+        for (bool Dark : {false, true}) {
+            Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+            emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+            auto* Active = panels_.front();
+            Active->SetFocusView(Active->CurrentTabIndex());
+            emit Active->sig_NotifyPanelActivated();
+            QTest::qWait(100);
+            QMenu Menu(main_);
+            Favorites->ConstructDirMenu(&Menu);
+            auto* Servers = Menu.findChild<QMenu*>("hc.favorites.connections");
+            QVERIFY(Servers);
+            QCOMPARE(Servers->findChildren<QAction*>("hc.location.connection").size(), 5);
+            auto* LogsAction = Menu.findChild<QAction*>("hc.favorites.remote.4");
+            QVERIFY(LogsAction && LogsAction->text().contains(tr("웹 운영:/var/log/nginx")));
+            if (!Out.isEmpty()) {
+                Menu.popup(QPoint(20, 20));
+                QTest::qWait(70);
+                Menu.setActiveAction(Servers->menuAction());
+                Servers->popup(QPoint(Menu.width() + 20, 20));
+                QTest::qWait(90);
+                auto Shot = main_->grab();
+                QPainter Paint(&Shot);
+                const auto Top = QPoint(14, 224);
+                Paint.drawPixmap(Top, Menu.grab());
+                Paint.drawPixmap(Top + QPoint(Menu.width(), Menu.actionGeometry(Servers->menuAction()).top()), Servers->grab());
+                Paint.end();
+                Save(Shot, "FavMenu", Dark);
+                Servers->hide();
+                Menu.hide();
+            }
+            QFavoriteDirConfigure Dialog(main_);
+            Dialog.show();
+            auto* List = Dialog.findChild<QListWidget*>("lstDir");
+            QVERIFY(List);
+            List->setCurrentRow(3);
+            QTest::qWait(90);
+            QCOMPARE(Dialog.findChild<QLineEdit*>("edtCommand")->text(), tr("cd 웹 운영:/var/log/nginx"));
+            QCOMPARE(Dialog.findChild<QLineEdit*>("edtPath")->text(), tr("웹 운영:/var/log/nginx"));
+            Save(Dialog.grab(), "FavEdit", Dark);
+            QVERIFY(QMetaObject::invokeMethod(&Dialog, "on_btnOK_clicked", Q_ARG(bool, false)));
+            Favorites->Refresh();
+            QCOMPARE(Favorites->GetItem(3).Command, "cd " + Logs);
+            QCOMPARE(Favorites->GetItem(3).Path, Logs);
+            QCOMPARE(Favorites->GetItem(0).Path, Local);
+        }
+        Web["name"] = tr("운영 변경");
+        Connections["items"] = QJsonArray{Web, Build};
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Connections));
+        QVERIFY(Settings.Commit());
+        QMenu Renamed;
+        Favorites->ConstructDirMenu(&Renamed);
+        QVERIFY(Renamed.findChild<QAction*>("hc.favorites.remote.4")->text().contains(tr("운영 변경:/var/log/nginx")));
+        Connections["items"] = QJsonArray{Build};
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Connections));
+        QVERIFY(Settings.Commit());
+        QMenu Missing;
+        Favorites->ConstructDirMenu(&Missing);
+        auto* Broken = Missing.findChild<QAction*>("hc.favorites.remote.4");
+        QVERIFY(Broken && Broken->menu() && Broken->text().contains(tr("삭제된 연결")));
+        auto* Replace = Broken->menu()->findChild<QAction*>("hc.favorites.replace");
+        QVERIFY(Replace);
+        Replace->trigger();
+        Favorites->Refresh();
+        QCOMPARE(Favorites->GetItem(3).Path, "sftp://" + Build["id"].toString() + "/var/log/nginx");
+        QCOMPARE(Favorites->GetItem(3).Command, "cd " + Favorites->GetItem(3).Path);
+        QVERIFY(!R::Sessions::Shared().client_);
+        QFavoriteDirConfigure Hidden(main_);
+        auto* None = Hidden.findChild<QRadioButton*>("hc.favorites.connectionsPosition0");
+        QVERIFY(None);
+        None->click();
+        QVERIFY(QMetaObject::invokeMethod(&Hidden, "on_btnOK_clicked", Q_ARG(bool, false)));
+        Favorites->Refresh();
+        QMenu NoServers;
+        Favorites->ConstructDirMenu(&NoServers);
+        QVERIFY(!NoServers.findChild<QMenu*>("hc.favorites.connections"));
+        QVERIFY(NoServers.findChild<QAction*>("hc.favorites.remote.4"));
+    }
+
     void favoritesAddCurrentUi()
     {
         auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object();
@@ -5636,6 +5794,1159 @@ private slots:
         { hc::ui::MenuBarSettingsPage Page; QCOMPARE(Page.Document()["menus"].toArray()[0].toObject()["label"].toString(), QString("사용자 파일(&Z)")); }
     }
 
+    void remotePanelUi()
+    {
+        using namespace hc::remote;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto *Panel = *std::min_element(panels_.begin(), panels_.end(), [](auto* A, auto* B) {
+            return A->mapToGlobal(QPoint()).x() < B->mapToGlobal(QPoint()).x();
+        });
+        auto *Other = Panel == panels_.front() ? panels_.back() : panels_.front();
+        auto Capture = [&](QWidget* Source, QString Name, QSize Size) {
+            if (Out.isEmpty()) return;
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Original = Theme.scheme();
+            const auto Geometry = Source->geometry();
+            auto* Colors = TyStColorSchemeMgr::GetInstance();
+            auto RestoreWindow = qScopeGuard([&] {
+                Theme.setScheme(Original);
+                emit Colors->sigColorSchemeChanged(Colors->Current());
+                Source->setGeometry(Geometry);
+            });
+            for (bool Dark : {false, true}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                Source->resize(Size);
+                QTest::qWait(150);
+                auto Shot = Source->grab();
+                if (Name == "Location") {
+                    auto *Drive = Panel->findChild<QAbstractButton *>("hc.panelDrive");
+                    QVERIFY(Drive);
+                    auto *Menu = Drive->findChild<QMenu *>();
+                    QVERIFY(Menu);
+                    Menu->popup(Drive->mapToGlobal(Drive->rect().bottomLeft()));
+                    QTest::qWait(100);
+                    QPainter P(&Shot);
+                    auto Origin = Drive->mapTo(Source, Drive->rect().bottomLeft());
+                    Origin.setX(qMax(0, qMin(Origin.x(), Source->width() - Menu->width())));
+                    P.drawPixmap(Origin, Menu->grab());
+                    Menu->hide();
+                }
+                QVERIFY(Shot.save(QDir(Out).filePath(Name + (Dark ? "-dark-" : "-light-") +
+                    QString::number(qRound(100 * Source->devicePixelRatioF())) + ".png")));
+            }
+        };
+        auto &Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Before = Panel->CaptureWorkspace(), BeforeOther = Other->CaptureWorkspace();
+        QTemporaryDir Working;
+        QVERIFY(Working.isValid());
+        const auto WorkingPath = QDir::toNativeSeparators(Working.path());
+        for (auto* Visible : {Panel, Other}) {
+            Visible->ChangeCurrentPath(WorkingPath, {});
+            QTRY_VERIFY(!model(Visible)->IsLoading() && Visible->CurrentPath() == WorkingPath);
+        }
+        hc::remote::test::Server Server;
+        QVERIFY(Server.Start("sftp-twice"));
+        emit Panel->sig_NotifyPanelActivated();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "test");
+        Item["port"] = Server.port_;
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item, profiles::NewItem(tr("웹 운영"), "web-01.example.com", "deploy"),
+            profiles::NewItem("NAS", "192.0.2.20", "admin"), profiles::NewItem(tr("보관"), "archive.example.com", "user"),
+            profiles::NewItem(tr("문서"), "docs.example.com", "user")};
+        auto Restore = qScopeGuard([&] {
+            Panel->RestoreWorkspace(Before);
+            Other->RestoreWorkspace(BeforeOther);
+            auto& Sessions = hc::remote::panel::Sessions::Shared();
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) {
+                auto Call = Shutdown->Submit({"shutdown"});
+                Shutdown->Wait(Call);
+            }
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles));
+        QVERIFY(Settings.Commit());
+        QFile Saved(hc::settings::Paths().directory_ + "/HyperCommander.json");
+        QVERIFY(Saved.open(QIODevice::ReadOnly));
+        const auto Document = QJsonDocument::fromJson(Saved.readAll()).object();
+        Saved.close();
+        QCOMPARE(Document["schemaVersion"].toInt(), 1);
+        QVERIFY(!profiles::Chain(Document["connections"].toObject(), Item["id"].toString()).isEmpty());
+        const auto Root = "sftp://" + Item["id"].toString() + "/";
+        auto *Drive = Panel->findChild<QAbstractButton *>("hc.panelDrive");
+        QVERIFY(Drive);
+        auto *Menu = Drive->findChild<QMenu *>();
+        QVERIFY(Menu);
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        Capture(main_, "Location", {1440, 900});
+        auto *Action = Menu->findChild<QAction *>("hc.location.connection");
+        QVERIFY(Action && Action->text().contains(tr("빌드 서버")));
+        QCOMPARE(Server.Count("authenticated"), 0);
+        int Pins = 0, Secrets = 0;
+        bool WaitingTabs = false;
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto *Window : QApplication::topLevelWidgets()) {
+                auto *Ask = qobject_cast<QDialog *>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                if (Ask->objectName() == "host.unknown") {
+                    ++Pins;
+                    Ask->accept();
+                } else if (Ask->objectName() == "auth.required") {
+                    ++Secrets;
+                    WaitingTabs = model(Panel)->property("hc.remoteFailed") == Root && model(Other)->property("hc.remoteFailed") == Root;
+                    if (Secrets == 1) Capture(main_, "Password", {1440, 900});
+                    QTest::keyClicks(Ask->findChild<QLineEdit *>("remote.input"), "fixture-password");
+                    Ask->accept();
+                }
+            }
+        });
+        Answers.start(10);
+        auto *Model = static_cast<CFSModel *>(model(Panel));
+        auto *Second = static_cast<CFSModel *>(model(Other));
+        QElapsedTimer Clock;
+        Clock.start();
+        qint64 First = -1;
+        auto Observe = connect(Model, &CFSModel::PageChanged, &Answers, [&] {
+            if (First < 0 && Model->rowCount() == 257 && Model->IsLoading()) First = Clock.elapsed();
+        });
+        Panel->ChangeCurrentPath(Root + "superseded", {});
+        Action->trigger();
+        Other->ChangeCurrentPath(Root, {});
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->property("hc.restorePending").toBool() && !Second->property("hc.restorePending").toBool()
+            && !Model->IsLoading() && !Second->IsLoading(), 7500);
+        qInfo() << "panel rows and authentication" << Model->rowCount() << Second->rowCount() << Pins << Secrets
+                << Server.Count("authenticated") << Model->property("hc.remoteError").toString();
+        QCOMPARE(Model->rowCount(), 258);
+        QCOMPARE(Second->rowCount(), 258);
+        disconnect(Observe);
+        qInfo() << "first remote batch (ms)" << First;
+        QVERIFY(First >= 0);
+        QCOMPARE(Panel->CurrentPath(), Root);
+        Capture(main_, "Remote", {1440, 900});
+        qInfo() << "remote columns" << Model->columnCount();
+        QTRY_COMPARE_WITH_TIMEOUT(Model->columnCount(), 5, 2000);
+        QCOMPARE(Pins, 1);
+        QCOMPARE(Secrets, 1);
+        QVERIFY(WaitingTabs);
+        QCOMPARE(Server.Count("authenticated"), 1);
+        auto* Favorites = TyStFavoriteDirMgr::GetInstance();
+        const auto RestoreFavorites = qScopeGuard([&] {
+            Settings.Replace(Previous);
+            Favorites->Refresh();
+        });
+        QVERIFY(Favorites->ApplyConfiguration({}, CFavoriteDirMgr::DRIVES_ON_NONE));
+        Panel->SetFocusView(Panel->CurrentTabIndex());
+        emit Panel->sig_NotifyPanelActivated();
+        bool Named = false;
+        QTimer AcceptFavorite;
+        connect(&AcceptFavorite, &QTimer::timeout, this, [&] {
+            if (auto* Ask = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                Named = Ask->textValue() == Item["name"].toString();
+                Ask->accept();
+            }
+        });
+        AcceptFavorite.start(25);
+        emit Favorites->NotifyAppendCurrentPath();
+        AcceptFavorite.stop();
+        QVERIFY(Named);
+        QCOMPARE(Favorites->GetCount(), qsizetype(1));
+        QCOMPARE(Favorites->GetItem(0).Command, "cd " + Root);
+        QCOMPARE(Favorites->GetItem(0).Path, Root);
+        using namespace hc::storage;
+        using namespace hc::operations;
+        QTemporaryDir Local;
+        QVERIFY(Local.isValid());
+        const auto Text = Local.filePath("panel.txt");
+        QFile File(Text);
+        QVERIFY(File.open(QIODevice::WriteOnly));
+        QCOMPARE(File.write("remote panel"), 12);
+        File.close();
+        auto Native = MakeNativeReadProvider(LocatorKind::Local);
+        auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Native);
+        const auto Reader = Model->GetRoot()->ReadProvider();
+        const auto Remote = Model->GetRoot()->WriteProvider();
+        QVERIFY(Remote && Reader);
+        const Locator LocalDir{LocatorKind::Local, QDir::toNativeSeparators(Local.path()).toStdString()};
+        const Locator Original{LocatorKind::Local, QDir::toNativeSeparators(Text).toStdString()};
+        const auto Base = *Parse(Root);
+        const auto Copy = *Child(Base, "panel.txt"), New = *Child(Base, "changed.txt");
+        const auto Folder = *Child(Base, "created");
+        QWidget Window;
+        FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+        auto *List = Window.findChild<QTreeWidget*>("hc.jobs.list");
+        QVERIFY(List);
+        auto Run = [&](hc::operations::FileOperation Kind, const Locator &From, const Locator &To) {
+            if (QTest::currentTestFailed()) return;
+            FileOperationRequest Request;
+            Request.operation_ = Kind;
+            Request.confirmDelete_ = false;
+            if (Kind != hc::operations::FileOperation::MakeDirectory) {
+                const bool Download = From.kind_ == LocatorKind::Plugin;
+                auto Source = Download ? Remote : Writer;
+                auto Inspected = Source->Inspect(From, {});
+                QVERIFY(Inspected.HasValue() && Inspected.Value());
+                Request.sources_.push_back({*Inspected.Value(), Download ? Reader : Native, Source});
+            }
+            if (Kind != hc::operations::FileOperation::Delete) {
+                Request.destination_ = To;
+                Request.destinationWriter_ = To.kind_ == LocatorKind::Plugin ? Remote : Writer;
+            }
+            auto Result = Jobs.Submit(Request, {}, false, true, false, false);
+            QVERIFY2(Result.HasValue(), Result.HasValue() ? "" : Result.Failure().code_.c_str());
+            const auto Id = Result.Value().id_;
+            qInfo() << "panel job" << int(Kind) << "source" << int(From.kind_) << "destination" << int(To.kind_);
+            Jobs.Show();
+            QVERIFY(List->topLevelItemCount() > 0);
+            if (Kind == hc::operations::FileOperation::Copy && To.kind_ == LocatorKind::Plugin)
+                Capture(List->window(), "Jobs", {1088, 656});
+            QTRY_VERIFY_WITH_TIMEOUT(!Jobs.IsUiPending(Id), 12000);
+            const auto Snapshot = Jobs.Scheduler().Snapshot(Id);
+            QVERIFY(Snapshot.HasValue());
+            QCOMPARE(Snapshot.Value().state_, JobState::Completed);
+        };
+        Run(hc::operations::FileOperation::Copy, Original, Base);
+        auto Uploaded = Remote->Inspect(Copy, {});
+        QVERIFY(Uploaded.HasValue() && Uploaded.Value());
+        const Endpoint Host{hc::remote::panel::Sessions::Shared().client_, Item["id"].toString()};
+        QVERIFY(SetPermissions(Host, *Uploaded.Value(), 0755, {}).HasValue());
+        Uploaded = Remote->Inspect(Copy, {});
+        QVERIFY(Uploaded.HasValue() && Uploaded.Value());
+        QCOMPARE(std::stoi(Uploaded.Value()->hints_.at("posix.mode")) & 0777, 0755);
+        QVERIFY(File.remove());
+        Run(hc::operations::FileOperation::Copy, Copy, LocalDir);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        QCOMPARE(File.readAll(), QByteArray("remote panel"));
+        File.close();
+        Run(hc::operations::FileOperation::Rename, Copy, New);
+        Run(hc::operations::FileOperation::Delete, New, {});
+        Run(hc::operations::FileOperation::MakeDirectory, {}, Folder);
+        Run(hc::operations::FileOperation::Delete, Folder, {});
+        Run(hc::operations::FileOperation::Move, Original, Base);
+        QVERIFY(!File.exists());
+        Run(hc::operations::FileOperation::Move, Copy, LocalDir);
+        QVERIFY(File.exists());
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        auto* Close = Menu->findChild<QAction*>("hc.location.disconnect");
+        QVERIFY(Close);
+        Close->trigger();
+        QTRY_VERIFY(Model->HasPlaceholder() && Second->HasPlaceholder());
+        Capture(main_, "Disconnected", {1440, 900});
+        // close releases the pipe reference. The fixture broker retires the session after 2 s.
+        QTRY_VERIFY_WITH_TIMEOUT(Server.Count("sftp-closed") == 1, 9000);
+        emit Panel->sig_NotifyPanelActivated();
+        QMenu HotList(main_);
+        Favorites->ConstructDirMenu(&HotList);
+        auto* Favorite = HotList.findChild<QAction*>("hc.favorites.remote.1");
+        QVERIFY(Favorite);
+        QCOMPARE(Server.Count("authenticated"), 1);
+        Favorite->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->HasPlaceholder() && !Model->IsLoading() && Model->rowCount() == 258, 8000);
+        QCOMPARE(Server.Count("authenticated"), 2);
+        auto Missing = profiles::NewId();
+        Panel->ChangeCurrentPath("sftp://" + Missing + "/", {});
+        QVERIFY(!Model->property("hc.remoteError").toString().isEmpty());
+        QCOMPARE(Panel->CurrentPath(), Root);
+        Capture(main_, "LinkStates", {1440, 900});
+    }
+
+    // Drop and restart a real local server. Every state on the panel comes from the broker.
+    void remoteLinkUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto* Panel = *std::max_element(panels_.begin(), panels_.end(), [](auto* A, auto* B) {
+            return A->mapToGlobal(QPoint()).x() < B->mapToGlobal(QPoint()).x();
+        });
+        const auto Geometry = main_->geometry();
+        const auto Capture = [&](const QString& Name) {
+            if (Out.isEmpty()) return;
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Original = Theme.scheme();
+            auto* Colors = TyStColorSchemeMgr::GetInstance();
+            for (bool Dark : {true, false}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                main_->resize(1440, 900);
+                QTest::qWait(150);
+                QVERIFY(main_->grab().save(QDir(Out).filePath(Name + (Dark ? "-dark-" : "-light-")
+                    + QString::number(qRound(100 * main_->devicePixelRatioF())) + ".png")));
+            }
+            Theme.setScheme(Original);
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+        };
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Before = Panel->CaptureWorkspace();
+        QTemporaryDir Working;
+        QVERIFY(Working.isValid());
+        const auto Local = QDir::toNativeSeparators(Working.path());
+        Panel->ChangeCurrentPath(Local, {});
+        QTRY_VERIFY(!model(Panel)->IsLoading() && Panel->CurrentPath() == Local);
+        hc::remote::test::Server Server;
+        Server.key_ = Working.filePath("host.key");
+        QVERIFY(Server.Start("design"));
+        const int Port = Server.port_;
+        auto Build = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Build["port"] = Port;
+        Build["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Probe = Build["advanced"].toObject();
+        Probe["keepAliveSec"] = 2;
+        Build["advanced"] = Probe;
+        auto Nas = profiles::NewItem("NAS", "127.0.0.1", "admin");
+        Nas["port"] = Port;
+        Nas["auth"] = Build["auth"];
+        Nas["remember"] = QJsonObject{{"password", "ask"}, {"passphrase", "session"}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Build, Nas};
+        auto Restore = qScopeGuard([&] {
+            Panel->RestoreWorkspace(Before);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) Shutdown->Wait(Shutdown->Submit({"shutdown"}));
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+            main_->setGeometry(Geometry);
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        const auto Id = Build["id"].toString();
+        const auto Root = "sftp://" + Id + "/";
+        const auto App = Root + "srv/www/app";
+        int Secrets = 0;
+        bool Answer = true;
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                if (Ask->objectName() == "host.unknown") Ask->accept();
+                else if (Ask->objectName() == "auth.required" && Answer) {
+                    ++Secrets;
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                }
+            }
+        });
+        Answers.start(10);
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        auto* Band = Panel->findChild<fm::ui::StatusBand*>("hc.remoteBand");
+        auto* Page = Panel->findChild<fm::ui::ErrorPanel*>("hc.remoteError");
+        auto* State = Panel->findChild<QLabel*>("hc.panelRemoteState");
+        auto* Volume = Panel->findChild<QLabel*>("lblVolumeStatus");
+        QVERIFY(Band && Page && State && Volume);
+        const auto TabDot = [&] { return Panel->findChildren<QLabel*>("hc.remoteStatus").size(); };
+        const auto Names = [&] {
+            QStringList Result;
+            for (int Row = 0; Row < Model->rowCount(); ++Row) Result.append(Model->GetFileInfo(Model->index(Row, 0))->Name_);
+            return Result;
+        };
+        const auto Idle = [&](const QString& Path) {
+            return !Model->property("hc.restorePending").toBool() && !Model->IsLoading() && !Model->HasPlaceholder() && Panel->CurrentPath() == Path;
+        };
+        Panel->ChangeCurrentPath(App, {});
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(App), 8000);
+        const auto Listing = Names();
+        QCOMPARE(Listing.size(), 13);
+        // 폴더를 가리키는 링크도 폴더와 함께 이름 순으로 놓이고, 이름 뒤에 가리키는 곳이 보인다.
+        const auto Ordered = [&] {
+            QList<int> Rows(Model->rowCount());
+            std::iota(Rows.begin(), Rows.end(), 0);
+            const auto Rank = [&](int Row) { return Model->index(Row, 0).data(CFSModel::GridSortRole).toInt(); };
+            std::sort(Rows.begin(), Rows.end(), [&](int A, int B) { return Rank(A) < Rank(B); });
+            QStringList Result;
+            for (int Row : Rows) Result.append(Listing.value(Row));
+            return Result.mid(0, 7);
+        };
+        QTRY_COMPARE(Ordered(), (QStringList{"..", "1220", "bin", "current", "logs", "releases", ".env"}));
+        const auto Cell = [&](const char* Name, int Column) { return Model->index(Listing.indexOf(Name), Column).data().toString(); };
+        QCOMPARE(Cell("current", 0), Cell("bin", 0).replace("bin", "current") + QStringLiteral(" → 1220"));
+        QCOMPARE(Cell("current", 1), Cell("bin", 1));
+        QCOMPARE(R::Sessions::Shared().Status(Id), R::State::Ready);
+        const auto Style = static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(true));
+        // A narrow header shows the free space only and keeps the rest in the tooltip.
+        QTRY_COMPARE_WITH_TIMEOUT(Volume->toolTip().isEmpty() ? Volume->text() : Volume->toolTip(),
+            tr("여유 %1 / %2").arg(GetFormattedSizeText(212ll << 30, Style), GetFormattedSizeText(500ll << 30, Style)), 3000);
+        QVERIFY(Volume->text().startsWith(tr("여유 %1").arg(GetFormattedSizeText(212ll << 30, Style))));
+        QVERIFY(State->isVisibleTo(Panel) && !TabDot());
+        Capture("Remote");
+
+        // Refreshing one folder replaces the rows once. The cursor stays on its file.
+        const int Target = Listing.indexOf("config.yml");
+        QVERIFY(Target > 0);
+        Panel->SelectRowOnCurrentTab(Model->index(Target, 0), false);
+        int Smallest = Model->rowCount();
+        const auto Watch = connect(Model, &QAbstractItemModel::modelReset, this, [&] { Smallest = qMin(Smallest, Model->rowCount()); });
+        Panel->RefreshSource(Panel->CurrentTabIndex());
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(), 5000);
+        disconnect(Watch);
+        QCOMPARE(Smallest, 13);
+
+        // The server goes away while the folder is shown.
+        Server.Stop();
+        QTRY_VERIFY_WITH_TIMEOUT(Band->isVisibleTo(Panel), 6000);
+        QCOMPARE(R::Sessions::Shared().Status(Id), R::State::Retrying);
+        QCOMPARE(Volume->text(), tr("다시 연결 중"));
+        QVERIFY(!State->isVisibleTo(Panel) && TabDot() == 1 && !Page->isVisibleTo(Panel));
+        QCOMPARE(Names(), Listing);
+        auto* Tabs = Panel->findChild<QTabWidget*>("tabWidget");
+        QVERIFY(Tabs->graphicsEffect()->isEnabled());
+        {
+            // 흐린 목록의 빈 자리는 테마의 바탕색 그대로다. 어두워지면 안 된다. 창 높이에 따라 한 점에는 글자가 있을 수 있다.
+            const auto Shot = Panel->window()->grab().toImage();
+            const auto At = Tabs->mapTo(Panel->window(), QPoint(0, Tabs->height() - 20)) * Shot.devicePixelRatio();
+            QHash<QRgb, int> Seen;
+            for (int X = 8; X < Tabs->width() - 24; ++X) ++Seen[Shot.pixel(At + QPoint(qRound(X * Shot.devicePixelRatio()), 0))];
+            const QColor Painted(std::max_element(Seen.cbegin(), Seen.cend()).key());
+            const auto Surface = fm::style::themeColorsFor(Tabs)[fm::style::Token::Surface];
+            QVERIFY2(qAbs(Painted.lightness() - Surface.lightness()) < 8, qPrintable(Painted.name() + ' ' + Surface.name()));
+        }
+        Capture("LinkRetry");
+        QVERIFY(Server.Start("design", Port));
+        QTRY_VERIFY_WITH_TIMEOUT(!Band->isVisibleTo(Panel) && Idle(App), 12000);
+        QCOMPARE(R::Sessions::Shared().Status(Id), R::State::Ready);
+        QCOMPARE(Names(), Listing);
+        QVERIFY(State->isVisibleTo(Panel) && !TabDot());
+        QCOMPARE(Secrets, 1);
+
+        // Three attempts fail. The last rows stay and one button connects again.
+        Server.Stop();
+        QTRY_COMPARE_WITH_TIMEOUT(R::Sessions::Shared().Status(Id), R::State::Failed, 25000);
+        QVERIFY(Band->isVisibleTo(Panel) && Band->action("settings")->isVisibleTo(Band) && !Band->action("stop")->isVisibleTo(Band));
+        QCOMPARE(Volume->text(), tr("연결 안 됨"));
+        QCOMPARE(Names(), Listing);
+        Capture("LinkFailed");
+        auto Saved = Panel->CaptureWorkspace();
+        Panel->RestoreWorkspace(Saved);
+        Model = static_cast<CFSModel*>(model(Panel));
+        QVERIFY(Model->HasPlaceholder() && Page->isVisibleTo(Panel));
+        QCOMPARE(Page->title(), tr("%1에 연결되어 있지 않습니다").arg(tr("빌드 서버")));
+        Capture("LinkOffline");
+        Page->action("connect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->property("hc.restorePending").toBool()
+            && R::Sessions::Shared().Status(Id) == R::State::Failed, 25000);
+        QCOMPARE(Page->title(), tr("%1에 연결하지 못했습니다").arg(tr("빌드 서버")));
+        QCOMPARE(Panel->CurrentPath(), App);
+        Capture("LinkFailedPage");
+        QVERIFY(Server.Start("design", Port));
+        Page->action("connect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(App), 12000);
+        QCOMPARE(Names(), Listing);
+        QVERIFY(!Page->isVisibleTo(Panel) && !Band->isVisibleTo(Panel));
+
+        // An archive on the server opens from its address, and again after a restart of the tab.
+        const auto Inside = Root + "photos/a.zip!/";
+        Panel->ChangeCurrentPath(Inside, {});
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(Inside), 12000);
+        QVERIFY(Names().contains("inner.txt"));
+        Saved = Panel->CaptureWorkspace();
+        Panel->RestoreWorkspace(Saved);
+        Model = static_cast<CFSModel*>(model(Panel));
+        QVERIFY(Model->HasPlaceholder());
+        QCOMPARE(Panel->CurrentPath(), Inside);
+        Page->action("connect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(Inside), 12000);
+        QVERIFY(Names().contains("inner.txt"));
+        Model->ChangeDirectory("..");
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(Root + "photos"), 6000);
+        QVERIFY(Names().contains("a.zip"));
+        QTRY_VERIFY(Panel->CaptureWorkspace().tabs_.at(Panel->CurrentTabIndex()).focus_.contains("a.zip"));
+
+        // A password that must not be stored: the tab waits for the user.
+        Answer = false;
+        auto Offline = Panel->CaptureWorkspace();
+        Offline.tabs_[Offline.active_].location_ = *R::ParsePath("sftp://" + Nas["id"].toString() + "/photos");
+        Panel->RestoreWorkspace(Offline);
+        Model = static_cast<CFSModel*>(model(Panel));
+        Server.Stop();
+        QVERIFY(Server.Start("design", Port));
+        Page->action("connect")->click();
+        QDialog* Ask = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(([&] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (Window->isVisible() && Window->objectName() == "auth.required") Ask = qobject_cast<QDialog*>(Window);
+            return Ask != nullptr;
+        })(), 12000);
+        QCOMPARE(Page->title(), tr("비밀번호를 입력해야 연결할 수 있습니다"));
+        QCOMPARE(Volume->text(), tr("응답 필요"));
+        Capture("LinkPassword");
+        Ask->reject();
+        QTRY_VERIFY_WITH_TIMEOUT(!Model->property("hc.restorePending").toBool(), 5000);
+        QCOMPARE(Page->title(), tr("비밀번호를 입력해야 연결할 수 있습니다"));
+        Answer = true;
+        Page->action("connect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Idle("sftp://" + Nas["id"].toString() + "/photos"), 12000);
+    }
+
+    // A transfer waits for the link and goes on without a question.
+    void remoteJobResumeUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using namespace hc::storage;
+        using namespace hc::operations;
+        QTemporaryDir Local;
+        QVERIFY(Local.isValid());
+        hc::remote::test::Server Server;
+        Server.key_ = Local.filePath("host.key");
+        QVERIFY(Server.Start("design"));
+        // The network between the two. Cutting it leaves the server and its partial file alone.
+        QTcpServer Line;
+        QList<QPointer<QTcpSocket>> Ends;
+        const auto Join = [](QTcpSocket* From, QTcpSocket* To) {
+            const auto Pass = [From, Next = QPointer<QTcpSocket>(To)] {
+                if (Next && Next->state() == QAbstractSocket::ConnectedState && Next->bytesToWrite() < 4 * 1048576) Next->write(From->read(1048576));
+            };
+            connect(From, &QTcpSocket::readyRead, From, Pass);
+            connect(To, &QTcpSocket::bytesWritten, From, Pass);
+            connect(To, &QTcpSocket::connected, From, Pass);
+            connect(From, &QTcpSocket::disconnected, To, &QTcpSocket::disconnectFromHost);
+        };
+        connect(&Line, &QTcpServer::newConnection, &Line, [&] {
+            while (auto* Near = Line.nextPendingConnection()) {
+                auto* Far = new QTcpSocket(&Line);
+                Far->connectToHost(QHostAddress::LocalHost, quint16(Server.port_));
+                Ends << Near << Far;
+                Join(Near, Far);
+                Join(Far, Near);
+            }
+        });
+        QVERIFY(Line.listen(QHostAddress::LocalHost));
+        const auto Port = Line.serverPort();
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Item["port"] = int(Port);
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        const auto Id = Item["id"].toString();
+        auto& Sessions = R::Sessions::Shared();
+        auto Restore = qScopeGuard([&] {
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) Shutdown->Wait(Shutdown->Submit({"shutdown"}));
+            Sessions.links_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        int Questions = 0;
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                if (!Window->isVisible()) continue;
+                if (auto* Ask = qobject_cast<QDialog*>(Window); Ask && Ask->objectName() == "host.unknown") Ask->accept();
+                else if (Ask && Ask->objectName() == "auth.required") {
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                } else if (Window->objectName() == "hc.jobs.interaction") ++Questions;
+            }
+        });
+        Answers.start(10);
+        const auto Base = *Parse("sftp://" + Id + "/photos");
+        bool Opened = false;
+        Sessions.Open(main_, main_, hc::settings::Paths().directory_, Profiles, Base,
+            [&](const Frame& Reply) { Opened = Reply.kind_ == Kind::Response; }, [] {});
+        QTRY_VERIFY_WITH_TIMEOUT(Opened, 8000);
+        auto Route = Sessions.Route(Base, Profiles);
+        QVERIFY(Route.HasValue());
+        const auto File = Local.filePath("large.bin");
+        {
+            QFile Data(File);
+            QVERIFY(Data.open(QIODevice::WriteOnly) && Data.resize(256 * 1048576));
+        }
+        auto Native = MakeNativeReadProvider(LocatorKind::Local);
+        auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Native);
+        auto Inspected = Writer->Inspect({LocatorKind::Local, QDir::toNativeSeparators(File).toStdString()}, {});
+        QVERIFY(Inspected.HasValue() && Inspected.Value());
+        QWidget Window;
+        Window.show();
+        FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+        FileOperationRequest Request;
+        Request.operation_ = hc::operations::FileOperation::Copy;
+        Request.sources_.push_back({*Inspected.Value(), Native, Writer});
+        Request.destination_ = Base;
+        Request.destinationWriter_ = Route.Value().writer_;
+        auto Result = Jobs.Submit(Request, {}, false, true, false, false);
+        QVERIFY2(Result.HasValue(), Result.HasValue() ? "" : Result.Failure().code_.c_str());
+        const auto Job = Result.Value().id_;
+        QTRY_VERIFY_WITH_TIMEOUT(Jobs.Scheduler().Snapshot(Job).HasValue()
+            && Jobs.Scheduler().Snapshot(Job).Value().progress_.bytesDone_ > 8 * 1048576, 8000);
+        QTRY_COMPARE(Sessions.jobs_.value(Id), 1);
+        Line.close();
+        for (auto& End : Ends) if (End) End->abort();
+        // Outlast the broker's own three attempts so the job itself has to wait.
+        QTRY_VERIFY_WITH_TIMEOUT(Jobs.Scheduler().Snapshot(Job).Value().state_ == JobState::WaitingForUser, 40000);
+        qInfo() << "job waits, link" << int(Sessions.Status(Id));
+        QVERIFY(Line.listen(QHostAddress::LocalHost, Port));
+        bool Again = false;
+        Sessions.Open(main_, main_, hc::settings::Paths().directory_, Profiles, Base,
+            [&](const Frame& Reply) { Again = Reply.kind_ == Kind::Response; }, [] {});
+        QTRY_VERIFY_WITH_TIMEOUT(Again, 12000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Jobs.IsUiPending(Job), 60000);
+        const auto Ended = Jobs.Scheduler().Snapshot(Job).Value();
+        if (Ended.error_) qWarning() << "job error" << Ended.error_->code_.c_str();
+        QCOMPARE(Ended.state_, JobState::Completed);
+        qInfo() << "questions shown while waiting" << Questions;
+        QTRY_COMPARE(Sessions.jobs_.value(Id), 0);
+    }
+
+    // The same commands a user runs from keys, the clipboard and the mouse. Both panels follow without a refresh.
+    // One shell of a server beside its folder: keys, the command line, moving between both, and every way to end.
+    void remoteTerminalUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto* Files = panels_.front();
+        auto* Side = panels_.back();
+        if (Files->mapToGlobal(QPoint()).x() > Side->mapToGlobal(QPoint()).x()) std::swap(Files, Side);
+        const auto Geometry = main_->geometry();
+        const auto Capture = [&](const QString& Name) {
+            if (Out.isEmpty()) return;
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Original = Theme.scheme();
+            auto* Colors = TyStColorSchemeMgr::GetInstance();
+            for (bool Dark : {true, false}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                QTest::qWait(200);
+                QVERIFY(main_->grab().save(QDir(Out).filePath(Name + (Dark ? "-dark-" : "-light-")
+                    + QString::number(qRound(100 * main_->devicePixelRatioF())) + ".png")));
+            }
+            Theme.setScheme(Original);
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+        };
+        QTemporaryDir Working;
+        QVERIFY(Working.isValid());
+        hc::remote::test::Server Server;
+        Server.key_ = Working.filePath("host.key");
+        QVERIFY(Server.Start("shell-design"));
+        const int Port = Server.port_;
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Item["port"] = Port;
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        auto Restore = qScopeGuard([&] {
+            for (auto* Panel : {Files, Side}) while (auto* Page = Panel->FindTerminal(QString())) Panel->CloseToolTab(Page);
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) { Shutdown->Wait(Shutdown->Submit({"shutdown"})); Shutdown->Stop(); }
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+            main_->setGeometry(Geometry);
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                if (Ask->objectName() == "host.unknown") Ask->accept();
+                else if (Ask->objectName() == "auth.required") {
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                }
+            }
+        });
+        Answers.start(10);
+        const auto Id = Item["id"].toString();
+        const auto App = "sftp://" + Id + "/srv/www/app";
+        const auto Idle = [&](const QString& Path) {
+            auto* Model = static_cast<CFSModel*>(model(Files));
+            return !Model->property("hc.restorePending").toBool() && !Model->IsLoading() && !Model->HasPlaceholder() && Files->CurrentPath() == Path;
+        };
+        const auto Button = [](CmpPanel* Panel, const char* Name) { return Panel->findChild<QPushButton*>(Name); };
+        const auto Local = QDir::toNativeSeparators(Working.path());
+        main_->resize(1440, 900);
+        Side->ChangeCurrentPath(Local, {});
+        Files->ChangeCurrentPath(Local, {});
+        QTRY_VERIFY(Idle(Local));
+        QVERIFY(!Button(Files, "hc.panelTerminal")->isVisibleTo(Files));
+        emit Files->sig_NotifyPanelActivated();
+        Files->ChangeCurrentPath(App, {});
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(App), 8000);
+        auto* Input = main_->findChild<fm::ui::CommandLine*>()->lineEdit();
+        QTRY_VERIFY(Button(Files, "hc.panelTerminal")->isVisibleTo(Files) && Button(Files, "hc.panelTerminal")->isEnabled());
+        QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 서버의 터미널 탭에서 실행")));
+
+        const auto Tabs = [&] { const auto State = main_->CaptureWorkspace(); return State.left_.tabs_.size() + State.right_.tabs_.size(); };
+        const auto TabsBefore = Tabs();
+        const auto ActiveBefore = main_->CaptureWorkspace().activePane_;
+
+        // The button opens a shell in the other panel, in the folder that is shown.
+        Button(Files, "hc.panelTerminal")->click();
+        auto* Page = Side->Terminal();
+        QVERIFY(Page);
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() == CTerminalPage::State::Open, 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(Server.Count("line cd /srv/www/app") == 1, 5000);
+        auto* View = Page->findChild<hc::terminal::CTerminalView*>();
+        QVERIFY(View);
+        const auto Shown = [&] {
+            const auto Size = View->Grid();
+            const auto From = View->CellRect({0, 0}), To = View->CellRect({Size.width() - 1, Size.height() - 1});
+            QTest::mousePress(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint() - QPoint(int(From.width() / 2) - 1, 0));
+            QTest::mouseMove(View, To.center().toPoint());
+            QMouseEvent Move(QEvent::MouseMove, To.center(), View->mapToGlobal(To.center()), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(View, &Move);
+            QTest::mouseRelease(View, Qt::LeftButton, Qt::ShiftModifier, To.center().toPoint());
+            const auto Text = View->SelectedText();
+            QTest::mouseClick(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint());
+            return Text;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(Shown().contains("dev@build-01:/srv/www/app$"), 5000);
+        QTRY_COMPARE(R::Path(Page->Folder()), App);
+        QVERIFY(main_->CaptureWorkspace().activePane_ != ActiveBefore);
+        // The title names the server and the folder of the shell, not the list behind the tab.
+        QTRY_VERIFY2(main_->windowTitle().contains(":/srv/www/app —") && !main_->windowTitle().contains("sftp://"), qPrintable(main_->windowTitle()));
+        const auto Header = [&] { return Side->findChild<QLabel*>("lblVolumeStatus")->text(); };
+        QCOMPARE(Header(), QString("%1 × %2 · xterm-256color").arg(View->Grid().width()).arg(View->Grid().height()));
+        QVERIFY(Button(Side, "hc.panelTerminalFolder")->isVisibleTo(Side) && Button(Side, "hc.panelTerminalNew")->isVisibleTo(Side));
+        QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 터미널에서 실행")));
+        QTRY_COMPARE(main_->findChild<fm::ui::CommandLine*>()->findChild<QLabel*>()->text(), QString("dev@127.0.0.1:/srv/www/app$"));
+        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 여섯 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("서버")));
+        QVERIFY(main_->findChild<QPushButton*>("hc.terminal.copy") && main_->findChild<QPushButton*>("hc.terminal.next"));
+
+        // Keys go to the server, also those that are commands of the file panel.
+        auto& Scheduler = TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler();
+        const auto Jobs = Scheduler.Snapshots().size();
+        const auto Type = [&](const QString& Line) { QTest::keyClicks(View, Line); QTest::keyClick(View, Qt::Key_Return); };
+        for (const auto* Line : {"git status -sb", "sudo systemctl restart app", "systemctl status app --no-pager", "tail -n 4 logs/app.log"}) {
+            Type(Line);
+            QTRY_COMPARE_WITH_TIMEOUT(Server.Count(QByteArray("line ") + Line), 1, 3000);
+        }
+        QTRY_VERIFY(Shown().contains("cache miss ratio 0.42"));
+        QVERIFY(Shown().contains(QString::fromUtf8("웹 서비스")));
+        QTRY_VERIFY(Page->StatusRight().contains(tr("응답 %1 ms").arg(R::Sessions::Shared().links_.value(Id).trip_)));
+        Capture("Terminal");
+        QTest::keyClick(View, Qt::Key_F5);
+        QTest::keyClick(View, Qt::Key_F8);
+        QTest::keyClick(View, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line \x1b[15~\x1b[19~"), 1, 3000);
+        QCOMPARE(Scheduler.Snapshots().size(), Jobs);
+
+        // Ctrl+` moves between the shell and its folder without a new shell.
+        main_->ToggleTerminal();
+        QCOMPARE(main_->CaptureWorkspace().activePane_, ActiveBefore);
+        QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 서버의 터미널 탭에서 실행")));
+        main_->ToggleTerminal();
+        QVERIFY(Side->Terminal() == Page);
+        QCOMPARE(Server.Count("shell-open"), 1);
+
+        // A command of the file panel runs in the shell of the same folder.
+        main_->ToggleTerminal();
+        Input->setText("git status -sb");
+        QTest::keyClick(Input, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line git status -sb"), 2, 3000);
+        QCOMPARE(Server.Count("shell-open"), 1);
+
+        // The panel follows the shell to its folder only when the user asks.
+        Type("cd /srv/www/app/logs");
+        QTRY_COMPARE_WITH_TIMEOUT(R::Path(Page->Folder()), App + "/logs", 3000);
+        QCOMPARE(Files->CurrentPath(), App);
+        const auto& Now = std::as_const(*Page);
+        QVERIFY(!Now.StaysIn(*R::ParsePath(App)) && Now.StaysIn(*R::ParsePath(App + "/logs")));
+        Button(Side, "hc.panelTerminalFolder")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(App + "/logs"), 6000);
+
+        // A second shell, and a tab that is closed ends its shell.
+        Button(Side, "hc.panelTerminalNew")->click();
+        auto* Second = Side->Terminal();
+        QVERIFY(Second && Second != Page);
+        QTRY_VERIFY_WITH_TIMEOUT(Server.Count("line cd /srv/www/app/logs") == 2, 6000);
+        Side->CloseToolTab(Second);
+        QTRY_COMPARE_WITH_TIMEOUT(Server.Count("shell-close"), 1, 4000);
+        // A shell is not restored after a restart.
+        QCOMPARE(Tabs(), TabsBefore);
+
+        // The shell ends by itself. Its output stays and one button starts another one in the same tab.
+        Side->ShowTab(Side->ToolTab(Page));
+        auto* Band = Page->findChild<fm::ui::StatusBand*>("hc.terminalBand");
+        QVERIFY(!Band->isVisibleTo(Page));
+        Type("exit 3");
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() == CTerminalPage::State::Ended, 4000);
+        QVERIFY(Band->isVisibleTo(Page));
+        QCOMPARE(Header(), tr("셸 끝남"));
+        QVERIFY(Shown().contains("exit 3"));
+        Capture("TerminalEnded");
+        Band->action("restart")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() == CTerminalPage::State::Open, 6000);
+        View = Page->findChild<hc::terminal::CTerminalView*>(Qt::FindDirectChildrenOnly);
+        QTRY_VERIFY_WITH_TIMEOUT(Shown().contains("dev@build-01:/srv/www/app$"), 5000);
+        QVERIFY(!Band->isVisibleTo(Page));
+
+        // The link is lost. The shell is not started again without the user.
+        Type("systemctl status app --no-pager");
+        QTRY_VERIFY(Shown().contains("84.6M"));
+        Server.Stop();
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() == CTerminalPage::State::Lost, 4000);
+        QVERIFY(Shown().contains("84.6M"));
+        // The tab tells it as well, so it is seen while another tab is in front.
+        const auto TabDot = [&] { return qobject_cast<QLabel*>(Side->findChild<fm::ui::PanelTabStrip*>()->tabBar()->tabButton(Side->ToolTab(Page), QTabBar::RightSide)); };
+        QVERIFY(TabDot() && TabDot()->objectName() == "hc.remoteStatus" && TabDot()->accessibleName() == tr("셸 끝남"));
+        Capture("TerminalLost");
+        Server.events_.clear();
+        QVERIFY(Server.Start("shell-design", Port));
+        QTRY_COMPARE_WITH_TIMEOUT(R::Sessions::Shared().Status(Id), R::State::Ready, 12000);
+        QCOMPARE(Page->CurrentState(), CTerminalPage::State::Lost);
+        QCOMPARE(Server.Count("shell-open"), 0);
+        Band->action("restart")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() == CTerminalPage::State::Open, 8000);
+        Side->CloseToolTab(Page);
+        QVERIFY(!Side->Terminal());
+        QTRY_COMPARE_WITH_TIMEOUT(Server.Count("shell-close"), 1, 4000);
+    }
+
+    void remoteCommandsUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using namespace hc::operations;
+        auto* Panel = panels_.front();
+        auto* Other = panels_.back();
+        QTemporaryDir Local;
+        QVERIFY(Local.isValid() && QDir(Local.path()).mkpath("work"));
+        const auto Put = [&](const QString& Name, const QByteArray& Data) {
+            QFile File(Local.filePath("work/" + Name));
+            return File.open(QIODevice::WriteOnly) && File.write(Data) == Data.size();
+        };
+        for (const auto* Name : {"one.txt", "two.txt", "dropped.txt"}) QVERIFY(Put(Name, QByteArray(Name) + " body"));
+        hc::remote::test::Server Server;
+        Server.key_ = Local.filePath("host.key");
+        QVERIFY(Server.Start("design"));
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Item["port"] = Server.port_;
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto& Scheduler = Bridge->FileJobs()->Scheduler();
+        auto Restore = qScopeGuard([&] {
+            Bridge->CancelClipboard();
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) Shutdown->Wait(Shutdown->Submit({"shutdown"}));
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        const auto App = "sftp://" + Item["id"].toString() + "/srv/www/app";
+        const auto Work = QDir::toNativeSeparators(Local.filePath("work"));
+        // One driver answers every window of this test.
+        QString Editor, Mask;
+        int Accepted = 0;
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                const auto Name = Ask->objectName();
+                if (Name == "host.unknown") Ask->accept();
+                else if (Name == "auth.required") {
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                } else if (Name == "hc.dialog.fileOperation" && !Editor.isNull()) {
+                    auto* Input = Ask->findChild<QLineEdit*>("hc.operation.editor");
+                    auto* Go = Ask->findChild<QPushButton*>("hc.dialog.accept");
+                    if (Input && !Editor.isEmpty()) Input->setText(Editor);
+                    if (!Go || !Go->isEnabled()) continue;
+                    Editor = QString();
+                    ++Accepted;
+                    Go->click();
+                } else if (Name == "hc.batchRename" && !Mask.isEmpty()) {
+                    auto* Input = Ask->findChild<QLineEdit*>("hc.rename.mask");
+                    auto* Go = static_cast<hc::ui::BatchRenameDialog*>(Ask)->AcceptButton();
+                    if (!Input || !Input->isEnabled()) continue;
+                    if (Input->text() != Mask) { Input->setText(Mask); continue; }
+                    if (!Go->isEnabled()) continue;
+                    Mask.clear();
+                    ++Accepted;
+                    Go->click();
+                }
+            }
+        });
+        Answers.start(15);
+        const auto Names = [&](CmpPanel* Where) {
+            auto* Model = static_cast<CFSModel*>(model(Where));
+            QStringList Result;
+            for (int Row = 0; Row < Model->rowCount(); ++Row)
+                if (const auto File = Model->GetFileInfo(Model->index(Row, 0))) Result.append(File->Name_);
+            return Result;
+        };
+        const auto Idle = [&](CmpPanel* Where, const QString& Path) {
+            auto* Model = static_cast<CFSModel*>(model(Where));
+            return !Model->property("hc.restorePending").toBool() && !Model->IsLoading() && !Model->HasPlaceholder() && Where->CurrentPath() == Path;
+        };
+        const auto Select = [&](CmpPanel* Where, const QStringList& Wanted) {
+            auto* Model = static_cast<CFSModel*>(model(Where));
+            QStringList Keys;
+            for (int Row = 0; Row < Model->rowCount(); ++Row)
+                if (const auto File = Model->GetFileInfo(Model->index(Row, 0)); File && File->storageEntry_ && Wanted.contains(File->Name_))
+                    Keys.append(hc::workspace::SelectionKey(*File->storageEntry_));
+            emit Where->sig_NotifyPanelActivated();
+            auto* View = static_cast<CGridView*>(Where->GetFocusView(Where->CurrentTabIndex()));
+            if (Keys.size() == Wanted.size()) View->RestoreSelection(Wanted.size() > 1 ? Keys : QStringList{}, Keys.front());
+            View->EnsureKeyboardFocusOnView();
+            return Keys.size() == Wanted.size();
+        };
+        std::set<std::string> Known;
+        const auto Remember = [&] { for (const auto& Job : Scheduler.Snapshots()) Known.insert(Job.id_); };
+        // The one job started since Remember() ends without a failed or skipped item.
+        const auto Done = [&] {
+            std::string Id;
+            const bool Started = QTest::qWaitFor([&] {
+                for (const auto& Job : Scheduler.Snapshots()) if (!Known.contains(Job.id_)) { Id = Job.id_; return true; }
+                return false;
+            }, 10000);
+            if (!Started) {
+                for (auto* Window : QApplication::topLevelWidgets())
+                    if (auto* Ask = qobject_cast<QDialog*>(Window); Ask && Ask->isVisible()) {
+                        QStringList Texts;
+                        for (auto* Label : Ask->findChildren<QLabel*>()) if (Label->isVisibleTo(Ask)) Texts.append(Label->text());
+                        qWarning().noquote() << "no job, open window" << Ask->objectName() << Texts;
+                    }
+                return false;
+            }
+            QTest::qWaitFor([&] { return IsTerminal(Scheduler.Snapshot(Id).Value().state_); }, 15000);
+            const auto Job = Scheduler.Snapshot(Id).Value();
+            Known.insert(Id);
+            const bool Good = Job.state_ == JobState::Completed && !Job.failedItems_ && !Job.skippedItems_;
+            if (!Good) qWarning() << "job" << int(Job.state_) << Job.failedItems_ << Job.skippedItems_ << (Job.error_ ? Job.error_->code_.c_str() : "")
+                << (Job.interaction_ ? int(Job.interaction_->kind_) : -1) << (Job.interaction_ ? Job.interaction_->reason_.c_str() : "");
+            return Good;
+        };
+        // Commands are off while a panel reads its folder again.
+        const auto Run = [&](const char* Id) {
+            return QTest::qWaitFor([&] {
+                const auto* Command = Bridge->Action(Id);
+                return !model(Panel)->IsLoading() && !model(Other)->IsLoading() && (!Command || Command->isEnabled());
+            }, 6000) && Bridge->ExecuteCommand(Id);
+        };
+        const auto Read = [&](const QString& Name) {
+            QFile File(Local.filePath("work/" + Name));
+            return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray();
+        };
+        Other->ChangeCurrentPath(Work, {});
+        Panel->ChangeCurrentPath(App, {});
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(Panel, App) && Idle(Other, Work), 10000);
+
+        // F5 to the other panel, both ways.
+        QVERIFY(Select(Other, {"one.txt", "two.txt"}));
+        Remember();
+        Editor = "";
+        QVERIFY(Run("hc.file.copy"));
+        QVERIFY(Done());
+        QCOMPARE(Accepted, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("one.txt") && Names(Panel).contains("two.txt"), 6000);
+        QVERIFY(Select(Panel, {"README.md"}));
+        Editor = "";
+        QVERIFY(Run("hc.file.copy"));
+        QVERIFY(Done());
+        QCOMPARE(Accepted, 2);
+        QCOMPARE(Read("README.md"), QByteArray(4884, 'r'));
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Other).contains("README.md"), 6000);
+
+        // F7 on the server, then F2 on the new folder.
+        QVERIFY(Select(Panel, {"README.md"}));
+        Editor = "made here";
+        QVERIFY(Run("hc.file.mkdir"));
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("made here"), 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(Panel, App), 6000);
+        QVERIFY(Select(Panel, {"made here"}));
+        QVERIFY(Run("hc.file.rename"));
+        QLineEdit* Inline = nullptr;
+        QTRY_VERIFY((Inline = Panel->findChild<QLineEdit*>("hc.file.renameEditor")) != nullptr);
+        QCOMPARE(Inline->text(), QString("made here"));
+        Inline->setText("renamed");
+        QTest::keyClick(Inline, Qt::Key_Return);
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("renamed") && !Names(Panel).contains("made here"), 6000);
+
+        // Clipboard: from the server to this PC, then from this PC into a folder on the server.
+        QVERIFY(Select(Panel, {"config.yml"}));
+        QVERIFY(Run("hc.clipboard.copy"));
+        QTRY_VERIFY(Bridge->HasFileClipboard());
+        QVERIFY(Select(Other, {"one.txt"}));
+        QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+        QVERIFY(Run("hc.clipboard.paste"));
+        QVERIFY(Done());
+        QCOMPARE(Read("config.yml"), QByteArray(2468, 'b'));
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Other).contains("config.yml"), 6000);
+        QVERIFY(Put("cut.txt", "cut body"));
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Other).contains("cut.txt"), 8000);
+        QVERIFY(Select(Other, {"cut.txt"}));
+        QVERIFY(Run("hc.clipboard.cut"));
+        QTRY_VERIFY(Bridge->HasFileClipboard());
+        QVERIFY(Select(Panel, {"README.md"}));
+        QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+        QVERIFY(Run("hc.clipboard.paste"));
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("cut.txt") && !Names(Other).contains("cut.txt"), 6000);
+        QVERIFY(!QFile::exists(Local.filePath("work/cut.txt")));
+
+        // Dropped files land in the folder under the pointer or in the open folder.
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto* Surface = View->findChild<Qtitan::Grid*>()->viewport();
+        QMimeData Mime;
+        Mime.setUrls({QUrl::fromLocalFile(Local.filePath("work/dropped.txt"))});
+        const QPoint Empty(Surface->width() / 2, Surface->height() - 4);
+        QDragEnterEvent Enter(Empty, Qt::CopyAction, &Mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(Surface, &Enter);
+        QVERIFY(Enter.isAccepted());
+        QDropEvent Drop(Empty, Qt::CopyAction, &Mime, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(Surface, &Drop);
+        QCOMPARE(Drop.dropAction(), Qt::CopyAction);
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("dropped.txt"), 6000);
+
+        // Several names at once, through the same window as local files.
+        QVERIFY(Select(Panel, {"one.txt", "two.txt"}));
+        Mask = "part_[C]";
+        QVERIFY(Run("hc.file.batchRename"));
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(Names(Panel).contains("part_001.txt") && Names(Panel).contains("part_002.txt")
+            && !Names(Panel).contains("one.txt"), 6000);
+
+        // The address goes to the clipboard, never a local path.
+        QVERIFY(Select(Panel, {"config.yml"}));
+        QVERIFY(QTest::qWaitFor([&] { return !model(Panel)->IsLoading() && Bridge->Action("hc.clipboard.copyPath")->isEnabled(); }, 6000));
+        const auto Copied = Bridge->Dispatch("hc.clipboard.copyPath", {{"format", "full"}}, "test");
+        QTRY_COMPARE(QApplication::clipboard()->text(), App + "/config.yml");
+
+        // F8.
+        QVERIFY(Select(Panel, {"part_001.txt", "part_002.txt"}));
+        Remember();
+        Editor = "";
+        QVERIFY(Run("hc.file.delete"));
+        QVERIFY(Done());
+        QTRY_VERIFY_WITH_TIMEOUT(!Names(Panel).contains("part_001.txt") && !Names(Panel).contains("part_002.txt"), 6000);
+        QCOMPARE(Server.Count("authenticated"), 1);
+    }
+
+    void remoteWorkspaceUi()
+    {
+        namespace R = hc::remote::panel;
+        auto& Settings = hc::settings::AppSettings();
+        auto* Panel = panels_.front();
+        const auto Before = Panel->CaptureWorkspace();
+        const auto Original = Settings.Object();
+        auto Restore = qScopeGuard([&] {
+            Settings.Replace(Original);
+            Panel->RestoreWorkspace(Before);
+            // What the end of the application does. Without it the reader of the last tab keeps the process alive.
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+        });
+        auto I = hc::remote::profiles::NewItem("loop", "loop.invalid", "user");
+        auto Section = hc::remote::profiles::Defaults();
+        Section["items"] = QJsonArray{I};
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Section));
+        const auto Root = "sftp://" + I["id"].toString() + "/";
+        auto Provider = std::make_shared<GatedProvider>();
+        nsHC::CFSPlugin Fake(*R::ParsePath(Root), Provider, {});
+        QVERIFY(Fake.ReadProvider() == Provider);
+        QCOMPARE(R::Path(Fake.ReadLocation(Root + "dir/%5C")), Root + "dir/%5C");
+        QVERIFY(Fake.ReadLocation("sftp://other/").root_.empty());
+        const auto Previous = Panel->CurrentPath();
+        Panel->ChangeCurrentPath("sftp://invalid/", {});
+        QCOMPARE(Panel->CurrentPath(), Previous);
+        auto* Alert = Panel->findChild<QWidget*>("hc.workspaceError");
+        QVERIFY(Alert && !Alert->isHidden() && Alert->property("hc.invalidAddress").toBool());
+        QCOMPARE(R::Aliases("loop:/dir", Section).firstKey(), I["id"].toString());
+        auto Offline = Before;
+        Offline.tabs_[Offline.active_].location_ = *R::ParsePath(Root + "dir");
+        Offline.tabs_[Offline.active_].provider_.clear();
+        Offline.tabs_[Offline.active_].nativeRoot_.clear();
+        Panel->RestoreWorkspace(Offline);
+        QCOMPARE(Panel->CurrentPath(), Root + "dir");
+        const auto Inside = Root + "dir/a.zip!/b.zip!/child";
+        Panel->ChangeCurrentPath(Inside, {});
+        QCOMPARE(Panel->CurrentPath(), Inside);
+        // Only the address changes here. The server name does not exist, so stop the attempt.
+        R::Sessions::Shared().Stop(I["id"].toString());
+        QVERIFY(Panel->CanNavigateHistory(-1));
+        Panel->NavigateHistory(-1);
+        QCOMPARE(Panel->CurrentPath(), Root + "dir");
+        Panel->NavigateHistory(1);
+        QCOMPARE(Panel->CurrentPath(), Inside);
+        auto Saved = Panel->CaptureWorkspace();
+        Panel->RestoreWorkspace(Saved);
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        QVERIFY(Model->HasPlaceholder());
+        QCOMPARE(Model->LastNavigationError()->code_, std::string("연결 안 됨"));
+        QCOMPARE(Panel->CurrentPath(), Inside);
+        Model->ChangeDirectory("..");
+        QCOMPARE(Panel->CurrentPath(), Root + "dir/a.zip!/b.zip!/");
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, hc::remote::profiles::Defaults()));
+        Panel->RestoreWorkspace(Saved);
+        Model = static_cast<CFSModel*>(model(Panel));
+        QVERIFY(Model->HasPlaceholder());
+        QVERIFY(QString::fromStdString(Model->LastNavigationError()->code_).contains("삭제"));
+        QCOMPARE(Panel->CurrentPath(), Inside);
+        QVERIFY(!Provider->started_.load());
+    }
+
+    void connectionSettingsUi()
+    {
+        auto& Settings = hc::settings::AppSettings();
+        const auto Original = Settings.Object();
+        const auto Restore = qScopeGuard([&] { Settings.Replace(Original); Settings.Commit(); });
+        hc::tests::CaptureFonts Capture(!qEnvironmentVariableIsEmpty("HC_E1_CAPTURE"));
+        QCOMPARE(hc::ui::DefaultShortcuts({}).value(QKeySequence("Ctrl+Alt+N")[0]), QString("hc.connection.add"));
+        auto I = hc::remote::profiles::NewItem("test", "test.invalid", "test");
+        auto Section = hc::remote::profiles::Defaults();
+        Section["items"] = QJsonArray{I};
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Section));
+        {
+            QMainOpts Dialog(main_);
+            Dialog.show(); QTest::qWait(100);
+            QVERIFY(selectSettingsPage(Dialog, "연결 관리"));
+            auto* Page = Dialog.findChild<hc::remote::ui::Connections*>();
+            QVERIFY(Page && !Page->HasClient());
+            if (!qEnvironmentVariableIsEmpty("HC_E1_CAPTURE")) {
+                hc::tests::CaptureConnections(Dialog, Page, qEnvironmentVariable("HC_E1_CAPTURE"));
+                Page->SetBroker({}); Page->Load(Section);
+            }
+            auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
+            auto* Nav = Dialog.findChild<QListWidget*>("lstOptCate");
+            for (const auto* Query : {"ssh","sftp","ftp","터미널","지문","비밀번호","경유","키 파일"}) {
+                Search->setText(Query);
+                QVERIFY(!settingsItem(Nav, "연결 관리")->isHidden());
+                Search->clear();
+            }
+            QTest::keyClick(Page->findChild<QPushButton*>("remote.clone"), Qt::Key_Space);
+            QCOMPARE(Page->Draft()["items"].toArray().size(), 2);
+            QVERIFY(Dialog.SaveSettings());
+            QCOMPARE(Settings.CommittedObject()["connections"].toObject()["items"].toArray().size(), 2);
+            QTest::keyClick(Page->findChild<QPushButton*>("remote.remove"), Qt::Key_Space);
+            QCOMPARE(Page->Draft(), Section);
+            QVERIFY(selectSettingsPage(Dialog, "연결 관리"));
+            Dialog.reject();
+        }
+        QCOMPARE(Settings.Read(hc::settings::Section::Connections).toObject()["items"].toArray().size(), 2);
+    }
+
     void settingsCategoriesUi()
     {
         using D = fm::ui::SettingsDelegate;
@@ -5653,8 +6964,8 @@ private slots:
                 QCOMPARE(Nav->currentItem(), Before);
             } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
         }
-        QCOMPARE(Groups, 7); QCOMPARE(Pages, 19);
-        // 작은 화면에서는 머리글까지 포함한 26행을 스크롤하여 탐색한다.
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 21);
+        // 작은 화면에서는 머리글까지 포함한 27행을 스크롤하여 탐색한다.
         if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
             QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
         Nav->scrollToBottom();
@@ -6252,7 +7563,7 @@ private slots:
         auto Fixture = FileColorRules::Empty(); Fixture["groups"] = QJsonArray{MakeGroup("one", "실행파일", "#D00000"), MakeGroup("two", "도구", "#008577"), MakeGroup("three", "기타 실행파일", "#0055CC")};
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(80); Dialog.LoadSettings();
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-        QCOMPARE(Categories->count(), 18 + 7);
+        QCOMPARE(Categories->count(), 20 + 7);
         for (int Row = 0; Row < Categories->count(); ++Row) {
             QVERIFY(!Categories->item(Row)->text().contains("기존 파일집합"));
             if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue;
@@ -6522,6 +7833,1645 @@ private slots:
         QCOMPARE(QImage(Plan.destination_).pixelColor(0, 0), QColor(Qt::darkGreen));
         QCOMPARE(QDir(Files.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).size(), 2);
     }
+    // Another PC in the location menu and in a panel (PeerLocation, PeerPanel, PeerUpdating).
+    void remotePeerUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto* Panel = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid());
+        const auto Id = profiles::NewId(), Laptop = profiles::NewId(), Viewer = profiles::NewId();
+        for (const auto* Name : {"도면", "사진", "원본"}) QVERIFY(Disk.Folder(QString("D/프로젝트/납품/") + Name));
+        QVERIFY(Disk.File("D/프로젝트/납품/견적서.xlsx", "estimate"));
+        QVERIFY(Disk.File("D/특수 #1 50% 완료!/한글 100%#.txt", "odd"));
+        for (int I = 0; I < 1200; ++I) QVERIFY(Disk.File(QString("D/많음/항목 %1.txt").arg(I, 4, 10, QChar('0')), "x"));
+        QVERIFY(Disk.File("S/읽기.txt", "read") && Disk.Folder("S/안쪽") && Disk.Folder("local") && Disk.File("local/보낼 것.txt", "send"));
+        hc::remote::test::PeerPc Pc, Limited;
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            for (const auto& One : {Id, Laptop, Viewer}) peer::ForgetComputer(hc::settings::Paths().directory_, One);
+        });
+        auto Config = Disk.Config(Id, tr("작업실 PC"));
+        Config["others"] = QJsonArray{QJsonObject{{"id", Laptop}, {"name", tr("노트북")}}};
+        QVERIFY(Pc.Start(Config));
+        QVERIFY(Limited.Start({{"settings", hc::settings::Paths().directory_}, {"id", Viewer}, {"name", tr("자료 PC")}, {"manage", false},
+            {"drives", QJsonArray{QJsonObject{{"folder", Disk.At("S")}}}}}));
+        auto* Drive = Panel->findChild<QAbstractButton*>("hc.panelDrive");
+        auto* Menu = Drive ? Drive->findChild<QMenu*>() : nullptr;
+        auto* Volume = Panel->findChild<QLabel*>("lblVolumeStatus");
+        auto* Status = Panel->findChild<fm::ui::PanelStatusBar*>("hc.panelStatus");
+        auto* Path = Panel->findChild<hc::ui::PanelPathBar*>();
+        auto* Tabs = Panel->findChild<fm::ui::PanelTabStrip*>("hc.panelTabs");
+        QVERIFY(Menu && Volume && Status && Path && Tabs);
+        // A narrow header shows the free space only. The whole text is in the tool tip.
+        const auto Capacity = [&] { return Volume->toolTip().isEmpty() ? Volume->text() : Volume->toolTip(); };
+        const auto Rows = [&](const char* Name) {
+            QStringList Texts;
+            for (auto* Item : Menu->actions()) if (Item->objectName() == Name) Texts << Item->text();
+            return Texts;
+        };
+        const auto Item = [&](const char* Name, const QString& Data) -> QAction* {
+            for (auto* One : Menu->actions()) if (One->objectName() == Name && One->data().toString() == Data) return One;
+            return nullptr;
+        };
+        const auto Root = "hc://" + Id + "/";
+        auto& Sessions = R::Sessions::Shared();
+
+        // Opening the menu connects to nothing.
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        auto Closed = Rows("hc.location.pc");
+        Closed.sort();
+        QCOMPARE(Closed, (QStringList{tr("노트북\t연결 안 됨 · 고르면 연결"), tr("자료 PC\t연결 안 됨 · 고르면 연결"), tr("작업실 PC\t연결 안 됨 · 고르면 연결")}));
+        QVERIFY(Rows("hc.location.pc.drive").isEmpty() && Rows("hc.location.pc.add") == QStringList{tr("PC 추가…")});
+        QTest::qWait(700);
+        QCOMPARE(Pc.Count("connect"), 0);
+        QVERIFY(!Sessions.client_);
+
+        // Choosing the PC connects and shows its drives as a folder.
+        auto* Choice = Item("hc.location.pc", Id);
+        QVERIFY(Choice);
+        Choice->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, Root), 15000);
+        QCOMPARE(User::Names(Panel), (QStringList{"C:", "D:", "E:", "N:"}));
+        QCOMPARE(Tabs->tabBar()->tabText(Panel->CurrentTabIndex()), tr("작업실 PC"));
+        QCOMPARE(Drive->text(), tr("작업실 PC"));
+
+        // Now the menu lists the drives. A slow drive does not hold back the others.
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        QTRY_COMPARE_WITH_TIMEOUT(Rows("hc.location.pc.drive").size(), 4, 5000);
+        QVERIFY(Rows("hc.location.header").contains(tr("작업실 PC")));
+        const auto Row = [&](int Index) { return Rows("hc.location.pc.drive").value(Index); };
+        const auto Style = static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(true));
+        const auto Space = [&](qint64 Free, qint64 Total) { return tr("여유 %1 / %2").arg(GetFormattedSizeText(Free, Style), GetFormattedSizeText(Total, Style)); };
+        const auto Free = Space(812ll << 30, qint64(1.82 * 1024 * 1073741824.0));
+        QTRY_COMPARE_WITH_TIMEOUT(Row(1), tr("D:  프로젝트") + '\t' + Free, 1200);
+        QVERIFY(!Row(2).contains(tr("여유")));
+        QTRY_VERIFY_WITH_TIMEOUT(Row(2).contains(tr("E:  보관\t여유")), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(Row(3), tr("N:  공용\t작업실 PC에서 연결한 네트워크 드라이브"), 3000);
+        QVERIFY(Item("hc.location.pc", Laptop) && !Item("hc.location.pc", Id));
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        QCOMPARE(Row(1), tr("D:  프로젝트") + '\t' + Free);
+        for (auto* Item : Menu->actions()) if (Item->objectName() == "hc.location.header") QVERIFY2(!Menu->actionGeometry(Item).isEmpty(), qPrintable(Item->text()));
+        QCOMPARE(Pc.Count("connect"), 1);
+
+        // The same words lead to a folder, and every place shows them.
+        auto* DriveD = Item("hc.location.pc.drive", Root + "D:");
+        QVERIFY(DriveD);
+        DriveD->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("프로젝트")), 8000);
+        QTest::qWait(600);
+        QVERIFY(Disk.Folder("D/맨 위의 새 폴더"));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("맨 위의 새 폴더")), 5000);
+        const auto Typed = [&](const QString& Text) {
+            const auto At = R::PcPath(Text, Id);
+            if (!At) return QString();
+            Panel->ChangeCurrentPath(Text, {});
+            return QTest::qWaitFor([&] { return User::Idle(Panel, R::Path(*At)); }, 10000) ? R::Path(*At) : QString();
+        };
+        const auto Folder = Typed(tr("작업실 PC D:\\프로젝트\\납품"));
+        QVERIFY(!Folder.isEmpty());
+        QCOMPARE(User::Sorted(Panel), (QStringList{tr("견적서.xlsx"), tr("도면"), tr("사진"), tr("원본")}));
+        QCOMPARE(Tabs->tabBar()->tabText(Panel->CurrentTabIndex()), tr("납품 · 작업실 PC"));
+        QCOMPARE(Drive->text(), tr("작업실 PC D:"));
+        QCOMPARE(Path->accessibleName().split('\\'), (QStringList{tr("작업실 PC"), "D:", tr("프로젝트"), tr("납품")}));
+        QTRY_COMPARE_WITH_TIMEOUT(Capacity(), Free, 5000);
+        QVERIFY(Free.startsWith(Volume->text()));
+        QCOMPARE(Status->rightText(), tr("폴더 3개 · 작업은 작업실 PC에서 실행"));
+        QTRY_VERIFY(main_->windowTitle().startsWith(tr("작업실 PC D:\\프로젝트\\납품")));
+
+        // Names with signs, and a folder with more rows than one page.
+        const auto Odd = Typed(tr("작업실 PC D:\\특수 #1 50% 완료!"));
+        QVERIFY(!Odd.isEmpty());
+        QCOMPARE(User::Names(Panel), QStringList{tr("한글 100%#.txt")});
+        QCOMPARE(Tabs->tabBar()->tabText(Panel->CurrentTabIndex()), tr("특수 #1 50% 완료! · 작업실 PC"));
+        User::Model(Panel)->ChangeDirectory("..");
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("많음")), 8000);
+        QVERIFY(!Typed(tr("작업실 PC D:\\많음")).isEmpty());
+        QCOMPARE(User::Names(Panel).size(), 1200);
+
+        // The other PC tells about changes. A hidden tab asks nothing.
+        QVERIFY(!Typed(tr("작업실 PC D:\\프로젝트\\납품")).isEmpty());
+        QTest::qWait(600);
+        QVERIFY(Disk.File("D/프로젝트/납품/새로 온 파일.txt", "new"));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("새로 온 파일.txt")), 5000);
+        const int PeerTab = Panel->CurrentTabIndex();
+        Panel->AddTab();
+        QTRY_VERIFY(Panel->CurrentTabIndex() != PeerTab);
+        Panel->ChangeCurrentPath(QDir::toNativeSeparators(Disk.At("local")), {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("보낼 것.txt")), 8000);
+        QTest::qWait(800);
+        const int Listed = Pc.Count("fs.list");
+        for (int I = 0; I < 3; ++I) { QVERIFY(Disk.File(QString("D/프로젝트/납품/숨은 탭 %1.txt").arg(I), "h")); QTest::qWait(400); }
+        QTest::qWait(800);
+        QCOMPARE(Pc.Count("fs.list"), Listed);
+        Panel->CloseTab();
+        QTRY_COMPARE(Panel->CurrentTabIndex(), PeerTab);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("숨은 탭 2.txt")), 8000);
+
+        // The PC restarts for an update: the rows stay, and the folder is read again after it.
+        const auto Rest = User::Names(Panel);
+        QCOMPARE(Pc.Ask("drain"), QByteArray("ok"));
+        QTRY_COMPARE_WITH_TIMEOUT(Sessions.Status(Id), R::State::Updating, 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(Volume->text(), tr("업데이트 중"), 3000);
+        QVERIFY(Status->rightText().startsWith(tr("폴더 3개 · 마지막으로 읽은 목록 ")));
+        QVERIFY(Panel->findChild<QLabel*>("hc.panelRemoteState")->isVisible() && !Tabs->tabBar()->tabButton(Panel->CurrentTabIndex(), QTabBar::RightSide));
+        // A command typed now waits in the line. It must not run here or open a terminal.
+        auto* Line = main_->findChild<fm::ui::CommandLine*>("hc.commandLine")->lineEdit();
+        QCOMPARE(Line->placeholderText(), tr("작업실 PC에 다시 연결되면 명령을 실행할 수 있습니다"));
+        const int OpenTabs = panels_.front()->TabCount() + panels_.back()->TabCount();
+        Line->setText("dir");
+        QTest::keyClick(Line, Qt::Key_Return);
+        QCOMPARE(Line->text(), QString("dir"));
+        QCOMPARE(panels_.front()->TabCount() + panels_.back()->TabCount(), OpenTabs);
+        Line->clear();
+        QCOMPARE(User::Names(Panel), Rest);
+        QVERIFY(Disk.File("D/프로젝트/납품/업데이트 중에 생김.txt", "u"));
+        QCOMPARE(Pc.Ask("up"), QByteArray("ok"));
+        QTRY_COMPARE_WITH_TIMEOUT(Sessions.Status(Id), R::State::Ready, 30000);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("업데이트 중에 생김.txt")), 10000);
+        QCOMPARE(Line->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("작업실 PC의 터미널 탭에서 실행")));
+        QTRY_COMPARE_WITH_TIMEOUT(Capacity(), Free, 5000);
+        QVERIFY(Free.startsWith(Volume->text()));
+
+        // A PC that only allows reading one folder. Nothing above it is shown, and changing commands say why they are off.
+        Panel->ChangeCurrentPath("hc://" + Viewer + "/", {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, "hc://" + Viewer + "/"), 15000);
+        const auto Shared = QDir::toNativeSeparators(Disk.At("S"));
+        QCOMPARE(User::Names(Panel).size(), 1);
+        QCOMPARE(User::Names(Panel).front().compare(Shared, Qt::CaseInsensitive), 0);
+        QVERIFY(User::Select(Panel, User::Names(Panel)));
+        Panel->ChangeCurrentPath(tr("자료 PC ") + Shared, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("읽기.txt")), 8000);
+        QTRY_VERIFY_WITH_TIMEOUT(Sessions.ReadOnly(Viewer), 5000);
+        QCOMPARE(Status->rightText(), tr("폴더 1개 · 자료 PC에서는 읽기만 할 수 있습니다"));
+        QVERIFY(User::Select(Panel, {tr("읽기.txt")}));
+        QTRY_VERIFY(Bridge->Action("hc.file.copy")->isEnabled() && !Bridge->Action("hc.file.delete")->isEnabled());
+        for (const auto* Command : {"hc.file.delete", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.new", "hc.clipboard.cut", "hc.archive.create"}) {
+            QVERIFY2(!Bridge->Action(Command)->isEnabled(), Command);
+            QVERIFY2(Bridge->Action(Command)->toolTip().contains(tr("자료 PC")), Command);
+        }
+        User::Model(Panel)->ChangeDirectory("..");
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, "hc://" + Viewer + "/"), 8000);
+        QVERIFY(!Typed(tr("작업실 PC D:\\프로젝트\\납품")).isEmpty());
+        QVERIFY(User::Select(Panel, {tr("견적서.xlsx")}));
+        QTRY_VERIFY(Bridge->Action("hc.file.delete")->isEnabled());
+        QVERIFY(!Bridge->Action("hc.file.delete")->toolTip().contains(tr("자료 PC")));
+
+        // A removed PC is named by the reason, not by its number.
+        QVERIFY(peer::ForgetComputer(hc::settings::Paths().directory_, Viewer));
+        QTRY_COMPARE(R::PcLabel(Viewer), tr("등록되지 않은 PC"));
+        QCOMPARE(R::PcLabel(Id), tr("작업실 PC"));
+    }
+
+    // Which work another PC does alone, and how its places are named and typed.
+    void remotePeerRulesUi()
+    {
+        namespace R = hc::remote::panel;
+        using namespace hc::operations;
+        using namespace hc::storage;
+        const auto Original = std::exchange(R::pcSource, [](bool) { return QList<R::Pc>{{"11111111-1111-4111-8111-111111111111", "작업실"},
+            {"22222222-2222-4222-8222-222222222222", "작업실 PC"}, {"33333333-3333-4333-8333-333333333333", "노트북"}}; });
+        const auto Restore = qScopeGuard([&] { R::pcSource = Original; R::pcRoots.clear(); R::Sessions::Shared().links_.clear(); });
+        const QString Shop = "hc://22222222-2222-4222-8222-222222222222/", Laptop = "hc://33333333-3333-4333-8333-333333333333/";
+        const auto At = [](const QString& Text) { const auto Found = R::ParsePath(Text); return Found ? *Found : Locator{}; };
+
+        // The words of the address bar and the stored address name the same place.
+        for (const auto& Name : {tr("프로젝트"), tr("특수 #1 50% 완료!"), tr("a b%20c"), tr("물음표 없음 ~'()")}) {
+            const auto Place = R::PcPath(tr("작업실 PC D:\\") + Name);
+            QVERIFY2(Place, qPrintable(Name));
+            QCOMPARE(R::Label(*Place, {}, true), tr("작업실 PC D:\\") + Name);
+            QCOMPARE(R::TabText(*Place, {}), Name + tr(" · 작업실 PC"));
+            QCOMPARE(R::ParsePath(R::Path(*Place)), Place);
+            QCOMPARE(R::OnPc(R::Id(*Place), "D:\\" + Name), Place);
+            QCOMPARE(R::FolderOnPc(*Place), "D:\\" + Name);
+        }
+        QCOMPARE(R::Label(At(Shop + "D:/a.zip!/"), {}, true), tr("작업실 PC D:\\a.zip!\\"));
+        QCOMPARE(R::PcPath(tr("작업실 PC D:\\a.zip!\\안 쪽")), R::ParsePath(Shop + "D:/a.zip!/%EC%95%88%20%EC%AA%BD"));
+        QVERIFY(!R::PcPath("D:\\") && !R::PcPath(tr("작업실 PC보다 D:\\")) && !R::PcPath(tr("없는 PC D:\\")));
+        QVERIFY(!R::OnPc("22222222-2222-4222-8222-222222222222", "\\\\server\\share"));
+        QCOMPARE(R::PcLabel("44444444-4444-4444-8444-444444444444"), tr("등록되지 않은 PC"));
+
+        // Up stops at the folder that the PC shares.
+        R::pcRoots["22222222-2222-4222-8222-222222222222"] = {R::Path(At(Shop + "D:/share"))};
+        QCOMPARE(R::UpVisible(At(Shop + "D:/share/in")), R::ParsePath(Shop + "D:/share"));
+        QCOMPARE(R::UpVisible(At(Shop + "D:/share")), R::ParsePath(Shop));
+
+        const auto Make = [&](hc::operations::FileOperation Kind, const QStringList& Sources, const QString& Target) {
+            FileOperationRequest Request;
+            Request.operation_ = Kind;
+            for (const auto& One : Sources) {
+                EntrySnapshot Entry;
+                Entry.locator_ = One.startsWith("hc:") ? At(One) : Locator{LocatorKind::Local, One.toStdString()};
+                Entry.name_ = One.section('/', -1).toStdString();
+                Request.sources_.push_back({Entry});
+            }
+            if (!Target.isEmpty()) Request.destination_ = Target.startsWith("hc:") ? At(Target) : Locator{LocatorKind::Local, Target.toStdString()};
+            return Request;
+        };
+        const auto Op = [&](const FileOperationRequest& Request) { const auto Work = R::PeerWork::Of(Request); return Work ? Work->op_ : QString(); };
+        using hc::operations::FileOperation;
+        QCOMPARE(Op(Make(FileOperation::Copy, {Shop + "D:/a"}, Shop + "E:/b")), QString("copy"));
+        QCOMPARE(Op(Make(FileOperation::Move, {Shop + "D:/a"}, Shop + "D:/b")), QString("move"));
+        QCOMPARE(Op(Make(FileOperation::MakeDirectory, {}, Shop + "D:/new")), QString("mkdir"));
+        QCOMPARE(Op(Make(FileOperation::Rename, {Shop + "D:/a"}, Shop + "D:/b")), QString("rename"));
+        auto Delete = Make(FileOperation::Delete, {Shop + "D:/a"}, {});
+        Delete.deleteMode_ = DeleteMode::Recycle;
+        QCOMPARE(Op(Delete), QString("recycle"));
+        Delete.deleteMode_ = DeleteMode::Permanent;
+        QCOMPARE(Op(Delete), QString("delete"));
+        QCOMPARE(Op(Make(FileOperation::Copy, {Shop + "D:/a.zip!/in"}, Shop + "D:/b")), QString("extract"));
+        QCOMPARE(Op(Make(FileOperation::Delete, {Shop + "D:/a.zip!/in"}, {})), QString("removeArchive"));
+        // Two places are not one PC: the file content has to pass this PC.
+        QCOMPARE(Op(Make(FileOperation::Copy, {Shop + "D:/a"}, Laptop + "D:/b")), QString());
+        QCOMPARE(Op(Make(FileOperation::Copy, {Shop + "D:/a"}, "C:\\b")), QString());
+        QCOMPARE(Op(Make(FileOperation::Copy, {"C:\\a"}, Shop + "D:/b")), QString());
+        QCOMPARE(Op(Make(FileOperation::Copy, {Shop + "D:/a", Laptop + "D:/a"}, Shop + "D:/b")), QString());
+        QCOMPARE(Op(Make(FileOperation::Move, {Shop + "D:/a.zip!/in"}, Shop + "D:/b")), QString());
+
+        // Unknown rights do not switch anything off. The other PC decides in any case.
+        auto& Link = R::Sessions::Shared().links_["22222222-2222-4222-8222-222222222222"];
+        Link.peer_ = true;
+        QVERIFY(R::ReadOnlyReason(At(Shop + "D:/a")).isEmpty());
+        Link.features_ = {"fs.list", "fs.read"};
+        QVERIFY(R::ReadOnlyReason(At(Shop + "D:/a")).contains(tr("작업실 PC")));
+        QVERIFY(R::ReadOnlyReason(At(Laptop + "D:/a")).isEmpty() && R::ReadOnlyReason(QString("C:\\a")).isEmpty());
+        for (const auto* Id : {"hc.file.delete", "hc.file.move", "hc.file.rename", "hc.file.new", "hc.archive.create", "hc.clipboard.paste"}) QVERIFY2(R::ChangesFiles(Id), Id);
+        for (const auto* Id : {"hc.file.copy", "hc.viewer.open", "hc.clipboard.copy", "hc.selection.all"}) QVERIFY2(!R::ChangesFiles(Id), Id);
+    }
+
+    // Commands inside one other PC run there. The panel, the questions and the job list stay here (PeerJobs).
+    void remotePeerJobsUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using namespace hc::operations;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto* Jobs = Bridge->FileJobs();
+        auto& Scheduler = Jobs->Scheduler();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid());
+        const auto Id = profiles::NewId();
+        QByteArray Big(64 << 20, Qt::Uninitialized);
+        QRandomGenerator::global()->fillRange(reinterpret_cast<quint32*>(Big.data()), Big.size() / 4);
+        QVERIFY(Disk.File("D/작업/큰 파일 #1.bin", Big));
+        for (const auto* Name : {"가.txt", "나.txt", "다.txt"}) QVERIFY(Disk.File(QString("D/작업/") + Name, QByteArray(Name) + " body"));
+        QVERIFY(Disk.File("D/작업/폴더/안.txt", "inner") && Disk.File("D/대상/가.txt", "older"));
+        QVERIFY(Disk.File("local/올릴 것.txt", "upload"));
+        hc::remote::test::PeerPc Pc;
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+        });
+        QVERIFY(Pc.Start(Disk.Config(Id, tr("작업실 PC"))));
+        User Me(main_, Bridge);
+        auto& Sessions = R::Sessions::Shared();
+        const auto Go = [&](CmpPanel* Where, const QString& Text) {
+            const auto At = R::PcPath(Text, Id);
+            Where->ChangeCurrentPath(Text, {});
+            return At && QTest::qWaitFor([&] { return User::Idle(Where, R::Path(*At)); }, 15000);
+        };
+        const auto Shows = [&](CmpPanel* Where, const QString& Text) {
+            const auto At = R::PcPath(Text, Id);
+            return At && User::Idle(Where, R::Path(*At));
+        };
+        const auto Traffic = [&] {
+            const auto Ticket = Sessions.client_->Submit({"peer.status", Id, 0, 10000});
+            QTest::qWaitFor([&] { return Ticket.result_.isFinished(); }, 10000);
+            return Ticket.result_.result().Fields().value(3).toInteger(-1);
+        };
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\작업")));
+        QVERIFY(Go(Other, tr("작업실 PC D:\\대상")));
+
+        // F5. 64 MiB are copied there and less than 1 MiB comes here.
+        QVERIFY(User::Select(Panel, {tr("큰 파일 #1.bin")}));
+        const auto Before = Traffic();
+        QVERIFY(Before >= 0);
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done());
+        QCOMPARE(Me.accepted_, 1);
+        QVERIFY(Me.windows_.back().contains(tr("작업실 PC에서 실행합니다. 파일 내용은 내 PC로 오지 않습니다.")));
+        QVERIFY(Me.windows_.back().contains(tr("작업실 PC D:\\대상")));
+        const auto Moved = Traffic() - Before;
+        qInfo() << "bytes between the PCs for a 64 MiB copy" << Moved;
+        QVERIFY(Moved >= 0 && Moved < 1 << 20);
+        QCOMPARE(Disk.Read("D/대상/큰 파일 #1.bin"), Big);
+
+        // A dragged file is copied there too. A folder never lands in itself, whatever the case of its letters.
+        const auto Drop = [&](const QString& Name, const QString& Into) {
+            Bridge->DropFiles({"hc://" + Id + tr("/D:/작업/") + Name}, "hc://" + Id + Into, Qt::CopyAction, User::Dragged(Panel, Name));
+        };
+        Drop(tr("나.txt"), tr("/D:/대상"));
+        QVERIFY(Me.Done());
+        QCOMPARE(Disk.Read("D/대상/나.txt"), QByteArray("나.txt body"));
+        const auto Folder = "hc://" + Id + tr("/D:/작업/폴더");
+        QVERIFY(R::Holds(Folder, Folder) && R::Holds(Folder, Folder + tr("/안")) && R::Holds("hc://" + Id + "/D:/Sub", "hc://" + Id + "/D:/sub/x"));
+        QVERIFY(!R::Holds(Folder, Folder + tr(" 2")) && !R::Holds(Folder, "hc://" + Id + tr("/D:/작업")));
+        QVERIFY(R::Holds("sftp://a/Sub", "sftp://a/Sub/x") && !R::Holds("sftp://a/Sub", "sftp://a/sub/x"));
+        QVERIFY(QFile::remove(Disk.At("D/대상/나.txt")));
+        QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Other).contains(tr("나.txt")), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Other).contains(tr("큰 파일 #1.bin")), 6000);
+
+        // Two files, one exists. The question names the other PC.
+        QVERIFY(User::Select(Panel, {tr("가.txt"), tr("나.txt")}));
+        Me.input_ = "";
+        Me.choice_ = InteractionChoice::Replace;
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done());
+        QCOMPARE(Me.asked_, 1);
+        QVERIFY2(Me.questions_.back().contains(tr("작업실 PC D:\\작업\\\n가.txt")) && Me.questions_.back().contains(tr("작업실 PC D:\\대상\\\n가.txt")),
+            qPrintable(Me.questions_.back()));
+        QCOMPARE(Disk.Read("D/대상/가.txt"), QByteArray("가.txt body"));
+        QCOMPARE(Disk.Read("D/대상/나.txt"), QByteArray("나.txt body"));
+
+        // F7, F2, F6 and F8.
+        QVERIFY(User::Select(Panel, {tr("가.txt")}));
+        Me.input_ = tr("새로 만든 폴더");
+        QVERIFY(Me.Run("hc.file.mkdir"));
+        QVERIFY(Me.Done());
+        QVERIFY(QFileInfo(Disk.At("D/작업/새로 만든 폴더")).isDir());
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("새로 만든 폴더")), 6000);
+        QVERIFY(User::Select(Panel, {tr("새로 만든 폴더")}));
+        QVERIFY(Me.Run("hc.file.rename"));
+        QLineEdit* Inline = nullptr;
+        QTRY_VERIFY((Inline = Panel->findChild<QLineEdit*>("hc.file.renameEditor")) != nullptr);
+        Inline->setText(tr("이름 100% 바꿈"));
+        QTest::keyClick(Inline, Qt::Key_Return);
+        QVERIFY(Me.Done());
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("이름 100% 바꿈")) && !User::Names(Panel).contains(tr("새로 만든 폴더")), 6000);
+        const auto Editing = [&](CmpPanel* Where) { return static_cast<CGridView*>(Where->GetFocusView(Where->CurrentTabIndex()))->IsEditing(); };
+        QTRY_VERIFY_WITH_TIMEOUT(!Editing(Panel), 3000);
+        QVERIFY(User::Select(Panel, {tr("다.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.move"));
+        QVERIFY(Me.Done());
+        QVERIFY(QFile::exists(Disk.At("D/대상/다.txt")) && !QFile::exists(Disk.At("D/작업/다.txt")));
+        QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Panel).contains(tr("다.txt")) && User::Names(Other).contains(tr("다.txt")), 6000);
+        QVERIFY(User::Select(Panel, {tr("이름 100% 바꿈")}));
+        Me.input_ = "";
+        Me.permanent_ = true;
+        QVERIFY(Me.Run("hc.file.delete"));
+        QVERIFY(Me.Done());
+        QVERIFY(!QFileInfo::exists(Disk.At("D/작업/이름 100% 바꿈")));
+
+        // Several names at once: this PC asks for each rename.
+        QVERIFY(User::Select(Other, {tr("가.txt"), tr("나.txt")}));
+        Me.mask_ = "part_[C]";
+        QVERIFY(Me.Run("hc.file.batchRename"));
+        QVERIFY(Me.Done(false));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Other).contains("part_001.txt") && User::Names(Other).contains("part_002.txt"), 6000);
+
+        // A new file, and the clipboard inside one PC.
+        QVERIFY(User::Select(Panel, {tr("가.txt")}));
+        Me.input_ = tr("새 파일 50%.txt");
+        QVERIFY(Me.Run("hc.file.new"));
+        QVERIFY(Me.Done(false));
+        QVERIFY(QFile::exists(Disk.At("D/작업/새 파일 50%.txt")));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("새 파일 50%.txt")), 6000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Editing(Panel), 3000);
+        QVERIFY(User::Select(Panel, {tr("새 파일 50%.txt")}));
+        QVERIFY(Me.Run("hc.clipboard.cut"));
+        QTRY_VERIFY(Bridge->HasFileClipboard());
+        QVERIFY(User::Select(Other, {"part_001.txt"}));
+        QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+        QVERIFY(Me.Run("hc.clipboard.paste"));
+        QVERIFY(Me.Done());
+        QVERIFY(QFile::exists(Disk.At("D/대상/새 파일 50%.txt")) && !QFile::exists(Disk.At("D/작업/새 파일 50%.txt")));
+        QVERIFY(!Editing(Panel) && !Editing(Other));
+
+        // More items than one message can list.
+        for (int I = 0; I < 2100; ++I) QVERIFY(Disk.File(QString("D/많음/%1.txt").arg(I, 4, 10, QChar('0')), "m"));
+        QVERIFY(Disk.Folder("D/많음 사본"));
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\많음")));
+        QVERIFY(Go(Other, tr("작업실 PC D:\\많음 사본")));
+        QVERIFY(!Editing(Panel) && !Editing(Other));
+        QVERIFY(Me.SelectAll(Panel, 2100));
+        Me.input_ = "";
+        QElapsedTimer Many;
+        Many.start();
+        QVERIFY(Me.Run("hc.file.copy"));
+        // Every file is journalled there. Other work on this disk makes it several times slower.
+        QVERIFY(Me.Done(true, 120000));
+        qInfo() << "2,100 files on the same PC, ms" << Many.elapsed();
+        QCOMPARE(QDir(Disk.At("D/많음 사본")).entryList(QDir::Files).size(), 2100);
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\작업")));
+        QVERIFY(Go(Other, tr("작업실 PC D:\\대상")));
+
+        // An archive is made, opened and extracted there.
+        QVERIFY(User::Select(Panel, {tr("가.txt"), tr("폴더")}));
+        const auto Start = Traffic();
+        Me.pack_ = "";
+        QVERIFY(Me.Run("hc.archive.create"));
+        QVERIFY(Me.Done());
+        const auto Packed = QDir(Disk.At("D/작업")).entryList({"*.7z", "*.zip"}, QDir::Files);
+        QCOMPARE(Packed.size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(Packed.front()), 6000);
+        QVERIFY(User::Select(Panel, {Packed.front()}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.archive.extract"));
+        QVERIFY(Me.Done());
+        QVERIFY(Me.windows_.back().contains(tr("작업실 PC에서 풉니다. 파일 내용은 내 PC로 오지 않습니다.")));
+        const auto Out = "D/대상/" + QFileInfo(Packed.front()).completeBaseName();
+        QCOMPARE(Disk.Read(Out + "/폴더/안.txt"), QByteArray("inner"));
+        QVERIFY(Traffic() - Start < 1 << 20);
+        // Enter opens it. The other PC reads the archive and sends names only.
+        const auto Inside = tr("작업실 PC D:\\작업\\") + Packed.front() + "!\\";
+        const auto Cell = [&](const QString& Name) {
+            const auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+            const auto* Files = User::Model(Panel);
+            for (int Row = 0; Row < Files->rowCount(); ++Row)
+                if (const auto File = Files->GetFileInfo(Files->index(Row, 0)); File && File->Name_ == Name) return View->ViewIndex(Files->index(Row, 0));
+            return QModelIndex();
+        };
+        QVERIFY(User::Select(Panel, {Packed.front()}));
+        Panel->ReturnOnCurrentTab(Cell(Packed.front()));
+        QTRY_VERIFY_WITH_TIMEOUT(Shows(Panel, Inside), 8000);
+        QCOMPARE(User::Sorted(Panel), QStringList({tr("가.txt"), tr("폴더")}));
+        Panel->ReturnOnCurrentTab(Cell(tr("폴더")));
+        QTRY_VERIFY_WITH_TIMEOUT(Shows(Panel, Inside + tr("폴더")), 8000);
+        QCOMPARE(User::Names(Panel), QStringList(tr("안.txt")));
+        QVERIFY(Me.Run("hc.navigate.parent"));
+        QTRY_VERIFY_WITH_TIMEOUT(Shows(Panel, Inside), 8000);
+        QVERIFY(!Bridge->Action("hc.file.rename")->isEnabled() && Bridge->Action("hc.file.rename")->toolTip().contains(tr("압축을 푼 뒤")));
+        QVERIFY(!Bridge->Action("hc.file.mkdir")->isEnabled() && Bridge->Action("hc.file.delete")->isEnabled());
+        QVERIFY(QFile::remove(Disk.At("D/대상/part_001.txt")));
+        QVERIFY(User::Select(Panel, {tr("가.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done());
+        QCOMPARE(Disk.Read("D/대상/가.txt"), QByteArray("가.txt body"));
+        // One file of the archive also comes to this PC.
+        QVERIFY(Disk.Folder("받은 것"));
+        const auto Here = QDir::toNativeSeparators(Disk.At("받은 것"));
+        Other->ChangeCurrentPath(Here, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Other, Here), 8000);
+        QVERIFY(User::Select(Panel, {tr("가.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done(false));
+        QCOMPARE(Disk.Read("받은 것/가.txt"), QByteArray("가.txt body"));
+        QVERIFY(Go(Other, tr("작업실 PC D:\\대상")));
+        QVERIFY(User::Select(Panel, {tr("가.txt")}));
+        Me.input_ = "";
+        // The PC still reads the archive when the change is ready, as a list does.
+        const auto Reading = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Disk.At("D/작업/" + Packed.front())).utf16()),
+            GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(Reading != INVALID_HANDLE_VALUE);
+        QTimer::singleShot(1500, main_, [Reading] { CloseHandle(Reading); });
+        QVERIFY(Me.Run("hc.file.delete"));
+        QVERIFY(Me.Done());
+        QTRY_COMPARE_WITH_TIMEOUT(User::Names(Panel), QStringList(tr("폴더")), 6000);
+        QVERIFY(Me.Run("hc.navigate.parent"));
+        QTRY_VERIFY_WITH_TIMEOUT(Shows(Panel, tr("작업실 PC D:\\작업")), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(User::Current(Panel), Packed.front(), 4000);
+        qInfo() << "bytes between the PCs for the archive work" << Traffic() - Start;
+        QVERIFY(Traffic() - Start < 1 << 20);
+        QVERIFY(Go(Panel, Inside));
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\작업")));
+
+        // A locked archive: the password of the window goes there once. Later the other PC asks for it here.
+        const auto Secret = tr("열쇠 #1%");
+        QVERIFY(User::Select(Panel, {tr("폴더")}));
+        Me.pack_ = Secret;
+        QVERIFY(Me.Run("hc.archive.create"));
+        QVERIFY(Me.Done());
+        QCOMPARE(Me.asked_, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("폴더.7z")), 6000);
+        QVERIFY(!Disk.Read("D/작업/폴더.7z").contains(tr("안.txt").toStdString().c_str()));
+        // Its names are locked too, so it cannot be opened here.
+        QVERIFY(User::Select(Panel, {tr("폴더.7z")}));
+        Panel->ReturnOnCurrentTab(Cell(tr("폴더.7z")));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Model(Panel)->LastNavigationError().has_value(), 8000);
+        QCOMPARE(QString::fromStdString(User::Model(Panel)->LastNavigationError()->code_), QString("archive-password-required"));
+        QVERIFY(Shows(Panel, tr("작업실 PC D:\\작업")));
+        QVERIFY(User::Select(Panel, {tr("폴더.7z")}));
+        Me.input_ = "";
+        Me.answer_ = "wrong";
+        Me.choice_ = InteractionChoice::Confirm;
+        QVERIFY(Me.Run("hc.archive.extract"));
+        QTRY_COMPARE_WITH_TIMEOUT(Me.asked_, 2, 15000);
+        QVERIFY2(Me.questions_.back().contains(tr("작업실 PC")), qPrintable(Me.questions_.back()));
+        Me.answer_ = Secret;
+        Me.choice_ = InteractionChoice::Confirm;
+        QVERIFY(Me.Done());
+        QCOMPARE(Me.asked_, 3);
+        Me.answer_.clear();
+        QStringList Unlocked;
+        for (QDirIterator Files(Disk.At("D/대상"), {tr("안.txt")}, QDir::Files, QDirIterator::Subdirectories); Files.hasNext();) Unlocked << Files.next();
+        QCOMPARE(Unlocked.size(), 2);
+        QVERIFY(QDir(Disk.At("D/대상/폴더")).removeRecursively());
+
+        // From this PC to the other one: the existing transfer.
+        const auto Local = QDir::toNativeSeparators(Disk.At("local"));
+        Other->ChangeCurrentPath(Local, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Other, Local), 8000);
+        QVERIFY(User::Select(Other, {tr("올릴 것.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done(false));
+        QCOMPARE(Disk.Read("D/작업/올릴 것.txt"), QByteArray("upload"));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("올릴 것.txt")), 6000);
+        QVERIFY(Go(Other, tr("작업실 PC D:\\대상")));
+
+        // The link breaks while the PC works. It finishes alone and the result is shown once.
+        int Finished = 0;
+        std::string Waiting;
+        const auto Now = [&](const std::string& Job) { return Scheduler.Snapshot(Job).Value(); };
+        QCOMPARE(Pc.Ask("hold D:/대상"), QByteArray("ok"));
+        QVERIFY(User::Select(Panel, {tr("폴더")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        Waiting = Me.Started();
+        QVERIFY(!Waiting.empty());
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Waiting).wait_.reason_, JobWaitReason::Resource, 8000);
+        Jobs->Show();
+        QTreeWidget* List = nullptr;
+        for (auto* Window : QApplication::topLevelWidgets()) if (auto* Found = Window->findChild<QTreeWidget*>("hc.jobs.list")) List = Found;
+        QVERIFY(List);
+        const auto Shown = [&](int Column, int Role = Qt::DisplayRole) {
+            for (int I = 0; I < List->topLevelItemCount(); ++I)
+                if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == Waiting) return List->topLevelItem(I)->data(Column, Role).toString();
+            return QString();
+        };
+        QTRY_COMPARE(Shown(0, fm::ui::JobDelegate::Detail), tr("작업실 PC에서 실행"));
+        QCOMPARE(Pc.Ask("cut"), QByteArray("ok"));
+        QTRY_VERIFY_WITH_TIMEOUT(Now(Waiting).lostUtcMs_ > 0, 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(Shown(1), tr("연결 끊김"), 3000);
+        auto* Note = List->window()->findChild<QLabel*>("hc.jobs.peerNote");
+        QTRY_VERIFY(Note && Note->isVisible() && Note->text().contains(tr("작업실 PC")));
+        QCOMPARE(Pc.Ask("release"), QByteArray("ok"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(Disk.At("D/대상/폴더/안.txt")), 15000);
+        QVERIFY(!IsTerminal(Now(Waiting).state_));
+        QCOMPARE(Pc.Ask("up"), QByteArray("ok"));
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Waiting).state_, JobState::Completed, 40000);
+        for (const auto& Job : Scheduler.Snapshots()) Finished += Job.metadata_.label_ == Now(Waiting).metadata_.label_ && Job.metadata_.kind_ == JobKind::Copy
+            && Job.submittedUtcMs_ >= Now(Waiting).submittedUtcMs_;
+        QCOMPARE(Finished, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Other).contains(tr("폴더")), 8000);
+
+        // Pause, resume and cancel here reach the work there.
+        QCOMPARE(Pc.Ask("hold D:/대상"), QByteArray("ok"));
+        QVERIFY(User::Select(Panel, {tr("올릴 것.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Stopped = Me.Started();
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Stopped).wait_.reason_, JobWaitReason::Resource, 8000);
+        QVERIFY(Scheduler.Control({Stopped}, JobControl::Pause).HasValue());
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Stopped).state_, JobState::Paused, 8000);
+        QVERIFY(Pc.Ask("jobs").contains("paused"));
+        QVERIFY(Scheduler.Control({Stopped}, JobControl::Resume).HasValue());
+        QTRY_VERIFY_WITH_TIMEOUT(Now(Stopped).state_ != JobState::Paused, 8000);
+        QVERIFY(!Pc.Ask("jobs").contains("paused"));
+        QVERIFY(Scheduler.Cancel(Stopped).HasValue());
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Stopped).state_, JobState::Cancelled, 10000);
+        QCOMPARE(Pc.Ask("release"), QByteArray("ok"));
+        QVERIFY(Pc.Ask("jobs").contains("cancelled"));
+        QVERIFY(!QFile::exists(Disk.At("D/대상/올릴 것.txt")));
+
+        // HC closes and starts again while the PC works on. The job is found by its number.
+        QCOMPARE(Pc.Ask("hold D:/대상"), QByteArray("ok"));
+        QVERIFY(User::Select(Panel, {tr("올릴 것.txt")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Left = Me.Started();
+        QTRY_COMPARE_WITH_TIMEOUT(Now(Left).wait_.reason_, JobWaitReason::Resource, 8000);
+        const auto Records = QDir(hc::settings::Paths().directory_).filePath("peer-jobs");
+        QTRY_COMPARE(QDir(Records).entryList({"*.json"}, QDir::Files).size(), 1);
+        for (const auto& Name : QDir(Records).entryList({"*.json"}, QDir::Files)) {
+            QFile Record(QDir(Records).filePath(Name));
+            QVERIFY(Record.open(QIODevice::ReadOnly) && !Record.readAll().contains("password"));
+        }
+        const auto Service = FileJobService::Acquire(FileJobService::Events(), true, true, 4);
+        R::PeerJobs::Acquire(Service)->Stop();
+        QCOMPARE(Pc.Ask("release"), QByteArray("ok"));
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(Disk.At("D/대상/올릴 것.txt")), 15000);
+        QTemporaryDir Journal;
+        auto Next = std::make_shared<FileJobService>(std::make_shared<hc::commands::EventHub>(), Journal.path(), true, true, 4);
+        {
+            R::PeerJobs Again(Next, Records);
+            const auto Found = Next->Scheduler().Snapshots();
+            QCOMPARE(Found.size(), size_t(1));
+            QCOMPARE(Found.front().metadata_.label_, Now(Left).metadata_.label_);
+            QTRY_COMPARE_WITH_TIMEOUT(Next->Scheduler().Snapshot(Found.front().id_).Value().state_, JobState::Completed, 20000);
+            QTRY_VERIFY(QDir(Records).entryList({"*.json"}, QDir::Files).isEmpty());
+            Again.Stop();
+        }
+        Next->Scheduler().Shutdown();
+        // This process goes on, unlike an HC that was closed.
+        QVERIFY(Scheduler.Complete(Left, JobState::Cancelled).HasValue());
+    }
+
+    // What HyperSearch hands over: copied locations, a folder with the file to point at, and 'PC 추가…'.
+    void remotePeerSearchUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid());
+        const auto Id = profiles::NewId();
+        QVERIFY(Disk.File("D/결과/하나.txt", "one") && Disk.File("D/결과/둘 #2.txt", "two") && Disk.Folder("D/대상"));
+        QVERIFY(Disk.File("내 PC/원본/셋.txt", "three") && Disk.Folder("내 PC/받음"));
+        hc::remote::test::PeerPc Pc;
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            QApplication::clipboard()->clear();
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+        });
+        QVERIFY(Pc.Start(Disk.Config(Id, tr("작업실 PC"))));
+        auto& Sessions = R::Sessions::Shared();
+        const auto Place = [&](const QString& Text) { const auto At = R::PcPath(Text, Id); return At ? R::Path(*At) : QString(); };
+        const auto Folder = Place(tr("작업실 PC D:\\결과")), Target = Place(tr("작업실 PC D:\\대상"));
+        QVERIFY(hc::settings::PeerFolder(Folder) && hc::settings::PeerFolder(Target));
+        const auto File = [&](const char* Name) { return Uri(*Child(*Parse(Folder), QByteArray(Name))); };
+
+        // Copied locations alone connect to nothing.
+        auto* Copied = new QMimeData;
+        Copied->setData(LocationMime, EncodeLocations({File("하나.txt"), File("둘 #2.txt"), Disk.At("내 PC/원본/셋.txt")}));
+        QApplication::clipboard()->setMimeData(Copied);
+        const auto Here = QDir::toNativeSeparators(Disk.At("내 PC/받음"));
+        emit Panel->sig_NotifyPanelActivated();
+        Panel->ChangeCurrentPath(Here, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, Here), 8000);
+        QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+        QTest::qWait(500);
+        QCOMPARE(Pc.Count("connect"), 0);
+        QVERIFY(!Sessions.client_);
+
+        // The add window opens and closes without a new tab.
+        const int Tabs = Panel->TabCount();
+        main_->ShowSearchSettings("addPc");
+        QPointer<QDialog> Add;
+        QTRY_VERIFY(([&] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* One = qobject_cast<QDialog*>(Window); One && One->isVisible() && One->windowTitle() == tr("PC 추가")) Add = One;
+            return !Add.isNull();
+        }()));
+        Add->reject();
+        QTRY_VERIFY(!Add);
+        QCOMPARE(Panel->TabCount(), Tabs);
+
+        // Pasting here receives the files of the other PC and copies the one of this PC.
+        User Me(main_, Bridge);
+        QVERIFY(Me.Run("hc.clipboard.paste"));
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("내 PC/받음/하나.txt"), QByteArray("one"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("내 PC/받음/둘 #2.txt"), QByteArray("two"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("내 PC/받음/셋.txt"), QByteArray("three"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(User::Sorted(Panel), (QStringList{tr("둘 #2.txt"), tr("셋.txt"), tr("하나.txt")}), 6000);
+
+        // Pasting into a folder of the same PC runs there.
+        Panel->ChangeCurrentPath(Target, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, Target), 15000);
+        Me.Remember();
+        QVERIFY(Me.Run("hc.clipboard.paste"));
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("D/대상/하나.txt"), QByteArray("one"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("D/대상/둘 #2.txt"), QByteArray("two"), 8000);
+        QTRY_COMPARE_WITH_TIMEOUT(Disk.Read("D/대상/셋.txt"), QByteArray("three"), 8000);
+        int There = 0;
+        for (const auto& Job : Bridge->FileJobs()->Scheduler().Snapshots()) There += Job.external_ && Job.metadata_.destination_ == Target.toStdString();
+        QCOMPARE(There, 1);
+        QCOMPARE(Panel->SearchScopePath(), Target);
+
+        // A place that no longer exists says so and starts nothing.
+        auto* Gone = new QMimeData;
+        Gone->setData(LocationMime, EncodeLocations({File("없음.txt")}));
+        QApplication::clipboard()->setMimeData(Gone);
+        QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+        const auto Jobs = Bridge->FileJobs()->Scheduler().Snapshots().size();
+        QStringList Told;
+        QTimer Reader;
+        connect(&Reader, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* One = qobject_cast<QDialog*>(Window); One && One->isVisible() && One->windowTitle().contains(tr("붙여넣기"))) { Told << One->windowTitle(); One->reject(); }
+        });
+        Reader.start(20);
+        QVERIFY(Me.Run("hc.clipboard.paste"));
+        QTRY_COMPARE_WITH_TIMEOUT(Told.size(), 1, 10000);
+        QCOMPARE(Bridge->FileJobs()->Scheduler().Snapshots().size(), Jobs);
+
+        // The original place of a result: a new tab with the cursor on the file.
+        emit Other->sig_NotifyPanelActivated();
+        const int Before = Other->TabCount();
+        hc::settings::OpenRequest Request;
+        Request.folder_ = Folder;
+        Request.cursor_ = tr("둘 #2.txt");
+        QVERIFY(Request.Valid() && main_->OpenStartupPaths(Request.Paths()));
+        QCOMPARE(Other->TabCount(), Before + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Other, Folder), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(User::Current(Other), Request.cursor_, 4000);
+        Request.cursor_ = tr("하나.txt");
+        Request.newTab_ = false;
+        QVERIFY(main_->OpenStartupPaths(Request.Paths()));
+        QTRY_COMPARE_WITH_TIMEOUT(User::Current(Other), Request.cursor_, 4000);
+        QCOMPARE(Other->TabCount(), Before + 1);
+        QVERIFY(!main_->OpenStartupPaths({QJsonObject{{"side", "active"}, {"path", "sftp://" + Id + "/srv"}, {"cursor", "a.txt"}}}));
+        QVERIFY(!main_->OpenStartupPaths({QJsonObject{{"side", "active"}, {"path", Folder}, {"cursor", "../a.txt"}}}));
+    }
+
+    // Between an SFTP server and the other PC the file passes this PC, as an ordinary transfer.
+    void remotePeerSftpUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid());
+        const auto Id = profiles::NewId();
+        QByteArray Data(3 << 20, Qt::Uninitialized);
+        QRandomGenerator::global()->fillRange(reinterpret_cast<quint32*>(Data.data()), Data.size() / 4);
+        QVERIFY(Disk.File("D/보냄/설계 #1.bin", Data) && Disk.Folder("D/받음"));
+        hc::remote::test::Server Server;
+        Server.key_ = Disk.At("host.key");
+        QVERIFY(Server.Start("design"));
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Item["port"] = Server.port_;
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        hc::remote::test::PeerPc Pc;
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        QVERIFY(Pc.Start(Disk.Config(Id, tr("작업실 PC"))));
+        User Me(main_, Bridge);
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                if (Ask->objectName() == "host.unknown") Ask->accept();
+                else if (Ask->objectName() == "auth.required") {
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                }
+            }
+        });
+        Answers.start(15);
+        const auto Go = [&](CmpPanel* Where, const QString& Text) {
+            const auto At = R::PcPath(Text, Id);
+            Where->ChangeCurrentPath(Text, {});
+            return At && QTest::qWaitFor([&] { return User::Idle(Where, R::Path(*At)); }, 15000);
+        };
+        const auto App = "sftp://" + Item["id"].toString() + "/srv/www/app";
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\보냄")));
+        Other->ChangeCurrentPath(App, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Other, App), 15000);
+        QVERIFY(User::Select(Panel, {tr("설계 #1.bin")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done(false));
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Other).contains(tr("설계 #1.bin")), 6000);
+        QVERIFY(Go(Panel, tr("작업실 PC D:\\받음")));
+        QVERIFY(User::Select(Other, {tr("설계 #1.bin")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done(false));
+        QCOMPARE(Disk.Read("D/받음/설계 #1.bin"), Data);
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("설계 #1.bin")), 6000);
+        // A file goes back to this PC as well.
+        const auto Here = QDir::toNativeSeparators(Disk.At("내 PC"));
+        QVERIFY(Disk.Folder("내 PC"));
+        Other->ChangeCurrentPath(Here, {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Other, Here), 8000);
+        QVERIFY(User::Select(Panel, {tr("설계 #1.bin")}));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        QVERIFY(Me.Done(false));
+        QCOMPARE(Disk.Read("내 PC/설계 #1.bin"), Data);
+    }
+    // 2,000 small files to a real server and back, beside sftp.exe of Windows. HC_LIVE_SSH as below.
+    void remoteLiveFilesUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        QFile Given(qEnvironmentVariable("HC_LIVE_SSH"));
+        if (!Given.open(QIODevice::ReadOnly)) QSKIP("No real server was given");
+        const auto To = QJsonDocument::fromJson(Given.readAll()).object();
+        auto *Files = panels_.front(), *Side = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        auto Item = profiles::NewItem(tr("시험 서버"), To["host"].toString(), To["user"].toString());
+        Item["port"] = To["port"];
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "key"}, {"path", To["key"]}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        const auto Tool = [&](const char* Program, const QStringList& More, const QByteArray& Input = {}) {
+            QProcess Run;
+            Run.start(qEnvironmentVariable("SystemRoot") + "/System32/OpenSSH/" + Program, QStringList{"-F", "none", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=" + To["knownHosts"].toString(),
+                "-i", To["key"].toString(), Program == QByteArray("sftp.exe") ? "-P" : "-p", QString::number(To["port"].toInt())} + More);
+            Run.write(Input);
+            Run.closeWriteChannel();
+            if (!QTest::qWaitFor([&] { return Run.state() == QProcess::NotRunning; }, 120000)) { Run.kill(); Run.waitForFinished(); }
+            if (Run.exitCode()) qWarning().noquote() << Program << Run.exitCode() << Run.readAllStandardError();
+            return QString::fromUtf8(Run.readAllStandardOutput()).trimmed();
+        };
+        const auto Host = To["user"].toString() + '@' + To["host"].toString();
+        const auto Ask = [&](const QString& Command) { return Tool("ssh.exe", {Host, Command}); };
+        const auto Name = "hcs" + QString::number(QCoreApplication::applicationPid());
+        const auto Restore = qScopeGuard([&] {
+            Ask("rm -rf /tmp/" + Name);
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+        });
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid() && Disk.Folder("back") && Disk.Folder("tool"));
+        for (int I = 0; I < 2000; ++I)
+            QVERIFY(Disk.File(tr("작은 파일/%1/파일 %2.txt").arg(I / 200).arg(I, 4, 10, QLatin1Char('0')), QByteArray(1 + I * 7 % 4096, char('a' + I % 26))));
+        QCOMPARE(Ask("mkdir -p /tmp/" + Name + "/hc /tmp/" + Name + "/tool && echo ok"), QString("ok"));
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* Question = qobject_cast<QDialog*>(Window); Question && Question->isVisible() && Question->objectName() == "host.unknown") Question->accept();
+        });
+        Answers.start(10);
+        User Me(main_, TyStCommandMgr::GetInstance()->Bridge());
+        const auto Go = [&](CmpPanel* Panel, const QString& Path) {
+            emit Panel->sig_NotifyPanelActivated();
+            Panel->ChangeCurrentPath(Path, {});
+            return QTest::qWaitFor([&] { return User::Idle(Panel, Path); }, 20000);
+        };
+        const auto Base = "sftp://" + Item["id"].toString() + "/tmp/" + Name;
+        const auto Local = [&](const char* Path) { return QDir::toNativeSeparators(Disk.At(Path)); };
+        QElapsedTimer Clock;
+        QVERIFY(Go(Side, Base + "/hc") && Go(Files, QDir::toNativeSeparators(Disk.root_.path())));
+        QVERIFY(User::Select(Files, {tr("작은 파일")}, true));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Up = Me.Started();
+        Clock.start();
+        const auto UpJob = Me.Ended(Up, 180000);
+        const auto UpTime = Clock.elapsed();
+        QCOMPARE(int(UpJob.state_), int(hc::operations::JobState::Completed));
+        Clock.start();
+        Tool("sftp.exe", {"-q", "-b", "-", Host}, ("mkdir \"/tmp/" + Name + "/tool/" + tr("작은 파일") + "\"\nlcd \"" + QDir::fromNativeSeparators(Disk.root_.path()) + "\"\nput -r \"" + tr("작은 파일") + "\" /tmp/" + Name + "/tool/\n").toUtf8());
+        const auto UpTool = Clock.elapsed();
+        const auto Sum = [&](const QString& Where) { return Ask("cd /tmp/" + Name + '/' + Where + " && find . -type f | LC_ALL=C sort | tr '\\n' '\\0' | xargs -0 cat | sha256sum; find . -type f | wc -l"); };
+        const auto Here = Sum("hc");
+        QVERIFY2(Here.endsWith("2000"), qPrintable(Here));
+        qInfo() << "2,000 small files up, HC ms" << UpTime << "sftp.exe ms" << UpTool << "same" << (Sum("tool") == Here);
+        QVERIFY(Go(Files, Base + "/hc") && Go(Side, Local("back")));
+        QVERIFY(User::Select(Files, {tr("작은 파일")}, true));
+        Me.input_ = "";
+        emit Files->sig_NotifyPanelActivated();
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Down = Me.Started();
+        Clock.start();
+        const auto DownJob = Me.Ended(Down, 180000);
+        const auto DownTime = Clock.elapsed();
+        QCOMPARE(int(DownJob.state_), int(hc::operations::JobState::Completed));
+        Clock.start();
+        Tool("sftp.exe", {"-q", "-b", "-", Host}, ("lcd \"" + QDir::fromNativeSeparators(Disk.At("tool")) + "\"\nget -r \"/tmp/" + Name + "/hc/" + tr("작은 파일") + "\"\n").toUtf8());
+        qInfo() << "2,000 small files down, HC ms" << DownTime << "sftp.exe ms" << Clock.elapsed();
+        for (int I = 0; I < 2000; I += 37) {
+            const auto File = tr("작은 파일/%1/파일 %2.txt").arg(I / 200).arg(I, 4, 10, QLatin1Char('0'));
+            QCOMPARE(Disk.Read("back/" + File), Disk.Read(File));
+        }
+    }
+
+    // vim, top and tmux on a real Linux server. tmux tells what its screen holds, so every cell and the cursor can be compared.
+    // HC_LIVE_SSH names a JSON file: host, port, user, key, knownHosts. HC_E2_CAPTURE saves the windows.
+    void remoteLiveTerminalUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        QFile Given(qEnvironmentVariable("HC_LIVE_SSH"));
+        if (!Given.open(QIODevice::ReadOnly)) QSKIP("No real server was given");
+        const auto To = QJsonDocument::fromJson(Given.readAll()).object();
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto *Files = panels_.front(), *Side = panels_.back();
+        if (Files->mapToGlobal(QPoint()).x() > Side->mapToGlobal(QPoint()).x()) std::swap(Files, Side);
+        const auto Geometry = main_->geometry();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        auto Item = profiles::NewItem(tr("시험 서버"), To["host"].toString(), To["user"].toString());
+        Item["port"] = To["port"];
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "key"}, {"path", To["key"]}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        const auto Ask = [&](const QString& Command) {
+            QProcess Ssh;
+            Ssh.start(qEnvironmentVariable("SystemRoot") + "/System32/OpenSSH/ssh.exe", {"-F", "none", "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=" + To["knownHosts"].toString(),
+                "-i", To["key"].toString(), "-p", QString::number(To["port"].toInt()), To["user"].toString() + '@' + To["host"].toString(), Command});
+            if (!QTest::qWaitFor([&] { return Ssh.state() == QProcess::NotRunning; }, 15000)) { Ssh.kill(); Ssh.waitForFinished(); }
+            return QString::fromUtf8(Ssh.readAllStandardOutput());
+        };
+        const auto Name = "hct" + QString::number(QCoreApplication::applicationPid());
+        const auto Tmux = "tmux -u -L " + Name + ' ';
+        const auto File = "/tmp/" + Name + ".txt";
+        const auto Restore = qScopeGuard([&] {
+            Ask(Tmux + "kill-server; rm -f " + File);
+            for (auto* Panel : {Files, Side}) while (auto* Page = Panel->FindTerminal(QString())) Panel->CloseToolTab(Page);
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+            main_->setGeometry(Geometry);
+        });
+        QVERIFY(Ask("command -v vim && command -v top && command -v tmux").count('\n') == 3);
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* Question = qobject_cast<QDialog*>(Window); Question && Question->isVisible() && Question->objectName() == "host.unknown") Question->accept();
+        });
+        Answers.start(10);
+        const auto Place = "sftp://" + Item["id"].toString() + "/tmp";
+        main_->resize(1440, 900);
+        emit Files->sig_NotifyPanelActivated();
+        Files->ChangeCurrentPath(Place, {});
+        QTRY_VERIFY_WITH_TIMEOUT(hc::remote::test::PanelUser::Idle(Files, Place), 20000);
+        const auto Space = [&] { return hc::remote::test::PanelUser::Model(Files)->property("hc.remoteCapacity").toString(); };
+        QTRY_VERIFY(!Space().isEmpty());
+        qInfo().noquote() << "space:" << Space() << "df:" << Ask("df -h /tmp | tail -n 1").simplified();
+        QTRY_VERIFY(Files->findChild<QPushButton*>("hc.panelTerminal")->isEnabled());
+        Files->findChild<QPushButton*>("hc.panelTerminal")->click();
+        auto* Page = Side->Terminal();
+        QVERIFY(Page);
+        QTRY_COMPARE_WITH_TIMEOUT(Page->CurrentState(), CTerminalPage::State::Open, 15000);
+        auto* View = Page->findChild<hc::terminal::CTerminalView*>();
+        const auto Shown = [&] {
+            const auto Size = View->Grid();
+            const auto From = View->CellRect({0, 0}), End = View->CellRect({Size.width() - 1, Size.height() - 1});
+            QTest::mousePress(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint() - QPoint(int(From.width() / 2) - 1, 0));
+            QMouseEvent Move(QEvent::MouseMove, End.center(), View->mapToGlobal(End.center()), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(View, &Move);
+            QTest::mouseRelease(View, Qt::LeftButton, Qt::ShiftModifier, End.center().toPoint());
+            const auto Text = View->SelectedText();
+            QTest::mouseClick(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint());
+            return Text;
+        };
+        const auto Lines = [](const QString& Text, int Rows) {
+            QStringList Result;
+            for (auto Line : Text.split('\n').mid(0, Rows)) {
+                while (!Line.isEmpty() && Line.back().isSpace()) Line.chop(1);
+                Result.append(Line);
+            }
+            while (Result.size() < Rows) Result.append(QString());
+            return Result;
+        };
+        const auto Type = [&](const QString& Line) { QTest::keyClicks(View, Line); QTest::keyClick(View, Qt::Key_Return); };
+        // The last row belongs to the status line of tmux.
+        QStringList Theirs, Ours;
+        QString Cursor;
+        const auto Same = [&](const char* What) {
+            for (int Try = 0; Try < 12; ++Try) {
+                QTest::qWait(250);
+                const auto Before = Ask(Tmux + "display-message -p '#{cursor_x},#{cursor_y},#{pane_width},#{pane_height}'; " + Tmux + "capture-pane -p");
+                const auto Size = View->Grid();
+                // After the last column tmux counts one further. A terminal draws the cursor on that column.
+                auto Told = Before.section('\n', 0, 0).trimmed().split(',');
+                if (Told.size() == 4 && Told[0] == Told[2]) Told[0] = QString::number(Told[2].toInt() - 1);
+                const auto At = View->CellAt(QRectF(View->inputMethodQuery(Qt::ImCursorRectangle).toRect()).center());
+                Cursor = QString("%1,%2,%3,%4").arg(At.x()).arg(At.y()).arg(Size.width()).arg(Size.height() - 1);
+                Theirs = Lines(Before.section('\n', 1), Size.height() - 1);
+                Ours = Lines(Shown(), Size.height() - 1);
+                if (Told.join(',') == Cursor && Theirs == Ours) {
+                    qInfo().noquote() << What << "same," << Cursor << "rows with text" << Ours.size() - Ours.count(QString());
+                    return true;
+                }
+                if (Try == 11) {
+                    qWarning().noquote() << What << "theirs" << Before.section('\n', 0, 0).trimmed() << "ours" << Cursor;
+                    for (int Row = 0; Row < Ours.size(); ++Row) if (Ours[Row] != Theirs[Row]) qWarning().noquote() << Row << '[' << Theirs[Row] << "] [" << Ours[Row] << ']';
+                }
+            }
+            return false;
+        };
+        const auto Capture = [&](const QString& What) {
+            if (!Out.isEmpty()) QVERIFY(main_->grab().save(QDir(Out).filePath("Live-" + What + ".png")));
+        };
+        const auto Prefix = [&](Qt::Key Key, Qt::KeyboardModifiers Modifiers = Qt::NoModifier) {
+            QTest::keyClick(View, Qt::Key_B, Qt::ControlModifier);
+            QTest::keyClick(View, Key, Modifiers);
+        };
+        const auto Compose = [&](const QString& Text) {
+            for (const auto& Letter : Text) {
+                QInputMethodEvent Preedit(QString(Letter), {});
+                QApplication::sendEvent(View, &Preedit);
+                QInputMethodEvent Commit;
+                Commit.setCommitString(QString(Letter));
+                QApplication::sendEvent(View, &Commit);
+            }
+        };
+        Type("TERM=$TERM LANG=C.UTF-8 " + Tmux + "new-session bash --norc");
+        QTRY_VERIFY_WITH_TIMEOUT(Ask(Tmux + "list-sessions").contains("attached"), 15000);
+        QTest::keyClicks(View, "echo '");
+        Compose(tr("한글 두 칸 가나다"));
+        Type("|abc|'; printf '\\033[31mred\\033[0m \\033[7mback\\033[0m\\n'");
+        QVERIFY(Same("shell"));
+        QVERIFY(Ours.join('\n').contains(tr("한글 두 칸 가나다|abc|")));
+
+        Type("vim -u NONE -N -c 'set number ruler' " + File);
+        QTRY_VERIFY_WITH_TIMEOUT(Ask(Tmux + "display-message -p '#{pane_current_command}'").trimmed() == "vim", 10000);
+        QTest::keyClick(View, Qt::Key_I);
+        Compose(tr("첫 줄 하나"));
+        QTest::keyClicks(View, " one");
+        QTest::keyClick(View, Qt::Key_Return);
+        for (int Line = 2; Line < 40; ++Line) { QTest::keyClicks(View, QString::number(Line) + ' '); Compose(tr("줄")); QTest::keyClick(View, Qt::Key_Return); }
+        QVERIFY(Same("vim insert"));
+        QTest::keyClick(View, Qt::Key_Escape);
+        QTest::qWait(300);
+        for (const auto Key : {Qt::Key_Up, Qt::Key_Up, Qt::Key_Home, Qt::Key_End, Qt::Key_Left}) QTest::keyClick(View, Key);
+        QVERIFY(Same("vim keys"));
+        QTest::keyClick(View, Qt::Key_PageUp);
+        QVERIFY(Same("vim page"));
+        Capture("vim");
+        main_->resize(1180, 720);
+        QVERIFY(Same("vim smaller"));
+        main_->resize(1440, 900);
+        QVERIFY(Same("vim larger"));
+        Type(":wq");
+        QTRY_VERIFY_WITH_TIMEOUT(Ask("head -n 2 " + File).startsWith(tr("첫 줄 하나 one\n2 줄\n")), 10000);
+
+        // A second window of tmux, and back.
+        Prefix(Qt::Key_C);
+        QTRY_COMPARE_WITH_TIMEOUT(Ask(Tmux + "list-windows").count('\n'), 2, 10000);
+        QVERIFY(Same("tmux second window"));
+        Prefix(Qt::Key_Percent, Qt::ShiftModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(Ask(Tmux + "list-panes").count('\n'), 2, 10000);
+        Capture("tmux");
+        Prefix(Qt::Key_X);
+        QTest::keyClick(View, Qt::Key_Y);
+        QTRY_COMPARE_WITH_TIMEOUT(Ask(Tmux + "list-panes").count('\n'), 1, 10000);
+        Prefix(Qt::Key_P);
+        QVERIFY(Same("tmux first window"));
+
+        // top rewrites its screen. With a long delay its first screen can be compared.
+        Type("clear; top -d 30");
+        QTRY_VERIFY_WITH_TIMEOUT(Ask(Tmux + "capture-pane -p").contains("PID"), 10000);
+        QVERIFY(Same("top"));
+        Capture("top");
+        QTest::keyClick(View, Qt::Key_Q);
+        QTRY_VERIFY_WITH_TIMEOUT(Ask(Tmux + "display-message -p '#{pane_current_command}'").trimmed() == "bash", 10000);
+        QVERIFY(Same("after top"));
+    }
+
+    // F3 and F4 on a file of the other PC: the viewer and HyperEditor read it through the connection of HC.
+    void remotePeerOpenUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto* Panel = panels_.front();
+        const auto Workspace = main_->CaptureWorkspace();
+        hc::remote::test::PeerDisk Disk;
+        const auto Text = tr("다른 PC의 본문\r\n둘째 줄\r\n").toUtf8();
+        QVERIFY(Disk.root_.isValid() && Disk.File(tr("D/프로젝트/납품/설계 메모.txt"), Text));
+        const auto Id = profiles::NewId();
+        hc::remote::test::PeerPc Pc;
+        QPointer<QProcess> Editor;
+        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        QVERIFY(Host);
+        const auto Restore = qScopeGuard([&] {
+            if (Editor && Editor->state() != QProcess::NotRunning) { Editor->kill(); Editor->waitForFinished(); }
+            Host->CloseAll();
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+        });
+        QVERIFY(Pc.Start(Disk.Config(Id, tr("작업실 PC"))));
+        User Me(main_, TyStCommandMgr::GetInstance()->Bridge());
+        const auto At = R::PcPath(tr("작업실 PC D:\\프로젝트\\납품"), Id);
+        QVERIFY(At);
+        emit Panel->sig_NotifyPanelActivated();
+        Panel->ChangeCurrentPath(R::Path(*At), {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, R::Path(*At)), 15000);
+
+        // The viewer lives in another process and needs a real window to sit in.
+        if (QGuiApplication::platformName() != "offscreen") {
+        QVERIFY(User::Select(Panel, {tr("설계 메모.txt")}));
+        const auto Before = Pc.Count("fs.read");
+        QVERIFY(Me.Run("hc.viewer.open"));
+        const auto Shown = [&]() -> QtPluginViewerSurface* {
+            auto* Window = main_->findChild<QDialog*>("hc.document.workspace");
+            return Window ? Window->findChild<QtPluginViewerSurface*>() : nullptr;
+        };
+        QTRY_VERIFY2_WITH_TIMEOUT(Shown(), qPrintable(main_->statusBar()->currentMessage()), 20000);
+        QPointer<QtPluginViewerSurface> Surface = Shown();
+        QTRY_VERIFY_WITH_TIMEOUT(Surface && (Surface->IsReady() || Surface->Snapshot().error_), 30000);
+        QVERIFY2(Surface->IsReady(), Surface->Snapshot().error_ ? Surface->Snapshot().error_->code_.c_str() : "not ready");
+        const auto Document = [&] { return Surface->Details().documentState_["documents"].toArray().at(0).toObject(); };
+        QTRY_VERIFY_WITH_TIMEOUT(Surface && !Document().isEmpty() && !Document()["loading"].toBool(), 20000);
+        QVERIFY2(Document()["error"].toString().isEmpty(), qPrintable(Document()["error"].toString()));
+        QVERIFY(Pc.Count("fs.read") > Before);
+        Host->CloseAll();
+        QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 15000);
+        }
+
+        QVERIFY(User::Select(Panel, {tr("설계 메모.txt")}));
+        const auto Before = Pc.Count("fs.read");
+        QVERIFY(Me.Run("hc.file.edit"));
+        auto* Controller = main_->findChild<QObject*>("hc.document.openController");
+        QVERIFY(Controller);
+        QTRY_VERIFY2_WITH_TIMEOUT(Controller->findChild<QProcess*>(), qPrintable(main_->statusBar()->currentMessage()), 20000);
+        Editor = Controller->findChild<QProcess*>();
+        QTRY_COMPARE_WITH_TIMEOUT(Editor->state(), QProcess::Running, 10000);
+        QVERIFY(Editor->program().endsWith("/HyperEditor.exe"));
+        // The editor gets the place itself, not a copy in the temporary folder.
+        const auto Given = Parse(Editor->arguments().last());
+        QVERIFY2(Given && R::Label(*Given, {}, true) == tr("작업실 PC D:\\프로젝트\\납품\\설계 메모.txt"), qPrintable(Editor->arguments().last()));
+        // The editor of the product refuses the connection process of this test. Without it the same command
+        // line starts the one of the product and reads the file from the other PC.
+        const auto Program = Editor->program();
+        const auto Arguments = Editor->arguments();
+        Editor->kill();
+        QTRY_VERIFY_WITH_TIMEOUT(!Editor || Editor->state() == QProcess::NotRunning, 5000);
+        auto& Sessions = R::Sessions::Shared();
+        QVERIFY(Sessions.client_);
+        Sessions.client_->Submit({"shutdown"}).result_.waitForFinished();
+        std::exchange(Sessions.client_, {})->Stop();
+        QProcess Alone;
+        const auto End = qScopeGuard([&] { Alone.kill(); Alone.waitForFinished(5000); });
+        Alone.start(Program, Arguments);
+        QTRY_VERIFY2_WITH_TIMEOUT(Pc.Count("fs.read") > Before, Pc.Ask("counts") + ' ' + Alone.readAllStandardError(), 12000);
+        QCOMPARE(Alone.state(), QProcess::Running);
+        QCOMPARE(Disk.Read(tr("D/프로젝트/납품/설계 메모.txt")), Text);
+    }
+
+    // A real shell of the other PC beside its folder. HC_E2_CAPTURE saves the window of the design.
+    void remotePeerTerminalUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        hc::tests::CaptureFonts Fonts(!Out.isEmpty());
+        auto *Left = panels_.front(), *Right = panels_.back();
+        if (Left->mapToGlobal(QPoint()).x() > Right->mapToGlobal(QPoint()).x()) std::swap(Left, Right);
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Geometry = main_->geometry();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid() && Disk.Folder("local"));
+        QVERIFY(Disk.File(tr("D/프로젝트/납품/운영 기록.log"), QByteArray("\xEF\xBB\xBF") + tr("실패 1\r\n정상\r\n실패 2\r\n").toUtf8()));
+        const auto Id = profiles::NewId(), Closed = profiles::NewId();
+        hc::remote::test::PeerPc Pc, Second;
+        const auto Restore = qScopeGuard([&] {
+            for (auto* Panel : {Left, Right}) while (auto* Page = Panel->FindTerminal(QString())) Panel->CloseToolTab(Page);
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            for (const auto& One : {Id, Closed}) peer::ForgetComputer(hc::settings::Paths().directory_, One);
+            main_->setGeometry(Geometry);
+        });
+        auto Config = Disk.Config(Id, tr("작업실 PC"));
+        Config["terminal"] = true;
+        QVERIFY(Pc.Start(Config));
+        QVERIFY(Second.Start(Disk.Config(Closed, tr("노트북"))));
+        main_->resize(1440, 900);
+        const auto Button = [](CmpPanel* Panel, const char* Name) { return Panel->findChild<QPushButton*>(Name); };
+        const auto Go = [&](const QString& Text, const QString& Key) {
+            const auto At = R::PcPath(Text, Key);
+            emit Left->sig_NotifyPanelActivated();
+            Left->ChangeCurrentPath(Text, {});
+            return At && QTest::qWaitFor([&] { return User::Idle(Left, R::Path(*At)); }, 15000);
+        };
+        const auto Local = QDir::toNativeSeparators(Disk.At("local"));
+        Right->ChangeCurrentPath(Local, {});
+        QTRY_VERIFY(User::Idle(Right, Local));
+        QVERIFY(Go(tr("작업실 PC D:\\프로젝트\\납품"), Id));
+        auto* Input = main_->findChild<fm::ui::CommandLine*>()->lineEdit();
+        QTRY_VERIFY(Button(Left, "hc.panelTerminal")->isVisibleTo(Left) && Button(Left, "hc.panelTerminal")->isEnabled());
+        QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("작업실 PC의 터미널 탭에서 실행")));
+
+        // The shell starts in the folder that the panel shows.
+        Button(Left, "hc.panelTerminal")->click();
+        auto* Page = Right->Terminal();
+        QVERIFY(Page && Page->Peer());
+        QTRY_VERIFY_WITH_TIMEOUT(Page->CurrentState() != CTerminalPage::State::Opening, 15000);
+        if (Page->CurrentState() != CTerminalPage::State::Open)
+            for (const auto* Text : Page->findChildren<QLabel*>()) qWarning() << Text->text();
+        QCOMPARE(Page->CurrentState(), CTerminalPage::State::Open);
+        auto* View = Page->findChild<hc::terminal::CTerminalView*>();
+        QVERIFY(View);
+        const auto Shown = [&] {
+            const auto Size = View->Grid();
+            const auto From = View->CellRect({0, 0}), To = View->CellRect({Size.width() - 1, Size.height() - 1});
+            QTest::mousePress(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint() - QPoint(int(From.width() / 2) - 1, 0));
+            QMouseEvent Move(QEvent::MouseMove, To.center(), View->mapToGlobal(To.center()), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(View, &Move);
+            QTest::mouseRelease(View, Qt::LeftButton, Qt::ShiftModifier, To.center().toPoint());
+            const auto Text = View->SelectedText();
+            QTest::mouseClick(View, Qt::LeftButton, Qt::ShiftModifier, From.center().toPoint());
+            return Text;
+        };
+        const auto Header = [&] { return Right->findChild<QLabel*>("lblVolumeStatus")->text(); };
+        QCOMPARE(Header(), QString("%1 × %2 · PowerShell").arg(View->Grid().width()).arg(View->Grid().height()));
+        QTRY_VERIFY(Page->StatusRight().startsWith(tr("UTF-8 · 작업실 PC의 보통 권한")));
+        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 여섯 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("작업실 PC")));
+        QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 터미널에서 실행")));
+        QVERIFY(!main_->windowTitle().contains("hc://") && main_->windowTitle().contains(tr("작업실 PC")));
+
+        // The command line of the folder uses the shell that is already there.
+        main_->ToggleTerminal();
+        Input->setText(tr("'위치 ' + (Get-Location).Path.EndsWith('D\\프로젝트\\납품')"));
+        QTest::keyClick(Input, Qt::Key_Return);
+        QTRY_VERIFY2_WITH_TIMEOUT(Shown().contains(tr("위치 True")), qPrintable(Shown()), 20000);
+        QVERIFY(Right->Terminal() == Page);
+
+        // Keys reach the shell of the PC. Its broken link comes back to the same shell.
+        const auto Type = [&](const QString& Line) { QTest::keyClicks(View, Line); QTest::keyClick(View, Qt::Key_Return); };
+        Type("$mark = 'ke' + 'pt'; 'mark-' + $mark");
+        QTRY_VERIFY_WITH_TIMEOUT(Shown().contains("mark-kept"), 8000);
+        QCOMPARE(Pc.Ask("cut"), QByteArray("ok"));
+        QTRY_VERIFY_WITH_TIMEOUT(R::Sessions::Shared().Status(Id) != R::State::Ready, 8000);
+        QCOMPARE(Pc.Ask("up"), QByteArray("ok"));
+        QTRY_COMPARE_WITH_TIMEOUT(R::Sessions::Shared().Status(Id), R::State::Ready, 20000);
+        bool Same = false;
+        for (int I = 0; I < 20 && !Same && Page->CurrentState() == CTerminalPage::State::Open; ++I) {
+            Type("'still-' + $mark");
+            Same = QTest::qWaitFor([&] { return Shown().contains("still-kept"); }, 1000);
+        }
+        QVERIFY2(Same, qPrintable(Shown()));
+
+        if (!Out.isEmpty()) {
+            Left->ChangeCurrentPath(Local, {});
+            QVERIFY(Page->Run(tr("function prompt { 'PS D:\\프로젝트\\납품> ' }; Clear-Host")));
+            for (const auto& Line : {tr("Get-ChildItem *.log"), tr("(Select-String '실패' '운영 기록.log').Count")}) QVERIFY(Page->Run(Line));
+            QTRY_VERIFY_WITH_TIMEOUT(Shown().contains(".Count\n2"), 8000);
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Original = Theme.scheme();
+            auto* Colors = TyStColorSchemeMgr::GetInstance();
+            for (const bool Dark : {true, false}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                QTest::qWait(300);
+                QVERIFY(main_->grab().save(QDir(Out).filePath(QString(Dark ? "PeerTerminal-dark-" : "PeerTerminal-light-")
+                    + QString::number(qRound(100 * main_->devicePixelRatioF())) + ".png")));
+            }
+            Theme.setScheme(Original);
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+        }
+        QVERIFY(Page->Run("exit 3"));
+        QTRY_COMPARE_WITH_TIMEOUT(Page->CurrentState(), CTerminalPage::State::Ended, 8000);
+        QCOMPARE(Header(), tr("셸 끝남"));
+        Right->CloseToolTab(Page);
+
+        // A PC that does not allow it says where to turn it on.
+        QVERIFY(Go(tr("노트북 D:\\프로젝트\\납품"), Closed));
+        QTRY_VERIFY(Button(Left, "hc.panelTerminal")->isEnabled());
+        Button(Left, "hc.panelTerminal")->click();
+        Page = Right->Terminal();
+        QVERIFY(Page);
+        QTRY_COMPARE_WITH_TIMEOUT(Page->CurrentState(), CTerminalPage::State::Failed, 15000);
+        QStringList Reason;
+        for (const auto* Text : Page->findChildren<QLabel*>()) Reason << Text->text();
+        QVERIFY2(Reason.join('\n').contains(tr("노트북의 설정 › 접속 허용에서 ‘터미널 · 명령 실행’을 켜세요.")), qPrintable(Reason.join('\n')));
+        Right->CloseToolTab(Page);
+    }
+
+    // The product windows with the data of the design. Set HC_E2_CAPTURE to a folder to save them.
+    void remotePeerCaptureUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using namespace hc::operations;
+        using User = hc::remote::test::PanelUser;
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        if (Out.isEmpty()) QSKIP("HC_E2_CAPTURE is not set");
+        QVERIFY(QDir().mkpath(Out));
+        hc::tests::CaptureFonts Fonts(true);
+        auto *Left = panels_.front(), *Right = panels_.back();
+        if (Left->mapToGlobal(QPoint()).x() > Right->mapToGlobal(QPoint()).x()) std::swap(Left, Right);
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Geometry = main_->geometry();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto* Jobs = Bridge->FileJobs();
+        auto& Scheduler = Jobs->Scheduler();
+        hc::remote::test::PeerDisk Disk;
+        QVERIFY(Disk.root_.isValid());
+        const auto Put = [&](const QString& Folder, const char* Name, double Size, const char* When) {
+            const auto Path = Folder + '/' + QString::fromUtf8(Name);
+            const bool Made = Size < 0 ? Disk.Folder(Path) : Disk.Sized(Path, qint64(Size));
+            const auto Handle = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Disk.At(Path)).utf16()), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            if (!Made || Handle == INVALID_HANDLE_VALUE) return false;
+            const auto Ticks = quint64(QDateTime::fromString(When, "yyyy-MM-dd HH:mm:ss").toMSecsSinceEpoch() + 11644473600000ll) * 10000;
+            const FILETIME Time{DWORD(Ticks), DWORD(Ticks >> 32)};
+            const bool Set = SetFileTime(Handle, &Time, &Time, &Time);
+            CloseHandle(Handle);
+            return Set;
+        };
+        constexpr double K = 1024, M = K * K, G = M * K;
+        const auto Docs = tr("Projects/HyperCommander/설계 문서"), Goods = tr("D/프로젝트/납품"), Photos = tr("사진첩/사진");
+        struct File { const char* name_; double size_; const char* when_; };
+        for (const auto& [Name, Size, When] : std::initializer_list<File>{{".git", -1, "2026-12-18 15:14:49"}, {"2025 보관", -1, "2026-11-30 09:12:05"},
+            {"이미지", -1, "2026-12-02 18:40:11"}, {"회의 자료", -1, "2026-12-15 14:02:33"}, {"2026 사업계획서.pdf", 51.22 * K, "2026-12-15 16:20:08"},
+            {"2027 예산.xlsx", 45.72 * K, "2026-12-11 10:05:41"}, {"config.json", 269, "2026-12-17 09:31:56"}, {"firmware.bin", 3.2 * K, "2026-11-28 22:10:17"},
+            {"main.cpp", 649, "2026-12-18 08:47:02"}, {"README.rst", 469, "2026-12-09 13:15:29"}, {"계약서 초안.docx", 35 * K, "2026-12-03 11:48:50"},
+            {"공문 양식.hwpx", 7.21 * K, "2026-11-21 15:02:12"}, {"단편 소설.epub", 10.16 * K, "2026-12-01 20:33:45"}, {"메모.txt", 390, "2026-12-18 07:58:14"},
+            {"자료 묶음.zip", 1.65 * K, "2026-12-16 17:26:39"}, {"작업 목록.db", 20 * K, "2026-12-14 12:09:03"}}) QVERIFY(Put(Docs, Name, Size, When));
+        for (const auto& [Name, Size, When] : std::initializer_list<File>{{"도면", -1, "2026-12-22 14:10:06"}, {"사진", -1, "2026-12-24 09:32:23"},
+            {"원본", -1, "2026-12-19 18:05:40"}, {"납품 자료.zip", 18.4 * G, "2026-12-24 17:48:56"}, {"견적서.xlsx", 48.2 * K, "2026-12-23 11:20:55"},
+            {"변경 이력.md", 6.31 * K, "2026-12-24 10:02:11"}, {"시험 영상.mp4", 2.74 * G, "2026-12-21 16:44:08"}, {"운영 기록.log", 3.12 * G, "2026-12-25 08:57:49"},
+            {"회의록.docx", 212 * K, "2026-12-24 15:30:55"}}) QVERIFY(Put(Goods, Name, Size, When));
+        for (const auto& [Name, Size, When] : std::initializer_list<File>{{"겨울 호수.jpg", 1.53 * M, "2026-12-12 08:15:20"}, {"구름 바다.jpg", 1.1 * M, "2026-12-12 08:16:02"},
+            {"꽃밭.jpg", 885.85 * K, "2026-12-10 17:44:51"}, {"도시 야경.jpg", 807.36 * K, "2026-12-10 21:02:37"}, {"배경 음악.mp3", 1.1 * K, "2026-11-30 19:25:13"},
+            {"사막 일몰.jpg", 995.97 * K, "2026-12-09 18:11:09"}, {"새벽 산맥.jpg", 23.06 * K, "2026-12-09 05:58:44"}, {"숲길.jpg", 742.92 * K, "2026-12-08 14:30:26"},
+            {"타임랩스.mp4", 960, "2026-12-07 16:47:58"}, {"해변 산책.jpg", 814.31 * K, "2026-12-06 10:21:15"}, {"현장 녹음.flac", 8.1 * K, "2026-12-05 09:40:31"}})
+            QVERIFY(Put(Photos, Name, Size, When));
+        for (int I = 0; I < 1204; ++I) QVERIFY(Disk.File(QString("D/프로젝트/사진/%1.jpg").arg(I, 4, 10, QChar('0')), "j"));
+        for (int I = 0; I < 88; ++I) QVERIFY(Disk.File(QString("C/자료/보관/%1.dat").arg(I, 2, 10, QChar('0')), "d"));
+        for (int I = 0; I < 12; ++I) QVERIFY(Put(tr("보낼 것/회의 자료"), qPrintable(QString("%1.pptx").arg(I, 2, 10, QChar('0'))), 200 * M, "2026-12-24 10:00:00"));
+        QVERIFY(Disk.Folder("C/받은 것") && Disk.Folder(tr("비교")));
+
+        const auto Id = profiles::NewId(), Laptop = profiles::NewId();
+        hc::remote::test::PeerPc Pc, Second;
+        const auto Restore = qScopeGuard([&] {
+            for (const auto& Job : Scheduler.Snapshots()) if (!IsTerminal(Job.state_)) Scheduler.Cancel(Job.id_);
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            for (const auto& One : {Id, Laptop}) peer::ForgetComputer(hc::settings::Paths().directory_, One);
+            main_->setGeometry(Geometry);
+        });
+        auto Config = Disk.Config(Id, tr("작업실 PC"));
+        Config["others"] = QJsonArray{QJsonObject{{"id", Laptop}, {"name", tr("노트북")}}};
+        const auto Fake = [](const char* Name, JobState State, JobPhase Phase, double Done, double Total, double Speed) {
+            return QJsonObject{{"name", QString::fromUtf8(Name)}, {"state", int(State)}, {"phase", int(Phase)}, {"done", Done}, {"total", Total}, {"speed", Speed},
+                {"item", QString::fromUtf8(Name)}};
+        };
+        auto Ask = Fake("0000.jpg", JobState::WaitingForUser, JobPhase::BuildingArchive, 0.35 * G, G, 0);
+        Ask["question"] = QJsonObject{{"kind", int(InteractionKind::Overwrite)}, {"choices", QJsonArray{int(InteractionChoice::Replace), int(InteractionChoice::Skip),
+            int(InteractionChoice::Cancel)}}, {"source", "0000.jpg"}, {"target", tr("사진.7z")}};
+        Config["jobs"] = QJsonArray{Fake("납품 자료.zip", JobState::Running, JobPhase::Copying, 11.4 * G, 18.4 * G, 1.12 * G), Ask};
+        QVERIFY(Pc.Start(Config));
+        User Me(main_, Bridge);
+        auto& Theme = fm::style::ThemeManager::instance();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Scheme = Theme.scheme();
+        const auto RestoreTheme = qScopeGuard([&] { Theme.setScheme(Scheme); emit Colors->sigColorSchemeChanged(Colors->Current()); });
+        const auto Capture = [&](QWidget* Source, const QString& Name, QSize Size, const std::function<void(QPixmap&)>& Add = {}) {
+            for (const bool Dark : {false, true}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                Source->resize(Size);
+                QTest::qWait(400);
+                auto Shot = Source->grab();
+                if (Add) Add(Shot);
+                QVERIFY(Shot.save(QDir(Out).filePath(Name + (Dark ? "-dark-" : "-light-") + QString::number(qRound(100 * Source->devicePixelRatioF())) + ".png")));
+            }
+        };
+        const auto Native = [&](const QString& Folder) { return QDir::toNativeSeparators(Disk.At(Folder)); };
+        const auto Local = [&](CmpPanel* Panel, const QString& Folder) {
+            Panel->ChangeCurrentPath(Native(Folder), {});
+            return QTest::qWaitFor([&] { return User::Idle(Panel, Native(Folder)); }, 8000);
+        };
+        const auto Go = [&](CmpPanel* Panel, const QString& Text, const QString& Pc) {
+            const auto At = R::PcPath(Text, Pc);
+            Panel->ChangeCurrentPath(Text, {});
+            return At && QTest::qWaitFor([&] { return User::Idle(Panel, R::Path(*At)); }, 15000);
+        };
+        main_->resize(1440, 900);
+        QVERIFY(Local(Left, tr("비교")));
+        QVERIFY(Local(Right, Photos));
+        // The first tab is the shown one, as in the design.
+        const auto Tab = [](CmpPanel* Panel, int Index) { Panel->findChild<fm::ui::PanelTabStrip*>("hc.panelTabs")->tabBar()->setCurrentIndex(Index); };
+        Left->AddTab(); QTRY_VERIFY(User::Idle(Left, Native(tr("비교"))));
+        Tab(Left, 0); QVERIFY(Local(Left, Docs));
+
+        // PeerLocation: the menu of the left panel while the PC is connected.
+        Right->AddTab(); QTRY_VERIFY(User::Idle(Right, Native(Photos)));
+        Tab(Right, 0);
+        Right->ChangeCurrentPath("hc://" + Id + "/", {});
+        QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Right, "hc://" + Id + "/"), 15000);
+        Tab(Right, 1);
+        QVERIFY(User::Select(Left, {"main.cpp"}, true));
+        auto* Drive = Left->findChild<QAbstractButton*>("hc.panelDrive");
+        auto* Menu = Drive->findChild<QMenu*>();
+        QVERIFY(Menu);
+        const auto Ready = [&] {
+            int Filled = 0;
+            for (auto* Item : Menu->actions()) if (Item->objectName() == "hc.location.pc.drive" && Item->text().contains('\t')) ++Filled;
+            return Filled == 4;
+        };
+        QMetaObject::invokeMethod(Menu, "aboutToShow");
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(), 8000);
+        Capture(main_, "PeerLocation", {1440, 900}, [&](QPixmap& Shot) {
+            Menu->popup(Drive->mapToGlobal(Drive->rect().bottomLeft()));
+            QTRY_VERIFY_WITH_TIMEOUT(Ready(), 8000);
+            for (auto* Item : Menu->actions()) if (Item->text().startsWith(tr("D:  프로젝트"))) Menu->setActiveAction(Item);
+            QTest::qWait(150);
+            QPainter Painter(&Shot);
+            // The offscreen display is smaller than the window and would move the menu up.
+            Painter.drawPixmap(Drive->mapTo(main_, Drive->rect().bottomLeft()), Menu->grab());
+            Menu->hide();
+        });
+
+        // PeerPanel: the job of the PC runs, its ZIP is selected.
+        Tab(Right, 0);
+        QVERIFY(Go(Right, tr("작업실 PC D:\\프로젝트\\납품"), Id));
+        QVERIFY(User::Select(Right, {tr("납품 자료.zip")}));
+        Me.input_ = tr("D:\\프로젝트\\납품\\원본");
+        QVERIFY(Me.Run("hc.archive.extract"));
+        const auto Extract = Me.Started();
+        QVERIFY(!Extract.empty());
+        QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Extract).Value().progress_.bytesDone_ > 0, 8000);
+        for (auto* Window : QApplication::topLevelWidgets()) if (Window->objectName() == "hc.fileJobs" && Window->isVisible()) Window->hide();
+        QVERIFY(User::Select(Right, {tr("납품 자료.zip")}, true));
+        QTest::qWait(1200);
+        Capture(main_, "PeerPanel", {1440, 900});
+
+        // PeerJobs: four jobs in four states.
+        QVERIFY(Go(Right, tr("작업실 PC D:\\프로젝트\\사진"), Id));
+        QVERIFY(Me.SelectAll(Right, 1204));
+        Me.pack_ = "";
+        QVERIFY(Me.Run("hc.archive.create"));
+        const auto Pack = Me.Started();
+        QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Pack).Value().interaction_ || IsTerminal(Scheduler.Snapshot(Pack).Value().state_), 15000);
+        if (const auto Now = Scheduler.Snapshot(Pack).Value(); Now.error_) qWarning() << "archive job" << Now.error_->code_.c_str() << Now.error_->userAction_.c_str();
+        QVERIFY(!IsTerminal(Scheduler.Snapshot(Pack).Value().state_));
+        auto Other = Disk.Config(Laptop, tr("노트북"));
+        Other["jobs"] = QJsonArray{Fake("00.dat", JobState::Running, JobPhase::Copying, 0.41 * G, G, 80 * M)};
+        QVERIFY(peer::ForgetComputer(hc::settings::Paths().directory_, Laptop));
+        QVERIFY(Second.Start(Other));
+        QVERIFY(Go(Left, tr("노트북 C:\\자료\\보관"), Laptop));
+        QVERIFY(Go(Right, tr("노트북 C:\\받은 것"), Laptop));
+        QVERIFY(Me.SelectAll(Left, 88));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Lost = Me.Started();
+        QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Lost).Value().progress_.bytesDone_ > 0, 8000);
+        QCOMPARE(Second.Ask("cut"), QByteArray("ok"));
+        QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Lost).Value().lostUtcMs_ > 0, 15000);
+        QVERIFY(Local(Left, tr("보낼 것/회의 자료")));
+        QVERIFY(Go(Right, tr("작업실 PC D:\\프로젝트"), Id));
+        QVERIFY(Me.SelectAll(Left, 12));
+        Me.input_ = "";
+        QVERIFY(Me.Run("hc.file.copy"));
+        const auto Upload = Me.Started();
+        if (auto* Hide = main_->findChild<QAbstractButton*>("hc.jobs.background"); Hide && Hide->isVisible()) Hide->click();
+        Jobs->Show();
+        QDialog* Manager = nullptr;
+        for (auto* Window : QApplication::topLevelWidgets()) if (Window->objectName() == "hc.jobManager" && Window->isVisible()) Manager = qobject_cast<QDialog*>(Window);
+        QVERIFY(Manager);
+        auto* List = Manager->findChild<QTreeWidget*>("hc.jobs.list");
+        QTRY_COMPARE(List->topLevelItemCount(), 4);
+        for (int I = 0; I < 4; ++I) if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == Extract) List->setCurrentItem(List->topLevelItem(I));
+        QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Upload).Value().progress_.bytesDone_ > 100 * M, 15000);
+        Capture(Manager, "PeerJobs", {958, 526});
+        for (const auto& Job : Scheduler.Snapshots()) if (Job.id_ != Extract && !IsTerminal(Job.state_)) Scheduler.Cancel(Job.id_);
+        Manager->hide();
+        // The cancelled upload removes its part file while the PC still answers.
+        QTRY_COMPARE_WITH_TIMEOUT(Scheduler.Snapshot(Upload).Value().state_, JobState::Cancelled, 10000);
+
+        // PeerUpdating: the PC restarts, the rows stay.
+        QVERIFY(Local(Left, Docs));
+        QVERIFY(Go(Right, tr("작업실 PC D:\\프로젝트\\납품"), Id));
+        QVERIFY(User::Select(Right, {tr("납품 자료.zip")}, true));
+        QCOMPARE(Pc.Ask("drain"), QByteArray("ok"));
+        QTRY_COMPARE_WITH_TIMEOUT(R::Sessions::Shared().Status(Id), R::State::Updating, 8000);
+        main_->statusBar()->clearMessage();
+        Capture(main_, "PeerUpdating", {1440, 900});
+    }
+
+    void wfxJobsUi()
+    {
+        using namespace hc::operations;
+        hc::tests::CaptureFonts Fonts(qEnvironmentVariableIsSet("HC_E2_CAPTURE"));
+        auto& Theme = fm::style::ThemeManager::instance();
+        const auto Before = Theme.scheme();
+        Theme.setScheme(fm::style::ThemeManager::Scheme::Light);
+        auto Restore = qScopeGuard([&] { Theme.setScheme(Before); });
+        class Transfer final : public IJobTask
+        {
+        public:
+            explicit Transfer(int Sample) : silent_(Sample == 1), resume_(Sample == 2) {}
+            JobStep Advance(JobStepContext) override
+            {
+                JobStep Step{JobState::Running};
+                Step.deferFor_ = std::chrono::milliseconds(100);
+                Step.progress_ = JobProgress{};
+                Step.progress_->phase_ = JobPhase::Copying;
+                Step.progress_->currentItem_ = resume_ ? "video-1220.mp4" : silent_ ? "images.zip" : "backup-1223.tar";
+                Step.progress_->bytesTotal_ = Step.progress_->currentTotal_ = 8920000000ULL;
+                Step.progress_->currentBytes_ = Step.progress_->bytesDone_ = silent_ ? 0 : 4100000000ULL;
+                Step.progress_->noTransferProgress_ = silent_;
+                if (resume_) {
+                    Step.next_ = JobState::WaitingForUser;
+                    Step.deferFor_ = {};
+                    Step.progress_->bytesDone_ = Step.progress_->currentBytes_ = 6333200000ULL;
+                    Step.interaction_ = InteractionRequest{{}, InteractionKind::Provider, "wfx-interaction-required",
+                        {InteractionChoice::Confirm, InteractionChoice::Skip, InteractionChoice::Cancel}};
+                    auto Query = std::make_shared<hc::storage::ProviderInteractionRequest>();
+                    Query->kind_ = hc::storage::ProviderInteractionKind::WfxResume;
+                    Query->subject_ = "video-1220.mp4"; Query->plugin_ = "FTPS:fixture";
+                    Step.interaction_->provider_ = Query;
+                }
+                return Step;
+            }
+            std::vector<hc::storage::Error> Finalize(JobState) override { return {}; }
+        private:
+            bool silent_, resume_;
+        };
+        QWidget Window;
+        Window.setAttribute(Qt::WA_QuitOnClose, false); // Keep the owner hidden so the waiting question stays in the list.
+        FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+        std::vector<std::string> Ids;
+        for (int Sample = 0; Sample < 3; ++Sample) {
+            const bool Silent = Sample == 1;
+            PreparedJob Work;
+            Work.task_ = std::make_unique<Transfer>(Sample);
+            Work.request_.metadata_.kind_ = JobKind::Copy;
+            Work.request_.metadata_.source_ = Sample == 2 ? "wfx:FTPS:/video-1220.mp4" : Silent ? "images.zip" : "wfx:FTPS:/backup-1223.tar";
+            Work.request_.metadata_.destination_ = Silent ? "wfx:FTPS:/" : "C:\\Projects\\backup";
+            auto Started = Jobs.Submit(std::move(Work), Sample == 2 ? tr("복사 · video-1220.mp4") : Silent ? tr("복사 · images.zip") : tr("복사 · backup-1223.tar"), {}, {}, true, false);
+            QVERIFY(Started.HasValue()); Ids.push_back(Started.Value().id_);
+        }
+        Jobs.Show();
+        auto* List = Window.findChild<QTreeWidget*>("hc.jobs.list"); QVERIFY(List);
+        auto* Manager = Window.findChild<QDialog*>("hc.jobManager"); QVERIFY(Manager);
+        Manager->resize(960, 528);
+        QTRY_VERIFY(List->isVisible());
+        QTRY_VERIFY(!List->findItems(tr("진행 알림 없음"), Qt::MatchContains, 1).isEmpty());
+        QTRY_VERIFY(!List->findItems(tr("이어받기 선택"), Qt::MatchContains, 1).isEmpty());
+        auto* Silent = List->findItems(tr("진행 알림 없음"), Qt::MatchContains, 1).first();
+        auto* Stop = Manager->findChild<QPushButton*>("hc.jobs.stopTransfer"); QVERIFY(Stop);
+        QTRY_VERIFY(Stop->isVisible() && Stop->isEnabled());
+        auto* Active = List->findItems("backup-1223.tar", Qt::MatchContains, 0).value(0);
+        QVERIFY(Active); List->setCurrentItem(Active); QTest::qWait(250);
+        QCOMPARE(Silent->text(3), tr("알 수 없음"));
+        const auto Out = qEnvironmentVariable("HC_WFX_CAPTURES");
+        if (!Out.isEmpty()) QVERIFY(Manager->grab().save(QDir(Out).filePath("WfxJobs.png")));
+        const auto Screens = qEnvironmentVariable("HC_E2_CAPTURE");
+        auto Capture = [&](const QString& Name) {
+            if (Screens.isEmpty()) return;
+            Manager->resize(1088, 656);
+            for (bool Dark : {false, true}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                QTest::qWait(300);
+                QVERIFY(Manager->grab().save(QDir(Screens).filePath(Name + (Dark ? "-dark-" : "-light-") +
+                    QString::number(qRound(Manager->devicePixelRatioF() * 100)) + ".png")));
+            }
+        };
+        Capture("WfxJobs");
+        Stop->click();
+        QTRY_VERIFY(!Stop->isVisible());
+        QVERIFY(!Jobs.Scheduler().Snapshot(Ids[0]).Value().cancelRequested_);
+        QVERIFY(Jobs.Scheduler().Cancel(Ids[0]).HasValue());
+        QVERIFY(Jobs.Scheduler().Cancel(Ids[2]).HasValue());
+        if (!Screens.isEmpty()) {
+            PreparedJob Peer;
+            Peer.task_ = std::make_unique<Transfer>(0);
+            Peer.request_.metadata_.kind_ = JobKind::Copy;
+            Peer.request_.metadata_.source_ = "D:\\Projects\\backup-1223.tar";
+            Peer.request_.metadata_.destination_ = "D:\\Backup";
+            Peer.request_.metadata_.requestedBy_ = tr("작업실 PC에서 요청").toStdString();
+            auto Started = Jobs.Submit(std::move(Peer), tr("복사 · backup-1223.tar"), {}, {}, true, false);
+            QVERIFY(Started.HasValue());
+            QTest::qWait(350);
+            Capture("PeerJobs");
+            QVERIFY(Jobs.Scheduler().Cancel(Started.Value().id_).HasValue());
+        }
+    }
+
     void fileJobInteractionUi_data()
     {
         QTest::addColumn<int>("Mode");
@@ -6616,6 +9566,7 @@ private slots:
                 QCOMPARE(Buttons.size(), Mode == 4 ? 4 : 8);
                 for (auto* Button : Buttons) {
                     const QRect Bounds(Button->mapTo(Popup, QPoint{}), Button->size());
+
                     QVERIFY2(Popup->rect().contains(Bounds), qPrintable(Button->text()));
                     QVERIFY2(Button->width() >= Button->minimumWidth(), qPrintable(Button->text()));
                     for (auto* Other : Buttons) if (Other != Button)
@@ -10388,7 +13339,7 @@ private slots:
         const auto Cursor = Left->CaptureWorkspace().tabs_[0].historyIndex_;
         Left->ChangeCurrentPath(Dir.filePath("missing"), {}); QTRY_VERIFY_WITH_TIMEOUT(bool(static_cast<CFSModel*>(model(Left))->LastNavigationError()), 10000);
         QCOMPARE(Left->CaptureWorkspace().tabs_[0].historyIndex_, Cursor);
-        QVERIFY(Left->findChild<QPushButton*>("hc.workspaceRetry")->isVisible());
+        QTRY_VERIFY(Left->findChild<QPushButton*>("hc.workspaceRetry")->isVisible());
         QVERIFY(Dir.mkdir("missing")); Left->findChild<QPushButton*>("hc.workspaceRetry")->click(); QTRY_VERIFY(!model(Left)->IsLoading());
         QTRY_VERIFY(!static_cast<CFSModel*>(model(Left))->LastNavigationError());
         Left->ChangeCurrentPath(PathA, {}); QTRY_VERIFY(!model(Left)->IsLoading());
@@ -20204,6 +23155,712 @@ private slots:
         QVERIFY(Model->GetRoot()->WriteProvider());
         Panel->CloseTab(); QTRY_VERIFY(Panel->CurrentTabIndex() == PreviousTab); QThreadPool::globalInstance()->waitForDone();
     }
+
+    // ── 파일 시스템 플러그인 패널(시안 WfxPanel · WfxAsk). 자료와 호출 기록은 tcPanelFixture.cpp가 낸다. ──
+    void wfxPanelUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        auto* Panel = Case.panel_;
+        // 최상위에는 연결이 없으므로 끊을 것도 없다.
+        QCOMPARE(Case.Find<QAbstractButton>("hc.panelDrive")->text(), QString("FTPS"));
+        QVERIFY(!Case.Find<QPushButton>("hc.panelPluginDisconnect")->isVisible());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        QTRY_VERIFY(Case.Find<QPushButton>("hc.panelPluginDisconnect")->isVisible());
+        QVERIFY(Case.Find<QPushButton>("hc.panelPluginEvents")->isVisible() && Case.Find<QLabel>("hc.panelPluginState")->isVisible());
+        QTRY_VERIFY2(Case.Titles().startsWith(tr("이름")) && Case.Titles().mid(1, 4) == QStringList({tr("크기"), tr("권한"), tr("소유자"), tr("수정한 날짜")}), qPrintable(Case.Titles().join('|')));
+        QCOMPARE(Case.Cell("backup", tr("권한")), QString("drwxr-x---"));
+        QCOMPARE(Case.Cell("backup-1223.tar", tr("권한")), QString("-rw-r-----"));
+        QCOMPARE(Case.Cell("backup", tr("수정한 날짜")), QString("2026-12-23 23:10"));
+        QCOMPARE(Case.Cell("site.conf", tr("수정한 날짜")), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("site.conf", tr("소유자")), QString("root"), 15000);
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("css", tr("소유자")), QString("web"), 15000);
+        const auto Status = [&] { QString Text; for (auto* Bar : Panel->findChildren<fm::ui::PanelStatusBar*>()) Text += Bar->rightText(); return Text; };
+        QTRY_VERIFY2(Status().contains(tr("열 세트: FTPS 플러그인")) && !Status().contains(tr("(자동)")), qPrintable(Status()));
+        // 연결 번호는 화면 어디에도 나오지 않는다.
+        const auto Key = Case.Mount()->Key();
+        for (auto* Label : main_->findChildren<QLabel*>()) if (Label->isVisible()) QVERIFY2(!Label->text().contains(Key), qPrintable(Label->objectName()));
+        QVERIFY(!main_->windowTitle().contains(Key));
+        const auto* Tabs = Case.Find<fm::ui::PanelTabStrip>("hc.panelTabs"); QVERIFY(Tabs);
+        QCOMPARE(Tabs->tabGlyph(Panel->CurrentTabIndex()), fm::style::Glyph::Server);
+        // 연결 이름과 플러그인이 정한 열은 잘리지 않는다.
+        const auto Geometry = main_->geometry(); main_->resize(1440, 900);
+        const auto Back = qScopeGuard([&] { main_->setGeometry(Geometry); });
+        QTest::qWait(300);
+        const auto* Name = Case.Find<QLabel>("lblVolumeStatus"); QCOMPARE(Name->text(), tr("배포 서버"));
+        QVERIFY2(Name->width() >= Name->fontMetrics().horizontalAdvance(Name->text()), qPrintable(QString::number(Name->width())));
+        const auto* Mode = Case.Find<QWidget>("hc.panelViewMode"); QVERIFY(Mode);
+        QVERIFY2(Case.Find<QPushButton>("hc.panelPluginDisconnect")->height() <= Mode->height(), qPrintable(QString::number(Case.Find<QPushButton>("hc.panelPluginDisconnect")->height())));
+        const int Least[] = {104, 120, 88, 176};
+        for (int Column = 1; Column <= 4; ++Column) {
+            const int Wide = Case.Grid()->BaseView()->getColumnByModelColumn(Column)->width();
+            QVERIFY2(Wide >= Least[Column - 1], qPrintable(QString("%1: %2").arg(Column).arg(Wide)));
+        }
+        // 사용자가 고른 열은 다시 바꾸지 않는다.
+        auto Mine = Case.Grid()->ColumnProfile(); Mine.columns_.resize(2);
+        QVERIFY(Case.Grid()->ApplyColumnProfile(Mine));
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버")));
+        Case.Grid()->RequestAutomaticColumns();
+        QCOMPARE(Case.Titles().size(), 2);
+    }
+
+    void wfxValuesUi()
+    {
+        using namespace hc::columns;
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        const auto Fields = Case.Model()->AvailableColumns();
+        const auto Field = [&](const QString& Title) { for (const auto& Item : Fields) if (Item.title_ == Title) return Item; return FieldDefinition{}; };
+        for (const auto* Title : {"FTPS / Owner", "FTPS / Slow", "FTPS / Checksum", "FTPS / Length [KB]", "FTPS / Broken"}) QVERIFY2(!Field(Title).id_.isEmpty(), Title);
+        QVERIFY(Field("FTPS / Length [KB]").descending_);
+        const auto Use = [&](const QString& Title) {
+            auto Next = Case.Grid()->ColumnProfile(); Next.columns_.resize(2);
+            auto Column = Next.columns_[1]; Column.id_ = QUuid::createUuid(); Column.fieldId_ = Field(Title).id_; Column.title_ = Title;
+            Next.columns_[1] = Column; Next.sorts_.clear();
+            return Case.Grid()->ApplyColumnProfile(Next);
+        };
+        // 늦은 값은 화면을 막지 않고 뒤에 채워진다.
+        QVERIFY(Use("FTPS / Slow"));
+        QElapsedTimer Clock; Clock.start();
+        QVERIFY(Case.Cell("css", "FTPS / Slow") != "slow css");
+        QVERIFY2(Clock.elapsed() < 200, qPrintable(QString::number(Clock.elapsed())));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("css", "FTPS / Slow"), QString("slow css"), 30000);
+        QVERIFY(Use("FTPS / Length [KB]"));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("index.html", "FTPS / Length [KB]"), QString("14"), 15000);
+        // 실패한 값은 그 칸에만 표시하고 다른 열에 영향을 주지 않는다.
+        QVERIFY(Use("FTPS / Broken"));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("css", "FTPS / Broken"), tr("조회 오류"), 15000);
+        QCOMPARE(Case.Cell("css", tr("이름")), QString("[css]"));
+        // 값을 읽는 중에도 다른 폴더로 옮길 수 있고, 플러그인에 멈추라고 알린다.
+        QVERIFY(Use("FTPS / Slow"));
+        Case.Mode("hang");
+        const auto Asked = [&] { return Case.Calls("value").filter(" 1 0").size(); };
+        const auto Known = Asked();
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\logs")));
+        QTRY_VERIFY_WITH_TIMEOUT(Asked() > Known, 15000);
+        const auto Stops = Case.Calls("stop").size();
+        Clock.restart();
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        QVERIFY2(Clock.elapsed() < 3000, qPrintable(QString::number(Clock.elapsed())));
+        QTRY_VERIFY_WITH_TIMEOUT(Case.Calls("stop").size() > Stops, 5000);
+        QVERIFY(Case.Mount()->Alive());
+    }
+
+    void wfxManyFilesUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\big")));
+        QTRY_VERIFY_WITH_TIMEOUT(Case.Model()->rowCount() >= 1500, 20000);
+        QTRY_VERIFY(Case.Titles().contains(tr("소유자")));
+        // 보이지 않는 줄의 값과 아이콘은 묻지 않는다.
+        QTest::qWait(1500);
+        QVERIFY2(Case.Calls("value").size() < 300, qPrintable(QString::number(Case.Calls("value").size())));
+        QVERIFY2(Case.Calls("icon").size() < 300, qPrintable(QString::number(Case.Calls("icon").size())));
+        // 플러그인 열로 정렬하면 모든 줄의 값을 읽은 뒤 순서가 정해진다.
+        int Column = Case.Titles().indexOf(tr("소유자")); QVERIFY(Column > 0);
+        auto Profile = Case.Grid()->ColumnProfile();
+        Profile.sorts_ = {{Profile.columns_[Column].id_, Qt::AscendingOrder}};
+        QVERIFY(Case.Grid()->ApplyColumnProfile(Profile));
+        QElapsedTimer Longest; qint64 Worst = 0; Longest.start();
+        QTimer Beat; connect(&Beat, &QTimer::timeout, this, [&] { Worst = std::max(Worst, Longest.restart()); }); Beat.start(10);
+        const auto First = [&] {
+            auto* View = Case.Grid()->BaseView();
+            for (int At = 0; At < View->modelController()->getGridRowCount(); ++At) {
+                auto Index = View->getRow(At).modelIndex(0);
+                while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
+                if (Index.isValid() && Case.Model()->GetName(Index) != "..") return Case.Cell(Case.Model()->GetName(Index), tr("소유자"));
+            }
+            return QString();
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(First(), QString("root"), 60000);
+        QVERIFY2(Worst < 1000, qPrintable(QString("UI %1 ms").arg(Worst)));
+    }
+
+    void wfxPicturesUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        const auto Middle = [&](const QString& Name) {
+            const auto Image = Case.Row(Name).data(Qt::DecorationRole).value<QPixmap>().toImage();
+            return Image.isNull() ? QColor() : Image.pixelColor(Image.width() / 2, Image.height() / 2);
+        };
+        QTRY_COMPARE_WITH_TIMEOUT(Middle("index.html"), QColor(Qt::red), 15000);
+        // 늦게 준비되는 아이콘은 한 번 더 물어 받는다.
+        QTRY_COMPARE_WITH_TIMEOUT(Middle("README.md"), QColor(Qt::blue), 15000);
+        QVERIFY(Middle("site.conf") != QColor(Qt::red));
+        auto& Pictures = hc::wfx::Pictures::Shared();
+        QVERIFY2(Pictures.Peak() <= hc::wfx::Pictures::Together, qPrintable(QString::number(Pictures.Peak())));
+        QObject Owner;
+        const auto Entry = [&](const QString& Name) { return *Case.Model()->GetFileInfo(Case.Row(Name))->storageEntry_; };
+        const auto Kept = Entry("index.html"), Once = Entry("site.conf"), None = Entry("README.md");
+        QTRY_VERIFY_WITH_TIMEOUT(!Pictures.Preview(Kept, 64, &Owner).image_.isNull(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Pictures.Preview(Once, 64, &Owner).image_.isNull(), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!Pictures.Preview(None, 64, &Owner).pending_, 15000);
+        QVERIFY(Pictures.Preview(None, 64, &Owner).image_.isNull());
+        // 보관하지 말라고 한 그림은 보던 화면이 사라지면 다시 묻는다.
+        const auto Before = Case.Calls("preview").size();
+        Pictures.Drop(&Owner);
+        QVERIFY(!Pictures.Preview(Kept, 64, &Owner).image_.isNull());
+        QVERIFY(Pictures.Preview(Once, 64, &Owner).image_.isNull());
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Calls("preview").size(), Before + 1, 15000);
+        Pictures.Drop(&Owner);
+    }
+
+    void wfxPermissionsUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        QTRY_VERIFY(Case.Titles().contains(tr("권한")));
+        const auto Prompt = [&](const QString& Name, std::function<void(QDialog*)> Work) {
+            const auto Index = Case.Focus(Name);
+            if (!Index.isValid()) return false;
+            QTimer Poll; QElapsedTimer Open; bool Worked = false, Late = false;
+            connect(&Poll, &QTimer::timeout, this, [&] {
+                auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!Dialog || Dialog->objectName() != "hc.unixMode") return;
+                // 성공한 창은 스스로 닫혀야 한다. 남아 있으면 닫고 실패로 본다.
+                if (Worked) { if (Open.elapsed() > 8000) { Late = true; Dialog->reject(); } return; }
+                Worked = true; Open.start(); Work(Dialog);
+            });
+            Poll.start(20);
+            TyStCommandMgr::GetInstance()->Bridge()->PromptFileAttributes(Index);
+            return Worked && !Late;
+        };
+        const auto Button = [](QDialog* Dialog, const QString& Text) {
+            for (auto* Item : Dialog->findChildren<QPushButton*>()) if (Item->isVisible() && QString(Item->text()).remove('&').startsWith(Text)) return Item;
+            return static_cast<QPushButton*>(nullptr);
+        };
+        QVERIFY(Prompt("index.html", [&](QDialog* Dialog) {
+            QCOMPARE(Dialog->findChild<QLineEdit*>("hc.unixMode.octal")->text(), QString("644"));
+            QVERIFY(Dialog->findChild<QCheckBox*>("hc.unixMode.bit400")->isChecked() && !Dialog->findChild<QCheckBox*>("hc.unixMode.bit20")->isChecked());
+            Dialog->findChild<QCheckBox*>("hc.unixMode.bit20")->click();
+            QCOMPARE(Dialog->findChild<QLineEdit*>("hc.unixMode.octal")->text(), QString("664"));
+            auto* Apply = Button(Dialog, tr("적용")); QVERIFY(Apply); Apply->click();
+        }));
+        QCOMPARE(Case.Calls("execute").filter("chmod").last(), tr("execute \\배포 서버\\htdocs\\index.html chmod 664"));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("index.html", tr("권한")), QString("-rw-rw-r--"), 15000);
+        // 실패하면 창을 닫지 않고 이유를 보이며 목록의 권한은 그대로다.
+        Case.Mode("chmodfail");
+        QString Reason;
+        QVERIFY(Prompt("css", [&](QDialog* Dialog) {
+            auto* Number = Dialog->findChild<QLineEdit*>("hc.unixMode.octal"); Number->selectAll(); QTest::keyClicks(Number, "0700");
+            auto* Apply = Button(Dialog, tr("적용")); QVERIFY(Apply); Apply->click();
+            QTimer::singleShot(1500, Dialog, [&, Dialog] { for (auto* Label : Dialog->findChildren<QLabel*>()) Reason += Label->text(); Dialog->reject(); });
+        }));
+        QVERIFY2(Reason.contains(tr("바꾸지 못한 항목이 있습니다")), qPrintable(Reason));
+        QCOMPARE(Case.Cell("css", tr("권한")), QString("drwxr-xr-x"));
+    }
+
+    void wfxPropertiesUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        auto* Properties = TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.properties"); QVERIFY(Properties);
+        const auto Asked = [&] { return Case.Calls("execute").filter("properties").size(); };
+        // HC의 권한 창은 플러그인이 속성 창을 맡지 않을 때만 뜬다.
+        int Modes = 0;
+        QTimer Watch; connect(&Watch, &QTimer::timeout, this, [&] {
+            if (auto* Dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()); Dialog && Dialog->objectName() == "hc.unixMode") { ++Modes; Dialog->reject(); }
+        }); Watch.start(20);
+        const auto Open = [&](const QByteArray& Words) {
+            Case.Mode(Words);
+            if (!Case.Focus("index.html").isValid()) return false;
+            if (!QTest::qWaitFor([&] { return Properties->isEnabled(); }, 5000)) return false;
+            const auto Before = Asked(); Properties->trigger();
+            return QTest::qWaitFor([&] { return Asked() == Before + 1; }, 10000);
+        };
+        const auto Idle = [&] { return !main_->statusBar()->currentMessage().contains(tr("속성 창을 여는 중")); };
+        const auto Warnings = Case.responder_.seen_.size();
+        // 플러그인이 기다리게 해도 화면은 움직인다.
+        QElapsedTimer Beat; qint64 Worst = 0; Beat.start();
+        QTimer Pulse; connect(&Pulse, &QTimer::timeout, this, [&] { Worst = std::max(Worst, Beat.restart()); }); Pulse.start(10);
+        QVERIFY(Open("propsslow"));
+        QCOMPARE(Case.Calls("execute").last(), tr("execute \\배포 서버\\htdocs\\index.html properties"));
+        QTest::qWait(500); Pulse.stop();
+        QVERIFY2(Worst < 500, qPrintable(QString("UI %1 ms").arg(Worst)));
+        QTRY_VERIFY_WITH_TIMEOUT(Idle(), 10000);
+        QTest::qWait(300); QCOMPARE(Modes, 0); QCOMPARE(Case.responder_.seen_.size(), Warnings);
+        // 문맥 메뉴에서도 열리고, 메뉴의 글자와 설명에 연결 번호가 나오지 않는다.
+        Case.Mode({});
+        const auto Row = Case.Focus("site.conf"); QVERIFY(Row.isValid());
+        const auto Before = Asked();
+        {
+            ContextMenuProbe Probe([](QMenu* Menu) { return ContextMenuProbe::Find(Menu, "hc.fileContext.hc.file.properties"); });
+            QTRY_VERIFY_WITH_TIMEOUT(TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.contextMenu")->isEnabled(), 5000);
+            TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.contextMenu")->trigger();
+            QTRY_COMPARE_WITH_TIMEOUT(Probe.opened_, 1, 5000);
+            QVERIFY2(Probe.enabled_.value("hc.fileContext.hc.file.properties"), qPrintable(Probe.tips_.value("hc.fileContext.hc.file.properties")));
+            QVERIFY2(Probe.text_.value("hc.fileContext.hc.file.properties").startsWith(tr("플러그인 속성")), qPrintable(Probe.text_.value("hc.fileContext.hc.file.properties")));
+            for (const auto& Text : Probe.text_.values() + Probe.tips_.values()) QVERIFY2(!Text.contains("wfx:"), qPrintable(Text));
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(Asked(), Before + 1, 10000);
+        QCOMPARE(Case.Calls("execute").last(), tr("execute \\배포 서버\\htdocs\\site.conf properties"));
+        QVERIFY(Open("propsnone"));
+        QTRY_COMPARE_WITH_TIMEOUT(Modes, 1, 10000);
+        QCOMPARE(Case.responder_.seen_.size(), Warnings);
+        QVERIFY(Open("propsfail"));
+        QTRY_VERIFY_WITH_TIMEOUT(Case.responder_.AllText().contains(tr("속성 창을 열지 못했습니다.")), 10000);
+        QCOMPARE(Modes, 1);
+    }
+
+    void wfxOpenUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        auto& Seen = Case.responder_;
+        const auto Links = tr("FTPS:\\배포 서버\\links");
+        QVERIFY(Case.Go(Links));
+        // 1: 실패를 알린다.
+        QVERIFY(Case.Enter("fail.txt"));
+        QTRY_VERIFY_WITH_TIMEOUT(Seen.AllText().contains(tr("fail.txt을(를) 열지 못했습니다.")), 10000);
+        // -2: 묻기 전에는 옮기지 않는다. 창을 거절하면 그대로다.
+        Case.Target("\\배포 서버\\logs");
+        Seen.buttons_["hc.wfx.link"] = "hc.wfx.no";
+        QVERIFY(Case.Enter("go.lnk"));
+        QTRY_COMPARE_WITH_TIMEOUT(Seen.Count("hc.wfx.link"), 1, 10000);
+        QCOMPARE(Seen.seen_.last().quote_, tr("FTPS:\\배포 서버\\logs"));
+        QTest::qWait(200); QCOMPARE(hc::wfx::DisplayPath(Case.panel_->CurrentPath()), Links);
+        Seen.buttons_["hc.wfx.link"] = "hc.wfx.yes";
+        QVERIFY(Case.Enter("go.lnk"));
+        QTRY_COMPARE_WITH_TIMEOUT(hc::wfx::DisplayPath(Case.panel_->CurrentPath()), tr("FTPS:\\배포 서버\\logs"), 10000);
+        // 이 PC의 폴더. 글자는 태그가 아니라 글자로 보인다.
+        QTemporaryDir Local; const auto Folder = QDir::toNativeSeparators(Local.path()) + "\\R&D";
+        QVERIFY(QDir().mkpath(Folder));
+        QVERIFY(Case.Go(Links)); Case.Target(Folder);
+        QVERIFY(Case.Enter("go.lnk"));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.panel_->CurrentPath(), Folder, 10000);
+        QCOMPARE(Seen.seen_.last().quote_, Folder);
+        // UNC와 원격은 어디로 가는지만 확인하고 옮기지 않는다. 시험에서 실제 서버에 연결하지 않는다.
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(Links));
+        Seen.buttons_["hc.wfx.link"] = "hc.wfx.no";
+        Case.Target("\\\\nas.invalid\\share\\web");
+        QVERIFY(Case.Enter("go.lnk"));
+        QTRY_VERIFY_WITH_TIMEOUT(Seen.seen_.last().quote_ == "\\\\nas.invalid\\share\\web", 10000);
+        QVERIFY(Seen.seen_.last().text_.contains(tr("네트워크 폴더")));
+        // 장치 이름과 규격 밖의 글자는 묻지도 않는다.
+        const auto Asked = Seen.Count("hc.wfx.link");
+        for (const auto* Bad : {"\\\\.\\PhysicalDrive0", "C:\\Windows\\..\\..\\NUL", "javascript:alert(1)"}) {
+            Case.Target(Bad);
+            const auto Warned = Seen.seen_.size();
+            QVERIFY(Case.Enter("go.lnk"));
+            QTRY_VERIFY_WITH_TIMEOUT(Seen.seen_.size() > Warned, 10000);
+            QVERIFY2(Seen.seen_.last().text_.contains(tr("위치가 올바르지 않습니다")), Bad);
+        }
+        QCOMPARE(Seen.Count("hc.wfx.link"), Asked);
+        // 답하지 않는 플러그인을 기다리는 동안에도 화면은 움직인다.
+        QElapsedTimer Beat; qint64 Worst = 0; Beat.start();
+        QTimer Pulse; connect(&Pulse, &QTimer::timeout, this, [&] { Worst = std::max(Worst, Beat.restart()); }); Pulse.start(10);
+        QVERIFY(Case.Enter("hang.txt"));
+        QTest::qWait(1000);
+        QVERIFY2(Worst < 500, qPrintable(QString("UI %1 ms").arg(Worst)));
+        QTRY_VERIFY_WITH_TIMEOUT(!Case.Model()->property("hc.pluginOpening").toBool(), 15000);
+    }
+
+    void wfxCommandUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture"));
+        QVERIFY(Case.Open());
+        auto* Line = main_->findChild<fm::ui::CommandLine*>("hc.commandLine"); QVERIFY(Line);
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        emit Case.panel_->sig_NotifyPanelActivated();
+        const auto Prompt = [&] { QString Text; for (auto* Label : Line->findChildren<QLabel*>()) Text += Label->text(); return Text; };
+        QTRY_VERIFY2(Prompt().contains(tr("FTPS:\\배포 서버\\htdocs")), qPrintable(Prompt()));
+        QTRY_COMPARE(Line->lineEdit()->placeholderText(), tr("명령 입력 — Return: FTPS 플러그인에 전달"));
+        const auto Message = [&] { return main_->statusBar()->currentMessage(); };
+        emit Line->commandEntered("site secret-token");
+        QTRY_VERIFY_WITH_TIMEOUT(Message().contains(tr("플러그인이 명령을 처리했습니다")), 10000);
+        QVERIFY2(!Message().contains("secret-token"), qPrintable(Message()));
+        QCOMPARE(Case.Calls("execute").last(), tr("execute \\배포 서버\\htdocs quote site secret-token"));
+        emit Line->commandEntered("fail");
+        QTRY_VERIFY_WITH_TIMEOUT(Message().contains(tr("명령을 처리하지 못했습니다")), 10000);
+        // 화면은 명령이 끝나기를 기다리지 않는다.
+        QElapsedTimer Clock; Clock.start();
+        emit Line->commandEntered("slow");
+        QVERIFY2(Clock.elapsed() < 200, qPrintable(QString::number(Clock.elapsed())));
+        QTRY_VERIFY_WITH_TIMEOUT(Message().contains(tr("플러그인이 명령을 처리했습니다")), 10000);
+    }
+
+    void wfxDisconnectUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture", "connect"));
+        QVERIFY(Case.Open());
+        auto& Seen = Case.responder_;
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\logs")));
+        // 기록에는 종류와 시각만 있다.
+        Case.Find<QPushButton>("hc.panelPluginEvents")->click();
+        QTRY_VERIFY(main_->findChild<QDialog*>("hc.wfx.events"));
+        QPointer<QDialog> Events = main_->findChild<QDialog*>("hc.wfx.events");
+        auto* List = Events->findChild<QTreeWidget*>("hc.wfx.events.list"); QVERIFY(List);
+        QTRY_VERIFY_WITH_TIMEOUT(List->topLevelItemCount() >= 3, 10000);
+        QString Recorded; for (int At = 0; At < List->topLevelItemCount(); ++At) Recorded += List->topLevelItem(At)->text(0) + ' ' + List->topLevelItem(At)->text(1) + '\n';
+        QVERIFY2(Recorded.contains(tr("연결")) && !Recorded.contains("hunter2") && !Recorded.contains("PASS"), qPrintable(Recorded));
+        Events->close();
+        // 전송 중에 끊으면 먼저 묻는다. 거절하면 전송도 연결도 그대로다.
+        QTemporaryDir Out; auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Start = [&]() -> std::string {
+            const auto Index = Case.Focus("slow.bin"); if (!Index.isValid()) return {};
+            auto Reply = Bridge->Dispatch("hc.file.copy", {{"destination", Out.path()}}, "test", Index);
+            if (!QTest::qWaitFor([&] { return Reply.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; }, 10000)) return {};
+            const auto Value = Reply.get(); return Value.HasValue() ? Value.Value().jobId_ : std::string{};
+        };
+        auto& Scheduler = Bridge->FileJobs()->Scheduler();
+        const auto Job = Start(); QVERIFY(!Job.empty());
+        const auto Progress = [&] { const auto Now = Scheduler.Snapshot(Job).Value();
+            return QString::number(int(Now.state_)) + ' ' + QString::fromStdString(Now.error_ ? Now.error_->code_ : "-") + ' ' + Case.Calls("").join(" / ").right(400); };
+        QTRY_VERIFY2_WITH_TIMEOUT(!Case.Calls("get").isEmpty(), qPrintable(Progress()), 10000);
+        Seen.buttons_["hc.wfx.disconnect"] = "hc.wfx.no";
+        Case.Find<QPushButton>("hc.panelPluginDisconnect")->click();
+        QTRY_COMPARE(Seen.Count("hc.wfx.disconnect"), 1);
+        QVERIFY(!hc::operations::IsTerminal(Scheduler.Snapshot(Job).Value().state_));
+        QVERIFY(Case.Calls("disconnect").isEmpty());
+        Seen.buttons_["hc.wfx.disconnect"] = "hc.wfx.yes";
+        Case.Find<QPushButton>("hc.panelPluginDisconnect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(hc::operations::IsTerminal(Scheduler.Snapshot(Job).Value().state_), 20000);
+        QVERIFY(Scheduler.Snapshot(Job).Value().state_ != hc::operations::JobState::Completed);
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Calls("disconnect").size(), 1, 20000);
+        // 끊은 뒤에는 그 폴더에 머물지 않는다. 머물면 새로 고칠 때 다시 연결한다.
+        QTRY_COMPARE_WITH_TIMEOUT(hc::wfx::DisplayPath(Case.panel_->CurrentPath()), QString("FTPS:\\"), 10000);
+        QTRY_VERIFY(!Case.Find<QPushButton>("hc.panelPluginDisconnect")->isVisible());
+        // 끊지 못하면 이유를 알리고 그 자리에 머문다.
+        Case.Mode("disconnectfail");
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\logs")));
+        Case.Find<QPushButton>("hc.panelPluginDisconnect")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(Seen.AllText().contains(tr("연결을 끊지 못했습니다")), 20000);
+        QCOMPARE(hc::wfx::DisplayPath(Case.panel_->CurrentPath()), tr("FTPS:\\배포 서버\\logs"));
+        QVERIFY(!Seen.AllText().contains("hunter2"));
+    }
+
+    void wfxBackgroundUi()
+    {
+        const auto Answer = [&](const QString& Button) -> QPair<int, QJsonValue> {
+            hc::tests::PluginCase Case(main_, panels_.front());
+            Case.responder_.buttons_["hc.wfx.background"] = Button;
+            if (!Case.Prepare("hc_tc_panel_fixture", "ask") || !Case.Open()) return {-1, {}};
+            QTest::qWaitFor([&] { return Case.responder_.Count("hc.wfx.background") > 0; }, 10000);
+            QTest::qWait(300);
+            const auto Saved = hc::settings::AppSettings().Plugins("wfx").at(0).toObject().value("backgroundTransfer");
+            // 다시 열어도 묻지 않는다.
+            if (!Case.Open()) return {-2, {}};
+            QTest::qWait(500);
+            return {Case.responder_.Count("hc.wfx.background"), Saved};
+        };
+        const auto Yes = Answer("hc.wfx.yes"); QCOMPARE(Yes.first, 1); QCOMPARE(Yes.second, QJsonValue(true));
+        const auto No = Answer("hc.wfx.no"); QCOMPARE(No.first, 1); QCOMPARE(No.second, QJsonValue(false));
+        // 창을 닫은 것은 답이 아니므로 저장하지 않는다.
+        const auto Closed = Answer({}); QCOMPARE(Closed.first, 1); QVERIFY(Closed.second.isUndefined());
+        // 묻지 않는 플러그인에는 창이 뜨지 않는다.
+        hc::tests::PluginCase Quiet(main_, panels_.front());
+        QVERIFY(Quiet.Prepare("hc_tc_panel_fixture", "nobg")); QVERIFY(Quiet.Open()); QTest::qWait(500);
+        QCOMPARE(Quiet.responder_.Count("hc.wfx.background"), 0);
+    }
+
+    // 선택 함수가 없는 플러그인과 ANSI 전용 플러그인은 전과 같이 목록만 보인다.
+    void wfxPlainUi()
+    {
+        for (const auto* Fixture : {"hc_tc_minimal_fixture", "hc_tc_ansi_fixture"}) {
+            hc::tests::PluginCase Case(main_, panels_.front());
+            QVERIFY2(Case.Prepare(Fixture), Fixture);
+            QVERIFY2(Case.Open(), Fixture);
+            QVERIFY2(Case.Model()->rowCount() > 0, Fixture);
+            const bool Disconnects = Case.Mount()->Has("FsDisconnect");
+            if (!Disconnects) QVERIFY(!Case.Find<QPushButton>("hc.panelPluginDisconnect")->isVisible() && !Case.Find<QPushButton>("hc.panelPluginEvents")->isVisible());
+            auto* Line = main_->findChild<fm::ui::CommandLine*>("hc.commandLine");
+            const auto Shown = [&] {
+                QString Text = QString(Fixture) + '|' + Line->lineEdit()->placeholderText() + '|' + Case.panel_->CurrentPath() + '|' + QString::number(Case.Mount()->TakesCommands());
+                for (auto* Label : Line->findChildren<QLabel*>()) Text += '|' + Label->text();
+                return Text + "|active " + Case.panel_->property("hc.activePanel").toString();
+            };
+            QTRY_VERIFY2(Line->lineEdit()->isEnabled() == Case.Mount()->Has("FsExecuteFile"), qPrintable(Shown()));
+            if (!Case.Mount()->Has("FsExecuteFile")) QVERIFY(Line->lineEdit()->placeholderText().contains(tr("명령을 받지 않습니다")));
+            QTRY_COMPARE(TyStCommandMgr::GetInstance()->Bridge()->Action("hc.file.properties")->isEnabled(), Case.Mount()->Has("FsExecuteFile"));
+            QVERIFY(Case.Mount()->Alive());
+        }
+        QTRY_VERIFY(main_->findChild<fm::ui::CommandLine*>("hc.commandLine")->lineEdit()->isEnabled());
+    }
+
+    // 로컬 파일을 모아 보이는 플러그인: 보기 · 실행은 원래 파일로 한다.
+    void wfxLocalUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture", "local"));
+        QTemporaryDir Folder;
+        const auto Original = QDir::toNativeSeparators(Folder.filePath("original.txt")), Seen = QDir::toNativeSeparators(Folder.filePath("seen.txt"));
+        { QFile File(Original); QVERIFY(File.open(QIODevice::WriteOnly) && File.write("original text") > 0); }
+        // 편집기 자리에 받은 경로를 적기만 하는 명령을 둔다. 창을 띄우지 않는다.
+        auto& Settings = hc::settings::AppSettings();
+        const auto Editors = Settings.Read(hc::settings::Section::Editors);
+        const auto Restore = qScopeGuard([&] { Settings.Put(hc::settings::Section::Editors, Editors); });
+        QVERIFY(Settings.Put(hc::settings::Section::Editors, QJsonObject{{"items", QJsonArray{QJsonObject{{"stableId", "test.path"}, {"name", "path"},
+            {"program", qEnvironmentVariable("ComSpec")}, {"arguments", "/c echo %FILE%>" + Seen}, {"detect", "*"}, {"extensions", QJsonArray{"txt"}}}}}}));
+        auto Plugins = Settings.Read(hc::settings::Section::Plugins).toObject(); Plugins["preferBuiltinEdit"] = false;
+        QVERIFY(Settings.Put(hc::settings::Section::Plugins, Plugins));
+        Case.responder_.buttons_["hc.document.handlerMenu"] = "hc.document.handler.test.path";
+        Case.Target(Original);
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Mount()->Info()->local_);
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Index = Case.Focus("index.html"); QVERIFY(Index.isValid());
+        QVERIFY(Bridge->Dispatch("hc.file.edit", {}, "test", Index).get().HasValue());
+        const auto Written = [&] { QFile File(Seen); return File.open(QIODevice::ReadOnly) ? QString::fromLocal8Bit(File.readAll()).trimmed() : QString(); };
+        QTRY_VERIFY2_WITH_TIMEOUT(Written() == Original, qPrintable(Written() + '|' + main_->statusBar()->currentMessage()), 15000);
+        // 보기 · 빠른 보기가 읽는 내용도 원래 파일의 것이다.
+        const auto Entry = *Case.Model()->GetFileInfo(Case.Row("index.html"))->storageEntry_;
+        const auto Reader = hc::wfx::LinkedReader(Case.Model()->SnapshotProvider(), Entry.locator_);
+        auto Read = QtConcurrent::run([Reader, Entry]() -> QByteArray {
+            auto Stream = Reader->OpenRead(Entry.id_, {}).get(); if (!Stream.HasValue()) return QByteArray::fromStdString(Stream.Failure().code_);
+            const auto Chunk = Stream.Value()->Read(4096, {}).get(); if (!Chunk.HasValue()) return QByteArray::fromStdString(Chunk.Failure().code_);
+            return QByteArray(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), qsizetype(Chunk.Value().bytes_.size()));
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(Read.isFinished(), 15000);
+        QCOMPARE(Read.result(), QByteArray("original text"));
+        // 플러그인에서 내려받지 않는다.
+        QVERIFY(Case.Calls("get").isEmpty());
+        // 실행도 원래 파일로 간다. 시험에서 다른 프로그램을 띄우지 않으려고 실행하지 않는 종류로 확인한다.
+        const auto Registry = QDir::toNativeSeparators(Folder.filePath("original.reg"));
+        { QFile File(Registry); QVERIFY(File.open(QIODevice::WriteOnly)); }
+        Case.Target(Registry);
+        QVERIFY(Case.Enter("index.html"));
+        QTRY_VERIFY_WITH_TIMEOUT(main_->statusBar()->currentMessage().contains(Registry), 10000);
+        Case.Target(Folder.filePath("gone.txt"));
+        QVERIFY(Case.Enter("index.html"));
+        QTRY_VERIFY_WITH_TIMEOUT(Case.responder_.AllText().contains(tr("원래 파일이 없거나 옮겨졌습니다.")), 10000);
+    }
+
+    // 설정에서 배경 전송을 허용하면 이미 열린 연결에서도 전송하는 동안 폴더를 볼 수 있다.
+    void wfxConsentUi()
+    {
+        hc::tests::PluginCase Case(main_, panels_.front());
+        Case.responder_.buttons_["hc.wfx.background"] = "hc.wfx.no";
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture", "ask"));
+        QVERIFY(Case.Open());
+        QTRY_COMPARE_WITH_TIMEOUT(Case.responder_.Count("hc.wfx.background"), 1, 10000);
+        auto Items = hc::settings::AppSettings().Plugins("wfx");
+        auto Record = Items.first().toObject(); Record["backgroundTransfer"] = true; Items[0] = Record;
+        hc::settings::AppSettings().SetPlugins("wfx", Items);
+        CmpPanel::ApplyPluginConsent();
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\logs")));
+        QTemporaryDir Out; auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Index = Case.Focus("slow.bin"); QVERIFY(Index.isValid());
+        auto Reply = Bridge->Dispatch("hc.file.copy", {{"destination", Out.path()}}, "test", Index);
+        QTRY_VERIFY_WITH_TIMEOUT(Reply.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready, 10000);
+        const auto Started = Reply.get(); QVERIFY(Started.HasValue());
+        QTRY_VERIFY_WITH_TIMEOUT(!Case.Calls("get").isEmpty(), 10000);
+        QElapsedTimer Clock; Clock.start();
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        QVERIFY2(Clock.elapsed() < 2500, qPrintable(QString::number(Clock.elapsed())));
+        auto& Scheduler = Bridge->FileJobs()->Scheduler();
+        QVERIFY(!hc::operations::IsTerminal(Scheduler.Snapshot(Started.Value().jobId_).Value().state_));
+        (void)Scheduler.Cancel(Started.Value().jobId_);
+        QTRY_VERIFY_WITH_TIMEOUT(hc::operations::IsTerminal(Scheduler.Snapshot(Started.Value().jobId_).Value().state_), 20000);
+    }
+
+    // 서버(SFTP) 파일의 권한도 같은 창으로 바꾼다. 링크는 읽기 전용이다.
+    void remotePermissionsUi()
+    {
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        auto* Panel = panels_.front();
+        QTemporaryDir Local;
+        hc::remote::test::Server Server;
+        Server.key_ = Local.filePath("host.key");
+        QVERIFY(Server.Start("design"));
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+        Item["port"] = Server.port_;
+        Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+        auto Profiles = profiles::Defaults();
+        Profiles["items"] = QJsonArray{Item};
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Shutdown = std::exchange(Sessions.client_, {})) Shutdown->Wait(Shutdown->Submit({"shutdown"}));
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+        });
+        QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+        std::function<void(QDialog*)> Work;
+        QString Stuck;
+        QElapsedTimer Worked;
+        QTimer Answers;
+        connect(&Answers, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Window);
+                if (!Ask || !Ask->isVisible()) continue;
+                if (Ask->objectName() == "host.unknown") Ask->accept();
+                else if (Ask->objectName() == "auth.required") {
+                    QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                    Ask->accept();
+                } else if (Ask->objectName() == "hc.unixMode" && Work) {
+                    Worked.start();
+                    std::exchange(Work, {})(Ask);
+                } else if (Ask->isModal() && (Ask->objectName() != "hc.unixMode" || Worked.elapsed() > 8000)) {
+                    // 예상하지 못한 창이 남으면 시험이 끝나지 않는다. 글자를 적고 닫는다.
+                    Stuck += Ask->windowTitle();
+                    for (auto* Label : Ask->findChildren<QLabel*>()) Stuck += '|' + Label->text();
+                    Ask->reject();
+                }
+            }
+        });
+        Answers.start(15);
+        emit Panel->sig_NotifyPanelActivated();
+        Panel->ChangeCurrentPath("sftp://" + Item["id"].toString() + "/srv/www/app", {});
+        const auto Model = [&] { return static_cast<CFSModel*>(model(Panel)); };
+        QTRY_VERIFY_WITH_TIMEOUT(!Model()->IsLoading() && !Model()->HasPlaceholder() && Model()->rowCount() > 1 && Panel->CurrentPath().startsWith("sftp://"), 30000);
+        QModelIndex File, Link;
+        for (int Row = 0; Row < Model()->rowCount(); ++Row) {
+            const auto Entry = Model()->GetFileInfo(Model()->index(Row, 0));
+            if (!Entry || !Entry->storageEntry_ || Entry->Name_ == "..") continue;
+            const bool Linked = Entry->storageEntry_->hints_.contains("linkTarget");
+            if (Linked && !Link.isValid()) Link = Model()->index(Row, 0);
+            if (!Linked && !Entry->storageEntry_->directory_ && !File.isValid()) File = Model()->index(Row, 0);
+        }
+        QVERIFY(File.isValid());
+        const auto Name = Model()->GetName(File), LinkName = Link.isValid() ? Model()->GetName(Link) : QString();
+        const auto Mode = [&] {
+            for (int Row = 0; Row < Model()->rowCount(); ++Row)
+                if (const auto Entry = Model()->GetFileInfo(Model()->index(Row, 0)); Entry && Entry->Name_ == Name && Entry->storageEntry_)
+                    return QString::fromStdString(Entry->storageEntry_->hints_["posix.mode"]).toUInt() & 07777;
+            return 0u;
+        };
+        const auto Before = Mode();
+        const auto Next = Before ^ 020u;
+        QString Shown;
+        Work = [&](QDialog* Dialog) {
+            Shown = Dialog->findChild<QLineEdit*>("hc.unixMode.octal")->text();
+            Dialog->findChild<QCheckBox*>("hc.unixMode.bit20")->click();
+            for (auto* Button : Dialog->findChildren<QPushButton*>()) if (QString(Button->text()).remove('&').startsWith(tr("적용"))) { Button->click(); return; }
+        };
+        QVERIFY(hc::tests::FocusRow(Panel, Name).isValid());
+        TyStCommandMgr::GetInstance()->Bridge()->PromptFileAttributes(File);
+        QVERIFY2(Stuck.isEmpty(), qPrintable(Stuck));
+        QCOMPARE(Shown.toUInt(nullptr, 8), Before);
+        QTRY_COMPARE_WITH_TIMEOUT(Mode(), Next, 15000);
+        if (!Link.isValid()) return;
+        bool Editable = true;
+        Work = [&](QDialog* Dialog) { Editable = Dialog->findChild<QCheckBox*>("hc.unixMode.bit20")->isEnabled(); Dialog->reject(); };
+        const auto Linked = hc::tests::FocusRow(Panel, LinkName); QVERIFY(Linked.isValid());
+        TyStCommandMgr::GetInstance()->Bridge()->PromptFileAttributes(Linked);
+        QVERIFY2(!Editable && Stuck.isEmpty(), qPrintable(Stuck));
+    }
+
+    // 화면 대조용. 시안 WfxPanel · WfxAsk와 같은 자료로 제품 창을 채워 찍는다. 글자는 모두 제품이 만든다.
+    void wfxCaptureUi()
+    {
+        const auto Out = qEnvironmentVariable("HC_E2_CAPTURE");
+        if (Out.isEmpty()) QSKIP("HC_E2_CAPTURE");
+        QVERIFY(QDir().mkpath(Out));
+        hc::tests::CaptureFonts Fonts(true);
+        auto* Left = *std::min_element(panels_.begin(), panels_.end(), [](auto* A, auto* B) { return A->mapToGlobal(QPoint()).x() < B->mapToGlobal(QPoint()).x(); });
+        auto* Right = Left == panels_.front() ? panels_.back() : panels_.front();
+        // 사용자 이름이 들어가지 않는 자리에 만든다.
+        QTemporaryDir Local(QDir(Out).filePath("work-XXXXXX")); QVERIFY(Local.isValid());
+        const auto Before = Left->CaptureWorkspace(), BeforeRight = Right->CaptureWorkspace();
+        const auto Geometry = main_->geometry();
+        const auto Scheme = fm::style::ThemeManager::instance().scheme();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Paint = [&](bool Dark) {
+            fm::style::ThemeManager::instance().setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+            emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+        };
+        const auto Restore = qScopeGuard([&] {
+            fm::style::ThemeManager::instance().setScheme(Scheme);
+            emit Colors->sigColorSchemeChanged(Colors->Current());
+            main_->setGeometry(Geometry);
+            Left->RestoreWorkspace(Before); Right->RestoreWorkspace(BeforeRight);
+        });
+        const auto Save = [&](QWidget* Source, const QString& Name, bool Dark) {
+            return Source->grab().save(QDir(Out).filePath(QString("%1-%2-%3.png").arg(Name, Dark ? "dark" : "light").arg(qRound(100 * Source->devicePixelRatioF()))));
+        };
+        const auto Docs = QDir(Local.path()).filePath(tr("설계 문서")), Photos = QDir(Local.path()).filePath(tr("사진"));
+        QVERIFY(QDir().mkpath(Photos));
+        struct Item { QString name_; int size_; const char* created_; };
+        for (const auto& [Name, Size, Created] : QList<Item>{{".git", -1, "2026-12-18 15:14:49"}, {tr("2025 보관"), -1, "2026-11-30 09:12:05"}, {tr("이미지"), -1, "2026-12-02 18:40:11"},
+            {tr("회의 자료"), -1, "2026-12-15 14:02:33"}, {tr("2026 사업계획서.pdf"), 52449, "2026-12-15 16:20:08"}, {tr("2027 예산.xlsx"), 46817, "2026-12-11 10:05:41"},
+            {"config.json", 269, "2026-12-17 09:31:56"}, {"firmware.bin", 3277, "2026-11-28 22:10:17"}, {"main.cpp", 649, "2026-12-18 08:47:02"}, {"README.rst", 469, "2026-12-09 13:15:29"},
+            {tr("계약서 초안.docx"), 35840, "2026-12-03 11:48:50"}, {tr("공문 양식.hwpx"), 7383, "2026-11-21 15:02:12"}, {tr("단편 소설.epub"), 10404, "2026-12-01 20:33:45"},
+            {tr("메모.txt"), 390, "2026-12-18 07:58:14"}, {tr("자료 묶음.zip"), 1690, "2026-12-16 17:26:39"}, {tr("작업 목록.db"), 20480, "2026-12-14 12:09:03"}}) {
+            const auto Path = Docs + '/' + Name;
+            if (Size < 0) QVERIFY(QDir().mkpath(Path));
+            else { QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly)); File.write(QByteArray(Size, 'x')); }
+            const auto Ticks = (QDateTime::fromString(Created, "yyyy-MM-dd HH:mm:ss").toMSecsSinceEpoch() + 11644473600000LL) * 10000;
+            const FILETIME Time{DWORD(Ticks), DWORD(Ticks >> 32)};
+            const auto Handle = CreateFileW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Path).utf16()), FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+            QVERIFY(Handle != INVALID_HANDLE_VALUE); SetFileTime(Handle, &Time, &Time, &Time); CloseHandle(Handle);
+        }
+        Left->ChangeCurrentPath(QDir::toNativeSeparators(Docs), {});
+        Right->ChangeCurrentPath(QDir::toNativeSeparators(Photos), {});
+        hc::tests::PluginCase Case(main_, Right);
+        QVERIFY(Case.Prepare("hc_tc_panel_fixture", "noicon connect"));
+        QVERIFY(Case.Open());
+        QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+        QTRY_VERIFY(Case.Titles().contains(tr("소유자")));
+        QTRY_COMPARE_WITH_TIMEOUT(Case.Cell("site.conf", tr("소유자")), QString("root"), 15000);
+        QVERIFY(Case.Focus("backup-1223.tar").isValid());
+        for (const bool Dark : {false, true}) {
+            Paint(Dark);
+            main_->resize(1440, 900);
+            Case.Grid()->SetListMode("auto");
+            const auto Chosen = hc::workspace::SelectionKey(*Case.Model()->GetFileInfo(Case.Focus("backup-1223.tar"))->storageEntry_);
+            Case.Grid()->RestoreSelection({Chosen}, Chosen);
+            QTest::qWait(400);
+            QVERIFY(Save(main_, "WfxPanel", Dark));
+        }
+        bool Dark = false; QString Shot;
+        Case.responder_.before_ = [&](QWidget* Dialog) { QTest::qWait(150); Save(Dialog, Shot, Dark); };
+        for (const bool Mode : {false, true}) {
+            Dark = Mode; Paint(Dark);
+            Shot = "WfxLink"; Case.Target("\\\\nas.invalid\\share\\web");
+            Case.responder_.buttons_["hc.wfx.link"] = "hc.wfx.no";
+            QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\links")));
+            const auto Asked = Case.responder_.Count("hc.wfx.link");
+            QVERIFY(Case.Enter("go.lnk"));
+            QTRY_COMPARE_WITH_TIMEOUT(Case.responder_.Count("hc.wfx.link"), Asked + 1, 10000);
+            QVERIFY(Case.Go(tr("FTPS:\\배포 서버\\htdocs")));
+            const auto File = Case.Focus("index.html"); QVERIFY(File.isValid());
+            QTimer::singleShot(400, this, [&] {
+                if (auto* Dialog = QApplication::activeModalWidget(); Dialog && Dialog->objectName() == "hc.unixMode") { Save(Dialog, "WfxMode", Dark); static_cast<QDialog*>(Dialog)->reject(); }
+            });
+            TyStCommandMgr::GetInstance()->Bridge()->PromptFileAttributes(File);
+            Case.Find<QPushButton>("hc.panelPluginEvents")->click();
+            QTRY_VERIFY(main_->findChild<QDialog*>("hc.wfx.events"));
+            QPointer<QDialog> Events = main_->findChild<QDialog*>("hc.wfx.events"); QTest::qWait(400);
+            QVERIFY(Save(Events, "WfxEvents", Dark)); Events->close(); QTRY_VERIFY(!Events);
+        }
+        Paint(false);
+        Case.responder_.Stop();
+        hc::tests::PluginCase Ask(main_, Right);
+        QVERIFY(Ask.Prepare("hc_tc_panel_fixture", "ask"));
+        Dark = false; Shot = "WfxBackground";
+        Ask.responder_.buttons_["hc.wfx.background"] = "";
+        Ask.responder_.before_ = [&](QWidget* Dialog) {
+            if (Dialog->objectName() != "hc.wfx.background") return;
+            for (const bool Mode : {false, true}) { Paint(Mode); QTest::qWait(200); Save(Dialog, Shot, Mode); }
+            Paint(false);
+        };
+        QVERIFY(Ask.Open());
+        QTRY_COMPARE_WITH_TIMEOUT(Ask.responder_.Count("hc.wfx.background"), 1, 10000);
+    }
     void passwordAndNestedArchivesUi()
     {
         using namespace hc::plugins; using namespace hc::storage; using namespace hc::operations;
@@ -22336,7 +25993,10 @@ private slots:
             const auto Tags = List->findItems("태그 관리", Qt::MatchExactly);
             QCOMPARE(Tags.size(), 1);
             using Badge = fm::ui::SettingsDelegate;
-            QCOMPARE(List->item(List->row(Tags.first())-1)->text(),QString("도구"));
+            QVERIFY(List->row(Tags.first()) >= 3);
+            QCOMPARE(List->item(List->row(Tags.first())-3)->text(),QString("도구"));
+            QCOMPARE(List->item(List->row(Tags.first())-2)->text(),QString("연결 관리"));
+            QCOMPARE(List->item(List->row(Tags.first())-1)->text(),QString("접속 허용"));
             QCOMPARE(Tags.first()->data(Badge::Count).toString(),Apply ? QString{} : QString("새"));
             auto* Search = Dialog.findChild<QLineEdit*>("hc.settings.search");
             QVERIFY(Search);

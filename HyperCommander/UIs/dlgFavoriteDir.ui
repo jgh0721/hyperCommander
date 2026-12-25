@@ -296,7 +296,7 @@
          <item>
           <widget class="QRadioButton" name="rdoDrivesOnNone">
            <property name="text">
-            <string>표시 안 함</string>
+            <string>표시 안함</string>
            </property>
           </widget>
          </item>

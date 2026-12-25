@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "directory.hpp"
+#include "compareStorage.hpp"
+#include "directoryPlan.hpp"
+#include "commonLibs/remote/peer/compare/compare.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "session.hpp"
 #include "controllerMemory.hpp"
@@ -19,8 +22,21 @@ namespace hc::compare
     namespace
     {
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
-        auto reader(const QString& Path) { return storage::MakeNativeReadProvider(locator(Path).kind_); }
+        { return CompareLocation(Path); }
+        auto reader(const QString& Path) { return CompareReader(locator(Path)); }
+        QString entryPath(const storage::EntrySnapshot &Entry)
+        {
+            return Entry.locator_.kind_ == storage::LocatorKind::Plugin ? remote::Uri(Entry.locator_) : QString::fromStdString(Entry.locator_.root_);
+        }
+        int parallelism(const QString &Root)
+        {
+            if (!RemotePath(Root)) return 1;
+            const auto Id = Root.section('/', 2, 2);
+            for (auto Profile : CompareProfiles()["items"].toArray())
+                if (Profile.toObject()["id"] == Id)
+                    return std::clamp(Profile.toObject()["advanced"].toObject()["parallel"].toInt(4), 1, 16);
+            return 1;
+        }
         template<class T> T require(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::OperationContext context(const Budget& Limits)
@@ -36,9 +52,20 @@ namespace hc::compare
             return false;
         }
         bool recoverable(const Failure& Error)
-        { return Error.code_.starts_with("win32:") || Error.code_ == "ChangedDuringRead"; }
-        void readLink(DirectoryEntry& Entry, const QString& Path)
+        { return Error.code_.starts_with("win32:") || Error.code_ == "ChangedDuringRead" ||
+            Error.code_ == "file.denied" || Error.code_ == "save.denied" || Error.code_ == "stream.stale" ||
+            Error.code_ == "save.changed" || Error.code_ == "file.missing" || Error.code_ == "permission.denied"; }
+        void readLink(DirectoryEntry& Entry, const QString& Path, const storage::EntrySnapshot &Source)
         {
+            if (RemotePath(Path)) {
+                auto Target = Source.hints_.find("linkTarget");
+                if (Target == Source.hints_.end()) throw Failure("InvalidReparseData");
+                auto Link = std::make_shared<DirectoryLink>();
+                Link->data_ = QByteArray::fromStdString(Target->second);
+                Link->target_ = QString::fromUtf8(Link->data_);
+                Entry.link_ = std::move(Link);
+                return;
+            }
             const auto native = hc::storage::native::FilePath(Path);
             const auto handle = CreateFileW(reinterpret_cast<const wchar_t*>(native.utf16()), 0,
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
@@ -67,15 +94,17 @@ namespace hc::compare
             using Item = std::pair<storage::Locator, QString>;
             QMap<QString, Item> pending_;
             std::deque<QString> order_;
-            explicit Enumeration(const storage::EntrySnapshot& Root) { Add(Root.locator_, {}); }
+            bool sensitive_;
+            explicit Enumeration(const DirectorySnapshot &Tree) : sensitive_(Tree.caseSensitive_) { Add(Tree.entry_.locator_, {}); }
+            QString Key(const QString &Path) const { return sensitive_ ? Path : Path.toCaseFolded(); }
             void Add(const storage::Locator& At, const QString& Prefix)
             {
-                const auto key = Prefix.isEmpty() ? QString{} : Prefix.chopped(1).toCaseFolded();
+                const auto key = Prefix.isEmpty() ? QString{} : Key(Prefix.chopped(1));
                 pending_.insert(key, {At, Prefix}); order_.push_back(key);
             }
             Item Take(QString Priority)
             {
-                auto selected = pending_.end(); Priority = Priority.toCaseFolded();
+                auto selected = pending_.end(); Priority = Key(Priority);
                 while (!Priority.isEmpty())
                 {
                     selected = pending_.find(Priority); if (selected != pending_.end()) break;
@@ -97,27 +126,67 @@ namespace hc::compare
             ctx.allowUnavailableChildMetadata_ = true;
             const auto& root = Snapshot.entry_;
             if (!root.directory_) throw Failure("ExpectedDirectory");
-            Enumeration local(root); auto& pending = Work ? *Work : local;
+            Enumeration local(Snapshot); auto& pending = Work ? *Work : local;
             if (root.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) {
                 if (!AllowIncomplete) throw Failure("ReparseDirectoryUnsupported");
                 DirectoryEntry link{".", root.id_.revision_, root.size_, root.createdUtcMs_, root.modifiedUtcMs_, root.attributes_, root.directory_};
-                readLink(link, Snapshot.root_); result.insert(".", link); pending.pending_.clear(); pending.order_.clear(); if (Discovered) Discovered(link); return;
+                readLink(link, Snapshot.root_, root); result.insert(".", link); pending.pending_.clear(); pending.order_.clear(); if (Discovered) Discovered(link); return;
             }
-            while (!pending.pending_.isEmpty())
+            // A cursor owns the state used by its future. Destroy the future first on cancellation.
+            struct Listing {
+                storage::Locator at_;
+                QString prefix_;
+                std::unique_ptr<storage::IEntryCursor> cursor_;
+                storage::Task<storage::EntryPage> first_;
+            };
+            std::deque<Listing> Active;
+            const auto Limit = parallelism(Snapshot.root_);
+            const bool Remote = RemotePath(Snapshot.root_);
+            while (!pending.pending_.isEmpty() || !Active.empty())
             {
-                Limits.Check(); auto [at, prefix] = pending.Take(Priority);
+                Limits.Check();
+                while (Active.size() < size_t(Limit) && !pending.pending_.isEmpty()) {
+                    auto [At, Prefix] = pending.Take(Priority);
+                    auto Open = provider->Enumerate(At, ctx).get();
+                    if (!Open.HasValue()) {
+                        Failure Error(Open.Failure().code_);
+                        if (!AllowIncomplete || !recoverable(Error)) throw Error;
+                        Snapshot.issues_.insert(pending.Key(Prefix.chopped(Prefix.isEmpty() ? 0 : 1)), QString::fromStdString(Error.code_));
+                        continue;
+                    }
+                    auto Cursor = std::move(Open.Value());
+                    auto First = Cursor->Next(256, ctx);
+                    Active.push_back({At, Prefix, std::move(Cursor), std::move(First)});
+                }
+                if (Active.empty()) break;
+                if (Active.size() > 1 && Active.front().first_.wait_for(std::chrono::milliseconds(2)) == std::future_status::timeout) {
+                    Active.push_back(std::move(Active.front()));
+                    Active.pop_front();
+                    continue;
+                }
+                auto [at, prefix, cursor, first] = std::move(Active.front());
+                Active.pop_front();
                 try
                 {
-                    const auto cursor = require(provider->Enumerate(at, ctx).get());
                     for (;;)
                     {
-                        Limits.Check(); auto page = require(cursor->Next(256, ctx).get());
+                        Limits.Check();
+                        const bool Initial = first.valid();
+                        auto Next = Initial ? first.get() : cursor->Next(256, ctx).get();
+                        // Never replay a consumed cursor or duplicate previously published rows.
+                        for (int Attempt = 0; Initial && Attempt < 2 && !Next.HasValue() && Next.Failure().code_ == "link.failed"; ++Attempt) {
+                            Limits.Check();
+                            std::this_thread::sleep_for(std::chrono::milliseconds(100 << Attempt));
+                            cursor = require(provider->Enumerate(at, ctx).get());
+                            Next = cursor->Next(256, ctx).get();
+                        }
+                        auto page = require(std::move(Next));
                         for (auto& entry : page.entries_)
                         {
                             const auto relative = prefix + QString::fromStdString(entry.name_);
                             if (matches(Policy.exclude_, relative)) { ++Snapshot.excluded_; continue; }
                             if (!entry.directory_ && !Policy.include_.isEmpty() && !matches(Policy.include_, relative)) { ++Snapshot.excluded_; continue; }
-                            const auto key = relative.toCaseFolded();
+                            const auto key = pending.Key(relative);
                             if (result.contains(key)) throw Failure("CaseCollision");
                             QString error;
                             if (const auto found = entry.hints_.find("comparisonError"); found != entry.hints_.end()) error = QString::fromStdString(found->second);
@@ -130,9 +199,10 @@ namespace hc::compare
                                 Snapshot.issues_.insert(key, error);
                             }
                             if (entry.directory_ && !link && error.isEmpty()) pending.Add(entry.locator_, relative + '/');
+                            if (entry.locator_.kind_ == storage::LocatorKind::Plugin) Snapshot.remoteEntries_.insert(relative, entry);
                             const auto inserted = result.insert(key, {relative, std::move(entry.id_.revision_), entry.size_, entry.createdUtcMs_, entry.modifiedUtcMs_, entry.attributes_, entry.directory_});
                             if (link && AllowIncomplete && error.isEmpty()) {
-                                try { readLink(*inserted, QDir(Snapshot.root_).filePath(relative)); }
+                                try { readLink(*inserted, CompareChild(Snapshot.root_, relative), entry); }
                                 catch (const Failure& failure) { Snapshot.issues_.insert(key, QString::fromStdString(failure.code_)); }
                             }
                             if (Discovered) Discovered(*inserted);
@@ -143,9 +213,9 @@ namespace hc::compare
                 catch (const Failure& error)
                 {
                     if (!AllowIncomplete || !recoverable(error)) throw;
-                    Snapshot.issues_.insert(prefix.isEmpty() ? QString{} : prefix.chopped(1).toCaseFolded(), QString::fromStdString(error.code_));
+                    Snapshot.issues_.insert(prefix.isEmpty() ? QString{} : pending.Key(prefix.chopped(1)), QString::fromStdString(error.code_));
                 }
-                if (Work) break; // One directory per turn keeps the roots interleaved.
+                if (Work && (!Remote || Active.empty())) break; // One directory per turn keeps the roots interleaved.
             }
         }
         QString issueFor(const DirectorySnapshot& Snapshot, QString Key, bool Present)
@@ -161,13 +231,67 @@ namespace hc::compare
         struct ReadMetrics
         {
             quint64 reads_ = 0, bytes_ = 0, hits_ = 0;
-            void Record(size_t Bytes) { ++reads_; bytes_ += Bytes; }
+            quint64 hashes_ = 0, received_ = 0;
+            void Record(size_t Bytes, const storage::EntrySnapshot &Entry)
+            {
+                ++reads_; bytes_ += Bytes;
+                if (Entry.locator_.kind_ == storage::LocatorKind::Plugin) received_ += Bytes;
+            }
         };
+        QByteArray serverDigest(const storage::EntrySnapshot &Entry, const Budget &Limits, ReadMetrics &Metrics)
+        {
+            if (Entry.locator_.kind_ != storage::LocatorKind::Plugin || !Entry.id_.revision_) return {};
+            const auto Server = CompareEndpoint(Entry.locator_);
+            auto Reply = Server.Call("fs.hash", {{1, remote::Uri(Entry.locator_)},
+                {5, QByteArray::fromStdString(Entry.id_.revision_->token_)}}, context(Limits));
+            if (!Reply.HasValue()) {
+                if (Reply.Failure().category_ == storage::ErrorCategory::Unsupported) return {};
+                throw Failure(Reply.Failure().code_);
+            }
+            const auto Hex = Reply.Value().fields_.value(2).toByteArray();
+            if (Hex.size() != 64 || QByteArray::fromHex(Hex).toHex() != Hex) throw Failure("protocol.version");
+            ++Metrics.hashes_;
+            return Hex;
+        }
+        struct Fingerprint { QByteArray raw_, text_; };
+        Fingerprint fingerprint(const storage::EntrySnapshot &Entry, const Budget &Limits, ReadMetrics &Metrics)
+        {
+            if (Entry.locator_.root_.starts_with("hc://")) {
+                if (!Entry.id_.revision_) throw Failure("DirectoryRevisionUnavailable");
+                const auto Server = CompareEndpoint(Entry.locator_);
+                auto Answer = Server.Call("compare", {{1, remote::Uri(Entry.locator_)},
+                    {2, QByteArray::fromStdString(Entry.id_.revision_->token_)}, {3, "text"}}, context(Limits));
+                if (!Answer.HasValue() && Answer.Failure().category_ == storage::ErrorCategory::Unsupported) {
+                    const auto Raw = serverDigest(Entry, Limits, Metrics);
+                    if (Raw.isEmpty()) throw Failure("permission.unsupported");
+                    return {QByteArray::fromHex(Raw), {}};
+                }
+                auto Reply = require(std::move(Answer));
+                Fingerprint Data{Reply.fields_.value(1).toByteArray(), Reply.fields_.value(2).toByteArray()};
+                if (Data.raw_.size() != 32 || (!Data.text_.isEmpty() && Data.text_.size() != 32)) throw Failure("protocol.version");
+                ++Metrics.hashes_;
+                return Data;
+            }
+            if (Entry.size_ > remote::peer::compare::TextLimit)
+                return {QByteArray::fromHex(DirectoryFileDigest(Entry, Limits)), {}};
+            const auto Snapshot = ReadFileSnapshot(entryPath(Entry), remote::peer::compare::TextLimit, Limits);
+            if (Snapshot.entry_.id_.revision_ != Entry.id_.revision_) throw Failure("ChangedDuringRead");
+            Metrics.Record(Snapshot.raw_.size(), Entry);
+            return {Snapshot.RawHash(), remote::peer::compare::TextDigest(Snapshot.raw_)};
+        }
         using ByteProgress = std::function<void(quint64, quint64)>;
         bool sameContent(const storage::EntrySnapshot& A, const storage::EntrySnapshot& B, const Budget& Limits, const ByteProgress& Report, std::array<QByteArray, 2>& Reuse, ReadMetrics& Metrics, bool Text)
         {
             if (A.size_ != B.size_) return false;
-            const auto pa = reader(QString::fromStdString(A.locator_.root_)), pb = reader(QString::fromStdString(B.locator_.root_));
+            if (A.locator_.kind_ == storage::LocatorKind::Plugin || B.locator_.kind_ == storage::LocatorKind::Plugin) {
+                auto Left = serverDigest(A, Limits, Metrics), Right = serverDigest(B, Limits, Metrics);
+                if (!Left.isEmpty() || !Right.isEmpty()) {
+                    if (Left.isEmpty()) { Left = DirectoryFileDigest(A, Limits); Metrics.Record(A.size_, A); }
+                    if (Right.isEmpty()) { Right = DirectoryFileDigest(B, Limits); Metrics.Record(B.size_, B); }
+                    return Left == Right;
+                }
+            }
+            const auto pa = CompareReader(A.locator_), pb = CompareReader(B.locator_);
             const auto ctx = context(Limits);
             // Resource keys are provider-session scoped. Rebind locators and verify captured revisions.
             const auto boundA = require(pa->Resolve(A.locator_, ctx).get()), boundB = require(pb->Resolve(B.locator_, ctx).get());
@@ -182,8 +306,8 @@ namespace hc::compare
             for (;;)
             {
                 Limits.Check();
-                if (ai == aa.size() && !ae) { auto chunk = require(a->Read(readBytes, ctx).get()); aa = std::move(chunk.bytes_); Metrics.Record(aa.size()); ai = 0; ae = chunk.eof_; if (aa.empty() && !ae) throw Failure("ReadMadeNoProgress"); }
-                if (bi == bb.size() && !be) { auto chunk = require(b->Read(readBytes, ctx).get()); bb = std::move(chunk.bytes_); Metrics.Record(bb.size()); bi = 0; be = chunk.eof_; if (bb.empty() && !be) throw Failure("ReadMadeNoProgress"); }
+                if (ai == aa.size() && !ae) { auto chunk = require(a->Read(readBytes, ctx).get()); aa = std::move(chunk.bytes_); Metrics.Record(aa.size(), A); ai = 0; ae = chunk.eof_; if (aa.empty() && !ae) throw Failure("ReadMadeNoProgress"); }
+                if (bi == bb.size() && !be) { auto chunk = require(b->Read(readBytes, ctx).get()); bb = std::move(chunk.bytes_); Metrics.Record(bb.size(), B); bi = 0; be = chunk.eof_; if (bb.empty() && !be) throw Failure("ReadMadeNoProgress"); }
                 const auto count = std::min(aa.size() - ai, bb.size() - bi);
                 if (count && !std::equal(aa.begin() + ai, aa.begin() + ai + count, bb.begin() + bi)) { equal = false; break; }
                 ai += count; bi += count; Compared += count;
@@ -210,7 +334,7 @@ namespace hc::compare
             std::array<storage::ResourceId, 3> Ids;
             std::array<std::shared_ptr<storage::IReadStream>, 3> Streams;
             for (int Side = 0; Side < 3; ++Side) {
-                Providers[Side] = reader(QString::fromStdString(Entries[Side].locator_.root_));
+                Providers[Side] = CompareReader(Entries[Side].locator_);
                 Ids[Side] = require(Providers[Side]->Resolve(Entries[Side].locator_, Context).get()).id_;
                 if (Ids[Side].revision_ != Entries[Side].id_.revision_) throw Failure("ChangedDuringRead");
                 Streams[Side] = require(Providers[Side]->OpenRead(Ids[Side], Context).get());
@@ -228,7 +352,7 @@ namespace hc::compare
                     auto& Block = Blocks[Side]; Block.clear();
                     while (Block.size() < Count) {
                         auto Chunk = require(Streams[Side]->Read(size_t(Count - Block.size()), Context).get());
-                        Metrics.Record(Chunk.bytes_.size());
+                        Metrics.Record(Chunk.bytes_.size(), Entries[Side]);
                         if (Chunk.bytes_.empty() || Chunk.bytes_.size() > Count - Block.size()) throw Failure("ChangedDuringRead");
                         if (Block.empty()) Block = std::move(Chunk.bytes_);
                         else Block.insert(Block.end(), Chunk.bytes_.begin(), Chunk.bytes_.end());
@@ -246,32 +370,36 @@ namespace hc::compare
                     throw Failure("ChangedDuringRead");
             return {Equal[0] ? "Equal" : "Different", Equal[1] ? "Equal" : "Different", Equal[2] ? "Equal" : "Different"};
         }
-        using DecodedRow = std::array<std::optional<std::optional<QString>>, 3>;
+        struct DecodedRow
+        {
+            std::array<std::optional<std::optional<QString>>, 3> text_;
+            std::array<QString, 3> format_;
+        };
         QString textRelation(const storage::EntrySnapshot& A, const storage::EntrySnapshot& B,
             const QString& EncodingA, const QString& EncodingB, bool RawEqual, const Budget& Limits, DecodedRow& Cache, int SideA, int SideB, const std::array<QByteArray, 2>& Reuse, ReadMetrics& Metrics)
         {
             constexpr qsizetype maxTextBytes = 16 * 1024 * 1024;
             if (A.size_ > maxTextBytes || B.size_ > maxTextBytes) return RawEqual ? "Equal" : "Different";
-            const auto decode = [&](const storage::EntrySnapshot& Entry, const QString& Encoding, QByteArray raw) -> std::optional<QString> {
+            const auto decode = [&](const storage::EntrySnapshot& Entry, const QString& Encoding, QByteArray raw, int Side) -> std::optional<QString> {
                 Limits.Check();
-                if (raw.isNull() && Encoding != "UTF-16LE" && Encoding != "UTF-16BE")
+                if (raw.isNull() && Entry.size_ > 4096 && Encoding != "UTF-16LE" && Encoding != "UTF-16BE")
                 {
                     // Reject obvious binary data before reading an entire DLL,
                     // library or image merely to discover a NUL during decoding.
-                    const auto provider = reader(QString::fromStdString(Entry.locator_.root_)); const auto ctx = context(Limits);
+                    const auto provider = CompareReader(Entry.locator_); const auto ctx = context(Limits);
                     const auto bound = require(provider->Resolve(Entry.locator_, ctx).get());
                     if (bound.id_.revision_ != Entry.id_.revision_) throw Failure("ChangedDuringRead");
                     const auto stream = require(provider->OpenRead(bound.id_, ctx).get());
                     const auto prefix = require(stream->Read(4096, ctx).get());
-                    Metrics.Record(prefix.bytes_.size());
+                    Metrics.Record(prefix.bytes_.size(), Entry);
                     const QByteArray probe(reinterpret_cast<const char*>(prefix.bytes_.data()), qsizetype(prefix.bytes_.size()));
                     if (require(provider->Stat(bound.id_, ctx).get()).id_.revision_ != Entry.id_.revision_) throw Failure("ChangedDuringRead");
                     if (!probe.startsWith("\xff\xfe") && !probe.startsWith("\xfe\xff") && probe.contains('\0')) return {};
                 }
                 if (raw.isNull()) {
-                    const auto snapshot = ReadFileSnapshot(QString::fromStdString(Entry.locator_.root_), maxTextBytes, Limits);
+                    const auto snapshot = ReadFileSnapshot(entryPath(Entry), maxTextBytes, Limits);
                     if (snapshot.entry_.id_.revision_ != Entry.id_.revision_) throw Failure("ChangedDuringRead");
-                    raw = snapshot.raw_;
+                    raw = snapshot.raw_; Metrics.Record(raw.size(), Entry);
                 } else {
                     ++Metrics.hits_;
                     if (Encoding != "UTF-16LE" && Encoding != "UTF-16BE" && !raw.startsWith("\xff\xfe")
@@ -282,12 +410,15 @@ namespace hc::compare
                 const auto reservation = ProcessControllerMemory()->ReserveController(std::uint64_t(raw.size()) * 2 + 2 * 1024 * 1024);
                 const auto decoded = document::DecodeDocumentText(raw, Encoding.isEmpty() ? (bom.isEmpty() ? QString("UTF-8") : bom) : Encoding);
                 Limits.Check(); if (!decoded.HasValue()) return {};
-                return decoded.Value().text_;
+                Cache.format_[Side] = decoded.Value().encoding_ + (decoded.Value().bom_ ? "+BOM" : "");
+                auto Text = decoded.Value().text_;
+                if (Text.contains('\r')) Text.replace("\r\n", "\n").replace('\r', '\n');
+                return Text;
             };
-            if (!Cache[SideA]) Cache[SideA].emplace(decode(A, EncodingA, Reuse[0]));
-            const auto& a = *Cache[SideA]; if (!a) return RawEqual ? "Equal" : "Different";
-            if (!Cache[SideB]) Cache[SideB].emplace(decode(B, EncodingB, Reuse[1]));
-            const auto& b = *Cache[SideB]; if (!b) return RawEqual ? "Equal" : "Different";
+            if (!Cache.text_[SideA]) Cache.text_[SideA].emplace(decode(A, EncodingA, Reuse[0], SideA));
+            const auto& a = *Cache.text_[SideA]; if (!a) return RawEqual ? "Equal" : "Different";
+            if (!Cache.text_[SideB]) Cache.text_[SideB].emplace(decode(B, EncodingB, Reuse[1], SideB));
+            const auto& b = *Cache.text_[SideB]; if (!b) return RawEqual ? "Equal" : "Different";
             return *a == *b ? (RawEqual ? "Equal" : "Equivalent") : "Different";
         }
         QString relative(const DirectoryEntry* Entry)
@@ -307,6 +438,15 @@ namespace hc::compare
             if (Input.directory_.level_ == "metadata")
                 return A->size_ == B->size_ && A->modifiedUtcMs_ == B->modifiedUtcMs_ ? "Equal" : "Different";
             const auto a = RootA.Expand(*A), b = RootB.Expand(*B);
+            if (Input.directory_.level_ == "text" && (a.locator_.root_.starts_with("hc://") || b.locator_.root_.starts_with("hc://"))) {
+                if (!InputEncoding(Input, SideA).isEmpty() || !InputEncoding(Input, SideB).isEmpty()) {
+                        std::array<QByteArray, 2> Raw;
+                        return sameContent(a, b, Limits, Report, Raw, Metrics, false) ? "Equal" : "Different";
+                    }
+                auto Left = fingerprint(a, Limits, Metrics), Right = fingerprint(b, Limits, Metrics);
+                if (Left.raw_ == Right.raw_) return "Equal";
+                return !Left.text_.isEmpty() && Left.text_ == Right.text_ ? "Equivalent" : "Different";
+            }
             std::array<QByteArray, 2> Reuse;
             const bool rawEqual = KnownEqual ? *KnownEqual : sameContent(a, b, Limits, Report, Reuse, Metrics, Input.directory_.level_ == "text");
             const auto codecA = InputEncoding(Input, SideA), codecB = InputEncoding(Input, SideB);
@@ -368,6 +508,7 @@ namespace hc::compare
     }
     DirectoryRow::DirectoryRow(const QJsonObject& Object) : path_(Object["path"].toString()), errors_(Object["errors"].toArray())
     {
+        lineEndingsOnly_ = Object["lineEndingsOnly"].toBool();
         static const QStringList fields{"status", "leftRight", "leftBase", "rightBase"}, sides{"left", "right", "base"};
         for (int i = 0; i < 4; ++i)
         {
@@ -387,6 +528,7 @@ namespace hc::compare
     QJsonObject DirectoryRow::toObject() const
     {
         QJsonObject result{{"path", path_}, {"status", Status()}, {"leftRight", Status(1)}, {"leftBase", Status(2)}, {"rightBase", Status(3)}, {"errors", errors_}};
+        if (lineEndingsOnly_) result["lineEndingsOnly"] = true;
         static const QStringList sides{"left", "right", "base"};
         for (int i = 0; i < 3; ++i)
         {
@@ -400,7 +542,13 @@ namespace hc::compare
     }
     storage::EntrySnapshot DirectorySnapshot::Expand(const DirectoryEntry& Entry) const
     {
-        storage::EntrySnapshot result; result.locator_ = locator(QDir(root_).filePath(Entry.path_));
+        if (!remoteEntries_.isEmpty()) {
+            auto Result = remoteEntries_.value(Entry.path_);
+            if (Result.locator_.root_.empty()) throw Failure("DirectoryChanged");
+            Result.hints_["relativePath"] = Entry.path_.toStdString();
+            return Result;
+        }
+        storage::EntrySnapshot result; result.locator_ = locator(CompareChild(root_, Entry.path_));
         result.id_.revision_ = Entry.revision_; result.directory_ = Entry.directory_; result.size_ = Entry.size_;
         result.createdUtcMs_ = Entry.createdUtcMs_; result.modifiedUtcMs_ = Entry.modifiedUtcMs_; result.attributes_ = Entry.attributes_;
         result.name_ = Entry.path_.section('/', -1).toStdString(); result.hints_["relativePath"] = Entry.path_.toStdString(); return result;
@@ -417,6 +565,7 @@ namespace hc::compare
                     if (pattern.isEmpty() || pattern.size() > 256 || pattern.contains('\\')) throw Failure("InvalidDirectoryFilter");
             }
             Limits.Check(); DirectorySnapshot snapshot; snapshot.root_ = Root;
+            snapshot.caseSensitive_ = Policy.caseSensitive_ || Root.startsWith("sftp:", Qt::CaseInsensitive);
             snapshot.entry_ = require(reader(Root)->Resolve(locator(Root), context(Limits)).get());
             return snapshot;
         }
@@ -431,7 +580,7 @@ namespace hc::compare
     {
         std::lock_guard Lock(mutex_);
         priority_ = Path;
-        const auto Key = Path.toCaseFolded();
+        const auto Key = caseSensitive_ ? Path : Path.toCaseFolded();
         priorities_.removeAll(Key);
         priorities_.prepend(Key);
         if (priorities_.size() > 64) priorities_.removeLast();
@@ -439,7 +588,6 @@ namespace hc::compare
     void DirectoryProgressChannel::SetVisible(QStringList Paths)
     {
         if (Paths.size() > 64) Paths.resize(64);
-        for (auto& Path : Paths) Path = Path.toCaseFolded();
         std::lock_guard Lock(mutex_);
         visible_ = std::move(Paths);
     }
@@ -454,7 +602,8 @@ namespace hc::compare
     void ValidateDirectory(const DirectorySnapshot& Snapshot, const DirectoryPolicy& Policy, const Budget& Limits)
     {
         if (!Snapshot.issues_.isEmpty()) throw Failure("DirectoryComparisonIncomplete");
-        const auto current = CaptureDirectory(Snapshot.root_, Policy, Limits, true);
+        auto Rules = Policy; Rules.caseSensitive_ = Snapshot.caseSensitive_;
+        const auto current = CaptureDirectory(Snapshot.root_, Rules, Limits, true);
         if (!current.issues_.isEmpty()) throw Failure("DirectoryChanged");
         if (current.entry_.id_.revision_ != Snapshot.entry_.id_.revision_ || current.entries_.size() != Snapshot.entries_.size())
             throw Failure("DirectoryChanged");
@@ -488,15 +637,21 @@ namespace hc::compare
             std::optional<std::array<QString, 3>> Relations;
             const auto safeRelation = [&](int A, int B, int Pair) -> QString {
                 if (!errors.isEmpty()) return "Error";
-                try { return relation(entries[A], entries[B], Trees[A], Trees[B], Input, A, B, Limits, Report, Decoded, Metrics,
+                for (int Attempt = 0; ; ++Attempt) try { return relation(entries[A], entries[B], Trees[A], Trees[B], Input, A, B, Limits, Report, Decoded, Metrics,
                     Relations ? std::optional<bool>((*Relations)[Pair] == "Equal") : std::nullopt); }
                 catch (const Failure& error)
                 {
+                    if (error.code_ == "link.failed" && Attempt < 2 && (RemotePath(Trees[A].root_) || RemotePath(Trees[B].root_))) {
+                        Limits.Check();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(100 << Attempt));
+                        Decoded = {};
+                        continue;
+                    }
                     if (!recoverable(error)) throw;
                     errors.append(QJsonObject{{"path", key}, {"error", QString::fromStdString(error.code_)}}); return "Error";
                 }
             };
-            if (three && entries[0] && Input.directory_.level_ != "metadata" && errors.isEmpty()
+            if (three && entries[0] && std::none_of(Trees.cbegin(), Trees.cend(), [](const auto &Tree) { return RemotePath(Tree.root_); }) && Input.directory_.level_ != "metadata" && errors.isEmpty()
                 && std::all_of(entries.begin(), entries.end(), [&](const auto* Entry) {
                     return Entry && !Entry->directory_ && !(Entry->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)
                         && Entry->size_ == entries[0]->size_ && Entry->path_ == entries[0]->path_;
@@ -524,6 +679,7 @@ namespace hc::compare
             if (!errors.isEmpty()) status = "Error";
             DirectoryRow Row;
             Row.path_ = relative(entries[0] ? entries[0] : entries[1] ? entries[1] : entries[2]);
+            Row.lineEndingsOnly_ = !three && status == "Equivalent" && !Decoded.format_[0].isEmpty() && Decoded.format_[0] == Decoded.format_[1];
             Row.errors_ = std::move(errors);
             int Index = 0;
             for (const auto& Name : {status, lr, lb, rb}) {
@@ -539,6 +695,107 @@ namespace hc::compare
             }
             return Row;
         }
+        bool compareOnPeer(const Request &Input, Result &Value, const Budget &Limits)
+        {
+            const QStringList Paths{Input.file1_, Input.file2_};
+            if (!Input.directory_.include_.isEmpty() || !Input.directory_.exclude_.isEmpty() ||
+                !InputEncoding(Input, 0).isEmpty() || !InputEncoding(Input, 1).isEmpty()) return false;
+            auto Trees = std::make_shared<std::vector<DirectorySnapshot>>();
+            for (const auto &Root : Paths) Trees->push_back(prepareDirectory(Root, Input.directory_, Limits));
+            const auto Server = CompareEndpoint(CompareLocation(Input.file1_));
+            auto Ticket = Server.client_->Submit({"compare", Server.id_, Server.generation_, 30000,
+                {{1, Paths[0]}, {2, Paths[1]}, {3, Input.directory_.level_}}});
+            auto Cancel = qScopeGuard([&] { Server.client_->Cancel(Ticket.id_); });
+            bool Different = false;
+            auto Accept = [&](const QByteArray &Page, qint64 Processed, qint64 Total, qint64 Hashes) {
+                if (Hashes < 0 || Processed < 0 || Total < 0 || Total > 100000 || (Total && Processed > Total))
+                    throw Failure("protocol.version");
+                Value.serverHashes_ = Hashes;
+                DirectoryProgress Progress;
+                Progress.phase_ = Total ? "compare" : "scan";
+                Progress.side_ = -1;
+                Progress.total_ = Total;
+                Progress.processed_ = Processed;
+                Progress.serverHashes_ = Hashes;
+                if (!Page.isEmpty()) {
+                    auto Rows = remote::peer::compare::Rows({{1, Page}});
+                    if (!Rows || Value.entries_.size() + Rows->size() > 100000) throw Failure("protocol.version");
+                    for (auto Data : *Rows) {
+                        Limits.Check();
+                        const auto Parts = Data.toArray();
+                        if (Parts.size() != 3) throw Failure("protocol.version");
+                        auto Status = Parts[0].toString();
+                        const auto Index = statusNames().indexOf(Status);
+                        if (Index < 1 || (Index > 6 && Status != "Equivalent" && Status != "Error")) throw Failure("protocol.version");
+                        DirectoryRow Row;
+                        Row.statuses_[0] = Row.statuses_[1] = quint8(Index);
+                        for (int Side = 0; Side < 2; ++Side) {
+                            const auto Fields = Parts[Side + 1].toArray();
+                            if (Fields.isEmpty()) continue;
+                            if (Fields.size() != 5 || Fields[1].toInteger(-1) < 0 || Fields[4].toByteArray().size() != 32)
+                                throw Failure("protocol.version");
+                            auto &Tree = Trees->at(Side);
+                            const auto Name = Fields[0].toString();
+                            ValidateDirectoryNames(Tree.root_, {Name});
+                            const auto Key = Name.toCaseFolded();
+                            if (Tree.entries_.contains(Key) || (!Row.path_.isEmpty() && Row.path_.toCaseFolded() != Key)) throw Failure("protocol.version");
+                            if (Row.path_.isEmpty()) Row.path_ = Name;
+                            DirectoryEntry Entry;
+                            Entry.path_ = Name;
+                            Entry.size_ = Fields[1].toInteger();
+                            Entry.modifiedUtcMs_ = Fields[2].toInteger();
+                            Entry.attributes_ = quint32(Fields[3].toInteger());
+                            Entry.directory_ = Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
+                            Entry.revision_ = storage::ResourceRevision{Fields[4].toByteArray().toHex().toStdString()};
+                            if (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) Entry.link_ = std::make_shared<DirectoryLink>();
+                            Tree.entries_.insert(Key, Entry);
+                            Row.sides_[Side] = {Name, Entry.size_, Entry.modifiedUtcMs_, true, Entry.directory_, bool(Entry.link_), Entry.link_};
+                        }
+                        if (Row.path_.isEmpty()) throw Failure("protocol.version");
+                        if (Status == "Error") {
+                            Value.directoryComplete_ = false;
+                            Row.errors_.append(QJsonObject{{"path", Row.path_}, {"error", "file.denied"}});
+                            Value.warnings_.append(Row.errors_.first());
+                        }
+                        Different |= !DirectoryContentEqual(Status);
+                        Value.entries_.append(Row);
+                        if (Input.directoryProgress_) Progress.rows_.append(Row);
+                    }
+                }
+                if (Input.directoryProgress_) Input.directoryProgress_->Push(std::move(Progress), Limits);
+            };
+            for (;;) {
+                Limits.Check();
+                const bool Finished = Ticket.result_.isFinished();
+                auto Frame = Ticket.Take();
+                if (!Frame) {
+                    if (Finished) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                auto Fields = Frame->Fields();
+                if (Frame->kind_ != remote::Kind::Event || Fields.value(1) != "fs.progress") throw Failure("protocol.version");
+                Accept(Fields.value(5).toByteArray(), Fields.value(2).toInteger(-1), Fields.value(3).toInteger(-1), Fields.value(4).toInteger(-1));
+            }
+            Cancel.dismiss();
+            const auto Reply = Ticket.result_.result();
+            auto Fields = Reply.Fields();
+            if (Reply.kind_ != remote::Kind::Response) {
+                auto Error = remote::Error::Parse(Fields);
+                if (Error && Error->category_ == storage::ErrorCategory::Unsupported && Value.entries_.isEmpty()) return false;
+                throw Failure(Error ? Error->code_.toStdString() : "protocol.version");
+            }
+            const auto Count = Fields.value(3).toInteger(0);
+            Accept(Fields.value(1).toByteArray(), Count, Count, Fields.value(2).toInteger(-1));
+            if (Fields.contains(3) && Count != Value.entries_.size()) throw Failure("protocol.version");
+            Value.operation_ = "directory2";
+            Value.directoryLevel_ = Input.directory_.level_;
+            Value.directories_ = std::move(Trees);
+            Value.exitCode_ = Value.directoryComplete_ ? (Different ? 1 : 0) : 2;
+            Value.outcome_ = Value.directoryComplete_ ? (Different ? "Different" : "Equal") : "Partial";
+            if (!Value.directoryComplete_) Value.error_ = "DirectoryComparisonIncomplete";
+            return true;
+        }
         int directoryJobs(const QStringList& Roots, qsizetype Count, const DirectoryPolicy& Policy)
         {
             if (Policy.level_ == "metadata") return 1;
@@ -549,6 +806,7 @@ namespace hc::compare
             // local/remote pairs. Avoid parallel seeks on removable media.
             int Limit = 4;
             for (const auto& Root : Roots) {
+                if (RemotePath(Root)) { Limit = std::min(Limit, parallelism(Root)); continue; }
                 if (locator(Root).kind_ == storage::LocatorKind::Smb) { Limit = 2; continue; }
                 const auto Drive = QDir::toNativeSeparators(QDir(Root).absolutePath()).left(3);
                 if (Drive.size() != 3 || Drive[1] != ':') return 1;
@@ -561,6 +819,10 @@ namespace hc::compare
     }
     void CompareDirectory(const Request& Input, Result& Value, const Budget& Limits)
     {
+        if (Input.file3_.isEmpty() && Input.base_.isEmpty() && Input.file1_.startsWith("hc://") &&
+            Input.file2_.startsWith("hc://") && Input.file1_.section('/', 2, 2) == Input.file2_.section('/', 2, 2)) {
+            if (compareOnPeer(Input, Value, Limits)) return;
+        }
         const bool independent = !Input.file3_.isEmpty();
         QElapsedTimer Time; Time.start();
         auto captured = std::make_shared<std::vector<DirectorySnapshot>>();
@@ -571,17 +833,20 @@ namespace hc::compare
             const auto now = std::chrono::steady_clock::now();
             if (!Force && progress.rows_.size() < 512 && now - flushed < std::chrono::milliseconds(100)) return;
             DirectoryProgress batch; batch.phase_ = progress.phase_; batch.side_ = progress.side_; batch.processed_ = progress.processed_; batch.total_ = progress.total_;
+            batch.serverHashes_ = Value.serverHashes_; batch.receivedBytes_ = Value.receivedBytes_;
             batch.currentPath_ = progress.currentPath_; batch.comparedBytes_ = progress.comparedBytes_; batch.fileBytes_ = progress.fileBytes_;
             batch.rows_ = std::move(progress.rows_); Input.directoryProgress_->Push(std::move(batch), Limits);
             progress.rows_ = {}; flushed = now;
         };
         const QStringList roots = independent ? QStringList{Input.file1_, Input.file2_, Input.file3_} : Input.base_.isEmpty() ? QStringList{Input.file1_, Input.file2_} : QStringList{Input.file1_, Input.file2_, Input.base_};
+        DirectoryPolicy Policy = Input.directory_;
+        Policy.caseSensitive_ = std::any_of(roots.cbegin(), roots.cend(), [](const auto &Path) { return Path.startsWith("sftp:", Qt::CaseInsensitive); });
         captured->reserve(roots.size());
         std::vector<Enumeration> scans;
         for (const auto& root : roots)
         {
-            captured->push_back(prepareDirectory(root, Input.directory_, Limits));
-            scans.emplace_back(captured->back().entry_);
+            captured->push_back(prepareDirectory(root, Policy, Limits));
+            scans.emplace_back(captured->back());
         }
         bool scanning = true;
         while (scanning)
@@ -638,7 +903,11 @@ namespace hc::compare
             if (Input.directoryProgress_)
             {
                 std::optional<QStringList> Visible;
-                const auto Paths = Input.directoryProgress_->TakePriorities(&Visible);
+                auto Paths = Input.directoryProgress_->TakePriorities(&Visible);
+                if (!Policy.caseSensitive_) {
+                    for (auto &Path : Paths) Path = Path.toCaseFolded();
+                    if (Visible) for (auto &Path : *Visible) Path = Path.toCaseFolded();
+                }
                 if (Visible) {
                     VisibleRows.clear();
                     for (const auto& Path : *Visible) {
@@ -690,17 +959,20 @@ namespace hc::compare
         ReadMetrics Stats;
         const int Jobs = directoryJobs(roots, sorted.size(), Input.directory_);
         const auto& Trees = *captured;
+        const bool SmallRemote = sorted.size() <= 64 && std::any_of(roots.cbegin(), roots.cend(), RemotePath);
         const auto Publish = [&](qsizetype Selected, Work Result) {
             Stats.reads_ += Result.metrics_.reads_;
             Stats.bytes_ += Result.metrics_.bytes_;
             Stats.hits_ += Result.metrics_.hits_;
+            Value.serverHashes_ += Result.metrics_.hashes_;
+            Value.receivedBytes_ += Result.metrics_.received_;
             const auto status = Result.row_.Status();
             if (status == "Error") Value.directoryComplete_ = false;
             conflict |= status == "Conflict" || status == "TypeConflict";
             different |= !DirectoryContentEqual(status);
             Value.entries_[Selected] = std::move(Result.row_);
             ++progress.processed_;
-            if (Input.directoryProgress_) { progress.rows_.append(Value.entries_.at(Selected)); flush(false); }
+            if (Input.directoryProgress_) { progress.rows_.append(Value.entries_.at(Selected)); flush(SmallRemote); }
         };
         // Only the coordinator publishes results or waits for the GUI. A
         // private pool joins on unwind before the immutable snapshots expire.

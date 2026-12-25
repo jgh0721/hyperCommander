@@ -24,12 +24,15 @@ namespace hc::ui { struct ErrorScreen; }
 namespace fm::ui { class ErrorPanel; }
 namespace hc::document
 {
+    struct RemoteDocument;
+    struct RemoteSphinxProject;
     class EpubProcessView;
     class MarkdownDocumentView;
     class RstDocumentView;
     class EpubSourceEditor;
     class ImageReadingView;
     class ImageFramePlayer;
+    class PeerCanvas;
     class DocumentViewPane final : public QWidget
     {
         Q_OBJECT
@@ -98,6 +101,7 @@ namespace hc::document
         void RestoreTextPosition(const TextRecoveryState& State);
         // Read-only for as long as this view shows the document.
         void LockText();
+        void AttachRemote(std::shared_ptr<RemoteDocument> Document, bool Viewer, const TextInput& Input);
         storage::Result<QByteArray> Export(const QString& Destination,bool SaveEpubOriginal=false) const;
         DocumentEncoder CaptureSave(const QString& Destination, bool SaveEpubOriginal = false, std::optional<QByteArray> Content = std::nullopt,
             std::optional<storage::Error> ContentError = std::nullopt) const;
@@ -155,6 +159,8 @@ namespace hc::document
         // Image, PDF and EPUB editing commands dispatched by the workspace shortcut router.
         bool RunViewCommand(const QString& Id);
         bool CanRunViewCommand(const QString& Id) const;
+        // False unless this is a reST document.
+        bool BuildRemoteProject(const RemoteSphinxProject& Project);
         void SetShortcutBindings(const QJsonObject& Bindings);
         // Status-bar picker for a field ("encoding", "eol", "page", …) anchored at its button.
         void OpenStatusPicker(const QString& Id, QWidget* Anchor);
@@ -251,6 +257,7 @@ namespace hc::document
         EpubProcessView* currentEpub()const;
         void applyTheme();
         bool readOnly_ = true;
+        PeerCanvas* canvas_ = nullptr;
         QToolBar* toolbar_ = nullptr;
         QBaseView* view_ = nullptr;
         QTextView* text_ = nullptr;

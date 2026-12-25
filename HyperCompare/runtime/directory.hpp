@@ -22,6 +22,7 @@ namespace hc::compare
     {
         QStringList include_, exclude_;
         QString level_ = "bytes";
+        bool caseSensitive_ = false;
     };
     struct DirectoryLink { QByteArray data_; QString target_; };
     struct DirectoryEntry
@@ -42,6 +43,7 @@ namespace hc::compare
         QString path_;
         std::array<Side, 3> sides_;
         std::array<quint8, 4> statuses_{};
+        bool lineEndingsOnly_ = false;
         QJsonArray errors_;
         DirectoryRow() = default;
         explicit DirectoryRow(const QJsonObject& Object);
@@ -62,6 +64,7 @@ namespace hc::compare
     {
         DirectoryEntries rows_;
         QString phase_, currentPath_;
+        quint64 serverHashes_ = 0, receivedBytes_ = 0;
         quint64 comparedBytes_ = 0, fileBytes_ = 0;
         int side_ = -1; // -1: final comparison row; -2: mixed-side discovery batch.
         qsizetype processed_ = 0, total_ = 0;
@@ -77,6 +80,8 @@ namespace hc::compare
         void Wake() { space_.notify_all(); }
         bool HasRows();
         quint64 traceId_ = 0;
+        // Set before scheduling a case-sensitive remote comparison.
+        bool caseSensitive_ = false;
         void SetVisible(QStringList Paths);
         QStringList TakePriorities(std::optional<QStringList>* Visible = nullptr);
         void Prioritize(const QString& Path);
@@ -96,7 +101,9 @@ namespace hc::compare
         storage::EntrySnapshot entry_;
         DirectoryTree entries_;
         storage::EntrySnapshot Expand(const DirectoryEntry& Entry) const;
-        QMap<QString, QString> issues_; // Incomplete subtrees, keyed by folded relative path.
+        QMap<QString, QString> issues_; // Incomplete subtrees use the same comparison keys as entries.
+        QMap<QString, storage::EntrySnapshot> remoteEntries_; // Preserve raw names and provider revisions.
+        bool caseSensitive_ = false;
         qsizetype excluded_ = 0; // Filtered entries per root. A pruned directory counts once.
     };
     DirectorySnapshot CaptureDirectory(const QString& Root, const DirectoryPolicy& Policy, const Budget& Limits, bool AllowIncomplete = false, const std::function<void(const DirectoryEntry&)>& Discovered = {});

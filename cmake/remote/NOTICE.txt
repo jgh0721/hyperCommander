@@ -1,0 +1,20 @@
+HyperCommander uses libssh 0.12.2 as a separate, replaceable ssh.dll.
+See AUTHORS and COPYING (LGPL 2.1 or later, including section 17 on OpenSSL).
+The OpenSSL linking exception is retained for this build.
+On 2026-12-25 we applied Daniel Marshall's libssh commit
+ee5627aaf630fc0c304b12757e6654773f4c1033 to src/agent.c and include/libssh/agent.h
+for Windows OpenSSH agent named pipes. The upstream diff is agent.diff.
+Build-Ssh.ps1 disables the compile_commands symlink in CMakeLists.txt for MSVC.
+It also adds hc_ssh_session_id to session.c for HC-Pair/v1 on 2026-12-25.
+Hybrid.cmake selects the Hybrid CRT, normalizes PROGRAMDATA and links system libraries.
+Use the enclosed archive, patch and build scripts with the designated Qt kit to rebuild.
+An ABI-compatible modified ssh.dll can replace the library in Libs when it is stopped.
+Modification for your own use and reverse engineering for debugging such modifications are permitted.
+This build links OpenSSL 3.5.9. See OpenSSL-LICENSE.txt.
+Source: https://github.com/openssl/openssl/releases/tag/openssl-3.5.9
+WITH_ZLIB is OFF for libssh. The Qt kit zlib notice is in Licenses/TagZlib/copyright.
+To rebuild in an empty directory, copy this directory there, extract the archive
+under src/ (tar -xf libssh-0.12.2.tar.xz -C src), and run in PowerShell 7:
+./Build-Ssh.ps1 -Kit <Qt-MSVC-x64-Hybrid-CRT-kit> -Config Release
+Requires Visual Studio 2026, CMake, Git, and the Qt kit with static OpenSSL 3.5.9.
+Use out/libssh/Release/bin/ssh.dll. Keep hc_ssh_session_id for PC connections.

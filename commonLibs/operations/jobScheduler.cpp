@@ -1,4 +1,5 @@
 ﻿#include "jobScheduler.hpp"
+#include "remotePath.hpp"
 #include <condition_variable>
 #include "itemOutcomeStore.hpp"
 #include "writeRecovery.hpp"
@@ -20,6 +21,8 @@ namespace hc::operations
     std::string FileOperationPath(std::string Path)
     {
         if (Path.empty() || Path.size() > 131072 || Path.find('\0') != std::string::npos) return {};
+        if (Path.starts_with(R"(sftp:\\)") || Path.starts_with(R"(hc:\\)") || Path.starts_with("sftp://") || Path.starts_with("hc://"))
+            return RemoteKey(std::move(Path));
         std::replace(Path.begin(), Path.end(), '/', '\\');
         for (auto& Letter : Path) if (Letter >= 'A' && Letter <= 'Z') Letter += 'a' - 'A';
         if (Path.starts_with(R"(\\?\unc\)")) Path = R"(\\)" + Path.substr(8);
@@ -86,6 +89,7 @@ namespace hc::operations
         {
             JobRequest request_;
             std::unique_ptr<IJobTask> task_;
+            std::shared_ptr<IExternalJob> external_;
             JobResult result_;
             std::stop_source stop_, pauseSignal_;
             std::unique_ptr<std::stop_callback<std::function<void()>>> externalStop_;
@@ -172,8 +176,10 @@ namespace hc::operations
             auto& Snapshot = Value.result_.snapshot_;
             Snapshot.updated_ = std::chrono::steady_clock::now();
             Snapshot.cancelRequested_ |= Value.stop_.stop_requested();
-            const auto Elapsed = std::chrono::duration<double>(Snapshot.updated_ - Snapshot.submitted_).count();
-            Snapshot.bytesPerSecond_ = Elapsed > 0 ? Snapshot.progress_.bytesDone_ / Elapsed : 0;
+            if (!Snapshot.external_) {
+                const auto Elapsed = std::chrono::duration<double>(Snapshot.updated_ - Snapshot.submitted_).count();
+                Snapshot.bytesPerSecond_ = Elapsed > 0 ? Snapshot.progress_.bytesDone_ / Elapsed : 0;
+            }
             commands::EventEnvelope Event;
             Event.id_ = EventId;
             Event.producer_ = "operation-scheduler";
@@ -324,6 +330,8 @@ namespace hc::operations
         }
     };
 
+    std::shared_ptr<commands::EventHub> JobScheduler::Events() const { return state_->events_; }
+
     JobScheduler::JobScheduler(std::shared_ptr<commands::EventHub> Events, std::size_t WorkerCount, std::size_t MaxRetainedJobs, std::shared_ptr<IJobJournal> Journal, std::shared_ptr<IJobQuestions> Questions)
         : state_(std::make_shared<State>())
     {
@@ -372,15 +380,99 @@ namespace hc::operations
             || Request.initialRetryDelay_.count() < 1 || Request.maximumRetryDelay_ < Request.initialRetryDelay_
             || Request.maximumRetryDelay_ > std::chrono::minutes(1))
             return Error{ErrorCategory::InvalidRequest, "invalid-job-request"};
-        for (const auto* Value : {&Request.metadata_.label_, &Request.metadata_.source_, &Request.metadata_.destination_, &Request.metadata_.options_, &Request.metadata_.retryOf_})
+        return add(std::move(Request), std::move(Task), {});
+    }
+    Result<JobHandle> JobScheduler::Attach(JobRequest Request, std::shared_ptr<IExternalJob> Owner)
+    {
+        if (!Owner || !Request.resourceLanes_.empty() || !Request.readLanes_.empty())
+            return Error{ErrorCategory::InvalidRequest, "invalid-job-request"};
+        return add(std::move(Request), {}, std::move(Owner));
+    }
+    Result<storage::Unit> JobScheduler::Report(const std::string& Id, const std::function<void(JobSnapshot&)>& Update)
+    {
+        {
+            std::lock_guard Lock(state_->mutex_);
+            const auto Found = state_->jobs_.find(Id);
+            if (Found == state_->jobs_.end()) return Missing();
+            auto& Value = *Found->second;
+            auto& Snapshot = Value.result_.snapshot_;
+            if (!Value.external_ || IsTerminal(Snapshot.state_)) return Closed();
+            Update(Snapshot);
+            Snapshot.id_ = Id; Snapshot.external_ = true;
+            // Ending needs Complete, which also records the result.
+            if (IsTerminal(Snapshot.state_)) Snapshot.state_ = JobState::Running;
+            state_->notify(Value, "job.changed");
+        }
+        flushEvents(state_); return storage::Unit{};
+    }
+    Result<storage::Unit> JobScheduler::Complete(const std::string& Id, JobState State, std::vector<ItemOutcome> Items, std::optional<Error> Failure)
+    {
+        if (!IsTerminal(State)) return Error{ErrorCategory::InvalidRequest, "invalid-task-transition"};
+        std::shared_ptr<Job> Value;
+        {
+            std::lock_guard Lock(state_->mutex_);
+            const auto Found = state_->jobs_.find(Id);
+            if (Found == state_->jobs_.end()) return Missing();
+            Value = Found->second;
+            if (!Value->external_ || Value->executing_ || IsTerminal(Value->result_.snapshot_.state_)) return Closed();
+            Value->executing_ = true;
+        }
+        std::vector<Error> Cleanup;
+        const auto Record = [&](auto Step) {
+            try { auto Saved = Step(); if (!Saved.HasValue()) Cleanup.push_back(Saved.Failure()); }
+            catch (...) { Cleanup.push_back({ErrorCategory::Unavailable, "job-journal-exception"}); }
+        };
+        std::shared_ptr<IItemOutcomeStore> Outcomes;
+        if (state_->journal_ && !Items.empty()) Record([&]() -> Result<storage::Unit> {
+            auto Opened = state_->journal_->OpenItems(Id);
+            if (!Opened.HasValue()) return Opened.Failure();
+            Outcomes = Opened.Value();
+            if (Outcomes) {
+                for (const auto& Item : Items)
+                    if (auto Saved = Outcomes->Append(Item); !Saved.HasValue()) return Saved.Failure();
+                return Outcomes->Flush();
+            }
+            return storage::Unit{};
+        });
+        if (Outcomes && Items.size() > 200) Items.resize(200);
+        JobResult Checkpoint;
+        {
+            std::lock_guard Lock(state_->mutex_);
+            auto& Snapshot = Value->result_.snapshot_;
+            Value->result_.items_ = std::move(Items);
+            Value->result_.outcomes_ = std::move(Outcomes);
+            Snapshot.error_ = std::move(Failure);
+            if (State == JobState::Failed && !Snapshot.error_)
+                Snapshot.error_ = Error{ErrorCategory::Unavailable, Snapshot.failedItems_ ? "partial-failure" : "job-failed"};
+            Snapshot.interaction_.reset(); Snapshot.wait_ = {}; Snapshot.lostUtcMs_ = 0;
+            Snapshot.deferred_ = Snapshot.pauseRequested_ = false;
+            Checkpoint = JournalRecord(Value->result_);
+        }
+        Checkpoint.snapshot_.state_ = State;
+        // The work itself already ended elsewhere; a local record failure cannot turn it into a failed job.
+        if (state_->journal_) Record([&] { return state_->journal_->Checkpoint(Checkpoint); });
+        {
+            std::lock_guard Lock(state_->mutex_);
+            Value->result_.cleanupErrors_ = std::move(Cleanup);
+            state_->transition(*Value, State);
+            Value->promise_.set_value(Value->result_);
+            Value->external_.reset();
+            Value->executing_ = false;
+        }
+        flushEvents(state_); return storage::Unit{};
+    }
+    Result<JobHandle> JobScheduler::add(JobRequest Request, std::unique_ptr<IJobTask> Task, std::shared_ptr<IExternalJob> Owner)
+    {
+        for (const auto* Value : {&Request.metadata_.label_, &Request.metadata_.source_, &Request.metadata_.destination_, &Request.metadata_.options_, &Request.metadata_.retryOf_, &Request.metadata_.requestedBy_})
             if (Value->size() > 65536) return Error{ErrorCategory::InvalidRequest, "job-metadata-budget"};
         if (const auto Valid = NormalizeLanes(Request.resourceLanes_); !Valid.HasValue()) return Valid.Failure();
         if (const auto Valid = NormalizeLanes(Request.readLanes_, true); !Valid.HasValue()) return Valid.Failure();
         auto Value = std::make_shared<Job>();
-        if (Request.operation_.providerInteractions_ && !Request.operation_.interactionStart_)
+        if (Task && Request.operation_.providerInteractions_ && !Request.operation_.interactionStart_)
             Task = std::make_unique<ProviderInteractionTask>(std::move(Task));
         Value->request_ = std::move(Request);
         Value->task_ = std::move(Task);
+        Value->external_ = std::move(Owner);
         static std::atomic<std::uint64_t> NextId{0};
         auto& Snapshot = Value->result_.snapshot_;
         static const std::string Session = [] { std::random_device Random; return std::to_string(Random()) + "-" + std::to_string(Random()); }();
@@ -391,6 +483,7 @@ namespace hc::operations
         Snapshot.deferred_ = Value->request_.deferred_;
         Snapshot.foreground_ = Value->request_.foreground_;
         Snapshot.metadata_ = Value->request_.metadata_;
+        Snapshot.external_ = Value->external_ != nullptr;
         Value->externalStop_ = std::make_unique<std::stop_callback<std::function<void()>>>(Value->request_.operation_.stopToken_, [Stop = Value->stop_]() mutable { Stop.request_stop(); });
         {
             std::lock_guard Lock(state_->mutex_);
@@ -407,7 +500,7 @@ namespace hc::operations
             }
             Snapshot.queueOrder_ = ++state_->nextOrder_;
             state_->jobs_.emplace(Snapshot.id_, Value);
-            try { state_->activeJobs_.emplace(Snapshot.id_, Value); }
+            if (!Value->external_) try { state_->activeJobs_.emplace(Snapshot.id_, Value); }
             catch (...) { state_->jobs_.erase(Snapshot.id_); throw; }
             state_->notify(*Value, "job.changed");
         }
@@ -435,6 +528,7 @@ namespace hc::operations
         if (Ids.empty() || Ids.size() > 65536 || Control < JobControl::Start || Control > JobControl::ForcePathWait)
             return Error{ErrorCategory::InvalidRequest, "invalid-job-batch"};
         std::vector<std::shared_ptr<Job>> Values;
+        std::vector<std::shared_ptr<IExternalJob>> Owners;
         std::vector<std::stop_source> PauseSignals;
         {
             std::lock_guard Lock(state_->mutex_);
@@ -463,11 +557,14 @@ namespace hc::operations
                     if (Pause && !Snapshot.pauseRequested_) PauseSignals.push_back(Value->pauseSignal_);
                     if (!Pause && Snapshot.pauseRequested_) Value->pauseSignal_ = std::stop_source{};
                     Snapshot.pauseRequested_ = Pause;
-                    if (!Snapshot.pauseRequested_ && Snapshot.state_ == JobState::Paused) state_->transition(*Value, Value->resume_);
+                    if (Value->external_) { /* its owner reports the new state */ }
+                    else if (!Snapshot.pauseRequested_ && Snapshot.state_ == JobState::Paused) state_->transition(*Value, Value->resume_);
                 }
+                if (Value->external_) Owners.push_back(Value->external_);
                 state_->notify(*Value, "job.changed");
             }
         }
+        for (const auto& Owner : Owners) Owner->Control(Control);
         // Stop callbacks can call scheduler APIs: never invoke them inside its lock.
         for (auto& Signal : PauseSignals) Signal.request_stop();
         if (Control == JobControl::Cancel) for (const auto& Value : Values) Value->stop_.request_stop();
@@ -503,6 +600,7 @@ namespace hc::operations
     Result<storage::Unit> JobScheduler::Reply(const std::string& Id, InteractionAnswer Answer)
     {
         bool Cancelled = false;
+        std::shared_ptr<IExternalJob> Owner;
         {
             std::lock_guard Lock(state_->mutex_);
             const auto Found = state_->jobs_.find(Id);
@@ -518,14 +616,22 @@ namespace hc::operations
                 return Error{ErrorCategory::InvalidRequest, "interaction-answer"};
             Cancelled = Answer.choice_ == InteractionChoice::Cancel;
             if (Cancelled) Snapshot.cancelRequested_ = true;
-            // Approval belongs to the job, including later continuation tasks.
-            if (Prompt->kind_ == InteractionKind::ReadOnlyRemoval && Answer.choice_ == InteractionChoice::ConfirmAll)
-                Value.request_.operation_.allowReadOnlyRemoval_ = true;
-            Value.answer_ = std::move(Answer);
             Snapshot.interaction_.reset();
-            state_->transition(Value, Value.resume_);
+            Owner = Value.external_;
+            if (Owner) state_->transition(Value, JobState::Running);
+            else {
+                // Approval belongs to the job, including later continuation tasks.
+                if (Prompt->kind_ == InteractionKind::ReadOnlyRemoval && Answer.choice_ == InteractionChoice::ConfirmAll)
+                    Value.request_.operation_.allowReadOnlyRemoval_ = true;
+                Value.answer_ = std::move(Answer);
+                state_->transition(Value, Value.resume_);
+            }
         }
-        if (Cancelled) Cancel(Id);
+        if (Owner) {
+            if (Cancelled) Owner->Control(JobControl::Cancel);
+            else Owner->Reply(std::move(Answer));
+        }
+        else if (Cancelled) Cancel(Id);
         state_->changed_.notify_all();
         flushEvents(state_);
         return storage::Unit{};
@@ -553,7 +659,7 @@ namespace hc::operations
             auto& Value = *Found->second; auto& Snapshot = Value.result_.snapshot_;
             if (IsTerminal(Snapshot.state_)) return Closed();
             if (Snapshot.foreground_ == Foreground) return storage::Unit{};
-            if (!Foreground && state_->admitted_ >= state_->concurrencyLimit_)
+            if (!Foreground && !Value.external_ && state_->admitted_ >= state_->concurrencyLimit_)
                 return Error{ErrorCategory::Unavailable, "background-concurrency-full"};
             if (Value.admitted_) { if (Foreground) --state_->admitted_; else ++state_->admitted_; }
             Snapshot.foreground_ = Value.request_.foreground_ = Foreground;
@@ -1007,7 +1113,7 @@ namespace hc::operations
         {
             std::lock_guard Lock(state_->mutex_);
             state_->stopping_ = true;
-            for (const auto& [Id, Value] : state_->jobs_) if (!IsTerminal(Value->result_.snapshot_.state_))
+            for (const auto& [Id, Value] : state_->jobs_) if (!Value->external_ && !IsTerminal(Value->result_.snapshot_.state_))
             { Value->result_.snapshot_.cancelRequested_ = true; Pending.push_back(Value); }
         }
         for (const auto& Value : Pending) Value->stop_.request_stop();

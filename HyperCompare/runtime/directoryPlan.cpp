@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "directoryPlan.hpp"
+#include "compareStorage.hpp"
+#include "commonLibs/operations/remotePath.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "saveRecovery.hpp"
 #include "requestFile.hpp"
@@ -16,10 +18,10 @@
 
 namespace hc::compare
 {
-    DirectoryTransferScope::DirectoryTransferScope(const QStringList& Paths)
+    DirectoryTransferScope::DirectoryTransferScope(const QStringList& Paths, bool Sensitive) : sensitive_(Sensitive)
     {
         for (const auto& Path : Paths) {
-            const auto Key = Path.toCaseFolded();
+            const auto Key = sensitive_ ? Path : Path.toCaseFolded();
             selected_.insert(Key);
             for (auto Slash = Key.lastIndexOf('/'); Slash > 0; Slash = Key.lastIndexOf('/', Slash - 1))
                 parents_.insert(Key.left(Slash));
@@ -34,8 +36,6 @@ namespace hc::compare
     }
     namespace
     {
-        storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
         template<class T> T require(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::OperationContext context(const Budget& Limits)
@@ -87,16 +87,44 @@ namespace hc::compare
             for (const auto& item : Snapshot.entries_)
             {
                 Limits.Check();
-                if (Scope && !Scope->Contains(item.path_.toCaseFolded())) continue;
+                if (Scope && !Scope->Contains(Scope->sensitive_ ? item.path_ : item.path_.toCaseFolded())) continue;
                 auto evidence = DirectoryEntryEvidence(Snapshot.Expand(item), Limits, Copy);
                 evidence["path"] = item.path_; entries.append(evidence);
             }
             return {{"path", CheckedDirectoryPath(Snapshot.root_)}, {"exists", true}, {"revision", revision(Snapshot.entry_)}, {"entries", entries}};
         }
     }
+    void ValidateDirectoryNames(const QString &Output, const QStringList &Paths)
+    {
+        QMap<QString, QString> Seen;
+        const bool Windows = !Output.startsWith("sftp:", Qt::CaseInsensitive);
+        for (const auto &Path : Paths) {
+            QString Prefix;
+            for (const auto &Name : Path.split('/')) {
+                if (Name.isEmpty() || Name == "." || Name == ".." || Name.contains('\\') || Name.contains(QChar(0)))
+                    throw Failure("DirectoryRelativePathInvalid");
+                if (!Windows) continue;
+                if (!operations::WindowsLeaf(Name.toStdString())) throw Failure("InvalidDirectoryPath");
+                Prefix += '/' + Name;
+                auto &Previous = Seen[Prefix.toCaseFolded()];
+                if (!Previous.isEmpty() && Previous != Prefix) throw Failure("CaseCollision");
+                Previous = Prefix;
+            }
+        }
+    }
+    namespace {
+        void checkTarget(const storage::EntrySnapshot &Target)
+        {
+            if (Target.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("DirectoryLinksRequireExcludeFilter");
+            const auto Mode = Target.hints_.find("posix.mode");
+            if (Mode != Target.hints_.end() && !(QString::fromStdString(Mode->second).toUInt() & 0222))
+                throw Failure("save.denied");
+        }
+    }
     QString CheckedDirectoryPath(const QString& Path)
     {
         if (Path.isEmpty() || Path.contains(QChar(0))) throw Failure("InvalidDirectoryPath");
+        if (RemotePath(Path)) return ComparePath(Path);
         auto native = Path; native.replace('\\', '/');
         if (!QDir::isAbsolutePath(native) || native.startsWith("//?/") || native.startsWith("//./")) throw Failure("InvalidDirectoryPath");
         const auto root = pathRoot(native);
@@ -131,7 +159,8 @@ namespace hc::compare
     }
     bool DirectoryPathsOverlap(const QString& A, const QString& B)
     {
-        const auto a = QDir::cleanPath(QDir::fromNativeSeparators(A)).toCaseFolded(), b = QDir::cleanPath(QDir::fromNativeSeparators(B)).toCaseFolded();
+        const auto a = CompareKey(A), b = CompareKey(B);
+        if (RemotePath(A) || RemotePath(B)) return textualOverlap(a, b);
         if (textualOverlap(a, b)) return true;
         if (pathRoot(a) == pathRoot(b)) return false;
         // Drive letters, UNC host aliases and overlapping shares can address the
@@ -145,7 +174,15 @@ namespace hc::compare
     QByteArray DirectoryFileDigest(const storage::EntrySnapshot& Entry, const Budget& Limits)
     {
         Limits.Check(); if (Entry.directory_) throw Failure("ExpectedFile");
-        const auto provider = storage::MakeNativeReadProvider(Entry.locator_.kind_); const auto ctx = context(Limits);
+        if (Entry.locator_.root_.starts_with("hc://")) {
+            if (!Entry.id_.revision_) throw Failure("DirectoryRevisionUnavailable");
+            const auto Reply = require(CompareEndpoint(Entry.locator_).Call("fs.hash", {{1, remote::Uri(Entry.locator_)},
+                {5, QByteArray::fromStdString(Entry.id_.revision_->token_)}}, context(Limits)));
+            auto Digest = Reply.fields_.value(2).toByteArray();
+            if (Digest.size() != 64 || QByteArray::fromHex(Digest).toHex() != Digest) throw Failure("protocol.version");
+            return Digest;
+        }
+        const auto provider = CompareReader(Entry.locator_); const auto ctx = context(Limits);
         const auto bound = require(provider->Resolve(Entry.locator_, ctx).get());
         if (bound.id_.revision_ != Entry.id_.revision_) throw Failure("DirectoryChanged");
         const auto stream = require(provider->OpenRead(bound.id_, ctx).get()); hc::crypto::Sha256 hash;
@@ -162,7 +199,7 @@ namespace hc::compare
     QJsonObject DirectoryCopyEvidence(const storage::EntrySnapshot& Entry, const Budget& Limits, storage::CopyOptions Copy)
     {
         if (Entry.directory_ || !DirectoryCopyExtras(Copy)) return {};
-        Limits.Check(); const auto ctx = context(Limits); const auto provider = storage::MakeNativeReadProvider(Entry.locator_.kind_);
+        Limits.Check(); const auto ctx = context(Limits); const auto provider = CompareReader(Entry.locator_);
         const auto bound = require(provider->Resolve(Entry.locator_, ctx).get());
         if (bound.id_.revision_ != Entry.id_.revision_) throw Failure("DirectorySourceChanged");
         const auto pin = require(provider->OpenRead(bound.id_, ctx).get());
@@ -226,17 +263,27 @@ namespace hc::compare
         if (!Comparison.directoryComplete_ || !Comparison.directories_ || Comparison.completion_ != "Complete" || (Input.directory_.level_ != "bytes" && Input.directory_.level_ != "text")) throw Failure("DirectoryPlanRequiresContentComparison");
         if (!Input.takeAll_.isEmpty() && (Comparison.directories_->size() == 3 || (Input.takeAll_ != "left" && Input.takeAll_ != "right"))) throw Failure("InvalidDirectorySelection");
         const auto output = CheckedDirectoryPath(Input.output_); QJsonArray roots;
-        if (QDir(output).isRoot()) throw Failure("DirectoryOutputRootUnsupported");
+        if (RemotePath(output) ? CompareParent(output) == output : QDir(output).isRoot()) throw Failure("DirectoryOutputRootUnsupported");
         for (const auto& snapshot : *Comparison.directories_)
         {
             if (DirectoryPathsOverlap(output, CheckedDirectoryPath(snapshot.root_))) throw Failure("DirectoryOutputOverlapsInput");
+            if ((RemotePath(output) || RemotePath(snapshot.root_)) && DirectoryCopyExtras(Input.directoryCopy_)) throw Failure("permission.unsupported");
             roots.append(inventory(snapshot, Limits, Input.directoryCopy_));
         }
         QJsonObject destination{{"path", output}, {"exists", false}, {"revision", ""}, {"entries", QJsonArray{}}};
         std::optional<DirectorySnapshot> capturedOutput;
-        if (QFileInfo::exists(output))
-        { capturedOutput = CaptureDirectory(output, {}, Limits); destination = inventory(*capturedOutput, Limits, Input.directoryCopy_); }
-        else if (!QFileInfo(QFileInfo(output).absolutePath()).isDir()) throw Failure("DirectoryParentMissing");
+        const bool Sensitive = Comparison.directories_->front().caseSensitive_ || output.startsWith("sftp:");
+        DirectoryPolicy TargetPolicy;
+        TargetPolicy.caseSensitive_ = Sensitive;
+        if (RemotePath(output) ? CompareInspect(output, Limits).has_value() : QFileInfo::exists(output)) {
+            capturedOutput = CaptureDirectory(output, TargetPolicy, Limits);
+            checkTarget(capturedOutput->entry_);
+            destination = inventory(*capturedOutput, Limits, Input.directoryCopy_);
+        } else {
+            const auto Parent = CompareInspect(CompareParent(output), Limits);
+            if (!Parent || !Parent->directory_) throw Failure("DirectoryParentMissing");
+            checkTarget(*Parent);
+        }
         QJsonArray actions; QSet<QString> selected;
         for (const auto& row : Comparison.entries_)
         {
@@ -251,14 +298,20 @@ namespace hc::compare
                 std::array<storage::EntrySnapshot, 3> inputs; bool eligible = true;
                 for (std::size_t side = 0; side < 3; ++side)
                 {
-                    const auto& tree = (*Comparison.directories_)[side].entries_; const auto at = tree.constFind(path.toCaseFolded());
+                    const auto& tree = (*Comparison.directories_)[side].entries_; const auto at = tree.constFind((*Comparison.directories_)[side].caseSensitive_ ? path : path.toCaseFolded());
                     if (at == tree.cend() || at->directory_ || at->path_ != path) { eligible = false; break; }
                     inputs[side] = (*Comparison.directories_)[side].Expand(*at);
                 }
                 if (eligible && !DirectoryCopyExtras(Input.directoryCopy_) && InputEncoding(Input, 0) == InputEncoding(Input, 1) && InputEncoding(Input, 0) == InputEncoding(Input, 2) && MergeDirectoryText(inputs, InputEncoding(Input, 0), Limits)) choice = "merge";
             }
             if ((choice == "left" || choice == "right") && !entry[choice].toObject()["present"].toBool()) choice = "omit";
-            actions.append(QJsonObject{{"path", path}, {"choice", choice}, {"reason", status}}); selected.insert(path.toCaseFolded());
+            actions.append(QJsonObject{{"path", path}, {"choice", choice}, {"reason", status}}); selected.insert(Sensitive ? path : path.toCaseFolded());
+        }
+        if (Sensitive) {
+            QStringList Names;
+            for (const auto &Action : actions) if (Action.toObject()["choice"] != "omit") Names.append(Action.toObject()["path"].toString());
+            if (capturedOutput) for (const auto &Entry : capturedOutput->entries_) Names.append(Entry.path_);
+            ValidateDirectoryNames(output, Names);
         }
         if (Input.mirror_ && capturedOutput)
             for (auto it = capturedOutput->entries_.cbegin(); it != capturedOutput->entries_.cend(); ++it)
@@ -282,17 +335,31 @@ namespace hc::compare
             throw Failure("DirectoryTransferRequiresCompleteComparison");
         const auto& source = (*Comparison.directories_)[Source]; const auto& target = (*Comparison.directories_)[1 - Source];
         if (Paths.isEmpty()) throw Failure("DirectoryTransferSelectionMissing");
-        const DirectoryTransferScope Scope(Paths);
+        const DirectoryTransferScope Scope(Paths, source.caseSensitive_);
+        if (source.caseSensitive_ || RemotePath(target.root_)) {
+            ValidateDirectoryNames(target.root_, Paths);
+            QStringList Names;
+            for (const auto &Entry : source.entries_) if (Scope.Contains(source.caseSensitive_ ? Entry.path_ : Entry.path_.toCaseFolded())) Names.append(Entry.path_);
+            for (const auto &Entry : target.entries_) Names.append(Entry.path_);
+            ValidateDirectoryNames(target.root_, Names);
+        }
+        if ((RemotePath(source.root_) || RemotePath(target.root_)) && DirectoryCopyExtras(Input.directoryCopy_))
+            throw Failure("permission.unsupported");
+        checkTarget(target.entry_);
         for (const auto& Path : Paths)
         {
-            const auto Key = Path.toCaseFolded();
+            const auto Key = source.caseSensitive_ ? Path : Path.toCaseFolded();
             if (Key.isEmpty() || !source.entries_.contains(Key)) throw Failure("DirectoryTransferSelectionMissing");
         }
         const auto output = CheckedDirectoryPath(target.root_);
         CheckProtectedInputs(Input, {output}, Limits);
         if (DirectoryPathsOverlap(source.root_, output)) throw Failure("DirectoryOutputOverlapsInput");
         ValidateDirectory(source, Input.directory_, Limits); ValidateDirectory(target, Input.directory_, Limits);
-        const auto destinationSnapshot = CaptureDirectory(output, {}, Limits);
+        DirectoryPolicy TargetPolicy;
+        TargetPolicy.caseSensitive_ = source.caseSensitive_;
+        const auto destinationSnapshot = CaptureDirectory(output, TargetPolicy, Limits);
+        for (auto It = destinationSnapshot.entries_.cbegin(); It != destinationSnapshot.entries_.cend(); ++It)
+            if (Scope.Contains(It.key())) checkTarget(destinationSnapshot.Expand(*It));
         const auto sourceInventory = inventory(source, Limits, Input.directoryCopy_, &Scope), destination = inventory(destinationSnapshot, Limits, Input.directoryCopy_, &Scope);
         QMap<QString, QString> paths;
         for (auto it = source.entries_.cbegin(); it != source.entries_.cend(); ++it)
@@ -316,14 +383,14 @@ namespace hc::compare
     }
     void SaveDirectoryPlan(const QJsonObject& Plan, const QString& Path, Result& Value, const Budget& Limits)
     {
+        if (RemotePath(Path)) throw Failure("DirectoryPlanLocalRequired");
         const auto destination = CheckedDirectoryPath(Path);
         if (DirectoryPathsOverlap(destination, CheckedDirectoryPath(Plan["output"].toObject()["path"].toString()))) throw Failure("DirectoryArtifactOverlapsRoot");
         for (const auto& snapshot : Plan["roots"].toArray())
             if (DirectoryPathsOverlap(destination, CheckedDirectoryPath(snapshot.toObject()["path"].toString()))) throw Failure("DirectoryArtifactOverlapsRoot");
         auto data = QJsonDocument(Plan).toJson(); data.replace("\n", "\r\n");
         if (data.size() > directoryPlanLimit) throw Failure("DirectoryPlanSizeLimit");
-        const auto at = locator(destination); const auto provider = storage::MakeNativeReadProvider(at.kind_);
-        const auto writer = storage::MakeNativeWritableStorage(at.kind_, provider);
+        const auto at = CompareLocation(destination); const auto writer = CompareWriter(at);
         if (require(writer->Inspect(at, context(Limits)))) throw Failure("PlanAlreadyExists");
         SaveRecoveryJournal journal; auto ctx = context(Limits); ctx.writeCheckpoint_ = journal.Checkpoint();
         const auto saved = document::SaveDocumentBytes(*writer, at, {},

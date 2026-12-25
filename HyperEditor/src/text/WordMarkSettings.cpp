@@ -32,7 +32,7 @@ namespace
     QVariant valueOf(const QJsonObject& Data, const QString& Section, const QString& Key)
     {
         const auto Default = hc::defaults::edit::ViewValue(Prefix + Section + QLatin1Char('/') + Key);
-        const auto Stored = Data[Section].toObject()[Key];
+        const auto Stored = Data[Section].toObject().value(Key);
         return (Default.typeId() == QMetaType::Bool ? Stored.isBool() : Stored.isString()) ? Stored.toVariant() : Default;
     }
     Shape shapeOf(const QJsonObject& Data, const QString& Section)

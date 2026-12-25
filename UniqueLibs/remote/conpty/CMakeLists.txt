@@ -1,0 +1,6 @@
+qt_add_library(hc_conpty STATIC conPty.hpp conPty.cpp)
+target_precompile_headers(hc_conpty PRIVATE stdafx.h)
+target_include_directories(hc_conpty PUBLIC "${PROJECT_SOURCE_DIR}")
+target_link_libraries(hc_conpty PUBLIC Qt6::Core PRIVATE advapi32 userenv)
+target_compile_options(hc_conpty PRIVATE /utf-8)
+target_compile_definitions(hc_conpty PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

@@ -67,7 +67,9 @@ QString CColumnMgr::FormatValue(const hc::columns::ColumnDefinition& Column, con
     if (Info && Column.template_.isEmpty() && Column.fieldId_ == "file.attributes" && Value.State() == hc::columns::ValueState::Ready)
         return GetFormattedAttrText(static_cast<DWORD>(Value.Raw().toULongLong()), false);
     if (Info && Column.fieldId_ == "file.size" && Value.State() == hc::columns::ValueState::OnDemand)
-        return Info->Attributes_ & FILE_ATTRIBUTE_REPARSE_POINT ? QObject::tr("<링크>") : QObject::tr("<폴더>");
+        // 서버(SFTP)의 링크는 이름에 가리키는 곳이 보이므로 무엇인지(폴더)를 적는다.
+        return Info->Attributes_ & FILE_ATTRIBUTE_REPARSE_POINT && !(Info->storageEntry_ && Info->storageEntry_->hints_.contains("linkTarget"))
+            ? QObject::tr("<링크>") : QObject::tr("<폴더>");
     const auto Text = hc::columns::Format(Value, Column.format_);
     if (Column.template_.isEmpty() && (Column.fieldId_ == "file.path" || Column.fieldId_ == "file.parentPath" || Column.fieldId_ == "file.relativePath" || Column.fieldId_ == "file.recycle.folder"))
         return QDir::toNativeSeparators(Text);

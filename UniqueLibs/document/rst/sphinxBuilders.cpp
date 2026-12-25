@@ -19,7 +19,6 @@
 #include <QDir>
 #include <QRegularExpression>
 
-DECLARE_CMNLIBSV2_NAMESPACE
 namespace hc::rst {
 
 QStringList sphinxBuilderPresets()

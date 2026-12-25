@@ -102,7 +102,11 @@ void Engine::Begin(quint64 Generation, QJsonObject Request, QJsonArray Buffers, 
     if (request_["query"].toString().isEmpty()) { report(true); return; }
     groups_ = Pattern.Groups();
     for (const auto& Buffer : buffers_) overlayPaths_.insert(pathKey(Buffer.toObject()["path"].toString()));
-    if (!request_["book"].toBool()) {
+    if (request_["remote"].toBool()) {
+        if (!remote_) { report(true, tr("이 폴더에서는 찾을 수 없습니다.")); return; }
+        remoteStop_ = std::stop_source(); remoteFile_.clear();
+    }
+    else if (!request_["book"].toBool()) {
         const auto Root = request_["root"].toString();
         if (!QFileInfo(Root).isDir()) { report(true, tr("검색 루트가 폴더가 아닙니다.")); return; }
         directories_.push_back(std::make_unique<QDirIterator>(Root, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System | QDir::NoSymLinks));
@@ -131,10 +135,11 @@ void Engine::next() {
     while (bufferIndex_ < buffers_.size()) {
         auto Source = buffers_[bufferIndex_++].toObject();
         const auto Path = Source["path"].toString();
-        const auto Relative = QDir(request_["root"].toString()).relativeFilePath(Path);
+        const auto Relative = request_["remote"].toBool() ? Source["relative"].toString("..") : QDir(request_["root"].toString()).relativeFilePath(Path);
         if (!request_["book"].toBool() && (Relative == ".." || Relative.startsWith("../") || (!request_["recursive"].toBool(true) && Relative.contains('/')))) continue;
         if (Included(Relative)) { searchFile(Source); return; }
     }
+    if (request_["remote"].toBool()) { startRemote(); return; }
     QElapsedTimer Budget; Budget.start();
     while (!directories_.empty()) {
         if (stop_) { Stop(); return; }
@@ -151,6 +156,39 @@ void Engine::next() {
         if (Budget.elapsed() >= 4) { QTimer::singleShot(0, this, &Engine::next); return; }
     }
     running_ = false; report(true);
+}
+void Engine::startRemote() {
+    if (!remoteStop_.stop_possible()) { running_ = false; report(true); return; }
+    remoteFrom_ = files_;
+    remote_(this, request_, remoteStop_.get_token(), [this, Generation = generation_](const RemotePage& Page) {
+        if (Generation == generation_ && running_ && !stop_) receiveRemote(Page);
+    });
+}
+void Engine::receiveRemote(const RemotePage& Page) {
+    const auto PreviousRows = rows_, PreviousSource = sourceId_;
+    const auto Fail = [&](const QString& Error) { database_.rollback(); rows_ = PreviousRows; sourceId_ = PreviousSource; Stop(); report(true, Error); };
+    if (!database_.transaction()) { Fail(database_.lastError().text()); return; }
+    QSqlQuery Hits(database_), Files(database_);
+    Hits.prepare("INSERT INTO hits VALUES(?,?,?)"); Files.prepare("INSERT INTO sources VALUES(?,?)");
+    for (const auto& Value : Page.rows_) {
+        auto Row = Value.toObject(); const auto Path = Row["path"].toString();
+        // 열어 둔 문서는 고친 내용으로 이미 찾았다.
+        if (Path.isEmpty() || overlayPaths_.contains(pathKey(Path))) continue;
+        if (Path != remoteFile_) {
+            remoteFile_ = Path;
+            const QJsonObject Source{{"id", QString::number(++sourceId_)}, {"path", Path}, {"relative", Row["relative"]}, {"remote", true}};
+            Files.bindValue(0, sourceId_); Files.bindValue(1, QJsonDocument(Source).toJson(QJsonDocument::Compact));
+            if (!Files.exec()) { Fail(Files.lastError().text()); return; }
+        }
+        Row.remove("path"); Row.remove("relative");
+        Hits.bindValue(0, rows_ + 1); Hits.bindValue(1, sourceId_); Hits.bindValue(2, QJsonDocument(Row).toJson(QJsonDocument::Compact));
+        if (!Hits.exec()) { Fail(Hits.lastError().text()); return; }
+        ++rows_;
+    }
+    if (!database_.commit()) { Fail(database_.lastError().text()); return; }
+    files_ = remoteFrom_ + Page.files_; errors_ = Page.errors_;
+    if (Page.end_) running_ = false;
+    report(Page.end_, Page.message_);
 }
 void Engine::searchFile(QJsonObject Source) {
     current_ = std::move(Source); current_["id"] = QString::number(++sourceId_); sourceInserted_ = false;
@@ -226,7 +264,6 @@ void Engine::Page(quint64 Generation, int First, int Count, QString ReplacementT
     QJsonArray Rows; Replacement Replace(ReplacementText, request_["regex"].toBool(), groups_);
     qint64 PreviousSource = -1; QJsonObject Source; std::unique_ptr<BodyProjection> Body;
     if (Query.exec()) while (Query.next()) {
-        const auto Hit = decodeMatch(Query.value(1).toByteArray());
         const auto SourceId = Query.value(2).toLongLong();
         if (SourceId != PreviousSource) {
             QSqlQuery Lookup(database_); Lookup.prepare("SELECT data FROM sources WHERE id=?"); Lookup.addBindValue(SourceId);
@@ -234,9 +271,17 @@ void Engine::Page(quint64 Generation, int First, int Count, QString ReplacementT
             Source = QJsonDocument::fromJson(Lookup.value(0).toByteArray()).object(); PreviousSource = SourceId;
             Body = Source["body"].toBool() ? std::make_unique<BodyProjection>(Source["sourceText"].toString()) : nullptr;
         }
+        if (Source["remote"].toBool()) {
+            // 원문은 다른 PC 에 있다. 찾을 때 받은 앞뒤 글자를 그대로 보인다.
+            auto Row = QJsonDocument::fromJson(Query.value(1).toByteArray()).object();
+            Row["id"] = Query.value(0).toDouble(); Row["source"] = Source["id"]; Row["path"] = Source["path"];
+            const QFileInfo Display(Source["relative"].toString()); Row["displayPath"] = Display.fileName() + (Display.path() == "." ? QString{} : QStringLiteral(" · ") + Display.path());
+            Rows.append(Row); continue;
+        }
+        const auto Hit = decodeMatch(Query.value(1).toByteArray());
         QJsonObject Row{{"id", Query.value(0).toDouble()}, {"source", Source["id"]}, {"path", Source["path"]}, {"document", Source["document"]}, {"resource", Source["resource"]}, {"chapter",Source["chapter"]},
             {"start", double(Hit.range_.start_)}, {"length", double(Hit.range_.length_)}, {"line", double(Hit.line_)}, {"column", double(Hit.column_)}};
-        const auto Relative=request_["book"].toBool()?Source["path"].toString():QDir(request_["root"].toString()).relativeFilePath(Source["path"].toString());
+        const auto Relative=request_["book"].toBool()?Source["path"].toString():request_["remote"].toBool()?Source["relative"].toString():QDir(request_["root"].toString()).relativeFilePath(Source["path"].toString());
         const QFileInfo Display(Relative);Row["displayPath"]=Display.fileName()+(Display.path()=="."?QString{}:QStringLiteral(" · ")+Display.path());
         // An untitled or recovered buffer has no path of its own to show ("새 문서 2").
         if(const auto Name=Source["displayName"].toString();!Name.isEmpty())Row["displayPath"]=Name;
@@ -262,7 +307,7 @@ void Engine::Page(quint64 Generation, int First, int Count, QString ReplacementT
     }
     emit PageReady(Generation, First, Rows, PreviewVersion);
 }
-void Engine::Stop() { stop_ = true; running_ = false; directories_.clear(); if (worker_ && worker_->IsRunning() && worker_->Busy()) worker_->Cancel(); }
+void Engine::Stop() { stop_ = true; running_ = false; directories_.clear(); remoteStop_.request_stop(); if (worker_ && worker_->IsRunning() && worker_->Busy()) worker_->Cancel(); }
 void Engine::Shutdown() { Stop(); delete worker_; worker_ = nullptr; QThread::currentThread()->quit(); }
 bool Engine::journal() {
     if (journal_.isOpen()) return true;
@@ -299,6 +344,7 @@ bool Engine::journal() {
 void Engine::Apply(quint64 Generation, QString Scope, QJsonArray Ids, QString ReplacementText) {
     if (Generation != generation_ || applying_ || !database_.isOpen() || (running_ && Scope=="all")) { emit ApplyProgress(false,0,tr("검색 상태가 바뀌었거나 전체 검색이 완료되지 않았습니다."));return; }
     if(running_)Stop();
+    if (request_["remote"].toBool()) { emit ApplyProgress(false,0,tr("다른 PC의 파일은 찾기만 할 수 있습니다."));return; }
     if (!journal()) { emit ApplyProgress(false, 0, tr("되돌리기 기록을 만들지 못했습니다.")); return; }
     Replacement Replace(ReplacementText, request_["regex"].toBool(), groups_);
     if (!Replace.Error().isEmpty()) { emit ApplyProgress(false, 0, Replace.Error()); return; }

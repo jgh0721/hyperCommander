@@ -58,6 +58,7 @@ namespace hc::search
             QString group_, key_;
             index::SearchExpression test_;
             bool selected_, size_;
+            std::optional<quint32> source_;
             qsizetype count_ = 0;
         };
         QList<Item> Items;
@@ -68,7 +69,7 @@ namespace hc::search
             if (!Current.empty()) ++Required;
             for (const auto& O : G.options_)
                 if (O.enabled_) Items.append({G.id_, O.id_, index::SearchExpression(O.expression_, true),
-                    Current.contains(O.id_), G.id_ == "size"});
+                    Current.contains(O.id_), G.id_ == "size", O.source_});
         }
         FacetCounts Counts;
         Counts.partial_ = !Complete;
@@ -82,6 +83,7 @@ namespace hc::search
             qsizetype Passed = 0;
             for (qsizetype J = 0; J < Items.size(); ++J) {
                 const auto& Item = Items.at(J);
+                if (Item.source_ && *Item.source_ != Row.source_) continue;
                 if ((Item.size_ && (Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY)) || !Item.test_.Matches(Name, Row)) continue;
                 Hits.append(J);
                 if (Item.selected_ && Last != Item.group_) { Last = Item.group_; ++Passed; }

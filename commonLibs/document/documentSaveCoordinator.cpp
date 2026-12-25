@@ -16,7 +16,11 @@ namespace hc::document
             return Error{ErrorCategory::Unsupported, "document-verified-write-unavailable", Writer.Id()};
         Context.expectedWriteBytes_ = TotalBytes;
         CopyOptions Options; Options.metadata_ = false; Options.verify_ = true;
-        auto Opened = Writer.BeginCopy(std::move(Destination), std::move(Expected), Options, Context);
+        // The SFTP writer checks the editor's opening hash only in an edit transaction.
+        // Both paths still verify the staged bytes below before committing them.
+        const bool Edit = Destination.kind_ == LocatorKind::Plugin && Destination.root_.starts_with("sftp://");
+        auto Opened = Edit ? Writer.BeginWrite(std::move(Destination), std::move(Expected), Context)
+                           : Writer.BeginCopy(std::move(Destination), std::move(Expected), Options, Context);
         if (!Opened.HasValue()) return Opened.Failure();
         auto& Session = *Opened.Value();
         // Keep the original failure, but preserve cleanup evidence if abort also fails.

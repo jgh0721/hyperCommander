@@ -10,7 +10,8 @@
 
 namespace hc::search
 {
-    SnippetRequests::SnippetRequests(OpenIndex Open, QObject* Parent) : QObject(Parent), open_(std::move(Open))
+    SnippetRequests::SnippetRequests(OpenIndex Open, QObject* Parent, quint32 Source)
+        : QObject(Parent), open_(std::move(Open)), source_(Source)
     {
         quiet_.setSingleShot(true);
         quiet_.setTimerType(Qt::PreciseTimer);
@@ -27,7 +28,7 @@ namespace hc::search
         const auto Phrase = Search.content_ && Search.Valid() && !Search.pending_ ? Search.expression_ : QString{};
         if (open_ && !Phrase.isEmpty() && First >= 0) {
             for (int I = First; I <= Last && I < Rows.size(); ++I)
-                Next.insert(I,{Rows[I].path_,Rows[I].modified_});
+                if (Rows[I].source_ == source_) Next.insert(I,{Rows[I].path_,Rows[I].modified_});
         }
         // 문구와 옵션은 캐시 전체의 공통 키다. 페이지 추가로 가시 행이 그대로면 진행 중인 요청도 유지한다.
         if (phrase_ != Phrase || options_ != Search.options_ || supported_ != Supported) {

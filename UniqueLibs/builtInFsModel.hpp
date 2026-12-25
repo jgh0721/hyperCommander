@@ -12,6 +12,7 @@
 #include "commonLibs/columns/columnGrouping.hpp"
 #include "commonLibs/columns/pathRowIndex.hpp"
 #include "qtWorkspaceState.hpp"
+#include "remote/panelLocation.hpp"
 #include "qtDirectoryTracker.hpp"
 #include "qtPagedStorage.hpp"
 #include "cmnTypeDefs.hpp"
@@ -22,6 +23,7 @@
 #include "commonLibs/columns/sortCollector.hpp"
 namespace hc::permissions { class DirectoryElevationSession; }
 namespace hc::search { class EverythingSession; }
+namespace hc::remote::panel { class PeerWatch; }
 
 // https://github.com/KubaO/stackoverflown/blob/master/questions/icon-proxy-39144638/main.cpp
 
@@ -158,8 +160,8 @@ public:
     void EndInlineRenameOrder();
     void ApplyRefreshSettings();
     bool IsAutomaticRefresh() const { return automaticRefresh_; }
-    // An automatic rescan retains the published location and entry snapshot.
-    bool CanUseSnapshot() const { return !loading_ || automaticRefresh_; }
+    // An automatic rescan retains the published location and entry snapshot. So does reading a remote folder again.
+    bool CanUseSnapshot() const { return !loading_ || automaticRefresh_ || rereading_; }
     void NotifyNetworkChange();
     void NotifyComputerChange();
     void SetPlaceholder(const hc::storage::Locator& Location, const QString& Reason, bool Pending = false);
@@ -216,7 +218,7 @@ public:
     bool RetryFailedNavigation(bool Elevated = false);
     void DismissNavigationError();
 
-    QString                         GetCurrentPathWithRoot() const override { return recoveryLocation_ ? QString::fromStdString(recoveryLocation_->root_) : retrieveRootWithPath(); }
+    QString                         GetCurrentPathWithRoot() const override { return recoveryLocation_ ? hc::remote::panel::StoredPath(*recoveryLocation_) : retrieveRootWithPath(); }
     QString                         GetName( const QModelIndex& Index ) const;
     void                            SetColorScheme(const TyColorScheme& Scheme) override;
     void                            ApplyDisplaySettings();
@@ -431,6 +433,9 @@ private:
     hc::columns::CellValue readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent = true, bool Collect = false) const;
     hc::columns::CellValue evaluateColumn(const nsHC::TySpFileSource& Item, const Column& Binding, bool Request, bool Sort = false, bool Visible = false) const;
     QString queryPath(const nsHC::TySpFileSource& Item) const;
+    // 열 값을 묻는 이름. 파일 시스템 플러그인의 위치는 로컬 경로가 없으므로 위치 자체를 쓴다.
+    QString fieldPath(const nsHC::TySpFileSource& Item) const;
+    QHash<qint64, QPixmap> pluginIcons_;
     void columnResultsReady(const QSet<QString>& Paths);
     void notifyResumedColumns();
     QTimer queryRefreshTimer_;
@@ -582,6 +587,7 @@ private:
     };
     std::unique_ptr<QtDirectoryTracker> tracker_;
     std::vector<RetainedDirectoryListing> retainedDirectories_;
+    hc::remote::panel::PeerWatch*   peerWatch_ = nullptr;
     bool                            watchEnabled_ = false;
     bool                            watchRetained_ = false, windowWatchSuspended_ = false;
     bool                            entryRefreshBusy_ = false;
@@ -589,6 +595,8 @@ private:
     bool                            directoryWatchGap_ = false;
     bool                            selectionInputActive_ = false;
     bool                            autoRefreshRequested_ = false, automaticRefresh_ = false;
+    // 보고 있던 원격 폴더를 다시 읽는 중. 새 목록이 다 올 때까지 이전 목록으로 작업할 수 있다.
+    bool                            rereading_ = false;
     QElapsedTimer                   watchedFileJob_; // 감시에 맡긴 마지막 파일 작업. 새로 읽기 시작하면 지운다.
     bool                            appendOrder_ = false;
     std::optional<hc::storage::Locator> placeholder_;

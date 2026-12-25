@@ -127,7 +127,24 @@ include(cmake/TagChromaprint.cmake)
 include(cmake/TagXmp.cmake)
 include(cmake/TagExifTool.cmake)
 set(HC_SELECTED_SCRIPT_RUNTIME "sol2")
+add_subdirectory(commonLibs/remote)
+qt_add_library(hc_remote_ui STATIC UniqueLibs/remote/ui/questions.cpp
+    UniqueLibs/remote/ui/connections.cpp UniqueLibs/remote/ui/connections.hpp)
+target_compile_options(hc_remote_ui PRIVATE /utf-8)
+target_compile_definitions(hc_remote_ui PRIVATE NOMINMAX)
+target_link_libraries(hc_remote_ui PUBLIC hc_remote_wire Fm::widgets Fm::style Qt6::Widgets bcrypt)
+# The product and the tests each bring their own client.
+qt_add_library(hc_remote_shell STATIC UniqueLibs/remote/shellSession.cpp UniqueLibs/remote/shellSession.hpp)
+target_compile_options(hc_remote_shell PRIVATE /utf-8)
+target_compile_definitions(hc_remote_shell PRIVATE NOMINMAX)
+target_include_directories(hc_remote_shell PRIVATE "${PROJECT_SOURCE_DIR}/commonLibs/remote")
+target_link_libraries(hc_remote_shell PUBLIC hc_remote_wire)
 add_subdirectory(commonLibs/scripting)
+add_subdirectory(commonLibs/terminal)
+add_subdirectory(UniqueLibs/terminal)
+add_subdirectory(UniqueLibs/remote/conpty)
+add_subdirectory(UniqueLibs/remote/peer)
+add_subdirectory(UniqueLibs/remote/peer/compare)
 add_subdirectory(UniqueLibs/passwords)
 
 qt_add_library(hc_viewer_core STATIC
@@ -167,6 +184,7 @@ qt_add_library(hc_viewer_qt STATIC
 target_link_libraries(hc_viewer_qt PUBLIC hc_viewer_core hc_plugin_viewer_qt Qt6::Widgets PRIVATE Fm::widgets)
 target_compile_options(hc_viewer_qt PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 
+add_subdirectory(HyperCommanderBuiltInPlugin/HyperSsh)
 add_subdirectory(pluginHost)
 include(cmake/TextEditorEngines.cmake)
 # SQLite 문서(설계 261113 8.4 · 9절). 제품은 Qt 키트의 sqlite3.dll(SEE 포함, SQLITE_DLL=1) 하나를 C API 로 쓴다.
@@ -344,6 +362,7 @@ if(BUILD_TESTING)
     set_property(SOURCE HyperCommanderBuiltInPlugin/HyperViewer/viewerHostBridge.cpp
         DIRECTORY HyperCommanderBuiltInPlugin/HyperViewer APPEND PROPERTY COMPILE_DEFINITIONS HC_TEST_DOCUMENT_CACHE)
     add_subdirectory(tests)
+    add_subdirectory(tests/remote)
 elseif(HC_BUILD_CONTENT_BENCH)
     add_subdirectory(tests/contentBench)
 endif()
@@ -359,7 +378,7 @@ if(HC_BUILD_INSPECTOR OR HC_ENABLE_INSPECTOR_PROBE)
 endif()
 hc_finalize_qt_deployment()
 add_dependencies(HyperCommander hc_tag_notices)
-add_dependencies(hc_deploy hc_tag_package hc_tag_notices hc_iso_package hc_hyperviewer_package)
+add_dependencies(hc_deploy hc_hyperssh_package hc_tag_package hc_tag_notices hc_iso_package hc_hyperviewer_package)
 
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
     # Build the maintained .vcxproj, not the generated CMake project. Keep its

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "binarySession.hpp"
+#include "compareStorage.hpp"
 
 /// 모듈
 #include "controllerMemory.hpp"
@@ -36,7 +37,7 @@ namespace hc::compare
         template<class T> T checked(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
+        { return CompareLocation(Path); }
         storage::OperationContext context(const Budget& Limits)
         { storage::OperationContext Context; Context.deadline_ = Limits.deadline_; Context.workerRead_ = true; Context.denyConcurrentMutation_ = true; return Context; }
         void append(QFile& File, const char* Data, qint64 Count)
@@ -71,14 +72,15 @@ namespace hc::compare
                 : limits_(Limits), context_(context(Limits))
             {
                 limits_.Check();
-                document_.original_.path_ = QFileInfo(Path).absoluteFilePath();
+                document_.original_.path_ = ComparePath(Path);
                 const auto At = locator(document_.original_.path_);
-                provider_ = storage::MakeNativeReadProvider(At.kind_);
+                provider_ = CompareReader(At);
                 const auto Entry = checked(provider_->Resolve(At, context_).get());
                 if (Entry.directory_ || (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) ||
                     Entry.size_ > quint64(std::numeric_limits<qint64>::max()))
                     throw Failure("BinaryExpectedRegularFile");
                 document_.original_.entry_ = Entry;
+                ObserveRemote(document_.original_);
                 document_.size_ = qint64(Entry.size_);
                 stream_ = checked(provider_->OpenRead(Entry.id_, context_).get());
                 if (document_.size_) document_.pieces_.push_back({std::make_shared<BinaryBacking>(), 0, document_.size_});
@@ -156,12 +158,12 @@ namespace hc::compare
     void BinarySourceLock::Release() { if(auto Handle=handle_.exchange(nullptr))CloseHandle(Handle); }
     void SetBinarySourceLock(BinaryDocument& Document,qint64 UnlockedMiB,const Budget& Limits)
     {
-        if(UnlockedMiB<0||Document.size_<=UnlockedMiB*Block||Document.original_.path_.isEmpty()){if(Document.lock_)Document.lock_->Release();Document.lock_.reset();return;}
+        if(RemotePath(Document.original_.path_)||UnlockedMiB<0||Document.size_<=UnlockedMiB*Block||Document.original_.path_.isEmpty()){if(Document.lock_)Document.lock_->Release();Document.lock_.reset();return;}
         if(Document.lock_&&Document.lock_->handle_.load())return;
         Limits.Check();auto Lock=std::make_shared<BinarySourceLock>();const auto Path=QDir::toNativeSeparators(Document.original_.path_);
         const auto Handle=CreateFileW(reinterpret_cast<LPCWSTR>(Path.utf16()),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
         if(Handle==INVALID_HANDLE_VALUE)throw Failure("BinarySourceLockFailed");Lock->handle_.store(Handle);
-        auto At=locator(Document.original_.path_);auto Provider=storage::MakeNativeReadProvider(At.kind_);
+        auto At=locator(Document.original_.path_);auto Provider=CompareReader(At);
         if(checked(Provider->Resolve(At,context(Limits)).get()).id_.revision_!=Document.original_.entry_.id_.revision_)throw Failure("BinaryChangedBeforeLock");
         Document.lock_=std::move(Lock);
     }
@@ -197,7 +199,7 @@ namespace hc::compare
             Offset += Input.Read(Offset).size();
             if (Limits.progress_) Limits.progress_->Publish(ComparisonProgress::Phase::Read, Offset, Result.size_, Item);
         }
-        Result.hash_ = Input.Complete();
+        Result.original_.streamedHash_ = Result.hash_ = Input.Complete();
         return Result;
     }
     BinaryDocument ConvertBinary(const BinaryDocument& Document, const QString& Format, const Budget& Limits)
@@ -444,7 +446,7 @@ namespace hc::compare
         std::array<BinaryInput, 2> Inputs{BinaryInput(Paths[0], Limits), BinaryInput(Paths[1], Limits)};
         auto Result = compareDocuments({Inputs[0].Document(), Inputs[1].Document()}, Mode, Limits,
             [&](int Side, const BinaryDocument&, qint64 Offset) { return Inputs[Side].Read(Offset); }, &Progress);
-        for (int Side = 0; Side < 2; ++Side) Result->documents_[Side].hash_ = Inputs[Side].Complete();
+        for (int Side = 0; Side < 2; ++Side) Result->documents_[Side].original_.streamedHash_ = Result->documents_[Side].hash_ = Inputs[Side].Complete();
         return Result;
     }
     QJsonObject BinaryComparison::Json() const
@@ -482,7 +484,7 @@ namespace hc::compare
     }
     storage::DestinationExpectation InspectBinaryTarget(const QString& Path, const Budget& Limits)
     {
-        const auto At = locator(Path); auto Provider = storage::MakeNativeReadProvider(At.kind_); auto Writer = storage::MakeNativeWritableStorage(At.kind_, Provider);
+        const auto At = locator(Path); auto Writer = CompareWriter(At);
         auto Entry = checked(Writer->Inspect(At, context(Limits))); return {bool(Entry), Entry ? Entry->id_.revision_ : std::nullopt};
     }
     BinaryDocument SaveBinary(const Request& Input, const BinaryDocument& Document, const QString& Path, const storage::DestinationExpectation& Expected, const Budget& Limits)
@@ -490,20 +492,23 @@ namespace hc::compare
         Limits.Check(); CheckProtectedInputs(Input, {Path}, Limits);
         if(Document.lock_)Document.lock_->Release();
         if (Document.format_ != "raw") { auto Guard = Input; Guard.protectedInputs_.append(Document.original_.path_); CheckProtectedInputs(Guard, {Path}, Limits); }
-        const auto At = locator(Path); auto Provider = storage::MakeNativeReadProvider(At.kind_); auto Writer = storage::MakeNativeWritableStorage(At.kind_, Provider); auto Context = context(Limits);
+        const auto At = locator(Path); auto Writer = CompareWriter(At); auto Context = context(Limits);
         auto GuardedExpected = Expected;
         if (!Document.original_.path_.isEmpty()) {
             // Save As must retain the open-time revision when it names the original, including hard links.
             auto Target = checked(Writer->Inspect(At, Context));
-            const auto OriginalPath = QFileInfo(Document.original_.path_).absoluteFilePath();
-            bool Same = QFileInfo(Path).absoluteFilePath().compare(OriginalPath, Qt::CaseInsensitive) == 0;
+            const auto OriginalPath = ComparePath(Document.original_.path_);
+            bool Same = CompareKey(ComparePath(Path)) == CompareKey(OriginalPath);
             if (Target && Target->id_.revision_ && Document.original_.entry_.id_.revision_) {
                 const auto A = QString::fromStdString(Target->id_.revision_->token_);
                 const auto B = QString::fromStdString(Document.original_.entry_.id_.revision_->token_);
                 const auto OffsetA = A.indexOf(":identity:"), OffsetB = B.indexOf(":identity:");
                 Same = Same || (OffsetA >= 0 && OffsetB >= 0 && A.mid(OffsetA) == B.mid(OffsetB));
             }
-            if (Same) GuardedExpected = {Document.original_.exists_, Document.original_.entry_.id_.revision_};
+            if (Same) {
+                GuardedExpected = {Document.original_.exists_, Document.original_.entry_.id_.revision_};
+                if (RemotePath(Path)) Writer = CompareWriter(At, CompareBaseline(Document.original_));
+            }
         }
         SaveRecoveryJournal Journal; Context.writeCheckpoint_ = Journal.Checkpoint(); std::unique_ptr<storage::IWriteSession> Output; bool Committed = false;
         try {

@@ -14,9 +14,11 @@
 #include <QFutureWatcher>
 #include <QtConcurrentRun>
 #include <type_traits>
+#include "rst/sphinxBuilders.hpp"
 #include "rst/sphinxDiagnosticsStore.hpp"
 #include "rst/sphinxScanner.hpp"
 #include "rst/uvDownloader.hpp"
+#include "rst/uvTaskRunner.hpp"
 
 /// UIs
 #include "text/QTextView.h"
@@ -28,6 +30,11 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/remote/linkFailure.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
+#include "UniqueLibs/remote/shellSession.hpp"
+#include "UniqueLibs/scratchSession.hpp"
+#include "remotePath.hpp"
 
 /// 공통 라이브러리
 
@@ -60,6 +67,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QStringDecoder>
 #include <QTabWidget>
 #include <QToolBar>
 #include <QToolButton>
@@ -150,7 +158,7 @@ namespace hc::document
     }
 
     RstDocumentView::RstDocumentView( QTextView* Source, const QString& Path, const bool Editor, QWidget* Parent )
-        : QWidget( Parent ), source_( Source ), path_( Path ), editorHost_( Editor ), workspace_( hc::rst::RstWorkspace() )
+        : QWidget( Parent ), source_( Source ), editorHost_( Editor ), workspace_( hc::rst::RstWorkspace() )
     {
         setObjectName( "rstDocumentView" );
         auto* Layout = new QVBoxLayout( this );
@@ -330,7 +338,7 @@ namespace hc::document
 
         // ── 편집기와 미리보기 화면 ──
         editor_ = new hc::rst::RstEditor( source_, this );
-        editor_->setFilePath( path_ );
+        place( Path );
         connect( preview_, &RstPreviewProcess::ContextRequested, this, &RstDocumentView::showPreviewMenu );
         connect( preview_, &RstPreviewProcess::LinkActivated, this, &RstDocumentView::openLink );
         connect( preview_, &RstPreviewProcess::PageChanged, this, &RstDocumentView::pageChanged );
@@ -424,14 +432,7 @@ namespace hc::document
             if( !isActive() ) return;
             if( Text.isEmpty() ) hideBanner( Banner::Note ); else showBanner( Banner::Note, Text );
         } );
-        connect( workspace_, &WorkspaceController::projectBuildStarted, this, [ this ] {
-            projectBuilding_ = true;
-            if( isActive() ) {
-                setProblemsVisible( true, false ); problems_->setCurrentWidget( log_ );
-                if( panelsTaken_ ) emit ToolPanelRequested( QStringLiteral( "output" ) );
-            }
-            emit Changed();
-        } );
+        connect( workspace_, &WorkspaceController::projectBuildStarted, this, &RstDocumentView::buildStarted );
         connect( workspace_, &WorkspaceController::projectBuildFinished, this,
             [ this ]( const QString&, const QString&, const QString& Output, const bool Ok, const bool Cancelled ) {
                 projectBuilding_ = false;
@@ -619,11 +620,32 @@ namespace hc::document
         preview_->SetShortcuts( Keys );
     }
 
+    void RstDocumentView::place( const QString& Path )
+    {
+        const bool Remote = RemotePath( Path );
+        if( Remote ) {
+            // 서버의 파일 이름에는 '\' 처럼 이 PC 에서 폴더를 벗어나는 글자가 있을 수 있다.
+            static const QRegularExpression Unusable( QStringLiteral( R"([\\/:*?"<>|\x00-\x1F])" ) );
+            const auto Name = QUrl::fromPercentEncoding( Path.section( QLatin1Char( '/' ), -1 ).toUtf8() ).replace( Unusable, QStringLiteral( "_" ) );
+            if( standIn_ && QFileInfo( path_ ).fileName() == Name ) return;
+            standIn_ = std::make_unique< QTemporaryDir >( hc::scratch::Session::Current().Template( QStringLiteral( "rst-remote" ) ) );
+            path_ = standIn_->filePath( Name );
+            // 이 PC 에 둘 수 없는 이름이면 파일이 생기지 않고, 그때는 미리보기만 없다.
+            static_cast< void >( QFile( path_ ).open( QIODevice::NewOnly ) );
+        } else {
+            standIn_.reset();
+            path_ = Path;
+        }
+        editor_->setStandIn( Remote );
+        editor_->setFilePath( path_ );
+    }
+
     void RstDocumentView::SetPath( const QString& Path )
     {
         if( Path.isEmpty() || path_ == Path ) return;
-        path_ = Path;
-        editor_->setFilePath( Path );
+        const QString Previous = path_;
+        place( Path );
+        if( path_ == Previous ) return;
         // 조율자가 경로가 바뀐 것을 보고 프로젝트를 다시 찾는다.
         if( isActive() ) workspace_->setActiveDocument( editor_ ); else activate();
         emit Changed();
@@ -736,7 +758,8 @@ namespace hc::document
     {
         if( !actions_.contains( Id ) || !actions_[ Id ]->isEnabled() ) return false;
         const auto* Project = workspace_->projectOf( editor_ );
-        if( Id == "rst.buildProject" ) return Project != nullptr && !projectBuilding_ && workspace_->pythonEnvironment()->isReady();
+        if( Id == "rst.buildProject" )
+            return !projectBuilding_ && ( remoteProject_ || ( Project != nullptr && workspace_->pythonEnvironment()->isReady() ) );
         if( Id == "rst.cancelBuild" ) return projectBuilding_;
         if( Id == "rst.openConf" || Id == "rst.openProjectFolder" || Id == "rst.openBuildFolder" ) return Project != nullptr;
         if( Id == "rst.restartServer" ) return !workspace_->projectIdOf( editor_ ).isEmpty() && workspace_->pythonEnvironment()->isReady();
@@ -815,6 +838,7 @@ namespace hc::document
         else if( Id == "rst.goToReference" ) { if( !isActive() ) activate(); workspace_->requestReferenceNavigation(); }
         else if( Id == "rst.showInPreview" ) showLineInPreview( editor_->caretLine() );
         else if( Id == "rst.buildProject" ) buildProject();
+        else if( Id == "rst.cancelBuild" && remoteBuild_ ) finishRemote( tr( "빌드를 취소했습니다." ), false );
         else if( Id == "rst.cancelBuild" ) workspace_->cancelProjectBuild();
         else if( Id == "rst.openConf" ) openProjectFile( hc::rst::toQString( Project->confPath ) );
         else if( Id == "rst.openProjectFolder" ) OpenFolder( hc::rst::toQString( Project->rootPath ) );
@@ -1423,8 +1447,86 @@ namespace hc::document
         return workspace_->isVirtualDocument( editor_ ) ? tr( "가상 프로젝트" ) : QString();
     }
 
+    void RstDocumentView::buildStarted()
+    {
+        projectBuilding_ = true;
+        if( isActive() ) {
+            setProblemsVisible( true, false ); problems_->setCurrentWidget( log_ );
+            if( panelsTaken_ ) emit ToolPanelRequested( QStringLiteral( "output" ) );
+        }
+        emit Changed();
+    }
+
+    void RstDocumentView::BuildRemoteProject( const RemoteSphinxProject& Project )
+    {
+        if( !remoteBuild_ ) remoteProject_ = Project;
+        buildProject();
+    }
+
+    void RstDocumentView::buildRemote()
+    {
+        const auto Project = *remoteProject_;
+        const auto Where = remote::Parse( Project.folder_ );
+        if( !Where ) return;
+        const QString Folder = QUrl::fromPercentEncoding( Project.folder_.section( QLatin1Char( '/' ), 3 ).toUtf8() );
+        SphinxBuildDialog Dialog( Folder.section( QLatin1Char( '/' ), -1 ), Folder, this, Project.name_ );
+        if( Dialog.exec() != QDialog::Accepted || remoteBuild_ ) return;
+        const QString Output = Dialog.OutputDirectory(), Below = hc::rst::sphinxMakeModeSubdirectory( Dialog.Builder() );
+        const QString Result = Below.isEmpty() ? Output : Output + QLatin1Char( '/' ) + Below;
+        remoteBuild_ = std::make_unique< remote::ShellSession >( Project.client_, Project.computer_ );
+        auto* Build = remoteBuild_.get();
+
+        // 한 글자나 한 줄이 두 조각으로 나뉘어 올 수 있다.
+        struct Lines { QStringDecoder decode_{ QStringDecoder::Utf8 }; QString rest_; };
+        const auto Text = std::make_shared< Lines >();
+        const auto Show = [ this, Text ]( const bool Last ) {
+            for( qsizetype End; ( End = Text->rest_.indexOf( QLatin1Char( '\n' ) ) ) >= 0; Text->rest_.remove( 0, End + 1 ) )
+                appendLog( hc::rst::stripAnsiEscapes( Text->rest_.left( End ) ).trimmed() );
+            if( Last ) appendLog( hc::rst::stripAnsiEscapes( std::exchange( Text->rest_, {} ) ).trimmed() );
+        };
+        connect( Build, &remote::ShellSession::Output, this, [ this, Build, Text, Show ]( const QByteArray& Bytes ) {
+            Text->rest_ += Text->decode_( Bytes );
+            Show( false );
+            Build->Applied( Bytes.size() );
+        } );
+        connect( Build, &remote::ShellSession::Failed, this, [ this, Project, Output ]( const QString& Code ) {
+            finishRemote( Code == QLatin1String( "build.project" ) ? tr( "%1에서 conf.py를 찾지 못했습니다." ).arg( Project.name_ )
+                : Code == QLatin1String( "build.python" ) ? tr( "%1의 HyperEditor에 Python 환경이 없습니다. 그 PC에서 reStructuredText 문서를 열어 환경을 준비한 뒤 다시 빌드하세요." ).arg( Project.name_ )
+                : Code == QLatin1String( "build.output" ) ? tr( "%1에 출력 폴더를 만들지 못했습니다: %2" ).arg( Project.name_, QDir::toNativeSeparators( Output ) )
+                : Code == QLatin1String( "shell.unavailable" ) ? tr( "%1에서 터미널과 명령 실행을 허용하지 않아 빌드할 수 없습니다." ).arg( Project.name_ )
+                : remote::panel::Explain( Code, { .name_ = Project.name_, .host_ = Project.name_, .peer_ = true } ).description_, true );
+        } );
+        connect( Build, &remote::ShellSession::Ended, this, [ this, Project, Where, Result, Show ]( const bool Lost, const std::optional< int > Code ) {
+            Show( true );
+            if( Lost ) { finishRemote( tr( "%1과의 연결이 끊겨 빌드 결과를 알 수 없습니다." ).arg( Project.name_ ), true ); return; }
+            if( Code != 0 ) { finishRemote( tr( "빌드 실패 (종료 코드 %1). 로그를 확인하십시오." ).arg( Code.value_or( -1 ) ), true ); return; }
+            finishRemote( tr( "빌드 완료: %1" ).arg( Project.name_ + QLatin1Char( ' ' ) + QDir::toNativeSeparators( Result ) ), false );
+            if( !isActive() || !hc::rst::Settings().value( QStringLiteral( "build/openWhenDone" ), true ).toBool() ) return;
+            if( const auto To = remote::panel::Within( *Where, Result, {} ) ) emit RemoteFolderRequested( remote::Uri( *To ) );
+        } );
+        appendLog( tr( "빌드 시작: %1 → %2" ).arg( Project.name_ + QLatin1Char( ' ' ) + QDir::toNativeSeparators( Folder ), QDir::toNativeSeparators( Output ) ) );
+        buildStarted();
+        Build->Build( Folder, Dialog.Builder(), Output );
+    }
+
+    void RstDocumentView::finishRemote( const QString& Message, const bool Failed )
+    {
+        // 신호를 낸 개체를 그 신호 안에서 지우지 않는다. 지우면 상대 PC 의 빌드도 끝난다.
+        remoteBuild_->disconnect( this );
+        remoteBuild_.release()->deleteLater();
+        projectBuilding_ = false;
+        appendLog( Message );
+        emit Changed();
+        if( Failed && isActive() ) hc::ui::MessageDialog::warning( this, tr( "빌드" ), Message );
+    }
+
     void RstDocumentView::buildProject()
     {
+        if( remoteProject_ ) {
+            if( remoteBuild_ ) hc::ui::MessageDialog::information( this, tr( "빌드" ), tr( "빌드가 이미 돌고 있습니다. 끝난 뒤에 다시 요청하세요." ) );
+            else buildRemote();
+            return;
+        }
         const auto* Project = workspace_->projectOf( editor_ );
         if( !Project ) return;
         if( workspace_->isProjectBuildRunning() ) {

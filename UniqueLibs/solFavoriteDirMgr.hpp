@@ -2,6 +2,7 @@
 
 #include "concurrent/cmnSingleton.hpp"
 #include "cmnTypeDefs.hpp"
+#include <optional>
 
 class CFavoriteDirMgr : public ISettings
 {
@@ -30,12 +31,15 @@ public:
 
     bool                            ApplyConfiguration( QVector<TyFavoriteDir> Items, TyEnDrivesOn DrivesOn );
 
+    /// Ctrl+G 연결 묶음의 위치를 드라이브 및 셸 경로와 별도로 보관한다.
+    TyEnDrivesOn GetConnectionsOn() const { return connectionsOn_; }
     TyEnDrivesOn GetShellPathsOn() const { return shellPathsOn_; }
     QStringList GetShellPaths() const { return shellPaths_; }
     struct TyShellPath { QString Id; QString Name; };
     static QVector<TyShellPath> ShellPathChoices();
     static QString ResolveShellPath(const QString& Id);
-    bool ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrivesOn DrivesOn, TyEnDrivesOn ShellPathsOn, QStringList ShellPaths);
+    bool ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrivesOn DrivesOn, TyEnDrivesOn ShellPathsOn, QStringList ShellPaths,
+                            std::optional<TyEnDrivesOn> ConnectionsOn = {});
     void                            ConstructDirMenu( QMenu* Menu );
 
 public slots:
@@ -52,6 +56,7 @@ private:
     void createShellPaths(QMenu* Menu);
     // 프로세스·서비스 보기로 가는 하위 메뉴
     void createSystemTools( QMenu* Menu );
+    TyEnDrivesOn connectionsOn_ = DRIVES_ON_BOTTOM;
     TyEnDrivesOn shellPathsOn_ = DRIVES_ON_NONE;
     QStringList shellPaths_;
     void                            createDrives( QMenu* Menu );

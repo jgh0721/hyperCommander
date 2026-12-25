@@ -46,17 +46,24 @@ namespace hc::search
     }
 
     ResultModel::ResultModel(const ResultCache& Cache, QObject* Parent)
-        : QAbstractTableModel(Parent), icon_(ShellIcon), cache_(Cache) {}
+        : QAbstractTableModel(Parent), icon_(ShellIcon), cache_(&Cache) {}
+
+    void ResultModel::SetCache(const ResultCache& Cache)
+    {
+        replaced_ |= cache_ != &Cache;
+        cache_ = &Cache;
+    }
 
     void ResultModel::Sync(const Query& Input)
     {
-        const int Rows = int(cache_.Rows().size());
+        const int Rows = int(cache_->Rows().size());
         if (Input.Valid() && Input.content_ != query_.content_) {
             query_ = Input;
             emit headerDataChanged(Qt::Horizontal,Name,Path);
         }
-        if (view_ != cache_.View()) {
-            view_ = cache_.View();
+        if (view_ != cache_->View() || replaced_) {
+            replaced_ = false;
+            view_ = cache_->View();
             beginResetModel();
             count_ = Rows;
             query_ = Input;
@@ -79,7 +86,7 @@ namespace hc::search
 
     QString ResultModel::Caption(int Column)
     {
-        return QStringList{"이름","경로","크기","수정한 날짜","속성"}.value(Column);
+        return QStringList{"이름","경로","크기","수정한 날짜","속성","PC"}.value(Column);
     }
 
     QString ResultModel::Heading(int Column, bool Two) const
@@ -90,7 +97,8 @@ namespace hc::search
 
     index::SnippetRow ResultModel::Snippet(int Row) const
     {
-        return snippets_ ? snippets_->At(Row) : index::SnippetRow{};
+        const auto* Requests = snippets_.value(Source(Row));
+        return Requests ? Requests->At(Row) : index::SnippetRow{};
     }
 
     QVariant ResultModel::headerData(int Section, Qt::Orientation Direction, int Role) const
@@ -102,8 +110,8 @@ namespace hc::search
     QVariant ResultModel::data(const QModelIndex& Cell, int Role) const
     {
         using namespace fm::filelist;
-        if (!Cell.isValid() || Cell.row() >= count_ || Cell.row() >= cache_.Rows().size()) return {};
-        const auto& Row = cache_.Rows().at(Cell.row());
+        if (!Cell.isValid() || Cell.row() >= count_ || Cell.row() >= cache_->Rows().size()) return {};
+        const auto& Row = cache_->Rows().at(Cell.row());
         const bool Folder = Row.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
         if (Role == Qt::ToolTipRole && Content()) return QDir::toNativeSeparators(Row.path_);
         if (Role == FilePathRole) return Row.path_;
@@ -125,6 +133,7 @@ namespace hc::search
         if (Role != Qt::DisplayRole) return {};
         switch (Cell.column()) {
         case Name: return FileName(Row.path_);
+        case Pc: return names_.value(Row.source_);
         case Size: return Folder ? tr("<폴더>") : ResultSize(Row.size_);
         case Modified: return QDateTime::fromMSecsSinceEpoch(qint64(Row.modified_/10000)-11644473600000LL).toString("yyyy-MM-dd HH:mm");
         case Attributes: {

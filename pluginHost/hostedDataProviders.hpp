@@ -17,6 +17,9 @@ namespace hc::plugins
     // storage adapters. The process and materialized leases outlive cursors.
     storage::Result<HostedStorage> MakeHostedWfxProvider(std::shared_ptr<PluginProcess> Process,
         storage::ProviderId Id, std::shared_ptr<storage::INativeContentStore> Store, bool Writable);
+    // 호스트가 돌려준 필드 설명과 값. 내용 플러그인과 파일 시스템 플러그인이 같은 모양을 쓴다.
+    MetadataField DecodeMetadataField(const QJsonObject& Item);
+    storage::Result<MetadataValue> DecodeMetadataValue(const QJsonObject& Reply);
     storage::Result<std::shared_ptr<IMetadataProvider>> MakeHostedWdxProvider(std::shared_ptr<PluginProcess> Process,
         std::shared_ptr<storage::IMaterializer> Materializer);
     storage::Result<HostedStorage> MakeHostedDopusVfsProvider(std::shared_ptr<PluginProcess> Process,

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "nativeArchive.hpp"
+#include "compareStorage.hpp"
 #include "engineRegistry.hpp"
 #include "workerHost.hpp"
 #include "saveRecovery.hpp"
@@ -73,7 +74,8 @@ namespace hc::compare
         if (!Input.base_.isEmpty() || !Input.file3_.isEmpty()) throw Failure("ArchiveThreeUnsupported");
         if (!archiveFormat(InspectResourceFormat(Input.file2_, Limits))) throw Failure("MixedInputFormats");
         auto session = std::make_shared<ArchiveSession>(); session->members_ = Input.archiveMembers_;
-        if (QFileInfo(Input.file1_).size() > archiveEditLimit || QFileInfo(Input.file2_).size() > archiveEditLimit) {
+        auto Large = [&](const QString &Path) { return RemotePath(Path) ? CompareInspect(Path, Limits).value_or(storage::EntrySnapshot{}).size_ > archiveEditLimit : QFileInfo(Path).size() > archiveEditLimit; };
+        if (Large(Input.file1_) || Large(Input.file2_)) {
             if (Input.mode_ == "merge") throw Failure("ArchiveMergeSizeLimit");
             session->snapshotDirectory_ = std::make_shared<QTemporaryDir>();
             if (!session->snapshotDirectory_->isValid()) throw Failure("ArchiveTemporaryWriteFailed");
@@ -113,7 +115,7 @@ namespace hc::compare
             } else if (Input.takeAll_.isEmpty() || !QStringList{"left", "right"}.contains(Input.takeAll_)) { if (!Input.headless_) return true; throw Failure("ArchiveMergeChoicesRequired"); }
             auto expected = session->originals_[side]; expected.path_ = Input.output_;
             if (expected.path_.isEmpty()) throw Failure("ArchiveOutputRequired");
-            if (QFileInfo::exists(expected.path_)) { if (!Input.overwrite_) throw Failure("OverwriteRequired"); expected = ReadFileSnapshot(expected.path_, 16 * 1024 * 1024, Limits); } else { expected.exists_ = false; expected.entry_ = {}; }
+            if (RemotePath(expected.path_) ? CompareInspect(expected.path_, Limits).has_value() : QFileInfo::exists(expected.path_)) { if (!Input.overwrite_) throw Failure("OverwriteRequired"); expected = ReadFileSnapshot(expected.path_, 16 * 1024 * 1024, Limits); } else { expected.exists_ = false; expected.entry_ = {}; }
             Value.operation_ = "merge-archive"; Value.output_ = session->working_[side]; Value.exitCode_ = 0; Value.outcome_ = "Planned";
             if (Save && Input.headless_ && !Input.dryRun_) {
                 for (const auto& source : session->originals_) { const auto current = ReadFileSnapshot(source.path_, 16 * 1024 * 1024, Limits); if (current.entry_.id_.revision_ != source.entry_.id_.revision_ || current.raw_ != source.raw_) throw Failure("ArchiveInputChanged"); }
@@ -130,8 +132,8 @@ namespace hc::compare
         const auto suffix = QFileInfo(Expected.path_).suffix().toLower(); const auto contentFormat = DetectResourceFormat({}, Bytes.left(4096));
         if (archiveFormat(contentFormat) && archiveFormat(suffix) && contentFormat != suffix) throw Failure("ArchiveOutputFormatMismatch");
         Limits.Check(); const auto path = CheckedDirectoryPath(Expected.path_); auto protectedInput = Input; for (const auto& password : Input.archivePasswordFiles_) if (!password.isEmpty()) protectedInput.protectedInputs_.append(password); CheckProtectedInputs(protectedInput, {path}, Limits);
-        const storage::Locator at{path.startsWith("//") || path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, path.toUtf8().toStdString()};
-        const auto reader = storage::MakeNativeReadProvider(at.kind_); const auto writer = storage::MakeNativeWritableStorage(at.kind_, reader); storage::OperationContext context; context.deadline_ = Limits.deadline_; context.workerRead_ = true; context.denyConcurrentMutation_ = true;
+        const auto at = CompareLocation(path);
+        const auto writer = CompareWriter(at, CompareBaseline(Expected)); storage::OperationContext context; context.deadline_ = Limits.deadline_; context.workerRead_ = true; context.denyConcurrentMutation_ = true;
         const auto current = require(writer->Inspect(at, context)); if (bool(current) != Expected.exists_ || (current && current->id_.revision_ != Expected.entry_.id_.revision_)) throw Failure("ArchiveChangedBeforeSave");
         SaveRecoveryJournal journal; context.writeCheckpoint_ = journal.Checkpoint(); std::unique_ptr<storage::IWriteSession> output; bool committed = false;
         try {

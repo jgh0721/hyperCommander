@@ -139,7 +139,7 @@ bool RstEditor::structureEnabled() const
 bool RstEditor::languageServicesEnabled() const
 {
     // The server would take the shown beginning of a larger file for all of it.
-    return !servicesDeferred_ && !view_.isNull() && view_->LanguageServicesEnabled() && !view_->isContentTruncated() && !sizeTierPending();
+    return !servicesDeferred_ && !standIn_ && !view_.isNull() && view_->LanguageServicesEnabled() && !view_->isContentTruncated() && !sizeTierPending();
 }
 
 void RstEditor::deferLanguageServices()

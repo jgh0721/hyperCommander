@@ -13,6 +13,8 @@ namespace hc::index
         quint64 size_;
         quint64 modified_;
         quint32 attributes_;
+        // 받은 쪽이 붙인다. 0은 내 PC, 그 밖은 화면이 PC마다 정한 번호다. 색인기와 주고받지 않는다.
+        quint32 source_ = 0;
     };
     enum class SortColumn : quint8 { Name, Path, Size, Modified };
     struct SearchRequest {

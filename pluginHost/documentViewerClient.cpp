@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <iterator>
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/document/remotePath.hpp"
 namespace hc::plugins
 {
     using namespace storage;
@@ -198,14 +199,17 @@ namespace hc::plugins
             auto Completed=Call("Execute",{{"action","editResult"},{"token",Edit["token"]},{"accepted",Started}},{},{},Context);
             if(!Completed.HasValue()&&Completed.Failure().code_!="document-edit-token")return Completed.Failure();
         }
-        // 탐색기의 ‘HyperEditor에서 편집’ · ‘HyperEditor에서 폴더 열기’: 로컬 파일 · 폴더 경로만 넘긴다.
+        // 탐색기의 ‘HyperEditor에서 편집’ · ‘HyperEditor에서 폴더 열기’: 로컬 파일 · 폴더 경로와 정규 원격 위치만 넘긴다.
+        // 원격 위치가 있는지는 여기서 기다려 확인하지 않는다. HyperEditor 가 자기 연결로 열고 오류도 보인다.
         // 워크스페이스 묶기 · 상위 찾기 · 열린 창 고르기는 HyperEditor 가 같은 규칙으로 한다.
         else if(Edit["format"]=="explorer"){
             const auto Path=Edit["path"].toString();const QFileInfo Info(Path);const bool Folder=Edit["folder"].toBool();
             bool Started=false;
-            if(Info.isAbsolute() && !Path.contains(QChar::Null) && Path.size()<=32767 && (Folder?Info.isDir():Info.isFile())){
+            const bool Remote=hc::document::RemotePath(Path);
+            if(!Path.contains(QChar::Null) && Path.size()<=32767 && (Remote || (Info.isAbsolute() && (Folder?Info.isDir():Info.isFile())))){
                 const auto Program=QCoreApplication::applicationDirPath()+"/HyperEditor.exe";
-                const QStringList Args{"--config-dir",hc::settings::DocumentPaths().directory_,"--",Info.absoluteFilePath()};
+                const QStringList Args{"--config-dir",hc::settings::DocumentPaths().directory_,"--",
+                    !Remote ? Info.absoluteFilePath() : Folder ? hc::document::RemoteFolderArgument(Path) : Path};
                 auto Start=std::make_shared<std::promise<bool>>();auto Result=Start->get_future();
                 std::thread([Program,Args,Start]{
                     QProcess Process;Process.start(Program,Args);const bool Launched=Process.waitForStarted(5000);

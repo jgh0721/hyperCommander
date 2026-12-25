@@ -144,13 +144,13 @@ namespace hc::compare
         {
             const auto& entry = entries_.at(i); const auto path = entry.path_;
             QStringList missing; auto at = path;
-            while (!paths.contains(at.toCaseFolded()))
+            while (!paths.contains(keyFor(at)))
             { missing.push_back(at); const auto slash = at.lastIndexOf('/'); at = slash < 0 ? QString{} : at.left(slash); }
-            auto* parent = paths.value(at.toCaseFolded());
+            auto* parent = paths.value(keyFor(at));
             for (auto it = missing.crbegin(); it != missing.crend(); ++it)
             {
                 auto n = std::make_unique<Node>(); n->path_ = *it; n->parent_ = parent;
-                auto* ptr = n.get(); parent->children_.push_back(ptr); paths.insert(it->toCaseFolded(), ptr);
+                auto* ptr = n.get(); parent->children_.push_back(ptr); paths.insert(keyFor(*it), ptr);
                 parent->folder_ = true; nodes_.push_back(std::move(n)); parent = ptr;
             }
             if (parent == &root_) continue;
@@ -192,9 +192,9 @@ namespace hc::compare
         for (const auto& row : Progress.rows_)
         {
             auto at = row.path_; QStringList missing;
-            while (!paths_.contains(at.toCaseFolded()))
+            while (!paths_.contains(keyFor(at)))
             { missing.push_back(at); const auto slash = at.lastIndexOf('/'); at = slash < 0 ? QString{} : at.left(slash); }
-            auto* parent = paths_.value(at.toCaseFolded());
+            auto* parent = paths_.value(keyFor(at));
             for (auto it = missing.crbegin(); it != missing.crend(); ++it)
             {
                 auto item = std::make_unique<Node>(); item->path_ = *it; item->parent_ = parent;
@@ -203,7 +203,7 @@ namespace hc::compare
                 if (!additions.contains(parent)) parents.push_back(parent);
                 additions[parent].push_back(added);
                 if (!parent->folder_) { parent->folder_ = true; changed.insert(parent); }
-                paths_.insert(it->toCaseFolded(), added); nodes_.push_back(std::move(item)); parent = added;
+                paths_.insert(keyFor(*it), added); nodes_.push_back(std::move(item)); parent = added;
             }
             if (parent == &root_) continue;
             const auto PreviousIssues = parent->entry_ < 0 ? std::array<int, 4>{} : directoryIssues(entries_.at(parent->entry_));
@@ -304,7 +304,7 @@ namespace hc::compare
                 for (auto* Parent : Unsorted)
                     if (Parent->children_.size() >= 4096) Groups.insert(Parent, Group{});
                 if (!Groups.isEmpty()) for (const auto& Row : *Sorted) {
-                    auto* Item = paths_.value(Row.path_.toCaseFolded());
+                    auto* Item = paths_.value(keyFor(Row.path_));
                     if (!Item) continue;
                     auto It = Groups.find(Item->parent_);
                     if (It != Groups.end()) (Item->folder_ ? It->folders_ : It->files_).push_back(Item);
@@ -384,11 +384,19 @@ namespace hc::compare
         if (Role == EntryRole) return n->entry_;
         if (Role == MutableSidesRole) return n->entry_ < 0 ? 0 : DirectoryMutableSides(entries_.at(n->entry_));
         if (Role == Qt::UserRole) return Entry(Index);
+        const bool Remote = property("remoteDirectory").toBool();
+        if (Remote && Role == Qt::TextAlignmentRole && Index.column() % 3 == 2) return int(Qt::AlignRight | Qt::AlignVCenter);
         if (Role != Qt::FontRole && Role != Qt::ForegroundRole && Role != Qt::DecorationRole && Role != Qt::ToolTipRole && Role != Qt::DisplayRole && Role != Qt::AccessibleTextRole) return {};
         const DirectoryRow empty; const auto& entry = n->entry_ >= 0 ? entries_.at(n->entry_) : empty;
         const auto& side = entry.sides_[Index.column() / 3];
         const bool present = side.present_; const auto column = Index.column() % 3;
         const auto status = entry.Status();
+        if (Remote && Role == Qt::ForegroundRole) {
+            using Token = fm::style::Token;
+            auto Color = !present && !column ? Token::Fg3 : column != 1 ? Token::Fg : !present ? Token::Fg2 :
+                (status == "LeftOnly" || status == "RightOnly") ? Token::KZip : DirectoryConfirmedDifference(status) ? Token::Danger : Token::Fg2;
+            return QBrush(fm::style::ThemeManager::instance().colors()[Color]);
+        }
         if (Role == Qt::ForegroundRole)
             return n->entry_ >= 0 && !present && !status.isEmpty() && status != "Pending" && status != "Error"
                 ? QVariant::fromValue(QBrush(fm::style::ThemeManager::instance().colors()[fm::style::Token::Danger])) : QVariant{};
@@ -401,14 +409,20 @@ namespace hc::compare
         else if (n->issues_[3]) Folder = FolderState::Different;
         else if (DirectoryContentEqual(status)) Folder = FolderState::Equal;
         auto DisplayStatus = metadata_ && status == "Equal" && !side.directory_ ? tr("크기·시각 일치 / 내용 미확인") : DirectoryStatusName(status);
+        if (Remote) {
+            if (entry.lineEndingsOnly_) DisplayStatus = tr("동일 · 줄 끝만 다름");
+            else if (status == "Equivalent") DisplayStatus = tr("동일 · 형식 다름");
+            if (status == "LeftOnly") DisplayStatus = tr("왼쪽에만 있음");
+            if (status == "RightOnly") DisplayStatus = tr("오른쪽에만 있음");
+        }
         if (present && side.directory_)
         {
             if (Folder == FolderState::Error && status != "Error") DisplayStatus = tr("하위 항목 비교 불가");
             else if (Folder == FolderState::Conflict && status != "Conflict" && status != "TypeConflict") DisplayStatus = tr("하위 항목 충돌");
-            else if (Folder == FolderState::Pending) DisplayStatus = tr("비교 대기");
+            else if (Folder == FolderState::Pending) DisplayStatus = Remote ? tr("확인 중…") : tr("비교 대기");
             else if (Folder == FolderState::Different && DirectoryContentEqual(status)) DisplayStatus = tr("하위 항목 차이");
         }
-        if (Role == Qt::FontRole) { QFont font; font.setBold(n->different_); font.setItalic(!present); return font; }
+        if (Role == Qt::FontRole) { QFont font; font.setBold(!Remote && n->different_); font.setItalic(!present && (!Remote || !column)); return font; }
         if (Role == Qt::DecorationRole)
         {
             if (column || !present) return {};
@@ -431,18 +445,20 @@ namespace hc::compare
         if (column == 1)
         {
             if (present && side.directory_) return DisplayStatus;
-            if (status == "Pending") return tr("비교 대기");
+            if (status == "Pending") return Remote ? tr("확인 중…") : tr("비교 대기");
             if (status == "Error") return tr("비교 불가");
             if (!present) return n->entry_ < 0 ? tr("상위 경로") : tr("없음");
             return DisplayStatus;
         }
         if (!present) return QString{};
         if (side.reparse_) return tr("링크(읽기 전용)");
+        if (Remote) return side.directory_ ? QString{} : QLocale().formattedDataSize(side.size_, 2, QLocale::DataSizeSIFormat);
         return side.directory_ ? tr("폴더") : tr("%1 B").arg(QLocale().toString(qulonglong(side.size_)));
     }
 
     QVariant DirectoryTreeModel::headerData(int Section, Qt::Orientation Orientation, int Role) const
     {
+        if (Orientation == Qt::Horizontal && Role == Qt::TextAlignmentRole && Section % 3 == 2 && property("remoteDirectory").toBool()) return int(Qt::AlignRight | Qt::AlignVCenter);
         if (Orientation != Qt::Horizontal || Role != Qt::DisplayRole || Section < 0 || Section >= columnCount()) return {};
         return QStringList{tr("이름"), tr("상태"), tr("크기")}[Section % 3];
     }

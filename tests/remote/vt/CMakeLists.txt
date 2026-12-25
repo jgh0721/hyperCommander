@@ -1,0 +1,8 @@
+qt_add_executable(hc_vt_tests tstVt.cpp)
+target_compile_options(hc_vt_tests PRIVATE /utf-8)
+target_link_libraries(hc_vt_tests PRIVATE hc_vt Qt6::Test)
+hc_enable_terminal_engine(hc_vt_tests)
+hc_enable_qt_deployment(hc_vt_tests TEST)
+add_test(NAME hc.remote.5a.unit COMMAND hc_vt_tests unit)
+add_test(NAME hc.remote.5a.loop COMMAND hc_vt_tests loop)
+set_tests_properties(hc.remote.5a.unit hc.remote.5a.loop PROPERTIES TIMEOUT 60)

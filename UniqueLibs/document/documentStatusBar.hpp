@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include <QWidget>
 #include <QLabel>
+#include <QPointer>
 #include <QToolButton>
 #include <QResizeEvent>
 #include <QKeyEvent>
@@ -86,6 +87,12 @@ namespace hc::document
         // Picker fields: the field id and its button, which anchors the popover.
         std::function<void(const QString& Id, QWidget* Anchor)> pickerRequested_;
         std::function<void()> returnFocus_;
+        // Reflow remote paths when the first row is partly occupied by progress.
+        void WatchProgress(QWidget* Progress)
+        {
+            progress_ = Progress;
+            Progress->installEventFilter(this);
+        }
         void SetFields(const QList<DocumentStatusField>& Fields)
         {
             if (fields_ == Fields) return;
@@ -118,7 +125,7 @@ namespace hc::document
                 Item->setAccessibleName(Field.text_);
                 Item->setAccessibleDescription(Field.picker_
                     ? QCoreApplication::translate("hc::document::DocumentStatusBar", "눌러서 변경") : QString());
-                Item->setToolTip(Field.detail_.isEmpty() ? Field.text_ : Field.detail_);
+                Item->setToolTip(Field.id_ == "serverPath" || Field.detail_.isEmpty() ? Field.text_ : Field.detail_);
                 if (Field.warning_ || Item->property("statusWarning").toBool()) {
                     auto Palette = Field.warning_ ? Item->palette() : QPalette();
                     if (Field.warning_) {
@@ -132,7 +139,7 @@ namespace hc::document
             }
             QStringList Details;
             for (const auto& Field : Fields) {
-                const auto& Detail = Field.detail_.isEmpty() ? Field.text_ : Field.detail_;
+                const auto& Detail = Field.id_ == "serverPath" || Field.detail_.isEmpty() ? Field.text_ : Field.detail_;
                 if (!Detail.isEmpty()) Details << Detail;
             }
             setToolTip(Details.join("\n")); arrange();
@@ -148,6 +155,11 @@ namespace hc::document
         }
         bool eventFilter(QObject* Object, QEvent* Event) override
         {
+            if (Object == progress_) {
+                if (Event->type() == QEvent::Show || Event->type() == QEvent::Hide ||
+                    Event->type() == QEvent::Resize || Event->type() == QEvent::Move) arrange();
+                return false;
+            }
             if (Event->type() == QEvent::KeyPress) {
                 const auto* Key = static_cast<QKeyEvent*>(Event);
                 if (Key->key() == Qt::Key_Escape) {
@@ -180,7 +192,12 @@ namespace hc::document
             arranging_ = true;
             // 종이색 상태 표시줄 24(Carbon 시안 .sbar xs — 위 선 1 + 줄 23, 12 px 글자), 다른 디자인은 30 · 글자 + 12
             const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
-            const auto Metrics = fontMetrics(); const int Row = Paper ? qMax(23, Metrics.height() + 7) : qMax(30, Metrics.height() + 12), Available = qMax(1, width() - 12);
+            const auto Metrics = fontMetrics(); const int Row = Paper ? qMax(23, Metrics.height() + 7) : qMax(30, Metrics.height() + 12);
+            qsizetype Path = -1;
+            for (qsizetype I = 0; I < fields_.size(); ++I)
+                if (fields_[I].id_ == "serverPath") { Path = I; break; }
+            const int Left = Path >= 0 && progress_ && !progress_->isHidden() ? progress_->geometry().right() + 7 : 6;
+            const int Available = qMax(1, width() - Left - 6);
             const int Reserve = DocumentStatusButton::PickerReserve(font());
             QList<int> Widths; QStringList Texts; QList<bool> Visible;
             auto Measure = [&](bool Compact, bool LimitNames) {
@@ -198,6 +215,18 @@ namespace hc::document
                     const int Width = TextWidth + 2 * DocumentStatusButton::Padding + (Field.picker_ ? Reserve : 0);
                     Texts << Text; Widths << Width; Visible << true; Total += Width;
                 }
+                if (Path >= 0 && Total > Available) {
+                    const auto& Field = fields_.at(Path);
+                    const auto Prefix = !Field.detail_.isEmpty() && Field.text_.startsWith(Field.detail_ + "  ")
+                        ? Field.detail_ + "  " : QString{};
+                    const int Padding = 2 * DocumentStatusButton::Padding;
+                    const int Room = Available - (Total - Widths[Path]) - Padding - Metrics.horizontalAdvance(Prefix);
+                    const auto Short = Metrics.elidedText(Field.text_.mid(Prefix.size()), Qt::ElideMiddle, qMax(96, Room));
+                    Texts[Path] = Prefix + Short;
+                    Total -= Widths[Path];
+                    Widths[Path] = Metrics.horizontalAdvance(Texts.at(Path)) + Padding;
+                    Total += Widths[Path];
+                }
                 return Total;
             };
             int Total = Measure(false, false);
@@ -205,7 +234,7 @@ namespace hc::document
             if (Total > Available) Total = Measure(true, true);
             for (qsizetype I = fields_.size(); I-- > 0 && Total > Available;)
                 if (!fields_[I].essential_) { Visible[I] = false; Total -= Widths[I]; }
-            int X = 6, Y = 1;
+            int X = Left, Y = 1;
             for (qsizetype I = 0; I < items_.size(); ++I) {
                 auto* Item = items_[I];
                 if (!Visible[I]) {
@@ -218,13 +247,23 @@ namespace hc::document
                 }
                 if (X > 6 && X + Widths[I] > width() - 6) { X = 6; Y += Row; }
                 if (auto* Button = qobject_cast<QToolButton*>(Item)) Button->setText(Texts[I]);
-                else static_cast<QLabel*>(Item)->setText(Texts[I]);
+                else {
+                    auto *Label = static_cast<QLabel*>(Item);
+                    const bool Server = fields_[I].id_ == "serverPath" && Texts[I].startsWith(QStringLiteral("● "));
+                    Label->setTextFormat(Server ? Qt::RichText : Qt::PlainText);
+                    if (Server) {
+                        const auto Color = fm::style::themeColorsFor(this)[fm::style::Token::Ok];
+                        Label->setText(QStringLiteral("<span style=\"color:%1\">●</span> %2")
+                            .arg(Color.name(), Texts[I].mid(2).toHtmlEscaped()));
+                    } else Label->setText(Texts[I]);
+                }
                 Item->setGeometry(X, Y, Widths[I], Row - 1); Item->show(); X += Widths[I];
             }
             const int Height = Y + Row;
             if (minimumHeight() != Height) { setFixedHeight(Height); updateGeometry(); }
             arranging_ = false; update();
         }
+        QPointer<QWidget> progress_;
         QList<DocumentStatusField> fields_;
         QList<QWidget*> items_;
         bool arranging_ = false;

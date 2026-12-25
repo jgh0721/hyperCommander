@@ -19,6 +19,7 @@
 class QAction;
 class QMenu;
 namespace hc::settings { class Repository; }
+namespace hc::remote::peer { class Model; }
 namespace hc::rules
 {
     class RuleWatch;
@@ -26,7 +27,8 @@ namespace hc::rules
     {
         Q_DECLARE_TR_FUNCTIONS(hc::rules::BackgroundController)
     public:
-        BackgroundController(settings::Repository& Settings,std::shared_ptr<operations::FileJobService> Jobs,QObject* Parent);
+        BackgroundController(settings::Repository& Settings,std::shared_ptr<operations::FileJobService> Jobs,QObject* Parent,
+            remote::peer::Model* Receiver = nullptr);
         ~BackgroundController() override;
         static BackgroundController* Instance();
         static bool Logon(bool Enabled,const QString& Name,const QString& Directory);
@@ -34,6 +36,8 @@ namespace hc::rules
         std::function<void()> open_;
         std::function<bool()> close_;
         bool KeepAlive();
+        bool StartAtLogin(bool Automation) const;
+        bool ConfirmExit(QWidget* Parent) const;
         bool HideToTray();
         void Refresh();
         void Wake();
@@ -58,6 +62,7 @@ namespace hc::rules
         void completed();
         void changed(int Index,const QStringList& Paths);
         void submit(Task& Job);
+        bool serving() const;
         void tray();
         void updateTray();
         void clear();
@@ -71,6 +76,9 @@ namespace hc::rules
         WindowState state_=WindowState::Open;
         QAction* pauseAction_=nullptr;
         QMenu* menu_=nullptr;
+        QMenu* peers_=nullptr;
+        QPointer<remote::peer::Model> receiver_;
+        bool logon_=false;
         QList<Task> tasks_;
         QList<RuleWatch*> watches_;
         QSet<QString> finished_;

@@ -4,6 +4,7 @@
 #include "jobs/fileJobService.hpp"
 #include "permissionJobController.hpp"
 #include "renameJobController.hpp"
+#include "remote/peerJobs.hpp"
 #include <QPointer>
 #include <QJsonObject>
 #include "commonLibs/operations/moveOperation.hpp"
@@ -48,6 +49,8 @@ public:
     void PresentConversion(hc::media::MediaDialog* Host, const std::string& Id);
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::MoveOperationRequest Request,
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false);
+    // 다른 PC가 실행할 작업. 진행과 질문은 이 창에서 보이고 파일 내용은 오지 않는다.
+    hc::storage::Result<hc::operations::JobHandle> Submit(hc::remote::panel::PeerWork Work, bool ShowForeground = true);
     std::shared_ptr<hc::operations::IFileElevationService> ElevationService() const;
     // 삭제·이동·이름 변경 직전에 원본 경로를 알린다. 미리 듣기가 그 파일을 놓도록 쓴다.
     void SetBeforeMutation(std::function<void(const QStringList&)> Hook) { beforeMutation_ = std::move(Hook); }
@@ -96,11 +99,19 @@ private:
     void loadResultPage(const std::string& Id);
     void answerWithSavedPassword(const std::string& Id, const std::string& Request);
     void updateInteractions(const std::vector<hc::operations::JobSnapshot>& Snapshots);
+    // 서버와 끊겨 기다리는 작업: 연결별 작업 수를 알리고, 연결이 돌아오면 이어서 진행한다.
+    void updateRemoteJobs(const std::vector<hc::operations::JobSnapshot>& Snapshots);
+    void resumeRemoteJobs(const QString& Key);
+    bool awaitsLink(const hc::operations::JobSnapshot& Snapshot) const;
+    struct LinkRetry { std::string request_; uint64_t bytes_ = 0; int count_ = 0; };
+    std::map<std::string, LinkRetry> linkRetries_;
     void showInteraction(const hc::operations::JobSnapshot& Snapshot, QWidget* Host = nullptr);
     void replyInteraction(const std::string& Id, const std::string& Request, hc::operations::InteractionChoice Choice, const QString& Value);
     void showInteractionDetails(const hc::operations::JobSnapshot& Snapshot);
     std::string selectedId() const;
+    bool blocksClosing() const;
     std::shared_ptr<hc::operations::FileJobService> service_;
+    std::shared_ptr<hc::remote::panel::PeerJobs> peers_;
     hc::operations::JobScheduler& scheduler_;
     std::map<std::string, hc::operations::JobHandle> pending_;
     std::map<std::string, QString> notifications_;
@@ -143,6 +154,7 @@ private:
     QLabel* summary_ = nullptr;
     QLabel *queueHint_ = nullptr, *selectionSummary_ = nullptr, *backgroundUsage_ = nullptr;
     QSplitter* managerSplit_ = nullptr;
+    bool managerSplitReady_ = false;
     QStackedWidget* managerLists_ = nullptr;
     QScrollArea* managerDetails_ = nullptr;
     fm::ui::ReorderListWidget* queueList_ = nullptr;

@@ -1,7 +1,9 @@
 ﻿#include "stdafx.h"
 #include "fileJobUi.hpp"
+#include "UniqueLibs/remote/resumeUpload.hpp"
 #include "meta/companionDialog.hpp"
 #include "media/mediaDialog.hpp"
+#include "plugin/wfxMount.hpp"
 #include "ProductContants.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QDir>
@@ -18,6 +20,10 @@
 #include "HyperCommander/UIs/fileLockDialog.hpp"
 #include "nativeFileLocks.hpp"
 #include "settings/appSettings.hpp"
+#include "remote/panelLocation.hpp"
+#include <fmwidgets/JobDelegate.h>
+#include <fmwidgets/LabelTone.h>
+#include <QGridLayout>
 #include "qtJobJournal.hpp"
 #include "HyperCommander/UIs/cmpPanel.hpp"
 #include "HyperCommander/UIs/Components/cmpView.hpp"
@@ -49,6 +55,7 @@
 #include <QScrollArea>
 #include <QScreen>
 #include <fmwidgets/Button.h>
+#include <fmwidgets/Card.h>
 #include <fmwidgets/WrapLayout.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/TransferGraph.h>
@@ -106,10 +113,13 @@ namespace
         }
         return {};
     }
-    QString DisplayPath(const std::string& Value)
+    // 작업 기록에는 원래 위치를 그대로 남긴다. 화면에 보일 때는 DisplayPath를 쓴다.
+    QString StoredPath(const std::string& Value)
     {
         if (Value == Serialize(Locator{})) return {};
         const auto At = ParseLocator(Value);
+        if (At.HasValue() && hc::remote::panel::IsRemote(At.Value())) return hc::remote::panel::Path(At.Value());
+        if (hc::remote::panel::IsRemote(QString::fromStdString(Value))) return QString::fromStdString(Value);
         if (!At.HasValue()) return QDir::toNativeSeparators(QString::fromStdString(Value));
         auto Path = QString::fromStdString(At.Value().root_);
         if (At.Value().nesting_.empty() && At.Value().kind_ == LocatorKind::Local) return hc::recycle::DisplayPath(QDir::toNativeSeparators(Path));
@@ -119,6 +129,110 @@ namespace
             Path += " > " + (Entry == "/" || Entry == "\\" ? QString{} : Entry);
         }
         return QDir::toNativeSeparators(Path);
+    }
+    QString DisplayPath(const std::string& Value) { return hc::remote::panel::Readable(StoredPath(Value)); }
+    QString Toward(const QString& Name)
+    {
+        // 받침이 있으면 '으로'. ㄹ 받침과 받침이 없는 이름은 '로'.
+        const auto Last = Name.isEmpty() ? 0 : Name.back().unicode();
+        const int Final = Last >= 0xAC00 && Last <= 0xD7A3 ? (Last - 0xAC00) % 28 : 0;
+        return Final && Final != 8 ? QObject::tr("%1으로").arg(Name) : QObject::tr("%1로").arg(Name);
+    }
+    // 여러 개를 고른 작업은 첫 항목보다 고른 폴더의 이름이 알아보기 쉽다. 드라이브 맨 위에서 골랐으면 첫 항목으로 부른다.
+    std::string CountedLabel(const std::string& First, const Locator& At, uint64_t Count)
+    {
+        if (Count < 2) return First;
+        namespace R = hc::remote::panel;
+        QString Folder;
+        if (!R::IsRemote(At)) Folder = QFileInfo(QDir::fromNativeSeparators(QString::fromStdString(At.root_))).dir().dirName();
+        else if (const auto Parent = R::Up(At)) Folder = R::LastSegment(*Parent, hc::settings::AppSettings().CommittedObject()["connections"].toObject());
+        if (Folder.endsWith('!')) Folder.chop(1);
+        if (Folder.isEmpty() || Folder.endsWith(':')) Folder = QString::fromStdString(First);
+        return QObject::tr("%1 (%2개)").arg(Folder, QLocale().toString(qulonglong(Count))).toStdString();
+    }
+    // Read the current connection name from the UUID. Opening history never contacts the remote side.
+    struct JobEndpoints
+    {
+        // The row already names the server, so the details show only the folder on it.
+        QString source_, destination_, note_, folder_;
+        QJsonObject connection_;
+        bool upload_ = false, wfx_ = false;
+        // 다른 PC가 끼는 작업. runs_는 그 PC가 혼자 실행하는 작업일 때 그 PC의 이름이다.
+        bool peer_ = false;
+        QString runs_;
+        explicit JobEndpoints(const JobMetadata& Meta)
+            : source_(StoredPath(Meta.source_)), destination_(StoredPath(Meta.destination_))
+        {
+            namespace R = hc::remote::panel;
+            peer_ = R::IsPeer(source_) || R::IsPeer(destination_);
+            if (peer_) {
+                upload_ = R::IsPeer(destination_);
+                const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+                const auto Place = [&](QString& Path) {
+                    if (Path.startsWith("wfx:")) return Path.section(':', 1, 1);
+                    const auto At = R::IsRemote(Path) ? R::ParsePath(Path) : std::nullopt;
+                    if (!At) return QObject::tr("내 PC");
+                    const auto Name = R::IsPeer(*At) ? R::PcLabel(R::Id(*At)) : R::Profile(Profiles, R::Id(*At))["name"].toString();
+                    if (&Path == &destination_) folder_ = R::IsPeer(*At) ? R::PcFolder(*At) : R::Label(*At, Profiles, true);
+                    Path = R::Label(*At, Profiles, true);
+                    return Name;
+                };
+                const auto From = Place(source_);
+                const bool Alone = destination_.isEmpty();
+                const auto To = Alone ? From : Place(destination_);
+                if (QString::fromStdString(Meta.requestedBy_).startsWith("hc://"))
+                    runs_ = R::PcLabel(QString::fromStdString(Meta.requestedBy_).section('/', 2, 2));
+                note_ = !runs_.isEmpty() || Alone ? QObject::tr("%1에서 실행").arg(runs_.isEmpty() ? From : runs_)
+                    : QObject::tr("%1에서 %2").arg(From, Toward(To));
+                return;
+            }
+            upload_ = R::IsRemote(destination_);
+            auto& Endpoint = upload_ ? destination_ : source_;
+            if (R::IsRemote(Endpoint)) {
+                const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+                const auto Id = Endpoint.section('/', 2, 2);
+                connection_ = R::Profile(Profiles, Id);
+                const auto Name = connection_["name"].toString(Id);
+                note_ = upload_ ? QObject::tr("%1로").arg(Name) : QObject::tr("%1에서").arg(Name);
+                if (auto L = R::ParsePath(Endpoint, R::Charset(connection_))) {
+                    Endpoint = R::Label(*L, Profiles);
+                    const auto Folder = R::Label(*L, Profiles, true);
+                    if (upload_ && Folder.startsWith(Name + ":/")) folder_ = Folder.mid(Name.size() + 1);
+                }
+            } else if (destination_.startsWith("wfx:") || source_.startsWith("wfx:")) {
+                wfx_ = true;
+                upload_ = destination_.startsWith("wfx:");
+                auto& Path = upload_ ? destination_ : source_;
+                // 연결 번호 대신 플러그인이 정한 이름을 보인다. 끊긴 연결이면 전과 같다.
+                const auto Mounted = hc::wfx::Mounts::Shared().Find(Path);
+                const auto Name = Mounted ? Mounted->Name() : Path.section(':', 1, 1);
+                note_ = upload_ ? QObject::tr("%1 플러그인으로").arg(Name) : QObject::tr("%1 플러그인에서").arg(Name);
+            } else if (!Meta.requestedBy_.empty()) {
+                note_ = QString::fromStdString(Meta.requestedBy_);
+            } else {
+                note_ = destination_.isEmpty() ? QFileInfo(source_).dir().dirName() : QDir(destination_).dirName();
+                if (note_.isEmpty()) note_ = destination_.isEmpty() ? source_ : destination_;
+            }
+        }
+    };
+    QStringList RemoteKeys(const JobSnapshot& Snapshot)
+    {
+        QStringList Keys;
+        for (const auto& Path : {StoredPath(Snapshot.metadata_.source_), StoredPath(Snapshot.metadata_.destination_)})
+            if (hc::remote::panel::IsRemote(Path) && !Keys.contains(Path.section('/', 2, 2))) Keys.append(Path.section('/', 2, 2));
+        return Keys;
+    }
+    bool Disconnected(const JobSnapshot& Snapshot)
+    {
+        return Snapshot.interaction_ && Snapshot.interaction_->reason_.starts_with("network-disconnected:");
+    }
+    // 그 PC에서 계속 실행 중이지만 지금은 상태를 알 수 없는 작업.
+    bool Unseen(const JobSnapshot& Snapshot) { return Snapshot.external_ && Snapshot.lostUtcMs_ && !IsTerminal(Snapshot.state_); }
+    QString UnseenText(const JobSnapshot& Snapshot)
+    {
+        const auto Seen = QDateTime::fromMSecsSinceEpoch(Snapshot.lostUtcMs_);
+        return QObject::tr("%1에서 계속하는 중 · 마지막 확인 %2").arg(JobEndpoints(Snapshot.metadata_).runs_,
+            Seen.toString(Seen.date() == QDate::currentDate() ? "HH:mm" : "M/d HH:mm"));
     }
     QString OperationText(JobKind Kind)
     {
@@ -155,11 +269,40 @@ namespace
         default: return {};
         }
     }
+    // 다른 PC의 작업 이름. 압축 만들기는 시안(PeerJobs)처럼 '압축 · 이름'으로 줄인다.
+    QString PeerJobName(JobKind Kind, const QString& Label)
+    {
+        return (Kind == JobKind::ArchiveCreate ? QObject::tr("압축") : OperationText(Kind)) + QStringLiteral(" · ") + Label;
+    }
     QString JobStatusText(const JobSnapshot& Snapshot)
     {
         if (Snapshot.error_ && Snapshot.error_->code_ == "job-interrupted") return QObject::tr("중단 · 확인 필요");
         if (!IsTerminal(Snapshot.state_)) {
+            if (Snapshot.external_ && (Unseen(Snapshot) || Snapshot.state_ == JobState::Queued) && !Snapshot.deferred_) {
+                namespace R = hc::remote::panel;
+                const auto Link = R::Sessions::Shared().Status(QString::fromStdString(Snapshot.metadata_.requestedBy_).section('/', 2, 2));
+                if (Link == R::State::Updating) return QObject::tr("업데이트 기다리는 중");
+                if (Unseen(Snapshot)) return QObject::tr("연결 끊김");
+                if (Link != R::State::Ready) return QObject::tr("연결 기다리는 중");
+            }
             if (Snapshot.cancelRequested_) return QObject::tr("취소 후 정리 중");
+            if (Snapshot.interaction_ && Snapshot.interaction_->reason_ == "network-disconnected:auth.wait")
+                return QObject::tr("비밀번호 필요");
+            if (Snapshot.interaction_ && Snapshot.interaction_->reason_.starts_with("network-disconnected:")) {
+                namespace R = hc::remote::panel;
+                auto Now = R::State::Ready;
+                const auto Keys = RemoteKeys(Snapshot);
+                for (const auto& Key : Keys)
+                    if (const auto Link = R::Sessions::Shared().Status(Key); Link != R::State::Ready) Now = Link;
+                if (Now == R::State::Waiting) return QObject::tr("비밀번호 필요");
+                if (Now == R::State::Updating) return QObject::tr("업데이트 기다리는 중");
+                if (Now == R::State::Connecting || Now == R::State::Retrying || (Now == R::State::Ready && !Keys.isEmpty()))
+                    return QObject::tr("다시 연결 중");
+                if (!Keys.isEmpty()) return QObject::tr("연결 끊김");
+            }
+            if (Snapshot.interaction_ && Snapshot.interaction_->provider_
+                && Snapshot.interaction_->provider_->kind_ == hc::storage::ProviderInteractionKind::WfxResume) return QObject::tr("이어받기 선택");
+            if (Snapshot.progress_.noTransferProgress_) return QObject::tr("진행 알림 없음");
             if (Snapshot.deferred_) return Snapshot.pauseRequested_ ? QObject::tr("대기열 · 일시 정지 요청됨") : QObject::tr("대기열 · 시작 대기");
             if (Snapshot.pauseRequested_ && Snapshot.state_ != JobState::Paused)
                 return StateText(Snapshot.state_) + QObject::tr(" · 일시 정지 요청 중");
@@ -168,6 +311,11 @@ namespace
                 return Snapshot.wait_.IsPathConflict() ? QObject::tr("경로 대기") : QObject::tr("처리기 대기");
         }
         const auto Kind = BaseKind(Snapshot.metadata_.kind_);
+        if (Snapshot.state_ == JobState::Running && (Kind == JobKind::Copy || Kind == JobKind::Move)
+            && Snapshot.progress_.phase_ == JobPhase::Copying) {
+            const JobEndpoints Paths(Snapshot.metadata_);
+            if (Paths.wfx_ || !Paths.connection_.isEmpty() || (Paths.peer_ && Paths.runs_.isEmpty())) return QObject::tr("전송 중");
+        }
         if ((Kind == JobKind::Copy || Kind == JobKind::Move || Kind == JobKind::Delete || Kind == JobKind::Recycle)
             && (Snapshot.state_ == JobState::Preparing || Snapshot.state_ == JobState::Running || Snapshot.state_ == JobState::Committing)) {
             const auto Phase = Snapshot.progress_.phase_;
@@ -428,11 +576,16 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     }
     manager_->resize(ManagerSize.expandedTo(manager_->minimumSize()));
     auto* ManagerLayout = new QVBoxLayout(manager_);
-    auto* ManagerHeader = new fm::ui::DialogHeader(manager_);
+    ManagerLayout->setSpacing(16);
+    auto* Heading = new QWidget(manager_);
+    auto* ManagerHeader = new fm::ui::DialogHeader(Heading);
     ManagerHeader->setTitle(tr("파일 작업 관리자"));
-    auto* HeaderRow = new QHBoxLayout;
+    ManagerHeader->setGlyph(fm::ui::glyph::List);
+    auto* HeaderRow = new QHBoxLayout(Heading);
+    HeaderRow->setContentsMargins(0, 0, 0, 0);
+    HeaderRow->setSpacing(8);
     HeaderRow->addWidget(ManagerHeader, 1);
-    backgroundUsage_ = new fm::ui::Label({}, fm::ui::Label::Summary, manager_);
+    backgroundUsage_ = fm::ui::labelTone(new QLabel(manager_), fm::style::Token::Fg2);
     backgroundUsage_->setObjectName("hc.jobs.backgroundUsage");
     HeaderRow->addWidget(backgroundUsage_);
     concurrency_ = new QSpinBox(manager_);
@@ -442,10 +595,10 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     concurrency_->setAccessibleName(tr("백그라운드 동시 실행 한도"));
     concurrency_->setToolTip(tr("백그라운드 동시 실행 한도"));
     HeaderRow->addWidget(concurrency_);
-    ManagerLayout->addLayout(HeaderRow);
     connect(concurrency_, &QSpinBox::valueChanged, this, [this](int Value) { scheduler_.SetConcurrencyLimit(Value); });
 
     auto* FilterRow = new QHBoxLayout;
+    FilterRow->setSpacing(16);
     filter_ = new QTabBar(manager_);
     filter_->setObjectName("hc.jobs.filter");
     filter_->setAccessibleName(tr("작업 상태 필터"));
@@ -456,26 +609,33 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     search_->setAccessibleName(tr("작업 검색"));
     search_->setPlaceholderText(tr("작업 이름 또는 경로 검색"));
     search_->setClearButtonEnabled(true);
+    search_->addAction(fm::style::themedGlyphIcon(fm::style::Glyph::Search, search_), QLineEdit::LeadingPosition);
     FilterRow->addWidget(filter_);
-    FilterRow->addStretch();
     FilterRow->addWidget(search_, 1);
     ManagerLayout->addLayout(FilterRow);
 
     managerSplit_ = new QSplitter(Qt::Horizontal, manager_);
     managerSplit_->setChildrenCollapsible(false);
+    managerSplit_->setHandleWidth(8);
+    managerSplit_->setProperty("fmPlainHandle", true);
     managerLists_ = new QStackedWidget(managerSplit_);
     jobList_ = new QTreeWidget(managerLists_);
     jobList_->setObjectName("hc.jobs.list");
     jobList_->setAccessibleName(tr("파일 작업 목록"));
+    jobList_->setItemDelegate(new fm::ui::JobDelegate(jobList_));
     jobList_->setHeaderLabels({tr("작업"), tr("상태"), tr("진행"), tr("속도"), tr("현재 항목")});
     jobList_->setColumnHidden(4, true);
     jobList_->setRootIsDecorated(false);
-    jobList_->setAlternatingRowColors(true);
     jobList_->setUniformRowHeights(true);
     jobList_->header()->setStretchLastSection(false);
-    jobList_->setColumnWidth(1, 130);
-    jobList_->setColumnWidth(2, 155);
-    jobList_->setColumnWidth(3, 95);
+    // Column titles start where the row text starts.
+    jobList_->header()->setProperty("fmDetailHeader", true);
+
+    // 시안 Jobs · PeerJobs 의 열 폭. 나머지는 작업 이름이 쓴다.
+    jobList_->setColumnWidth(1, 144);
+    jobList_->setColumnWidth(2, 136);
+    jobList_->setColumnWidth(3, 106);
+    jobList_->headerItem()->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
     jobList_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     managerLists_->addWidget(jobList_);
 
@@ -496,18 +656,48 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerDetails_->setObjectName("hc.jobs.controls");
     managerDetails_->setWidgetResizable(true);
     managerDetails_->setFrameShape(QFrame::NoFrame);
-    managerDetails_->setMinimumWidth(295);
+    managerDetails_->setMinimumWidth(288);
     auto* Selected = new QGroupBox(tr("선택 작업"), managerDetails_);
     Selected->setObjectName("hc.jobs.selectedGroup");
     Selected->installEventFilter(this);
     auto* SelectedRows = new QVBoxLayout(Selected);
+    SelectedRows->setContentsMargins(16, 17, 16, 16);
     auto* SelectedText = new hc::qt::ElidedLabel(Selected);
     SelectedText->setObjectName("hc.jobs.selectedSummary");
     selectionSummary_ = SelectedText;
-    SelectedRows->addWidget(selectionSummary_);
+
     auto* SelectedProgress = new fm::ui::ProgressBar(Selected);
     SelectedProgress->setObjectName("hc.jobs.managerFraction");
     SelectedProgress->setTextVisible(false);
+
+    auto* Details = new QGridLayout;
+    Details->setColumnStretch(1, 1);
+    Details->setColumnMinimumWidth(0, 72);
+    Details->setHorizontalSpacing(24);
+    Details->setVerticalSpacing(4);
+    int Row = 0;
+    for (const auto& Text : {tr("보낸 크기"), tr("지난 시간"), tr("남은 시간"), tr("대상"), tr("동시 전송"), tr("끊기면")}) {
+        auto* Key = fm::ui::labelTone(new QLabel(Text, Selected), fm::style::Token::Fg2);
+        // 긴 대상 폴더는 줄을 바꿔 끝까지 보인다.
+        auto* Value = Row == 3 ? new QLabel(Selected) : new hc::qt::ElidedLabel(Selected);
+        if (Row == 3) {
+            Value->setTextFormat(Qt::PlainText);
+            Value->setWordWrap(true);
+            Value->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        }
+        Key->setObjectName(QStringLiteral("hc.jobs.key%1").arg(Row));
+        Value->setObjectName(QStringLiteral("hc.jobs.value%1").arg(Row));
+        Key->hide(); Value->hide();
+        Details->addWidget(Key, Row, 0, Qt::AlignTop);
+        Details->addWidget(Value, Row++, 1);
+    }
+    SelectedRows->addLayout(Details);
+    auto* Hint = fm::ui::labelTone(new QLabel(Selected), fm::style::Token::Fg3, true);
+    Hint->setObjectName("hc.jobs.selectedHint");
+    Hint->setTextFormat(Qt::PlainText); Hint->setWordWrap(true); Hint->hide();
+    Hint->setContentsMargins(0, 10, 0, 0);
+    SelectedRows->addWidget(Hint);
+    SelectedRows->addWidget(selectionSummary_);
     SelectedRows->addWidget(SelectedProgress);
     const auto Button = [&](const QString& Text, const char* Name) {
         auto* Item = new fm::ui::Button(Text, manager_);
@@ -518,6 +708,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerBlocker_ = Button(tr("막고 있는 작업 보기"), "hc.jobs.managerBlocker");
     SelectedRows->addWidget(managerBlocker_, 0, Qt::AlignLeft);
     auto* ManagerButtons = new fm::ui::WrapLayout;
+    ManagerButtons->setContentsMargins(0, 8, 0, 0);
     managerForcePathWait_ = Button(ForcePathText, "hc.jobs.managerForcePathWait");
     managerForcePathWait_->setToolTip(ForcePathTip); managerForcePathWait_->hide();
     managerProgress_ = Button(tr("진행 창(&V)"), "hc.jobs.managerProgress");
@@ -525,14 +716,54 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerCancel_ = Button(tr("작업 취소(&C)"), "hc.jobs.managerCancel");
     managerStart_ = Button(tr("선택 작업 시작(&G)"), "hc.jobs.managerStart");
     managerRetry_ = Button(tr("실패 항목 재시도(&T)"), "hc.jobs.managerRetry");
-    for (auto* Item : {managerForcePathWait_, managerStart_, managerProgress_, managerPause_, managerCancel_, managerRetry_}) ManagerButtons->addWidget(Item);
+    for (auto* Item : {managerForcePathWait_, managerStart_, managerProgress_, managerCancel_, managerRetry_}) ManagerButtons->addWidget(Item);
     SelectedRows->addLayout(ManagerButtons);
     SelectedRows->addStretch();
     managerDetails_->setWidget(Selected);
     managerSplit_->addWidget(managerDetails_);
-    managerSplit_->setStretchFactor(0, 2);
-    managerSplit_->setStretchFactor(1, 1);
-    ManagerLayout->addWidget(managerSplit_, 1);
+    managerSplit_->setStretchFactor(0, 1);
+    managerSplit_->setStretchFactor(1, 0);
+    auto* Lists = new QVBoxLayout;
+    Lists->setSpacing(8);
+    ManagerLayout->addLayout(Lists, 1);
+    Lists->addWidget(managerSplit_, 1);
+    auto* PeerNote = new fm::ui::Label({}, fm::ui::Label::Meta, manager_);
+    PeerNote->setObjectName("hc.jobs.peerNote");
+    PeerNote->setTextFormat(Qt::PlainText);
+    PeerNote->setWordWrap(true);
+    PeerNote->hide();
+    Lists->addWidget(PeerNote);
+
+    auto* Alert = new fm::ui::Card(manager_);
+    Alert->setObjectName("hc.jobs.silentTransfer");
+    auto* AlertRow = new QHBoxLayout(Alert);
+    auto* Dot = new QLabel(Alert);
+    Dot->setObjectName("hc.jobs.silentDot");
+    AlertRow->addWidget(Dot);
+    auto* Notice = new QVBoxLayout;
+    Notice->setSpacing(0);
+    auto* Message = new hc::qt::ElidedLabel(Alert);
+    Message->setObjectName("hc.jobs.silentMessage");
+    auto Bold = Message->font();
+    Bold.setBold(true);
+    Message->setFont(Bold);
+    Notice->addWidget(Message);
+    Notice->addWidget(fm::ui::labelTone(new QLabel(tr("전송은 계속하고 있습니다. 기다리거나 중단할 수 있습니다."), Alert), fm::style::Token::Fg2, true));
+    AlertRow->addLayout(Notice, 1);
+    auto* StopTransfer = Button(tr("이 전송 중단(&X)"), "hc.jobs.stopTransfer");
+    AlertRow->addWidget(StopTransfer);
+    connect(StopTransfer, &QPushButton::clicked, this, [this, StopTransfer] {
+        // The list selection need not be the transfer named in the notice.
+        const auto Id = StopTransfer->property("jobId").toString().toStdString();
+        const auto Current = scheduler_.Snapshot(Id);
+        if (!Current.HasValue() || !Current.Value().progress_.noTransferProgress_
+            || !acceptsControl(Current.Value(), JobControl::Cancel)) return;
+        auto Result = scheduler_.Cancel(Id);
+        if (!Result.HasValue()) hc::ui::MessageDialog::warning(manager_, tr("작업 제어 실패"), hc::ui::ErrorText(Result.Failure()));
+        updateManager();
+    });
+    Alert->hide();
+    Lists->addWidget(Alert);
 
     auto* ManagerFooter = new QHBoxLayout;
     managerOpen_ = Button(tr("상세 보기(&D)"), "hc.jobs.managerOpen");
@@ -562,18 +793,21 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
 
     summary_ = new hc::qt::ElidedLabel(manager_);
     summary_->setObjectName("hc.jobs.summary");
+    fm::ui::labelTone(summary_, fm::style::Token::Fg2, true);
     summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    ManagerLayout->addWidget(summary_);
+    Lists->addWidget(summary_);
 
     auto* ManagerActions = new fm::ui::WrapLayout;
-    for (auto* Item : {managerOpen_, startQueue_, static_cast<QPushButton*>(More)}) ManagerActions->addWidget(Item);
+    for (auto* Item : {managerOpen_, startQueue_, managerPause_, static_cast<QPushButton*>(More)}) ManagerActions->addWidget(Item);
     auto* CloseManager = Button(tr("닫기(&O)"), "hc.jobs.close");
+    fm::style::setButtonRole(CloseManager, fm::style::ButtonRole::Primary);
     ManagerFooter->addLayout(ManagerActions, 1);
     ManagerFooter->addWidget(CloseManager, 0, Qt::AlignBottom);
     hc::ui::DialogFrameOptions Frame;
     Frame.header_ = false;
-    // 머리 없는 창도 단추 줄은 바닥 띠에 둔다(Carbon 시안 결정 2) — 본문에 두면 빈 바닥 띠 위에 단추 줄이 따로 떴다.
+    // 단추 줄은 바닥 띠에 둔다(Carbon 시안 결정 2). 머리 띠에는 제목 옆에 동시 실행 한도를 함께 둔다.
     auto* FooterRow = hc::ui::ApplyDialogFrame(manager_, Frame);
+    hc::ui::PlaceHeaderBand(manager_, Heading, true, false);
     delete FooterRow->takeAt(0);
     FooterRow->addLayout(ManagerFooter, 1);
 
@@ -658,7 +892,9 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     connect(cancel_, &QPushButton::clicked, this, [this] { controlSelected(false); });
     connect(jobs_, &QComboBox::currentIndexChanged, this, [this] { resultOffset_ = 0; updateSelection(); });
     timer_ = new QTimer(this);
+    timer_->setTimerType(Qt::PreciseTimer);
     connect(timer_, &QTimer::timeout, this, [this] { updateJobs(); });
+    hc::remote::panel::Sessions::Shared().Observe(this, [this](const QString& Key) { resumeRemoteJobs(Key); });
     timer_->start(250);
     auto* Recovery = new QFutureWatcher<Result<std::vector<JobResult>>>(this);
     connect(Recovery, &QFutureWatcher<Result<std::vector<JobResult>>>::finished, this, [this, Recovery] {
@@ -678,6 +914,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
         updateSelection();
     });
     Recovery->setFuture(service_->Recovered());
+    // 지난번에 끝나지 않은 다른 PC의 작업도 아래에서 함께 나타난다.
+    peers_ = hc::remote::panel::PeerJobs::Acquire(service_);
     for (const auto& Handle : scheduler_.Handles()) {
         const auto Snapshot = scheduler_.Snapshot(Handle.id_);
         if (!Snapshot.HasValue()) continue;
@@ -685,7 +923,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
         if (IsTerminal(Item.state_)) results_.emplace(Handle.id_, Handle.completion_.get());
         else pending_.emplace(Handle.id_, Handle);
         endpoints_[Handle.id_] = DisplayPath(Item.metadata_.source_) + QStringLiteral(" → ") + DisplayPath(Item.metadata_.destination_);
-        jobs_->addItem(QString::fromStdString(Item.metadata_.label_), QString::fromStdString(Handle.id_));
+        const auto Label = QString::fromStdString(Item.metadata_.label_);
+        jobs_->addItem(Item.external_ ? PeerJobName(Item.metadata_.kind_, Label) : Label, QString::fromStdString(Handle.id_));
     }
     ApplyDefaults();
     updateSelection();
@@ -744,10 +983,23 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
         Context.fileTransferWorkers_ = 0;
     ApplyWriteSettings(Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
-    const auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().entry_.name_;
+    // 같은 PC 안의 작업은 그 PC가 실행한다. 파일 내용이 이 PC를 거치지 않는다.
+    if (auto Work = hc::remote::panel::PeerWork::Of(Request)) {
+        Work->deferred_ = Deferred;
+        Work->foreground_ = !Deferred && !Background;
+        return Submit(std::move(*Work), ShowForeground);
+    }
+    auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
-    const auto Destination = Operation == hc::operations::FileOperation::Delete ? QString{} : DisplayPath(Serialize(Request.destination_));
-    const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().entry_.locator_));
+    const auto Destination = Operation == hc::operations::FileOperation::Delete ? QString{} : StoredPath(Serialize(Request.destination_));
+    const auto Source = Request.sources_.empty() ? StoredPath(Serialize(Request.selectionRoot_)) : StoredPath(Serialize(Request.sources_.front().entry_.locator_));
+    if (hc::remote::panel::IsPeer(Source) || hc::remote::panel::IsPeer(Destination)) {
+        std::optional<EntrySnapshot> First;
+        if (!Request.sources_.empty()) First = Request.sources_.front().entry_;
+        else if (Request.selection_)
+            if (const auto Page = Request.selection_->Read(0, 1, {}); Page.HasValue() && !Page.Value().entries_.empty()) First = Page.Value().entries_.front();
+        if (First) Label = CountedLabel(First->name_, First->locator_, Request.selection_ ? Request.selection_->Count() : Request.sources_.size());
+    }
     if(!Request.elevation_)Request.elevation_=ElevationService();
     int CompanionCount = 0;
     // 휴지통 항목의 디스크 이름( $R… )은 딸린 파일을 찾는 단서가 되지 못한다.
@@ -788,7 +1040,53 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
             && std::ranges::all_of(Request.sources_, [](const auto& Source) { return !Source.entry_.directory_ && Source.entry_.locator_.kind_ == LocatorKind::Local; })) {
             retryRequests_[Submitted.Value().id_] = Request; retryContexts_[Submitted.Value().id_] = Context;
         }
-        endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
+        using hc::remote::panel::Readable;
+        endpoints_[Submitted.Value().id_] = Readable(Source) + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Readable(Destination)); updateSelection(); }
+    return Submitted;
+}
+
+Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowForeground)
+{
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    using hc::operations::FileOperation;
+    static const QHash<QString, std::pair<JobKind, FileOperation>> Kinds{
+        {"copy", {JobKind::Copy, FileOperation::Copy}}, {"move", {JobKind::Move, FileOperation::Move}},
+        {"delete", {JobKind::Delete, FileOperation::Delete}}, {"recycle", {JobKind::Recycle, FileOperation::Delete}},
+        {"rename", {JobKind::Rename, FileOperation::Rename}}, {"mkdir", {JobKind::MakeDirectory, FileOperation::MakeDirectory}},
+        {"extract", {JobKind::Extract, FileOperation::Copy}}, {"createArchive", {JobKind::ArchiveCreate, FileOperation::Copy}},
+        {"addArchive", {JobKind::ArchiveAdd, FileOperation::Copy}}, {"removeArchive", {JobKind::ArchiveDelete, FileOperation::Delete}}};
+    const auto [Kind, Operation] = Kinds.value(Work.op_, {JobKind::Unknown, FileOperation::Copy});
+    if (QStringList{"copy", "move", "extract"}.contains(Work.op_)) {
+        OperationContext Context;
+        ApplyWriteSettings(Context);
+        if (Context.flushFileContents_) Work.options_.insert(16, true);
+    }
+    std::optional<EntrySnapshot> First;
+    if (!Work.sources_.empty()) First = Work.sources_.front();
+    else if (Work.selection_)
+        if (const auto Page = Work.selection_->Read(0, 1, {}); Page.HasValue() && !Page.Value().entries_.empty()) First = Page.Value().entries_.front();
+    const auto Source = First ? StoredPath(Serialize(First->locator_)) : QString{};
+    const auto Destination = Work.destination_ ? StoredPath(Serialize(*Work.destination_)) : QString{};
+    auto Label = First ? CountedLabel(First->name_, First->locator_, Work.selection_ ? Work.selection_->Count() : Work.sources_.size()) : std::string{};
+    // 압축 안의 항목은 그 압축 파일의 이름으로, 새 폴더는 만들 이름으로 부른다.
+    if (Kind == JobKind::Extract && First && !First->locator_.nesting_.empty()) {
+        auto Outer = First->locator_;
+        Outer.nesting_.pop_back();
+        if (Outer.nesting_.empty()) Outer.kind_ = LocatorKind::Plugin;
+        Label = hc::remote::panel::LastSegment(Outer, {}).toStdString();
+    } else if (Kind == JobKind::MakeDirectory && Work.destination_)
+        Label = hc::remote::panel::LastSegment(*Work.destination_, {}).toStdString();
+    Work.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), {}, {}};
+    Work.metadata_.kind_ = Kind;
+    Work.metadata_.requestedBy_ = ("hc://" + Work.pc_).toStdString();
+    auto Submitted = track(peers_->Submit(std::move(Work)), Operation, Label, ShowForeground);
+    if (Submitted.HasValue()) {
+        const auto Id = Submitted.Value().id_;
+        jobs_->setItemText(jobs_->findData(QString::fromStdString(Id)), PeerJobName(Kind, QString::fromStdString(Label)));
+        using hc::remote::panel::Readable;
+        endpoints_[Id] = Readable(Source) + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Readable(Destination));
+        updateSelection();
+    }
     return Submitted;
 }
 
@@ -801,8 +1099,8 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
         ? tr("압축 내부 다중 이름 변경 · %1개").arg(Request.renameNames_.size()).toStdString()
         : Request.sources_.empty() ? Request.destination_.nesting_.empty() ? Request.destination_.root_ : Request.destination_.nesting_.back().entry_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
-    const auto Destination = DisplayPath(Serialize(Request.destination_));
-    const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().entry_.locator_));
+    const auto Destination = StoredPath(Serialize(Request.destination_));
+    const auto Source = Request.sources_.empty() ? StoredPath(Serialize(Request.selectionRoot_)) : StoredPath(Serialize(Request.sources_.front().entry_.locator_));
     auto Prepared = PrepareArchiveOperation(Request, Context); if (!Prepared.HasValue()) return Prepared.Failure();
     Prepared.Value().request_.deferred_ = Deferred;
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
@@ -827,8 +1125,8 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
     ApplyWriteSettings(Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     const auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().name_;
-    const auto Destination = DisplayPath(Serialize(Request.destination_));
-    const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().locator_));
+    const auto Destination = StoredPath(Serialize(Request.destination_));
+    const auto Source = Request.sources_.empty() ? StoredPath(Serialize(Request.selectionRoot_)) : StoredPath(Serialize(Request.sources_.front().locator_));
     auto Prepared = PrepareMoveOperation(Request, Context); if (!Prepared.HasValue()) return Prepared.Failure();
     Prepared.Value().request_.deferred_ = Deferred;
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
@@ -1093,7 +1391,18 @@ bool FileJobUi::backgroundJob(const std::string& Id)
     if (Id == selectedId()) dialog_->hide();
     return true;
 }
-void FileJobUi::Show() { updateManager(); manager_->show(); manager_->raise(); manager_->activateWindow(); updateSelection(); }
+void FileJobUi::Show()
+{
+    updateManager();
+    // 처음 초점이 동시 실행 한도에 가면 휠이나 화살표로 값이 바뀐다. 작업 목록에서 시작한다.
+    if (!manager_->isVisible())
+        (managerLists_->currentWidget() == jobList_ ? static_cast<QWidget*>(jobList_) : queueList_)->setFocus(Qt::OtherFocusReason);
+    manager_->show(); manager_->raise(); manager_->activateWindow();
+    // 넓은 창의 여분은 작업 목록이 쓴다. 사용자가 옮긴 경계는 그대로 둔다.
+    if (managerSplit_->orientation() == Qt::Horizontal && !std::exchange(managerSplitReady_, true))
+        managerSplit_->setSizes({managerSplit_->width() - managerSplit_->handleWidth() - managerDetails_->minimumWidth(), managerDetails_->minimumWidth()});
+    updateSelection();
+}
 void FileJobUi::showProgress(bool Foreground) {
     const auto Snapshot = scheduler_.Snapshot(selectedId());
     if (Snapshot.HasValue() && !IsTerminal(Snapshot.Value().state_)) {
@@ -1173,6 +1482,7 @@ bool FileJobUi::canRetry(const std::string& Id) const
     if (!preparingRetry_.empty()) return false;
     const auto Snapshot=scheduler_.Snapshot(Id);if(Snapshot.HasValue()&&Snapshot.Value().error_&&Snapshot.Value().error_->code_.starts_with("elevation-outcome-unknown"))return false;
     const auto Found = results_.find(Id);
+    if (Found != results_.end() && hc::remote::panel::resumable(Found->second)) return true;
     if (Found == results_.end() || (!retryRequests_.contains(Id) && !preparedRetries_.contains(Id)) || !Found->second.cleanupErrors_.empty()) return false;
     const auto Current = scheduler_.Snapshot(Id);
     if (!Current.HasValue() || Current.Value().state_ != JobState::Failed || !Current.Value().retriedAs_.empty()) return false;
@@ -1185,6 +1495,48 @@ void FileJobUi::retrySelected()
 void FileJobUi::retryJob(const std::string& Id)
 {
     if (!canRetry(Id)) return;
+    namespace R = hc::remote::panel;
+    if (R::resumable(results_.at(Id))) {
+        const auto Original = results_.at(Id);
+        const auto At = ParseLocator(Original.snapshot_.progress_.destination_).Value();
+        const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+        const auto Profile = R::Profile(Profiles, R::Id(At));
+        if (Profile.isEmpty()) {
+            hc::ui::MessageDialog::warning(manager_, tr("이어서 다시 시도"), tr("저장된 연결이 없습니다."));
+            return;
+        }
+        const auto Source = DisplayPath(Original.snapshot_.progress_.source_);
+        if (hc::ui::MessageDialog::question(manager_, tr("이어서 다시 시도"),
+                tr("다음 파일을 이어서 복사할까요?\n%1\n→ %2\n\n복사가 끝나면 내용을 검증하고 원본은 그대로 둡니다.")
+                    .arg(Source, R::Label(At, Profiles)), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        preparingRetry_ = Id;
+        updateManagerSelection(&Original.snapshot_);
+        auto Failed = [this] {
+            preparingRetry_.clear();
+            updateSelection();
+            hc::ui::MessageDialog::warning(manager_, tr("이어서 다시 시도"),
+                tr("연결 또는 전송 기록을 확인할 수 없습니다. 원본과 남은 임시본을 확인하세요."));
+        };
+        R::Sessions::Shared().Open(manager_, this, hc::settings::Paths().directory_, Profiles, At,
+            [this, At, Profiles, Original, Id, Failed](const hc::remote::Frame& Reply) {
+                auto Route = R::Sessions::Shared().Route(At, Profiles);
+                if (Reply.kind_ != hc::remote::Kind::Response || !Route.HasValue()) { Failed(); return; }
+                auto* Check = new QFutureWatcher<Result<R::Upload>>(this);
+                connect(Check, &QFutureWatcher<Result<R::Upload>>::finished, this, [this, Id, Check, Failed] {
+                    auto Candidate = Check->result();
+                    Check->deleteLater();
+                    if (!Candidate.HasValue() || !results_.contains(Id)) { Failed(); return; }
+                    auto& Job = Candidate.Value();
+                    auto Started = Submit(std::move(Job.request_), Job.context_, false, true, false, false);
+                    if (!Started.HasValue()) { Failed(); return; }
+                    results_.at(Id).snapshot_.retriedAs_ = Started.Value().id_;
+                    preparingRetry_.clear();
+                    updateSelection();
+                });
+                Check->setFuture(QtConcurrent::run([Original, Route] { return R::resumeUpload(Original, Route.Value()); }));
+            });
+        return;
+    }
     if (preparedRetries_.contains(Id)) {
         auto Record = preparedRetries_.at(Id); auto Context = retryContexts_.at(Id); const auto Original = results_.at(Id);
         Context.stopToken_ = {}; Context.deadline_ = std::chrono::steady_clock::time_point::max();
@@ -1250,6 +1602,8 @@ void FileJobUi::retryJob(const std::string& Id)
 }
 double FileJobUi::measuredRate(const JobSnapshot& Snapshot) const
 {
+    if (Snapshot.external_ && ProgressRate(Snapshot) == RateMode::Bytes)
+        return Snapshot.state_ == JobState::Running && !Unseen(Snapshot) ? Snapshot.bytesPerSecond_ : 0;
     if (ProgressRate(Snapshot) == RateMode::None) return 0;
     if ((Snapshot.state_ != JobState::Running && Snapshot.state_ != JobState::Committing
             && !(Snapshot.state_ == JobState::Preparing && deletionJob(Snapshot))) || Snapshot.pauseRequested_ || Snapshot.cancelRequested_) return 0;
@@ -1276,7 +1630,7 @@ bool FileJobUi::acceptsControl(const JobSnapshot& Snapshot, JobControl Control) 
     case JobControl::Pause: return !Snapshot.pauseRequested_ && Snapshot.state_ != JobState::Paused;
     case JobControl::Resume: return Snapshot.pauseRequested_ || Snapshot.state_ == JobState::Paused;
     case JobControl::Cancel: return true;
-    case JobControl::ForcePathWait: return CanForcePathWait(Snapshot);
+    case JobControl::ForcePathWait: return !Snapshot.external_ && CanForcePathWait(Snapshot);
     }
     return false;
 }
@@ -1300,7 +1654,9 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     managerCancel_->setVisible(managerCancel_->isEnabled());
     managerRetry_->setEnabled(Visible && canRetry(Snapshot->id_));
     managerRetry_->setVisible(managerRetry_->isEnabled() || (Visible && preparingRetry_ == Snapshot->id_));
-    managerRetry_->setText(Visible && preparingRetry_ == Snapshot->id_ ? tr("재시도 확인 중…") : tr("실패 항목 재시도(&T)"));
+    const bool Resume = Visible && results_.contains(Snapshot->id_) && hc::remote::panel::resumable(results_.at(Snapshot->id_));
+    managerRetry_->setText(Visible && preparingRetry_ == Snapshot->id_ ? tr("재시도 확인 중…")
+        : Resume ? tr("이어서 다시 시도(&T)") : tr("실패 항목 재시도(&T)"));
     const auto At = queueList_->currentRow();
     queueUp_->setEnabled(Visible && QueueView && At > 0);
     queueDown_->setEnabled(Visible && QueueView && At >= 0 && At + 1 < queueList_->count());
@@ -1309,8 +1665,29 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     const auto Fraction = Visible ? JobFraction(*Snapshot) : std::nullopt;
     auto* Bar = managerDetails_->findChild<QProgressBar*>("hc.jobs.managerFraction");
     Bar->setVisible(Fraction.has_value());
+    auto* SelectedCard = managerDetails_->findChild<QGroupBox*>("hc.jobs.selectedGroup");
+    SelectedCard->setTitle(tr("선택 작업"));
+    const bool OnPeer = Visible && Snapshot->external_;
+    managerDetails_->findChild<QLabel*>("hc.jobs.key0")->setText(OnPeer ? tr("실행 위치") : tr("보낸 크기"));
+    managerDetails_->findChild<QLabel*>("hc.jobs.key1")->setText(OnPeer ? tr("처리한 크기") : tr("지난 시간"));
+    managerDetails_->findChild<QLabel*>("hc.jobs.key5")->setText(tr("끊기면"));
+    selectionSummary_->show();
+    auto* Hint = managerDetails_->findChild<QLabel*>("hc.jobs.selectedHint");
+    Hint->hide();
     if (Fraction) Bar->setValue(static_cast<int>(std::clamp(*Fraction * 100, 0.0, 100.0)));
     auto* Summary = static_cast<hc::qt::ElidedLabel*>(selectionSummary_);
+    const auto Field = [&](int Row, const QString& Text = {}) {
+        auto* Key = managerDetails_->findChild<QLabel*>(QStringLiteral("hc.jobs.key%1").arg(Row));
+        auto* Value = managerDetails_->findChild<QLabel*>(QStringLiteral("hc.jobs.value%1").arg(Row));
+        Key->setVisible(!Text.isEmpty());
+        Value->setVisible(!Text.isEmpty());
+        // 보이지 않는 줄 바꿈 자리를 경로 구분자 앞에 넣는다.
+        auto Shown = Text;
+        if (Value->wordWrap()) Shown.replace('\\', QStringLiteral("\u200B\\")).replace('/', QStringLiteral("\u200B/"));
+        Value->setText(Shown);
+        Value->setToolTip(Text);
+    };
+    for (int Row = 0; Row < 6; ++Row) Field(Row);
     if (!Visible) {
         Summary->SetLineCount(1);
         Summary->SetText(tr("선택한 작업 없음"));
@@ -1318,8 +1695,70 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     }
 
     QStringList Lines{QString::fromStdString(Snapshot->metadata_.label_), JobStatusText(*Snapshot)};
-    if (const auto Source = DisplayPath(Snapshot->metadata_.source_); !Source.isEmpty()) Lines.append(tr("원본  %1").arg(Source));
-    if (const auto Target = DisplayPath(Snapshot->metadata_.destination_); !Target.isEmpty()) Lines.append(tr("대상  %1").arg(Target));
+    const JobEndpoints Paths(Snapshot->metadata_);
+    const bool Transfer = Snapshot->metadata_.kind_ == JobKind::Copy || Snapshot->metadata_.kind_ == JobKind::Move;
+    const bool Network = OnPeer || (Transfer && (Paths.wfx_ || Paths.peer_ || !Paths.connection_.isEmpty()));
+    QStringList Hints;
+    QString File;
+    if (OnPeer) {
+        SelectedCard->setTitle(QString::fromStdString(Snapshot->metadata_.label_).replace('&', "&&"));
+        Bar->hide();
+        const auto& Progress = Snapshot->progress_;
+        Field(0, Paths.runs_);
+        if (Progress.bytesTotal_ || Progress.bytesDone_) {
+            hc::columns::FormatOptions Format;
+            Format.size_ = hc::columns::SizeFormat::Adaptive;
+            const auto Size = [&](quint64 Value) { return hc::columns::Format(hc::columns::CellValue::Ready(Value), Format); };
+            auto Done = Size(Progress.bytesDone_);
+            const auto Total = Progress.bytesTotal_ ? Size(*Progress.bytesTotal_) : tr("미상");
+            if (const auto Unit = Done.section(' ', -1); Done.contains(' ') && Total.endsWith(' ' + Unit)) Done.chop(Unit.size() + 1);
+            Field(1, tr("%1 / %2").arg(Done, Total));
+        }
+        if (const auto Remaining = RemainingTime(*Snapshot, measuredRate(*Snapshot)); !Remaining.isEmpty()) Field(2, Remaining);
+        Field(3, Paths.folder_);
+        if (!IsTerminal(Snapshot->state_)) {
+            Field(5, tr("%1에서 계속").arg(Paths.runs_));
+            if (Unseen(*Snapshot)) Hints.append(UnseenText(*Snapshot));
+            Hints.append(peers_->Continues(Snapshot->id_) ? tr("파일 내용은 내 PC로 오지 않습니다. 내 PC의 HC를 닫아도 작업은 계속됩니다.")
+                : tr("아직 %1에 보내지 않았습니다. 연결되면 시작합니다.").arg(Paths.runs_));
+        }
+    } else if (Network) {
+        File = QString::fromStdString(Snapshot->progress_.currentItem_);
+        if (File.isEmpty()) File = Paths.source_;
+        File = QDir::fromNativeSeparators(File).section('/', -1);
+        if (!File.isEmpty()) SelectedCard->setTitle(QString(File).replace('&', "&&"));
+        Bar->hide();
+        if (!Paths.upload_) managerDetails_->findChild<QLabel*>("hc.jobs.key0")->setText(tr("받은 크기"));
+        if (Paths.wfx_) managerDetails_->findChild<QLabel*>("hc.jobs.key5")->setText(tr("취소하면"));
+    }
+    if (!Paths.source_.isEmpty()) Lines.append(tr("원본  %1").arg(Paths.source_));
+    if (OnPeer) {
+    } else if (Transfer) {
+        const auto& Progress = Snapshot->progress_;
+        hc::columns::FormatOptions Format;
+        Format.size_ = hc::columns::SizeFormat::Adaptive;
+        const auto Size = [&](quint64 Value) { return hc::columns::Format(hc::columns::CellValue::Ready(Value), Format); };
+        auto Done = Size(Progress.bytesDone_);
+        const auto Total = Progress.bytesTotal_ ? Size(*Progress.bytesTotal_) : tr("미상");
+        // Say a shared unit once: 91.9 / 148.2 MB.
+        if (const auto Unit = Done.section(' ', -1); Done.contains(' ') && Total.endsWith(' ' + Unit)) Done.chop(Unit.size() + 1);
+        Field(0, tr("%1 / %2").arg(Done, Total));
+        Field(3, Paths.folder_.isEmpty() ? Paths.destination_ : Paths.folder_);
+        if (Paths.wfx_ && !Paths.upload_) {
+            Field(5, tr("받은 만큼 남김"));
+            Hints.append(tr("받는 동안 다른 폴더로 이동해도 됩니다."));
+        }
+        if (Paths.peer_) Field(5, tr("이어서 전송"));
+        if (!Paths.connection_.isEmpty()) {
+            const auto Count = Paths.connection_["advanced"].toObject()["parallel"].toInt();
+            if (Count > 0) Field(4, tr("%1개").arg(Count));
+            Field(5, tr("이어서 전송"));
+            if (Paths.upload_ && Snapshot->state_ == JobState::Running)
+                Hints.append(tr("다 보낼 때까지 서버에는 .%1.hc-part로 보입니다.").arg(File));
+            else if (!Paths.upload_ && Snapshot->state_ == JobState::Running)
+                Hints.append(tr("받는 동안 다른 폴더로 이동해도 됩니다."));
+        }
+    } else if (!Paths.destination_.isEmpty()) Lines.append(tr("대상  %1").arg(Paths.destination_));
     if (!Snapshot->progress_.currentItem_.empty())
         Lines.append(tr("현재  %1").arg(QString::fromStdString(Snapshot->progress_.currentItem_)));
     if(Snapshot->metadata_.kind_==JobKind::MediaConvert){
@@ -1342,14 +1781,37 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
             const bool Archive = Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveSeparate || Kind == JobKind::IsoCreate;
             Time += (Archive ? tr(" · 현재 단계 남은 시간 %1") : tr(" · 남은 시간 %1")).arg(Remaining);
         }
-        Lines.append(Time);
+        if (OnPeer) {
+        } else if (Transfer) {
+            const auto Remaining = RemainingTime(*Snapshot, measuredRate(*Snapshot));
+            if (!Network || Remaining.isEmpty()) Field(1, DurationText(Seconds));
+            Field(2, Remaining);
+        } else Lines.append(Time);
     }
     if (!Snapshot->deferred_ && Snapshot->state_ != JobState::Queued)
         Lines.append(tr("완료 %1 / 건너뜀 %2 / 실패 %3").arg(Snapshot->completedItems_).arg(Snapshot->skippedItems_).arg(Snapshot->failedItems_));
 
+    if (Network) {
+        const auto Counts = Lines.isEmpty() ? QString() : Lines.back();
+        Lines.clear();
+        // 건너뛰거나 실패한 항목이 있을 때만 결과를 함께 보인다.
+        if (OnPeer && Snapshot->skippedItems_ + Snapshot->failedItems_ > 0) Lines.append(Counts);
+        Hint->setText(Hints.join('\n'));
+        Hint->setVisible(!Hints.isEmpty());
+    }
     if (!preparingRetry_.empty() && preparingRetry_ == Snapshot->id_) Lines.append(tr("실패 항목과 원본을 확인하고 있습니다."));
     else if (Snapshot->cancelRequested_ && !IsTerminal(Snapshot->state_)) Lines.append(tr("현재 변경 확정과 정리를 마친 뒤 취소됩니다."));
-    else if (Snapshot->error_ && Snapshot->error_->code_ == "job-interrupted") Lines.append(tr("이전 실행이 중단되었습니다. 이름 변경은 이력에서 이어 실행하거나 복구할 수 있습니다."));
+    else if (Snapshot->error_ && Snapshot->error_->code_ == "job-interrupted") {
+        Lines.append(Transfer ? tr("이전 전송이 중단되었습니다.") : tr("이전 실행이 중단되었습니다. 이름 변경은 이력에서 이어 실행하거나 복구할 수 있습니다."));
+        if (const auto Found = results_.find(Snapshot->id_); Found != results_.end()) {
+            for (const auto& Artifact : Found->second.cleanupErrors_) {
+                if (Artifact.code_ != "recovery-artifact-preserved") continue;
+                Lines.append(tr("남은 임시본  %1").arg(DisplayPath(Artifact.userAction_)));
+                break;
+            }
+        }
+    }
+    else if (Unseen(*Snapshot)) {}
     else if (Snapshot->state_ == JobState::Paused) Lines.append(tr("재개하면 남은 작업을 이어 실행합니다."));
     else if (Snapshot->pauseRequested_) Lines.append(tr("안전한 시점에 일시 정지합니다."));
     else if (Snapshot->deferred_) Lines.append(tr("선택 작업 시작 또는 대기열 시작으로 실행하세요."));
@@ -1365,7 +1827,8 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
         if (!Label.isEmpty()) Lines.append(tr("‘%1’의 사용이 끝나면 자동으로 시작합니다.").arg(Label));
     } else if (!Snapshot->retriedAs_.empty()) Lines.append(tr("재시도가 새 작업으로 접수되었습니다."));
     else if (Snapshot->state_ == JobState::Failed) Lines.append(tr("진행 창에서 실패 내용을 확인하세요."));
-    Summary->SetLineCount(static_cast<int>(Lines.size()));
+    Summary->setVisible(!Lines.isEmpty());
+    Summary->SetLineCount(qMax(1, int(Lines.size())));
     Summary->SetText(Lines.join('\n'));
 }
 
@@ -1473,8 +1936,9 @@ void FileJobUi::updateJobs()
     updateManager();
     // Snapshot polling recovers even when a bounded event subscriber drops progress.
     if (dialog_->isVisible() || manager_->isVisible()) updateSelection();
+    updateRemoteJobs(Snapshots);
     updateInteractions(Snapshots);
-    if (closing_ && pending_.empty() && main_ && !passwordDialogOpen_) { timer_->stop(); main_->close(); }
+    if (closing_ && !blocksClosing() && main_ && !passwordDialogOpen_) { timer_->stop(); main_->close(); }
 }
 
 void FileJobUi::updateSelection()
@@ -1500,6 +1964,8 @@ void FileJobUi::updateSelection()
     previousPage_->setVisible(ShowRecords); nextPage_->setVisible(ShowRecords);
     QString Notice;
     if (Snapshot.error_) Notice = hc::ui::ErrorText(*Snapshot.error_);
+    else if (Snapshot.progress_.noTransferProgress_)
+        Notice = tr("%1의 진행 알림이 10분 넘게 없습니다. 전송은 계속하고 있습니다. 기다리거나 중단할 수 있습니다.").arg(QString::fromStdString(Snapshot.progress_.currentItem_));
     if (Snapshot.interaction_) Notice = Password ? tr("응답 대기 · 암호 입력 창에서 응답하세요.") : tr("응답 대기 · 안내 창에서 처리 방법을 선택하세요.");
     notice_->setText(Notice); notice_->setVisible(Valid && !Notice.isEmpty());
     if (!Valid) {
@@ -1841,6 +2307,8 @@ void FileJobUi::updateManager()
     }
     std::map<std::string, size_t> Positions;
     for (size_t Index = 0; Index < Queue.size(); ++Index) Positions[Queue[Index].id_] = Index + 1;
+    const JobSnapshot* SilentTransfer = nullptr;
+    QStringList Unknown;
     int Active = 0, Waiting = 0, History = 0, Delayed = 0; double TotalRate = 0, DeleteRate = 0, DeleteItemRate = 0;
     for (int Row = jobList_->topLevelItemCount() - 1; Row >= 0; --Row)
         if (jobs_->findData(jobList_->topLevelItem(Row)->data(0, Qt::UserRole)) < 0) delete jobList_->takeTopLevelItem(Row);
@@ -1884,6 +2352,11 @@ void FileJobUi::updateManager()
                 Stalled = History.back().elapsed_ - Unchanged->elapsed_ >= 10000;
             }
         }
+        if (Snapshot.progress_.noTransferProgress_) {
+            Stalled = false;
+            if (!Terminal && !Snapshot.cancelRequested_ && (!SilentTransfer || Snapshot.id_ == selectedId()))
+                SilentTransfer = &Snapshot;
+        }
         Delayed += Stalled; if (Stalled) Item->setText(1, Item->text(1) + tr(" · 지연"));
         const bool Delete = deletionJob(Snapshot);
         const auto& Progress = Snapshot.progress_;
@@ -1898,12 +2371,31 @@ void FileJobUi::updateManager()
             Amount = tr("%1개 / 미상").arg(ProcessedItems(Snapshot));
         const auto Fraction = JobFraction(Snapshot);
         const auto Percent = Fraction ? tr("%1%").arg(*Fraction == 1.0 ? 100L : std::min(99L, std::lround(100 * *Fraction))) : QStringLiteral("—");
-        const auto ProgressText = tr("%1 · %2").arg(Amount, Percent);
+        const auto ProgressText = Progress.noTransferProgress_ ? tr("%1분째 전송").arg(std::max<qint64>(10,
+            std::chrono::duration_cast<std::chrono::minutes>(std::chrono::steady_clock::now() - Snapshot.submitted_).count()))
+            : tr("%1 · %2").arg(Amount, Percent);
         Item->setText(2, ProgressText);
+        using Delegate = fm::ui::JobDelegate;
+        const auto Tone = Snapshot.state_ == JobState::Failed ? Token::Danger
+            : Snapshot.state_ == JobState::WaitingForUser || Snapshot.wait_.reason_ != JobWaitReason::None || Stalled || Progress.noTransferProgress_ ? Token::Warn
+            : Snapshot.state_ == JobState::Running || Snapshot.state_ == JobState::Completed ? Token::Ok : Token::Fg3;
+        const JobEndpoints Paths(Snapshot.metadata_);
+        const bool Lost = Unseen(Snapshot);
+        if (Lost && !Unknown.contains(Paths.runs_)) Unknown.append(Paths.runs_);
+        Item->setData(0, Delegate::Detail, Paths.note_);
+        Item->setData(1, Delegate::Tone, int(Lost ? Token::Fg3 : Tone));
+        Item->setData(1, Delegate::Hollow, Lost);
+        if (Lost) Item->setToolTip(1, UnseenText(Snapshot));
+        Item->setData(2, Delegate::Percentage, Fraction && !Progress.noTransferProgress_ ? QVariant(*Fraction) : QVariant{});
+        Item->setData(2, Delegate::Caption, Percent);
+        Item->setData(2, Delegate::Bar, int(Lost ? Token::Warn : Tone == Token::Ok ? Token::Accent : Tone));
         Item->setToolTip(2, ProgressText);
-        const auto Rate = Mode == RateMode::Bytes ? fm::ui::TransferGraph::formatRate(measuredRate(Snapshot))
+        const auto Rate = Progress.noTransferProgress_ ? tr("알 수 없음") :
+            Mode == RateMode::Bytes ? fm::ui::TransferGraph::formatRate(measuredRate(Snapshot))
             : Mode == RateMode::None ? QStringLiteral("—") : QLocale().toString(measuredRate(Snapshot), 'f', 1) + (Mode == RateMode::Files ? tr(" 파일/초") : tr(" 항목/초"));
         Item->setText(3, (Snapshot.state_ == JobState::Running || Snapshot.state_ == JobState::Committing || (Delete && Snapshot.state_ == JobState::Preparing)) && !Snapshot.pauseRequested_ ? Rate : QStringLiteral("—"));
+        if (Lost) Item->setText(3, tr("마지막 값"));
+        else if (Snapshot.state_ == JobState::WaitingForUser) Item->setText(3, {});
         Item->setText(4, QString::fromStdString(Snapshot.progress_.currentItem_));
         const auto Endpoint = endpoints_.contains(Snapshot.id_) ? endpoints_.at(Snapshot.id_) : QString{};
         Item->setToolTip(0, jobs_->itemText(Row) + "\n" + Endpoint + "\n" + Id + "\n" + (Snapshot.submittedUtcMs_ ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(Snapshot.submittedUtcMs_), QLocale::ShortFormat) : tr("이전 버전: 접수 시각 미상")));
@@ -1913,8 +2405,26 @@ void FileJobUi::updateManager()
             + DisplayPath(Snapshot.metadata_.destination_)).contains(Needle, Qt::CaseInsensitive));
         if (Id.toStdString() == selectedId()) jobList_->setCurrentItem(Item);
     }
+    if (auto* Note = manager_->findChild<QLabel*>("hc.jobs.peerNote")) {
+        Note->setText(tr("%1의 작업은 연결이 끊긴 뒤에도 실행 중일 수 있습니다. 다시 연결하면 상태를 가져옵니다.").arg(Unknown.join(", ")));
+        Note->setVisible(!Unknown.isEmpty());
+    }
+    // 끊긴 PC의 안내가 속도 합계의 자리를 쓴다. 늦어지는 전송이 있으면 둘 다 보인다.
+    summary_->setVisible(Unknown.isEmpty() || Delayed);
+    auto* Alert = manager_->findChild<fm::ui::Card*>("hc.jobs.silentTransfer");
+    if (SilentTransfer) {
+        auto* Message = static_cast<hc::qt::ElidedLabel*>(Alert->findChild<QLabel*>("hc.jobs.silentMessage"));
+        Alert->findChild<QLabel*>("hc.jobs.silentDot")->setPixmap(fm::ui::statusDot(Alert, fm::style::Token::Warn, false, 16));
+        Message->SetText(tr("%1의 진행 알림이 10분 넘게 없습니다")
+            .arg(QString::fromStdString(SilentTransfer->progress_.currentItem_)));
+        auto* StopTransfer = Alert->findChild<QPushButton*>("hc.jobs.stopTransfer");
+        StopTransfer->setProperty("jobId", QString::fromStdString(SilentTransfer->id_));
+        StopTransfer->setEnabled(acceptsControl(*SilentTransfer, JobControl::Cancel));
+    }
+    Alert->setVisible(SilentTransfer != nullptr);
     summary_->setToolTip(tr("속도는 최근 2초의 실제 처리량입니다. 삭제는 파일 수, 복사·이동은 바이트로 집계합니다. 10초 이상 변화가 없으면 지연으로 표시하며, 실패를 뜻하지 않습니다. 그래프는 최근 600개 표본을 보관합니다."));
-    auto Rates = fm::ui::TransferGraph::formatRate(TotalRate) + tr(" · 삭제 %1 파일/초").arg(QLocale().toString(DeleteRate, 'f', 1));
+    auto Rates = fm::ui::TransferGraph::formatRate(TotalRate);
+    if (DeleteRate > 0) Rates += tr(" · 삭제 %1 파일/초").arg(QLocale().toString(DeleteRate, 'f', 1));
     if (DeleteItemRate > 0) Rates += tr(" · 항목 %1개/초").arg(QLocale().toString(DeleteItemRate, 'f', 1));
     static_cast<hc::qt::ElidedLabel*>(summary_)->SetText(Delayed ? tr("%1 · 지연 %2").arg(Rates).arg(Delayed) : Rates);
     backgroundUsage_->setText(tr("백그라운드 실행 %1 /").arg(scheduler_.BackgroundJobsInUse()));
@@ -1934,6 +2444,7 @@ void FileJobUi::updateManager()
         for (const auto Control : {JobControl::Start, JobControl::Pause, JobControl::Resume, JobControl::Cancel}) Eligible[Control] += acceptsControl(Snapshot, Control);
     }
     startQueue_->setEnabled(Eligible[JobControl::Start] > 0);
+    startQueue_->setVisible(startQueue_->isEnabled());
     startQueue_->setToolTip(Queue.empty() ? tr("시작 전 작업이 없습니다.") : tr("시작 전 작업 %1개를 실행합니다.").arg(Queue.size()));
     for (const auto Control : {JobControl::Pause, JobControl::Resume, JobControl::Cancel})
         manager_->findChild<QAction*>("hc.jobs.all." + QString::number(static_cast<int>(Control)))->setEnabled(Eligible[Control] > 0);
@@ -1965,6 +2476,58 @@ void FileJobUi::loadResultPage(const std::string& Id)
     Watcher->setFuture(QtConcurrent::run([Store, Offset] { return Store->Read(Offset, 200); }));
 }
 
+void FileJobUi::updateRemoteJobs(const std::vector<JobSnapshot>& Snapshots)
+{
+    auto& Links = hc::remote::panel::Sessions::Shared();
+    QMap<QString, int> Counts;
+    for (const auto& Snapshot : Snapshots) {
+        if (IsTerminal(Snapshot.state_)) { linkRetries_.erase(Snapshot.id_); continue; }
+        // 이미 그 PC에서 실행 중인 작업은 연결을 기다리지 않는다.
+        if (Snapshot.external_ && peers_->Continues(Snapshot.id_)) continue;
+        const auto Keys = RemoteKeys(Snapshot);
+        for (const auto& Key : Keys) ++Counts[Key];
+        if (Keys.isEmpty() || !Disconnected(Snapshot)) continue;
+        // 같은 물음은 한 번만 확인한다. 그 사이 진행이 있었으면 다시 이어 갈 기회를 처음부터 센다.
+        auto& Retry = linkRetries_[Snapshot.id_];
+        if (Retry.request_ == Snapshot.interaction_->id_) continue;
+        Retry.request_ = Snapshot.interaction_->id_;
+        if (Snapshot.progress_.bytesDone_ > Retry.bytes_) Retry.count_ = 0;
+        Retry.bytes_ = Snapshot.progress_.bytesDone_;
+        for (const auto& Key : Keys) Links.Lost(Key);
+    }
+    Links.SetJobs(Counts);
+}
+
+bool FileJobUi::awaitsLink(const JobSnapshot& Snapshot) const
+{
+    // 중개자가 다시 연결하는 동안에는 묻지 않는다. 이어서 되지 않을 때만 사용자에게 묻는다.
+    if (!Disconnected(Snapshot)) return false;
+    const auto Retry = linkRetries_.find(Snapshot.id_);
+    if (Retry != linkRetries_.end() && Retry->second.count_ >= 3) return false;
+    using State = hc::remote::panel::State;
+    const auto& Links = hc::remote::panel::Sessions::Shared();
+    return std::ranges::any_of(RemoteKeys(Snapshot), [&](const QString& Key) {
+        const auto Now = Links.Status(Key);
+        return Now != State::Failed && Now != State::Offline;
+    });
+}
+
+void FileJobUi::resumeRemoteJobs(const QString& Key)
+{
+    auto& Links = hc::remote::panel::Sessions::Shared();
+    if (closing_ || Links.Status(Key) != hc::remote::panel::State::Ready) return;
+    for (const auto& Snapshot : scheduler_.Snapshots()) {
+        if (!pending_.contains(Snapshot.id_) || Snapshot.cancelRequested_ || Snapshot.state_ != JobState::WaitingForUser
+            || !Disconnected(Snapshot)) continue;
+        const auto Keys = RemoteKeys(Snapshot);
+        auto& Retry = linkRetries_[Snapshot.id_];
+        if (!Keys.contains(Key) || Retry.count_ >= 3 || !std::ranges::all_of(Keys, [&](const QString& Id) {
+                return Links.Status(Id) == hc::remote::panel::State::Ready; })) continue;
+        ++Retry.count_;
+        service_->Reply(Snapshot.id_, {Snapshot.interaction_->id_, InteractionChoice::Retry, {}});
+    }
+}
+
 void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
 {
     if (passwordDialogOpen_) return;
@@ -1978,7 +2541,7 @@ void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
     const JobSnapshot* Next = nullptr;
     for (const auto& Snapshot : Snapshots) {
         if (!pending_.contains(Snapshot.id_) || Snapshot.state_ != JobState::WaitingForUser || !Snapshot.interaction_
-            || Snapshot.cancelRequested_ || Snapshot.metadata_.kind_ == JobKind::MediaConvert) continue;
+            || Snapshot.cancelRequested_ || Snapshot.metadata_.kind_ == JobKind::MediaConvert || awaitsLink(Snapshot)) continue;
         if (!Next || (Snapshot.foreground_ != Next->foreground_ ? Snapshot.foreground_ : Snapshot.queueOrder_ < Next->queueOrder_))
             Next = &Snapshot;
     }
@@ -2014,7 +2577,22 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         interaction_->Dismiss(); interaction_.clear();
     }
     const auto Id = Snapshot.id_; const auto Request = *Snapshot.interaction_;
-    if (Request.kind_ == InteractionKind::Password && interactionPasswordRequest_ != Id + "\n" + Request.id_) {
+    if (Request.kind_ == InteractionKind::Provider && Request.provider_) {
+        hc::storage::OperationContext Context;
+        Context.stopToken_ = passwordScopes_[Id].get_token();
+        passwordDialogOpen_ = true;
+        QPointer<FileJobUi> Guard(this);
+        auto Answer = hc::passwords::ShowWfxInteraction(*Request.provider_, Context);
+        if (!Guard) return;
+        passwordDialogOpen_ = false;
+        const auto Choice = !Answer.HasValue() ? InteractionChoice::Cancel
+            : Answer.Value().accepted_ ? InteractionChoice::Confirm : InteractionChoice::Skip;
+        scheduler_.Reply(Id, {Request.id_, Choice, Answer.HasValue() ? Answer.Value().value_.Value() : std::string{}});
+        return;
+    }
+    // 다른 PC의 압축 파일에는 이 PC에 저장한 비밀번호를 자동으로 보내지 않는다.
+    const bool Local = !Snapshot.external_;
+    if (Local && Request.kind_ == InteractionKind::Password && interactionPasswordRequest_ != Id + "\n" + Request.id_) {
         interactionPasswordRequest_ = Id + "\n" + Request.id_;
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();
         if (auto Password = hc::passwords::TryAutomaticArchivePassword(Request.source_, Request.passwordAttempt_, Context)) {
@@ -2022,12 +2600,36 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         }
     }
     std::function<void()> SavedPasswords;
-    if (Request.kind_ == InteractionKind::Password) SavedPasswords = [this, Id, Key = Request.id_] { answerWithSavedPassword(Id, Key); };
+    if (Local && Request.kind_ == InteractionKind::Password) SavedPasswords = [this, Id, Key = Request.id_] { answerWithSavedPassword(Id, Key); };
     std::function<void()> Details;
-    if (Request.kind_ == InteractionKind::Elevation || (Request.kind_ == InteractionKind::RetryFailure
-        && Request.reason_.starts_with("file-in-use:") && hc::filelocks::IsLocalLockPath(QString::fromStdString(Request.source_))))
+    if (Local && (Request.kind_ == InteractionKind::Elevation || (Request.kind_ == InteractionKind::RetryFailure
+        && Request.reason_.starts_with("file-in-use:") && hc::filelocks::IsLocalLockPath(QString::fromStdString(Request.source_)))))
         Details = [this, Snapshot] { showInteractionDetails(Snapshot); };
-    interaction_ = new hc::ui::FileJobInteraction(Snapshot, OperationText(Snapshot.metadata_.kind_),
+    // 다른 PC의 질문에는 파일 이름만 온다. 어느 PC의 어느 폴더에 있는지 함께 보인다.
+    auto Shown = Snapshot;
+    auto Operation = OperationText(Snapshot.metadata_.kind_);
+    if (!Local) {
+        namespace R = hc::remote::panel;
+        const auto& Meta = Snapshot.metadata_;
+        const auto Pc = JobEndpoints(Meta).runs_;
+        Operation = tr("%1에서 %2").arg(Pc, Operation);
+        const auto Place = [&](std::string& Name, const std::string& Of, bool Item) {
+            if (Name.empty()) return;
+            const auto At = R::ParsePath(StoredPath(Of));
+            const auto Folder = At && Item ? R::Up(*At) : At;
+            auto Text = Folder ? R::Label(*Folder, {}, true) : Pc;
+            if (!Text.endsWith('\\')) Text += '\\';
+            // 고른 항목이 아니면 그 폴더의 더 안쪽에 있다.
+            if (!peers_->Chosen(Id, QString::fromStdString(Name))) Text += QStringLiteral("…\\");
+            Name = Text.toStdString() + Name;
+        };
+        Place(Shown.interaction_->source_, Meta.source_, true);
+        Place(Shown.interaction_->destination_, Meta.destination_,
+            Meta.kind_ == JobKind::Rename || Meta.kind_ == JobKind::MakeDirectory || Meta.kind_ == JobKind::ArchiveCreate);
+        Shown.metadata_.source_ = DisplayPath(Meta.source_).toStdString();
+        Shown.metadata_.destination_ = DisplayPath(Meta.destination_).toStdString();
+    }
+    interaction_ = new hc::ui::FileJobInteraction(std::move(Shown), Operation,
         [this, Id, Key = Request.id_](InteractionChoice Choice, const QString& Value) { replyInteraction(Id, Key, Choice, Value); },
         std::move(SavedPasswords), std::move(Details), Host ? Host : main_.data());
     interaction_->show(); interaction_->raise(); interaction_->activateWindow();
@@ -2043,10 +2645,40 @@ void FileJobUi::replyInteraction(const std::string& Id, const std::string& Reque
         return;
     }
     if (Choice != InteractionChoice::Cancel && std::ranges::find(Now.Value().interaction_->choices_, Choice) == Now.Value().interaction_->choices_.end()) return;
+    // A storage worker cannot ask for credentials. Resolve the prompt on the
+    // requesting window, then recheck that the operation still awaits this reply.
+    const auto& Query = *Now.Value().interaction_;
+    if (OwnsPrompt && Choice == InteractionChoice::Retry && Query.reason_.starts_with("network-disconnected:")) {
+        namespace R = hc::remote::panel;
+        auto At = ParseLocator(Query.destination_);
+        if (!At.HasValue() || !R::IsRemote(At.Value())) At = ParseLocator(Query.source_);
+        if (At.HasValue() && R::IsRemote(At.Value())) {
+            if (interaction_->property("hc.openPending").toBool()) return;
+            interaction_->setProperty("hc.openPending", true);
+            const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+            R::Sessions::Shared().Open(main_, this, hc::settings::Paths().directory_, Profiles, At.Value(),
+                [this, Id, Request, Prompt = interaction_](const hc::remote::Frame& Reply) {
+                    if (!Prompt || Prompt != interaction_ || !Prompt->IsRequest(Id, Request)) return;
+                    Prompt->setProperty("hc.openPending", {});
+                    const auto Current = scheduler_.Snapshot(Id);
+                    if (!Current.HasValue() || Current.Value().cancelRequested_ || !Current.Value().interaction_
+                        || Current.Value().interaction_->id_ != Request) return;
+                    if (Reply.kind_ != hc::remote::Kind::Response ||
+                        !service_->Reply(Id, {Request, InteractionChoice::Retry, {}}).HasValue()) {
+                        Prompt->SetError(tr("연결하지 못했습니다. 연결 설정을 확인한 뒤 다시 시도하세요."));
+                        return;
+                    }
+                    Prompt->Dismiss();
+                    interaction_.clear();
+                    updateSelection();
+                });
+            return;
+        }
+    }
     const auto Replied = Choice == InteractionChoice::Cancel ? scheduler_.Cancel(Id)
         : service_->Reply(Id, {Request, Choice, Value.toStdString()});
     if (!Replied.HasValue()) { if (OwnsPrompt) interaction_->SetError(tr("응답을 적용할 수 없습니다: %1").arg(hc::ui::ErrorText(Replied.Failure()))); return; }
-    if (Choice == InteractionChoice::Confirm && Now.Value().interaction_->kind_ == InteractionKind::Password) {
+    if (Choice == InteractionChoice::Confirm && !Now.Value().external_ && Now.Value().interaction_->kind_ == InteractionKind::Password) {
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();
         hc::passwords::RememberArchivePasswordForJob(Now.Value().interaction_->source_, Value, Context);
     }
@@ -2114,6 +2746,12 @@ void FileJobUi::answerWithSavedPassword(const std::string& Id, const std::string
     else replyInteraction(Id, Request, InteractionChoice::Cancel, {});
 }
 
+// 다른 PC에서 실행 중인 작업은 창을 닫아도 계속되므로 기다리지 않는다.
+bool FileJobUi::blocksClosing() const
+{
+    return std::ranges::any_of(pending_, [this](const auto& One) { return !peers_->Continues(One.first); });
+}
+
 bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == manager_ && Event->type() == QEvent::Resize) updateManagerLayout();
@@ -2156,10 +2794,10 @@ bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
             });
         }
     }
-    if (Object == main_ && Event->type() == QEvent::Close && !pending_.empty())
+    if (Object == main_ && Event->type() == QEvent::Close && blocksClosing())
     {
         closing_ = true;
-        for (const auto& [Id, Handle] : pending_) scheduler_.Cancel(Id);
+        for (const auto& [Id, Handle] : pending_) if (!peers_->Continues(Id)) scheduler_.Cancel(Id);
         static_cast<QCloseEvent*>(Event)->ignore();
         Show();
         return true;

@@ -4,9 +4,13 @@
 /// 모듈
 #include "refineBar.hpp"
 #include "previewPane.hpp"
+#include "peerText.hpp"
 #include "resultView.hpp"
 #include "searchStyle.hpp"
 #include "core/searchText.hpp"
+
+/// 외부 라이브러리
+#include <fmwidgets/StatusDot.h>
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <fmstyle/MenuIcons.h>
@@ -53,18 +57,23 @@ namespace hc::search
             paintGlyph(&P,G::Info,QRect(0,0,16,16),C[T::Fg]);
             P.restore();
             const auto Title = banner_->property("title").toString();
-            const auto Line = R.adjusted(45,0,-buttons_["notice"]->width()-21,0);
+            int Space = 9;
+            for (auto* Button : {buttons_["notice"],buttons_["notice2"]}) if (!Button->isHidden()) Space += Button->width()+12;
+            const auto Line = R.adjusted(45,0,-Space,0);
             label(P,this,Line,Title,C[T::Fg],14,true);
             const auto Start = P.fontMetrics().horizontalAdvance(Title)+5;
             if (Start < Line.width()) label(P,this,Line.adjusted(Start,0,0,0),banner_->property("message").toString(),C[T::Fg2],14);
         });
         Slot->addWidget(banner_);
-        auto* Notice = new BarButton(banner_,"notice",{},87,24);
         auto* NoticeRow = banner_->Row(0,9);
+        NoticeRow->setSpacing(12);
         NoticeRow->addStretch();
-        NoticeRow->addWidget(Notice);
-        buttons_["notice"] = Notice;
-        connect(Notice,&QToolButton::clicked,this,[this,Notice] { run(Notice->property("command").toString()); });
+        for (auto Id : {"notice","notice2"}) {
+            auto* Notice = new BarButton(banner_,Id,{},87,24);
+            NoticeRow->addWidget(Notice);
+            buttons_[Id] = Notice;
+            connect(Notice,&QToolButton::clicked,this,[this,Notice] { run(Notice->property("command").toString()); });
+        }
         Area->hide();
 
         refine_ = new RefineBar(this);
@@ -86,11 +95,7 @@ namespace hc::search
             updateStatus();
         });
         connect(results_,&ResultView::preferencesChanged,this,[this](const QJsonObject& Values) { changePage("list",Values); });
-        connect(results_,&ResultView::sortRequested,this,[this](int Column,bool Desc) {
-            input_.sort_ = index::SortColumn(Column);
-            input_.descending_ = Desc;
-            search(true);
-        });
+        connect(results_,&ResultView::sortRequested,this,&SearchWindow::sortBy);
         connect(results_,&ResultView::command,this,&SearchWindow::run);
         connect(results_,&ResultView::contextRequested,this,&SearchWindow::context);
         auto* Overlay = new QWidget(Center);
@@ -182,7 +187,17 @@ namespace hc::search
             label(P,this,R.adjusted(16,0,-R.width()/2,0),Left,C[T::Fg2],12);
             const int Start = 16 + P.fontMetrics().horizontalAdvance(Left);
             int Right = R.width()-16;
-            const auto& Volumes = services_.volumes_;
+            for (qsizetype I = marks_.size(); I-- > 0;) {
+                const auto& Mark = marks_.at(I);
+                const int Width = P.fontMetrics().horizontalAdvance(Mark.text_) + 16;
+                // 자리가 모자라면 앞의 PC부터 줄인다. 전체는 도구 설명에 있다.
+                if (Right-Width < Start+16) break;
+                Right -= Width;
+                P.drawText(QRect(Right+16,1,Width-16,23),Qt::AlignVCenter,Mark.text_);
+                fm::ui::paintStatusDot(P,QPointF(Right+4,13),fm::ui::statusColor(this,T(Mark.tone_)),Mark.hollow_);
+                Right -= 16;
+            }
+            const auto Volumes = session_->Many() ? QJsonArray{} : services_.volumes_;
             for (qsizetype I = Volumes.size(); I-- > 0;) {
                 const auto V = Volumes[I].toObject();
                 const auto State = status_->property("serviceError").toBool() ? QString("error") : V["state"].toString();
@@ -220,7 +235,11 @@ namespace hc::search
         const bool ServiceMode = Stats["mode"] == "service" ||
             (session_->Capabilities() && session_->Capabilities()->service_);
         const bool Failed = StateNow == State::Failed;
-        const bool Service = StateNow == State::Retry || (Failed && Stats.isEmpty() && !session_->Everything());
+        // 여러 PC를 찾을 때는 색인기 하나가 멈춰도 다른 PC의 결과를 가리지 않고 띠로 알린다.
+        const bool Many = session_->Many();
+        const auto* Mine = Many ? session_->Find(0) : nullptr;
+        const bool Service = !Many && (StateNow == State::Retry || (Failed && Stats.isEmpty() && !session_->Everything()));
+        const bool Down = Service || (Mine && Mine->Lost());
         QString Title, Message, Building, Offline, Label;
         QStringList Tips;
         for (const auto& Entry : Volumes) {
@@ -237,8 +256,8 @@ namespace hc::search
             Tips << Tip + " · " + (State == "ready" ? tr("최신") : State == "offline" ? tr("연결 끊김") : tr("갱신 중"));
         }
         auto* Index = static_cast<BarButton*>(buttons_["index"]);
-        Index->dot_ = Service ? T::Danger : Building.isEmpty() ? T::Ok : themeColorsFor(this).isDark() ? T::Warn : T::Shield;
-        Index->setText(Service ? tr("색인 · 연결 안 됨") : !Building.isEmpty() ? tr("색인 · %1 갱신 중").arg(Building) : tr("색인 · 최신"));
+        Index->dot_ = Down ? T::Danger : Building.isEmpty() ? T::Ok : themeColorsFor(this).isDark() ? T::Warn : T::Shield;
+        Index->setText(Down ? tr("색인 · 연결 안 됨") : !Building.isEmpty() ? tr("색인 · %1 갱신 중").arg(Building) : tr("색인 · 최신"));
         Index->setFixedWidth(Index->fontMetrics().horizontalAdvance(Index->text()) + 50);
         auto Tone = T::Accent;
         auto* Action = buttons_["notice"];
@@ -246,7 +265,13 @@ namespace hc::search
         int Width = 87;
         QStringList Pending;
         const auto BodyVolumes = Content["volumes"].toArray();
-        if (BodySearch && !Service && ServiceMode) {
+        const auto Peer = peerBanner();
+        if (Many || !Peer.title_.isEmpty()) {
+            Title = Peer.title_;
+            Message = Peer.message_;
+            Tone = T(Peer.tone_);
+            Caption.clear();
+        } else if (BodySearch && !Service && ServiceMode) {
             if (query_.trimmed().startsWith("content:",Qt::CaseInsensitive))
                 Title = tr("서비스 모드에서는 내용 검색을 쓸 수 없습니다");
             Caption.clear();
@@ -296,6 +321,14 @@ namespace hc::search
         Action->setText(Caption);
         Action->setFixedWidth(Width);
         Action->setProperty("command", Caption == text::Retry ? "refresh" : "index");
+        buttons_["notice2"]->hide();
+        for (int I = 0; I < std::min<qsizetype>(Peer.actions_.size(),2); ++I) {
+            auto* Button = buttons_[I ? "notice2" : "notice"];
+            Button->setText(Peer.actions_[I].first);
+            Button->setFixedWidth(Button->fontMetrics().horizontalAdvance(Button->text())+18);
+            Button->setProperty("command",Peer.actions_[I].second);
+            Button->show();
+        }
         banner_->setProperty("tone",int(Tone));
         banner_->setProperty("title",Title);
         banner_->setProperty("message",Message);
@@ -312,26 +345,34 @@ namespace hc::search
         Empty->setVisible(NoHits);
         Empty->parentWidget()->setVisible(Service || NoHits);
         results_->Sync(input_,Service,refine_->Stack().Steps().size());
-        preview_->Select(selected(),input_.query_.content_ ? input_.query_.expression_ : QString{},Service);
+        // 목록을 다시 만들며 선택이 다른 행 번호로 옮겨 갔을 수 있다.
+        if (std::exchange(selected_,results_->Current()) != results_->Current()) updateBar();
+        preview_->Select(selected(),input_.query_.content_ ? input_.query_.expression_ : QString{},Service,originOf(selected()));
         Empty->findChild<QToolButton*>("tryPath")->setEnabled(buttons_["path"]->isEnabled());
         Empty->findChild<QToolButton*>("tryContent")->setEnabled(buttons_["content"]->isEnabled());
         Empty->findChild<QToolButton*>("unfilter")->setEnabled(!chips_.empty());
         Empty->update();
-        auto Engine = session_->Everything() ? tr("Everything") : input_.query_.content_ ? tr("내용 검색") :
+        updatePeers();
+        auto Engine = session_->Everything() ? Many ? tr("Everything · HC 색인기") : tr("Everything") : input_.query_.content_ ? tr("내용 검색") :
             input_.query_.Media() ? tr("HC 색인기 · 미디어 태그") : tr("HC 색인기");
         const auto Rows = results_->Selected();
         quint64 Bytes = 0;
         for (const auto I : Rows) Bytes += Cache.Rows().at(I).size_;
         const auto Selection = Rows.empty() ? tr("선택 없음") : tr("선택 %1개 · %2").arg(number(Rows.size()),ResultSize(Bytes));
-        const auto Timing = input_.query_.Valid() ? QString::number(session_->Elapsed()) + " ms" : text::Invalid;
-        auto Left = Engine + " · " + Selection + " · " + Timing;
+        const auto Timing = !input_.query_.Valid() ? text::Invalid : Many ? timing_ : QString::number(session_->Elapsed()) + " ms";
+        auto Left = Engine + " · " + Selection + (Timing.isEmpty() ? QString{} : " · " + Timing);
         if (Service) Left = StateNow == State::Retry ? tr("색인기에 연결할 수 없음 · 다시 연결 중") : tr("색인기에 연결할 수 없음");
         auto Expression = combined();
         for (const auto& Step : refine_->Stack().Steps()) Expression += " ‹"+Step+"›";
         status_->setProperty("expression",Expression.trimmed());
         status_->setProperty("serviceError",Service);
         status_->setProperty("left",Left);
-        status_->setAccessibleName(Left + ' ' + Expression.trimmed());
+        QStringList Peers;
+        for (const auto& Mark : std::as_const(marks_)) {
+            Peers << Mark.text_;
+            Tips << Mark.text_ + (Mark.tip_.isEmpty() ? QString{} : "\n  " + Mark.tip_);
+        }
+        status_->setAccessibleName((Left + ' ' + Expression.trimmed() + ' ' + Peers.join(", ")).trimmed());
         status_->setToolTip(Tips.join('\n'));
         status_->update();
     }

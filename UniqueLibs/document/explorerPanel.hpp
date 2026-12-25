@@ -1,9 +1,13 @@
 ﻿#pragma once
 
+/// 모듈
+#include "explorer/remoteModel.hpp"
+
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <functional>
 #include <QFont>
 #include <QHash>
+#include <QPersistentModelIndex>
 #include <QPointer>
 #include <QSet>
 #include <QStringList>
@@ -21,7 +25,7 @@ class QTimer;
 class QToolButton;
 class QTreeView;
 class QVBoxLayout;
-namespace fm::ui { class Banner; class Button; class Card; class FindBox; class Tag; class ToolTip; }
+namespace fm::ui { class Banner; class Button; class Card; class FindBox; class StatusBand; class Tag; class ToolTip; }
 namespace hc::document::explorer { class FileSystemModel; class FilterProxy; class OutsideProxy; class FilterWalker; }
 
 namespace hc::document
@@ -43,7 +47,7 @@ namespace hc::document
         struct PickChoice { QString root_, name_, tag_, description_; bool newWorkspace_ = false; bool checked_ = false; };
         struct Settings
         {
-            bool autoReveal_ = true, showAllFiles_ = false, showHidden_ = false, showAllDrives_ = false, confirmRecycle_ = true;
+            bool autoReveal_ = true, showAllFiles_ = false, showHidden_ = false, showAllDrives_ = false, showComputers_ = true, confirmRecycle_ = true;
             QStringList excluded_, openableSuffixes_;
             QFont font_;
         };
@@ -55,6 +59,16 @@ namespace hc::document
         void SetWorkspace(const QString& Root, const QString& Name = {});
         // 문서 모드의 문서 폴더(포커스 문서의 폴더). 워크스페이스 모드에서는 기억만 한다.
         void SetDocumentFolder(const QString& Folder);
+        // 등록한 다른 PC. 드라이브와 나란히 보이고, 펼칠 때 처음 접속한다.
+        using Place = explorer::RemoteModel::Place;
+        void SetComputers(const QList<Place>& Items);
+        // 지금 문서나 워크스페이스가 있는 SSH 연결. 등록에서 지운 PC 의 문서도 이것으로 보인다.
+        void SetRemoteBase(const Place& Item);
+        explorer::RemoteModel* Remote() const { return remote_; }
+        // 사람이 읽는 위치. PC 는 '작업실 PC D:\폴더', 서버는 '이름:/폴더', 로컬은 그대로.
+        QString DisplayPath(const QString& Path) const;
+        // 원격 이름 바꾸기. 끝나면 새 위치나 오류 코드를 준다.
+        void RenameRemote(const QString& Path, const QString& Name, std::function<void(const QString& NewPath, const QString& Error)> Finished);
         Mode CurrentMode() const { return mode_; }
         QString WorkspaceRoot() const { return workspaceRoot_; }
         QString DocumentFolder() const { return documentFolder_; }
@@ -70,6 +84,8 @@ namespace hc::document
         // 알림(Banner). Actions 의 i 번째 단추를 누르면 NoticeAction(Id, i).
         void ShowNotice(const QString& Id, int Tone, const QString& Title, const QString& Detail, const QStringList& Actions = {}, bool Closable = true);
         void HideNotice(const QString& Id = {});
+        // 창이 테마를 바꾼 뒤 부른다. 단추 그림은 만들 때의 테마 색을 담고 있다.
+        void RefreshIcons();
         QString NoticeId() const { return noticeId_; }
         void ShowPick(const QString& FileName, const QList<PickChoice>& Choices);
         void HidePick();
@@ -106,6 +122,8 @@ namespace hc::document
         void OpenFolderInEditorRequested(const QString& Folder);
         // 열린 탭이 걸린 이름 바꾸기는 작업 공간이 한다. 끝나면 FinishRename 을 부른다.
         void RenameRequested(const QString& Path, const QString& NewName);
+        // 원격 폴더를 HyperCommander 의 파일 패널에서 연다.
+        void RevealRemoteRequested(const QString& Folder);
         void Created(const QString& Path, bool Folder);
         void NoticeAction(const QString& Id, int Index);
         void NoticeClosed(const QString& Id);
@@ -118,11 +136,17 @@ namespace hc::document
     protected:
         bool eventFilter(QObject* Watched, QEvent* Event) override;
         void changeEvent(QEvent* Event) override;
+        void showEvent(QShowEvent* Event) override;
+        void hideEvent(QHideEvent* Event) override;
+        void resizeEvent(QResizeEvent* Event) override;
     private:
         friend class ExplorerDelegate;
         struct RowInfo
         {
-            QString path_, dim_, tag_;
+            QString path_, dim_, tag_, status_;
+            std::optional<explorer::RemoteModel::Kind> remote_;
+            explorer::RemoteLink link_ = explorer::RemoteLink::Idle;
+            bool stale_ = false;
             bool valid_ = false, folder_ = false, group_ = false, outside_ = false, modified_ = false, tagWorkspace_ = false, match_ = false;
         };
         RowInfo rowInfo(const QModelIndex& Index) const;
@@ -140,7 +164,9 @@ namespace hc::document
         void showContextMenu(const QPoint& Position);
         void showMoreMenu();
         void startFilter();
-        void startEdit(const QString& Path, bool Created, bool Folder);
+        void startEdit(const QModelIndex& Index, const QString& Path, const QString& Name, bool Created, bool Folder);
+        void placeEditor();
+        QString nameProblem(const QString& Name) const;
         void commitEdit();
         void cancelEdit();
         // Discard: 방금 만든 빈 항목이면 지운다(Esc).
@@ -150,6 +176,29 @@ namespace hc::document
         void scanMarkers(const QString& Folder);
         void rebuildRecent();
         bool insideSphinx(const QString& Path) const;
+        // explorerPanelRemote.cpp
+        void setupRemote();
+        bool isPlace(const QString& Path) const;
+        bool isFixed(const QString& Path) const;
+        QString placeName(const QString& Path) const;
+        QList<Place> shownPlaces() const;
+        Place placeFor(const QString& Path) const;
+        QString remoteBase() const { return !workspaceRoot_.isEmpty() ? workspaceRoot_ : documentFolder_; }
+        bool canChange(const QString& Path) const;
+        void applyPlaces();
+        void syncRemoteView();
+        void revealRemote(const QString& Path, bool Select, bool Scroll, bool Expand);
+        void remoteRevealed(const QModelIndex& Index);
+        void createRemote(const QString& Parent, bool Folder);
+        void commitRemote(const QString& Name);
+        void deleteRemote(const RowInfo& Info, bool Permanent);
+        void remoteFailed(const QString& Id, const QString& Title, const QString& Path, const QString& Code);
+        QString explainRemote(const QString& Path, const QString& Code, bool Connection) const;
+        void showRemoteMenu(const QPoint& Position, const RowInfo& Info);
+        void refreshBand();
+        void addFailure(const QModelIndex& Index);
+        void dropFailures();
+        void layoutPathRow();
 
         bool readOnly_;
         Mode mode_ = Mode::Empty;
@@ -158,6 +207,20 @@ namespace hc::document
         explorer::FileSystemModel* model_ = nullptr;
         explorer::FilterProxy* filter_ = nullptr;
         explorer::OutsideProxy* outside_ = nullptr;
+        explorer::RemoteModel* remote_ = nullptr;
+        fm::ui::StatusBand* band_ = nullptr;
+        QWidget* placesHead_ = nullptr;
+        QLabel* placesTitle_ = nullptr;
+        QLabel* viewerNote_ = nullptr;
+        fm::ui::Button* viewerOpen_ = nullptr;
+        QList<Place> computers_;
+        Place base_;
+        struct { QString path_; bool select_ = false, scroll_ = false, expand_ = false; } remoteTarget_;
+        QList<QPersistentModelIndex> failures_;
+        QPersistentModelIndex editIndex_;
+        QString editParent_;            // 비어 있지 않으면 아직 만들지 않은 원격 항목
+        int draft_ = 0;
+        bool syncing_ = false;
         explorer::FilterWalker* walker_ = nullptr;
         QTreeView* tree_ = nullptr;
         ExplorerDelegate* delegate_ = nullptr;

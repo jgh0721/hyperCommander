@@ -7,6 +7,8 @@
 #include <fmwidgets/WindowChrome.h>
 #include "UniqueLibs/qtDialogFrame.hpp"
 #include <fmwidgets/Card.h>
+#include <fmwidgets/SecretEdit.h>
+#include <fmwidgets/LabelTone.h>
 #include <fmwidgets/DialogHeader.h>
 #include <fmstyle/StyleProps.h>
 
@@ -32,28 +34,7 @@ namespace hc::passwords
             auto* Body = new QWidget(&Dialog); Outer->addWidget(Body);
             return new QVBoxLayout(Body);
         }
-        class SecretEdit final : public QLineEdit
-        {
-        public:
-            explicit SecretEdit(QWidget* Parent) : QLineEdit(Parent), reveal_(new QToolButton(this))
-            {
-                reveal_->setText(QObject::tr("표시")); reveal_->setCheckable(true); reveal_->setAutoRaise(true);
-                reveal_->setAccessibleName(QObject::tr("비밀번호 표시"));
-                QObject::connect(reveal_, &QToolButton::toggled, this, [this](bool On) {
-                    setEchoMode(On ? QLineEdit::Normal : QLineEdit::Password); reveal_->setText(On ? QObject::tr("숨김") : QObject::tr("표시"));
-                    reveal_->setAccessibleName(On ? QObject::tr("비밀번호 숨김") : QObject::tr("비밀번호 표시"));
-                });
-            }
-        protected:
-            void resizeEvent(QResizeEvent* Event) override
-            {
-                QLineEdit::resizeEvent(Event); const int Width = fontMetrics().horizontalAdvance(QObject::tr("표시")) + 16;
-                const int Frame = style()->pixelMetric(QStyle::PM_DefaultFrameWidth); setTextMargins(0, 0, Width + Frame, 0);
-                reveal_->setGeometry(width() - Width - Frame, Frame, Width, height() - Frame * 2);
-            }
-        private:
-            QToolButton* reveal_;
-        };
+        using fm::ui::SecretEdit;
         // Footer band under the body of a chrome dialog: buttons at the right, the accept button Primary.
         void footer(QDialog& Dialog, QDialogButtonBox* Buttons)
         {
@@ -108,7 +89,7 @@ namespace hc::passwords
             const auto Path = QDir::cleanPath(QFileInfo(QString::fromStdString(Archive)).absoluteFilePath()).toCaseFolded();
             for (const auto& Value : Cache) if (Value.archive_ == Path && (Value.session_ || Value.stop_ == Context.stopToken_)) Result.append(Value.protectedValue_);
             const auto& Store = RuntimeStore();
-            if (!Store.Locked() && Store.Automatic()) for (const auto& Entry : Store.Entries()) if (Entry.automatic_ && Result.size() < 101) Result.append(Entry.protectedValue_);
+            if (!Store.Locked() && Store.Automatic()) for (const auto& Entry : Store.Entries()) if (Entry.plugin_.isEmpty() && Entry.automatic_ && Result.size() < 101) Result.append(Entry.protectedValue_);
             return Result;
         }
         std::optional<hc::storage::Password> candidateValue(const QVector<QByteArray>& Values, unsigned Attempt)
@@ -117,6 +98,194 @@ namespace hc::passwords
             auto Bytes = Store::Reveal(Values[int(Attempt) - 1]); if (Bytes.isEmpty()) return {};
             hc::storage::Password Result(std::string(Bytes.constData(), size_t(Bytes.size()))); SecureZeroMemory(Bytes.data(), size_t(Bytes.size())); return Result;
         }
+    }
+
+    namespace
+    {
+        using namespace hc::storage;
+        ProviderInteractionReply askWfx(const ProviderInteractionRequest& Query, const OperationContext& Context, bool& Trust)
+        {
+            const bool Save = Query.kind_ == ProviderInteractionKind::WfxCrypt;
+            const bool Resume = Query.kind_ == ProviderInteractionKind::WfxResume;
+            const bool Secret = Query.type_ == 2 || Query.type_ == 5;
+            const bool Edit = !Save && !Resume && Query.type_ < 8;
+            const auto Plugin = QString::fromStdString(Query.plugin_).section(':', 0, 0);
+            const auto Connection = QString::fromStdString(Query.subject_.empty() ? Query.title_ : Query.subject_);
+            const auto Caption = Save ? QObject::tr("플러그인이 비밀번호를 저장하려고 합니다")
+                : Resume ? QObject::tr("받다 만 파일이 있습니다")
+                : Secret ? QObject::tr("비밀번호를 입력하세요") : QObject::tr("%1 플러그인의 질문").arg(Plugin);
+            QDialog Dialog(QApplication::activeWindow());
+            Dialog.setObjectName("hc.wfx.ask"); Dialog.setWindowTitle(Caption);
+            auto* Rows = new QVBoxLayout(&Dialog);
+            const auto Metrics = hc::ui::FrameMetrics(&Dialog);
+            Rows->setSpacing(Metrics.bodySpacing_);
+            const auto Glyph = Save ? fm::ui::glyph::Key : Resume ? fm::ui::glyph::Save : Secret ? fm::ui::glyph::Lock : fm::ui::glyph::Server;
+            const auto Subtitle = Resume ? Connection + " · " + Plugin
+                + (Query.title_.empty() ? QString{} : " › " + QString::fromStdString(Query.title_)) : Secret || Save
+                ? (Save ? QObject::tr("%1 플러그인").arg(Plugin) : QObject::tr("%1 플러그인의 요청").arg(Plugin))
+                    + (Connection.isEmpty() ? QString{} : " · " + Connection) : Connection;
+            auto Label = [&](const QString& Text) {
+                auto* Value = new QLabel(&Dialog); Value->setTextFormat(Qt::PlainText);
+                Value->setText(Text); Value->setWordWrap(true); Rows->addWidget(Value);
+                return Value;
+            };
+            auto Hint = [&](const QString& Text) {
+                return fm::ui::labelTone(Label(Text), fm::style::Token::Fg3, true);
+            };
+            QCheckBox* Remember = nullptr;
+            QLineEdit* Input = nullptr;
+            if (Save) {
+                Label(QObject::tr("비밀번호 관리에 암호화해 저장하고, 이 플러그인이 요청할 때만 알려 줍니다. 다른 플러그인이나 압축 파일에는 사용하지 않습니다."));
+                Remember = new QCheckBox(QObject::tr("이 플러그인은 다음부터 묻지 않고 저장"), &Dialog);
+                Rows->addWidget(Remember);
+            } else if (Resume) {
+                auto* Card = new fm::ui::Card(&Dialog);
+                auto* Details = new QGridLayout(Card);
+                // Include the card's top and bottom rules in the vertical inset.
+                Details->setContentsMargins(Metrics.body_.left(), Metrics.footer_.top(),
+                    Metrics.body_.right(), Metrics.footer_.bottom());
+                Details->setVerticalSpacing(Metrics.bodySpacing_ / 4);
+                Details->setColumnMinimumWidth(0, 96);
+                Details->setHorizontalSpacing(16);
+                Details->setColumnStretch(1, 1);
+                auto Detail = [&](int Row, const QString& Name, const QString& Text) {
+                    Details->addWidget(fm::ui::labelTone(new QLabel(Name, Card), fm::style::Token::Fg2), Row, 0);
+                    auto* Value = new QLabel(Card); Value->setTextFormat(Qt::PlainText); Value->setText(Text);
+                    Details->addWidget(Value, Row, 1);
+                };
+                Detail(0, QObject::tr("받은 크기"), QString::fromStdString(Query.text_));
+                Detail(1, QObject::tr("멈춘 시각"), QString::fromStdString(Query.initial_));
+                Detail(2, QObject::tr("서버 파일"), QObject::tr("크기와 수정한 시각이 그때와 같음"));
+                Rows->addWidget(Card);
+            } else {
+                if (!Query.text_.empty()) {
+                    auto* Message = fm::ui::labelTone(Label(QString::fromStdString(Query.text_)), fm::style::Token::Fg2, true);
+                    auto Colors = Message->palette();
+                    Colors.setColor(QPalette::Window, fm::style::themeColorsFor(&Dialog)[fm::style::Token::Alt]);
+                    Message->setPalette(Colors); Message->setAutoFillBackground(true);
+                    Message->setContentsMargins(Metrics.bodySpacing_, Metrics.bodySpacing_ / 2, Metrics.bodySpacing_, Metrics.bodySpacing_ / 2);
+                }
+                if (Edit) {
+                    const QStringList Labels{QObject::tr("입력(&I)"), QObject::tr("사용자 이름(&U)"), QObject::tr("비밀번호(&P)"),
+                        QObject::tr("계정(&A)"), QObject::tr("방화벽 사용자 이름(&U)"), QObject::tr("방화벽 비밀번호(&P)"),
+                        QObject::tr("폴더(&D)"), QObject::tr("주소(&U)")};
+                    auto* Form = new QHBoxLayout;
+                    Input = Secret ? secretInput(&Dialog, "hc.wfx.value") : new QLineEdit(&Dialog);
+                    auto* Field = fm::ui::labelTone(new QLabel(Labels.at(Query.type_), &Dialog), fm::style::Token::Fg2); Field->setBuddy(Input);
+                    Input->setAccessibleName(QString(Labels.at(Query.type_)).remove('&'));
+                    Form->setSpacing(Metrics.bodySpacing_);
+                    Field->setMinimumWidth(144 - Metrics.bodySpacing_);
+                    Form->addWidget(Field); Form->addWidget(Input, 1);
+                    Input->setMaxLength(int(Query.capacity_)); Input->setText(QString::fromStdString(Query.initial_)); Input->selectAll();
+                    if (Query.type_ == 6) {
+                        auto* Browse = new QPushButton(QObject::tr("찾아보기(&B)…"), &Dialog);
+                        Form->addWidget(Browse);
+                        QObject::connect(Browse, &QPushButton::clicked, &Dialog, [&, Input] {
+                            const auto Path = QFileDialog::getExistingDirectory(&Dialog, QObject::tr("폴더 선택"), Input->text());
+                            if (!Path.isEmpty()) Input->setText(QDir::toNativeSeparators(Path));
+                        });
+                    }
+                    Rows->addLayout(Form);
+                    Hint(QObject::tr("입력한 값은 이 플러그인에만 전달합니다. HC는 저장하지 않습니다."))->setIndent(144);
+                } else Hint(QObject::tr("위 문구는 플러그인이 보냈습니다."));
+            }
+            Rows->addStretch();
+            auto* Footer = hc::ui::ApplyDialogFrame(&Dialog, {Caption, Subtitle, Glyph, true, true, false});
+            if (Save) {
+                // The checkbox focus ring already reserves space on both sides of the indicator.
+                auto Insets = Metrics.body_;
+                Insets.setTop(Insets.top() - 4);
+                Insets.setBottom(Insets.bottom() - 4);
+                Rows->setContentsMargins(Insets);
+            }
+            auto* Ok = new QPushButton(&Dialog);
+            auto* Cancel = new QPushButton(&Dialog);
+            Ok->setText(Save ? QObject::tr("저장(&S)") : Resume ? QObject::tr("이어받기(&O)")
+                : Query.type_ == 9 ? QObject::tr("예(&Y)") : QObject::tr("확인(&O)"));
+            Cancel->setText(Save ? QObject::tr("저장 안 함(&N)") : Query.type_ == 9 ? QObject::tr("아니요(&N)") : QObject::tr("취소(&C)"));
+            if (Query.type_ == 8) Cancel->hide();
+            else hc::ui::MoveToFooter(Footer, Cancel);
+            if (Resume) {
+                auto* Restart = new QPushButton(QObject::tr("처음부터 받기(&R)"), &Dialog);
+                hc::ui::MoveToFooter(Footer, Restart);
+                QObject::connect(Restart, &QPushButton::clicked, &Dialog, [&] { Dialog.done(2); });
+            }
+            hc::ui::MoveToFooter(Footer, Ok, true);
+            Ok->setDefault(true);
+            QObject::connect(Ok, &QPushButton::clicked, &Dialog, &QDialog::accept);
+            QObject::connect(Cancel, &QPushButton::clicked, &Dialog, &QDialog::reject);
+            if (Input) Input->setFocus();
+            Dialog.resize(640, std::max(Resume || (!Edit && !Save) ? 278 : 252, Dialog.sizeHint().height()));
+            QTimer Timer;
+            QObject::connect(&Timer, &QTimer::timeout, &Dialog, [&] { if (Context.stopToken_.stop_requested()) Dialog.reject(); });
+            Timer.start(100);
+            const int Result = Dialog.exec();
+            Trust = Remember && Remember->isChecked();
+            Password Value;
+            if (Input) { if (Result == QDialog::Accepted) Value = Password(Input->text().toStdString()); wipe(Input); }
+            if (Resume && Result == 2) return {true, Password("restart")};
+            return {Result == QDialog::Accepted, std::move(Value)};
+        }
+        Result<ProviderInteractionReply> handleWfx(const ProviderInteractionRequest& Query, const OperationContext& Context)
+        {
+            bool Trust = false;
+            const bool Automatic = Context.workload_.IsAutomatic();
+            if (Context.stopToken_.stop_requested()) return Error{ErrorCategory::Cancelled, "cancelled"};
+            if (Query.kind_ != ProviderInteractionKind::WfxCrypt) {
+                if (Automatic) return Error{ErrorCategory::AccessDenied, "wfx-interaction-required"};
+                return askWfx(Query, Context, Trust);
+            }
+            auto& Storage = RuntimeStore();
+            const auto Plugin = QString::fromStdString(Query.plugin_);
+            const auto Name = QString::fromStdString(Query.subject_);
+            if (!Storage.ReloadIfChanged()) return Error{ErrorCategory::AccessDenied, "wfx-store-unavailable"};
+            if (Storage.Locked() && (Automatic || Query.type_ == 3 || !UnlockStore(Storage, QApplication::activeWindow())))
+                return ProviderInteractionReply{false, Password("2")};
+            const int Row = Storage.FindWfx(Plugin, Name);
+            if (Row < 0 && Query.type_ != 1) return ProviderInteractionReply{false, Password("3")};
+            if (Query.type_ == 2 || Query.type_ == 3) {
+                auto Secret = Storage.Value(Row);
+                if (Secret.isEmpty()) return ProviderInteractionReply{false, Password("6")};
+                Password Value(Secret.toStdString()); clear(Secret);
+                return ProviderInteractionReply{true, std::move(Value)};
+            }
+            if (Automatic) return ProviderInteractionReply{false, Password("4")};
+            auto Draft = Storage;
+            if (Query.type_ == 1) {
+                if (!Draft.TrustedWfx(Plugin) && !askWfx(Query, Context, Trust).accepted_) return ProviderInteractionReply{false, Password("4")};
+                if (!Draft.SaveWfx(Plugin, Name, QString::fromStdString(Query.initial_), Trust)) return ProviderInteractionReply{false, Password("6")};
+            } else if (Query.type_ == 6) {
+                if (!Draft.Remove(Row)) return ProviderInteractionReply{false, Password("4")};
+            } else {
+                const auto Target = QString::fromStdString(Query.initial_);
+                auto Secret = Draft.Value(Row);
+                const bool Saved = Draft.SaveWfx(Plugin, Target, Secret);
+                clear(Secret);
+                if (!Saved || (Query.type_ == 5 && Target != Name && !Draft.Remove(Row))) return ProviderInteractionReply{false, Password("4")};
+            }
+            if (Context.stopToken_.stop_requested() || !Draft.Save()) return ProviderInteractionReply{false, Password("4")};
+            Storage = std::move(Draft);
+            return ProviderInteractionReply{true, Password{}};
+        }
+    }
+
+    hc::storage::Result<hc::storage::ProviderInteractionReply> ShowWfxInteraction(const hc::storage::ProviderInteractionRequest& Query,
+        const hc::storage::OperationContext& Context)
+    {
+        return handleWfx(Query, Context);
+    }
+
+    hc::storage::Task<hc::storage::ProviderInteractionReply> StartWfxInteraction(const hc::storage::ProviderInteractionRequest& Query,
+        const hc::storage::OperationContext& Context)
+    {
+        using namespace hc::storage;
+        auto Answer = std::make_shared<std::promise<Result<ProviderInteractionReply>>>();
+        auto Future = Answer->get_future();
+        if (!qApp || !QMetaObject::invokeMethod(qApp, [Answer, Query, Context] {
+            try { Answer->set_value(handleWfx(Query, Context)); }
+            catch (...) { Answer->set_value(Error{ErrorCategory::Internal, "wfx-interaction-failed"}); }
+        }, Qt::QueuedConnection)) Answer->set_value(Error{ErrorCategory::Unavailable, "wfx-ui-unavailable"});
+        return Future;
     }
 
     Store& RuntimeStore()
@@ -224,6 +393,7 @@ namespace hc::passwords
             table_->setItem(Row, 0, new QTableWidgetItem(draft_.Entries()[Row].name_));
             table_->setItem(Row, 1, new QTableWidgetItem(QString(8, QChar(0x2022))));
             auto* Automatic = new QTableWidgetItem; Automatic->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+            if (!draft_.Entries()[Row].plugin_.isEmpty()) Automatic->setFlags(Qt::ItemIsSelectable);
             Automatic->setCheckState(draft_.Entries()[Row].automatic_ ? Qt::Checked : Qt::Unchecked); table_->setItem(Row, 2, Automatic);
         }
         if (table_->rowCount()) table_->selectRow(qBound(0, Selected, table_->rowCount() - 1));
@@ -248,7 +418,7 @@ namespace hc::passwords
         closeWithPrompt(Dialog);
         auto* Form = new QFormLayout(&Dialog); auto* Name = new QLineEdit(&Dialog); Name->setMaxLength(100); Name->setObjectName("hc.passwords.entryName");
         auto* Value = secretInput(&Dialog, "hc.passwords.entryValue"); auto* Automatic = new QCheckBox(tr("압축 파일을 열 때 자동 시도"), &Dialog); Automatic->setChecked(true);
-        if (!Add) { Name->setText(draft_.Entries()[Row].name_); auto Text = draft_.Value(Row); Value->setText(Text); clear(Text); Automatic->setChecked(draft_.Entries()[Row].automatic_); }
+        if (!Add) { Name->setText(draft_.Entries()[Row].name_); auto Text = draft_.Value(Row); Value->setText(Text); clear(Text); Automatic->setChecked(draft_.Entries()[Row].automatic_); Automatic->setEnabled(draft_.Entries()[Row].plugin_.isEmpty()); }
         Form->addRow(tr("이름(&N)"), Name); Form->addRow(tr("비밀번호(&P)"), Value); Form->addRow(Automatic);
         auto* Error = new QLabel(&Dialog); Error->setWordWrap(true); Form->addRow(Error);
         auto* Buttons = buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &Dialog); Form->addRow(Buttons);
@@ -315,7 +485,9 @@ namespace hc::passwords
         connect(Buttons, &QDialogButtonBox::accepted, this, &ArchivePasswordDialog::accept); connect(Buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
         connect(scope_, &QButtonGroup::idToggled, this, [this](int Id, bool Checked) { if (Checked) name_->setVisible(Id == 2); });
         connect(saved_, &QComboBox::currentIndexChanged, this, [this](int Index) {
-            if (Index <= 0) return; auto Text = RuntimeStore().Value(Index - 1); value_->setText(Text); clear(Text);
+            if (Index <= 0) return; const auto Row = saved_->itemData(Index).toInt();
+            if (Row < 0 || Row >= RuntimeStore().Entries().size() || !RuntimeStore().Entries()[Row].plugin_.isEmpty()) return;
+            auto Text = RuntimeStore().Value(Row); value_->setText(Text); clear(Text);
         });
         connect(unlock_, &QPushButton::clicked, this, [this] { if (UnlockStore(RuntimeStore(), this)) populate(); });
         connect(Manage, &QPushButton::clicked, this, [this] { manage(this, [this] { populate(); }); });
@@ -326,8 +498,11 @@ namespace hc::passwords
     void ArchivePasswordDialog::populate()
     {
         const QSignalBlocker Block(saved_); saved_->clear(); saved_->addItem(tr("선택하세요"));
-        for (const auto& Entry : RuntimeStore().Entries()) saved_->addItem(Entry.name_);
-        saved_->setEnabled(!RuntimeStore().Locked() && !RuntimeStore().Entries().isEmpty()); unlock_->setVisible(RuntimeStore().Locked());
+        for (int Row = 0; Row < RuntimeStore().Entries().size(); ++Row) {
+            const auto& Entry = RuntimeStore().Entries()[Row];
+            if (Entry.plugin_.isEmpty()) saved_->addItem(Entry.name_, Row);
+        }
+        saved_->setEnabled(!RuntimeStore().Locked() && saved_->count() > 1); unlock_->setVisible(RuntimeStore().Locked());
     }
     QString ArchivePasswordDialog::Value() const { return value_->text(); }
     ArchivePasswordDialog::~ArchivePasswordDialog() { wipe(value_); }

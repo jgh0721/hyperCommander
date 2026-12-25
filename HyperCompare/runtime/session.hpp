@@ -145,6 +145,7 @@ namespace hc::compare
         QJsonObject textComparison_;
         QJsonObject saveRecovery_;
         QString directoryLevel_;
+        quint64 serverHashes_ = 0, receivedBytes_ = 0;
         bool directoryFiltered_ = false;
         bool directoryComplete_ = true;
         DirectoryEntries entries_;

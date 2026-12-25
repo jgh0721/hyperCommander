@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "UniqueLibs/remote/profiles/profiles.hpp"
 #include "UniqueLibs/meta/tagSettings.hpp"
 #include <QCoreApplication>
 #include "UniqueLibs/ProductContants.hpp"
@@ -58,7 +59,7 @@ struct ConfigPaths {
     }
 };
 
-enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options };
+enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options, Connections };
 inline QString SectionName(Section Value)
 {
     switch (Value) {
@@ -72,6 +73,7 @@ inline QString SectionName(Section Value)
     case Section::Columns: return "columns";
     case Section::Automation: return "automation";
     case Section::Options: return "options";
+    case Section::Connections: return "connections";
     }
     return {};
 }
@@ -166,7 +168,7 @@ public:
         }
         if (!QDir().mkpath(QFileInfo(path_).absolutePath())) return fail("create-directory-failed");
         QLockFile Lock(path_ + ".lock"); Lock.setStaleLockTime(0);
-        if (!Lock.tryLock(0)) return fail("file-locked");
+        if (!Lock.tryLock(SaveWaitMs)) return fail("file-locked");
         QByteArray Current; bool Exists = false;
         if (!readFile(Current, Exists)) return fail("read-before-save-failed");
         auto Output = document_;
@@ -190,8 +192,7 @@ public:
         auto Bytes = QJsonDocument(Output).toJson(QJsonDocument::Indented);
         Bytes.replace("\n", "\r\n");
         if (Bytes.size() > maxBytes_) return fail("document-too-large");
-        QSaveFile File(path_); File.setDirectWriteFallback(false);
-        if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) return fail("atomic-save-failed");
+        if (!WriteAtomically(path_, Bytes)) return fail("atomic-save-failed");
         committedDocument_ = document_; exists_ = true; error_.clear(); issues_.clear();
         original_ = partition_.Shared() ? QJsonDocument(owned(Output)).toJson(QJsonDocument::Compact) : Bytes;
         return true;
@@ -302,6 +303,7 @@ public:
                 }
             }
         }
+        if (Domain == Section::Connections && !hc::remote::profiles::Valid(Next["connections"].toObject())) return false;
         hc::defaults::MigrateCommandSettings( Next );
         return Replace(Next);
     }

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "inputEditing.hpp"
+#include "compareStorage.hpp"
 #include "controllerMemory.hpp"
 #include "saveRecovery.hpp"
 #include "semantic.hpp"
@@ -81,25 +82,25 @@ namespace hc::compare
             const auto text = require(document::DecodeDocumentText(Utf8, "UTF-8"));
             const auto encoded = require(document::EncodeDocumentText(text.text_, Original.encoding_, Original.bom_));
             if (encoded.size() > 16 * 1024 * 1024) throw Failure("EncodedSizeLimit");
-            const storage::Locator target{Original.path_.startsWith("//") || Original.path_.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Original.path_.toStdString()};
-            auto writer = storage::MakeNativeWritableStorage(target.kind_, storage::MakeNativeReadProvider(target.kind_));
+            const auto target = CompareLocation(Original.path_);
+            auto writer = CompareWriter(target, CompareBaseline(Original));
             SaveRecoveryJournal journal; storage::OperationContext ctx; ctx.deadline_ = Limits.deadline_; ctx.writeCheckpoint_ = journal.Checkpoint();
             if (!Original.exists_)
             {
                 // Creation happens only on explicit Save. Inspect propagates access errors;
                 // native MakeDirectory/BeginWrite reject reparse parents and racing files.
-                QStringList parents; auto parent = QFileInfo(Original.path_).absolutePath();
+                QStringList parents; auto parent = CompareParent(Original.path_);
                 for (;;)
                 {
                     Limits.Check(); const storage::Locator at{target.kind_, parent.toStdString()};
                     const auto existing = require(writer->Inspect(at, ctx));
                     if (existing) { if (!existing->directory_) throw Failure("ExpectedDirectory"); break; }
-                    parents.prepend(parent); const auto next = QFileInfo(parent).absolutePath();
+                    parents.prepend(parent); const auto next = CompareParent(parent);
                     if (next == parent) throw Failure("MissingDestinationRoot"); parent = next;
                 }
                 for (const auto& path : parents) { Limits.Check(); require(writer->MakeDirectory({target.kind_, path.toStdString()}, ctx)); }
             }
-            const auto saved = document::SaveDocumentBytes(*writer, target, {Original.exists_, Original.entry_.id_.revision_},
+            const auto saved = SaveCompareBytes(*writer, target, {Original.exists_, Original.entry_.id_.revision_},
                 {reinterpret_cast<const std::byte*>(encoded.constData()), std::size_t(encoded.size())}, ctx);
             if (journal.Exists()) result.recovery_.append(journal.Path());
             const auto receipt = require(saved); result.committed_ = receipt.destinationCommitted_;
@@ -115,7 +116,13 @@ namespace hc::compare
                 else result.warnings_.append("SaveRecoveryJournalCleanupFailed");
             }
         }
-        catch (const std::exception& error) { result.error_ = QString::fromUtf8(error.what()); }
+        catch (const std::exception& error) {
+            result.error_ = QString::fromUtf8(error.what());
+            if (RemotePath(Original.path_) && result.error_ == "save.changed") {
+                try { result.current_ = ReadTextSnapshot(Original.path_, Original.encoding_, Limits); }
+                catch (const std::exception&) {} // No overwrite without a fresh baseline.
+            }
+        }
         return result;
     }
 }

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "saveRecovery.hpp"
+#include "compareStorage.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "requestFile.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
@@ -24,7 +25,7 @@ namespace hc::compare
             const auto text = [](const std::string& Value) { return QString::fromStdString(Value); };
             return {{"schema", "hypercompare.save-recovery.v1"}, {"sequence", qint64(Sequence)},
                 {"phase", phases.at(int(Record.phase_))}, {"transaction", text(Record.transaction_)},
-                {"kind", Record.destination_.kind_ == storage::LocatorKind::Smb ? "smb" : "local"},
+                {"kind", Record.destination_.kind_ == storage::LocatorKind::Plugin ? "remote" : Record.destination_.kind_ == storage::LocatorKind::Smb ? "smb" : "local"},
                 {"destination", text(Record.destination_.root_)}, {"stage", text(Record.stage_.root_)},
                 {"backup", text(Record.backup_.root_)}, {"stageIdentity", text(Record.stageIdentity_)},
                 {"originalIdentity", text(Record.originalIdentity_)}};
@@ -40,11 +41,11 @@ namespace hc::compare
                 if (key != "originalIdentity" && Object[key].toString().isEmpty()) throw Failure("SaveRecoveryField");
             }
             const auto phase = phases.indexOf(Object["phase"].toString());
-            if (phase < 0 || !QStringList{"local", "smb"}.contains(Object["kind"].toString())) throw Failure("SaveRecoveryField");
+            if (phase < 0 || !QStringList{"local", "smb", "remote"}.contains(Object["kind"].toString())) throw Failure("SaveRecoveryField");
             storage::WriteRecoveryRecord record;
             record.transaction_ = Object["transaction"].toString().toStdString(); record.phase_ = storage::WritePhase(phase);
             record.stageIdentity_ = Object["stageIdentity"].toString().toStdString(); record.originalIdentity_ = Object["originalIdentity"].toString().toStdString();
-            const auto kind = Object["kind"] == "smb" ? storage::LocatorKind::Smb : storage::LocatorKind::Local;
+            const auto kind = Object["kind"] == "remote" ? storage::LocatorKind::Plugin : Object["kind"] == "smb" ? storage::LocatorKind::Smb : storage::LocatorKind::Local;
             record.destination_ = {kind, Object["destination"].toString().toStdString()};
             record.stage_ = {kind, Object["stage"].toString().toStdString()}; record.backup_ = {kind, Object["backup"].toString().toStdString()};
             return record;
@@ -142,6 +143,7 @@ namespace hc::compare
         const auto& record = *previous;
         CheckProtectedInputs(Input, {QString::fromStdString(record.destination_.root_), QString::fromStdString(record.stage_.root_), QString::fromStdString(record.backup_.root_)}, Limits);
         if (Input.dryRun_) { Value.outcome_ = "RecoveryPreview"; Value.completion_ = "Complete"; Value.exitCode_ = 0; return; }
+        if (record.destination_.kind_ == storage::LocatorKind::Plugin) throw Failure("RemoteRecoveryInspectDestination");
         Limits.Check(); const auto recovered = storage::RecoverNativeWrite(record);
         if (!recovered.HasValue()) throw Failure(recovered.Failure().code_);
         const auto& receipt = recovered.Value(); Value.saveRecovery_["identitiesVerified"] = true;

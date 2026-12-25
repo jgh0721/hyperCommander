@@ -10,6 +10,8 @@ struct Manifest {
 struct ProductFile { std::string path_, hash_; std::uint64_t size_ = 0; };
 struct Inventory { std::string version_; std::vector<ProductFile> files_; std::uint64_t bytes_ = 0; };
 Manifest ParseManifest(std::string_view Bytes);
+// Validate complete nested plugin bundles before applying, promoting or retiring files.
+void CheckPluginCarriers(const std::vector<Json>& Files);
 Inventory ParseInventory(std::string_view Bytes);
 Inventory VerifyTree(const Path& Root, const Manifest& Release, bool Strict = true, std::stop_token Stop = {});
 }

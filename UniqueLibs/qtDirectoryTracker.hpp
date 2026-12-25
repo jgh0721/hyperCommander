@@ -28,6 +28,8 @@ public:
     void Configure(const hc::refresh::Settings& Settings);
     void SetSuspended(bool Suspended);
     void SetBusy(bool Busy);
+    // 다른 곳에서 변화를 알려 주는 동안에는 정해진 간격으로 다시 읽지 않는다.
+    void SetNotified(bool Notified);
     bool NotificationsAvailable() const;
     bool CoversNames() const { return NotificationsAvailable() && settings_.names; }
     bool CoversMetadata() const { return NotificationsAvailable() && settings_.metadata; }
@@ -55,6 +57,7 @@ private:
     std::shared_ptr<RemoteCoverage> remoteCoverage_;
     std::stop_source watchStop_;
     std::uint64_t watchGeneration_ = 0;
+    bool notified_ = false;
     hc::refresh::Settings settings_;
     QTimer debounce_, rescan_, retry_;
     QString key_, nativePath_, locationPath_;

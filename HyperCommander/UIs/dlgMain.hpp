@@ -13,6 +13,7 @@ namespace fm::ui
     class CommandLine;
 }
 class QSHChangeNotify;
+class CTerminalPage;
 namespace hc::update { class UpdateController; }
 
 class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
@@ -75,6 +76,11 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     DECLARE_HC_COMMAND( PanelSwitch );
     DECLARE_HC_COMMAND( FileEdit );
 
+  public:
+    // 파일 패널과 터미널 탭 사이를 오간다. 열린 터미널이 없으면 지금 원격 폴더에서 연다.
+    void ToggleTerminal();
+    void OpenTerminalHere();
+
   protected slots:
 
     void OnAddCurrentDirToFavorite();
@@ -101,7 +107,19 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     Q_INVOKABLE void initialize();
     void             setActivePanel( int Index );
     void             updateCommandLinePrompt(const QString& Path);
+    void             refreshCommandHelp();
     void             executeCommandLine( const QString& Command, bool KeepOpen );
+    // 터미널 탭(dlgMainTerminal.cpp).
+    void             initializeTerminals();
+    CTerminalPage*   openTerminal(CmpPanel* From, const QString& Path);
+    void             showTerminal(CmpPanel* Panel, CTerminalPage* Page);
+    bool             runInTerminal(const QString& Command);
+    void             syncCommandLine();
+    // 다른 PC와 연결이 끊긴 동안의 명령 줄(dlgMainPeer.cpp).
+    void             initializePeerCommandLine();
+    void             syncPeerCommandLine();
+    void             syncWindowTitle();
+    bool             holdPeerCommand(const QString& Command);
 
     CmpPanel* retrieveSrcPanel() const;
     CmpPanel* retrieveDstPanel() const;
@@ -110,6 +128,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     int              currentPanelIndex = 0; // 0 = Left, 1 = Right
 
     fm::ui::CommandLine*  commandLine_    = nullptr;
+    QString               terminalNote_;
     QPointer<QWidget>     lastInputFocus_;
     bool                  inputFocusRestorePending_ = false;
     CmpPanel*             activationFocusPanel_ = nullptr;

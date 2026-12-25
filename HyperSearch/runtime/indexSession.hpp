@@ -23,6 +23,8 @@ namespace hc::search
         quint32 limit_ = 1000;
         QString field_;
         index::SnippetRequest snippet_;
+        // 여러 PC의 결과를 PC별로 묶는다. 색인기에는 언제나 sort_만 보낸다.
+        bool byPc_ = false;
     };
 
     struct IndexReply {
@@ -68,7 +70,9 @@ namespace hc::search
         bool Everything() const { return everything_; }
         int Attempt() const { return attempt_; }
         int Seconds() const { return attempt_ ? 1 << (attempt_ - 1) : 0; }
-        qint64 Elapsed() const { return elapsed_; }
+        qint64 Elapsed() const { return elapsed_ / 1000000; }
+        double Milliseconds() const { return elapsed_ / 1e6; }
+        IndexReply::Error Fault() const { return error_; }
 
     signals:
         void changed();
@@ -90,7 +94,8 @@ namespace hc::search
         QElapsedTimer clock_;
         State state_ = State::Idle;
         int attempt_ = 0;
-        qint64 elapsed_ = 0;
+        qint64 elapsed_ = 0; // 나노초
+        IndexReply::Error error_ = IndexReply::Error::None;
         quint64 generation_ = 0;
         bool busy_ = false, polling_ = false, disconnected_ = false, everything_ = false;
         Operation action_ = Operation::Read;

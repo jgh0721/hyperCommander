@@ -6,6 +6,9 @@
 
 namespace hc::plugins
 {
+    // 채널 하나를 나눠 쓰는 순서. Request는 잠깐만 기다리고, Wait는 부른 쪽의 마감까지 기다린다(연결 끊기).
+    // Auxiliary(열 값 · 그림)는 목록과 전송에 자리를 내주고, 오래 걸리면 다른 요청이 멈추게 한다.
+    enum class Turn { Request, Wait, Auxiliary };
     enum class HostPurpose { General, Configuration, InteractiveViewer, TagInspection };
     struct HostLimits
     {
@@ -48,6 +51,12 @@ namespace hc::plugins
             // StateEvent: the built-in document viewer signals it when its documents changed.
             const std::optional<QString>& ConfiguredArchiveBinary = {}, void* StateEvent = nullptr);
         ~PluginProcess();
+        void SetWfxInteraction(storage::InteractionStart Start) { wfxInteraction_ = std::move(Start); }
+        const storage::InteractionStart& WfxInteraction() const { return wfxInteraction_; }
+        std::string WfxIdentity() const;
+        // BG_ASK_USER requires explicit consent to a second connection.
+        void SetWfxBackgroundConsent(bool Allowed);
+        int WfxBackgroundFlags() const;
         storage::Result<QJsonObject> Probe(storage::OperationContext Context = {});
         storage::Result<QJsonObject> Ping(storage::OperationContext Context = {});
         // Rejoin the last detached subscription; never retries an SDK call.
@@ -61,7 +70,7 @@ namespace hc::plugins
         storage::Result<QJsonObject> TagBatch(const QList<TagInput>& Files, storage::OperationContext Context = {},
             const QStringList& WriteFields = {}, bool Artwork = false);
         storage::Result<QByteArray> TagArt(const QJsonObject& Reference, storage::OperationContext Context = {});
-        storage::Result<QJsonObject> DataCall(WireKind Kind, QJsonObject Request, storage::OperationContext Context = {});
+        storage::Result<QJsonObject> DataCall(WireKind Kind, QJsonObject Request, storage::OperationContext Context = {}, Turn Order = Turn::Request);
         storage::ProviderSessionSnapshot Session() const override;
         storage::Result<QJsonObject> SessionCall(WireKind Kind, QJsonObject Request, storage::OperationContext Context = {}, QByteArray Binary = {});
         storage::Result<storage::ReadChunk> ReadArchiveStream(std::uint64_t Stream, std::uint32_t Ordinal, std::size_t Count, storage::OperationContext Context = {});
@@ -75,6 +84,7 @@ namespace hc::plugins
         storage::Result<QJsonObject> Configure(std::uint64_t Owner, storage::OperationContext Context = {});
         void Close();
     private:
+        storage::InteractionStart wfxInteraction_;
         struct State;
         explicit PluginProcess(std::unique_ptr<State> Value);
         std::unique_ptr<State> state_;

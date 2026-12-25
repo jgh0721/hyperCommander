@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileToolsDialogs.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
 /// UIs
 #include "permissionDialogs.hpp"
 /// 고유 라이브러리
@@ -205,6 +206,7 @@ Scan ScanArchive(operations::ArchiveOperationRequest Request, const std::shared_
     using namespace storage;
     OperationContext Context; Context.stopToken_ = Stop; Context.freshEnumerationMetadata_ = true;
     const auto& Folder = Request.destination_;
+    const bool Remote = Folder.kind_ == LocatorKind::Plugin && remote::panel::IsRemote(Folder);
     const auto& Reader = Request.reader_;
     const auto Fail = [&](const Error& Failure) { S.error_ = hc::ui::ErrorText(Failure); return std::move(S); };
     if (Selection) {
@@ -242,9 +244,16 @@ Scan ScanArchive(operations::ArchiveOperationRequest Request, const std::shared_
     for (const auto& Source : Request.sources_) {
         const auto& Entry = Source.entry_;
         auto Expected = Folder;
-        auto& Path = Expected.nesting_.back().entry_;
-        if (!Path.ends_with('/')) Path += '/';
-        Path += Entry.name_;
+        if (Remote) {
+            if (remote::Parent(Entry.locator_) != Folder)
+                return Fail({ErrorCategory::InvalidRequest, "remote-source-outside-folder"});
+            Expected = Entry.locator_;
+        } else {
+            auto& Member = Expected.nesting_.back().entry_;
+            if (!Member.ends_with('/')) Member += '/';
+            Member += Entry.name_;
+        }
+        const auto& Path = Remote ? Expected.root_ : Expected.nesting_.back().entry_;
         const auto Name = QString::fromStdString(Entry.name_);
         if (Expected != Entry.locator_ || Entry.hints_.contains("virtualArchiveRoot")
             || Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT || !filetools::NameError(Name).isEmpty()
@@ -256,11 +265,12 @@ Scan ScanArchive(operations::ArchiveOperationRequest Request, const std::shared_
         if (!Page.HasValue()) return Fail(Page.Failure());
         if (Page.Value().entries_.empty() && !Page.Value().end_) return Fail({ErrorCategory::Internal, "archive-cursor-no-progress"});
         for (const auto& Entry : Page.Value().entries_) {
-            if (!SameArchiveContainer(Entry.locator_, Folder)) return Fail({ErrorCategory::InvalidRequest, "invalid-archive-batch-rename"});
+            if (Remote ? remote::Parent(Entry.locator_) != Folder : !SameArchiveContainer(Entry.locator_, Folder))
+                return Fail({ErrorCategory::InvalidRequest, "invalid-batch-rename-folder"});
             const auto Key = QString::fromStdString(Entry.name_).toCaseFolded();
             if (S.names_.contains(Key)) return Fail({ErrorCategory::InvalidRequest, "archive-native-name-collision"});
             S.names_.insert(Key);
-            const auto Found = Selected.find(Entry.locator_.nesting_.back().entry_);
+            const auto Found = Selected.find(Remote ? Entry.locator_.root_ : Entry.locator_.nesting_.back().entry_);
             if (Found != Selected.end() && Found->second == Entry.id_) Selected.erase(Found);
         }
         if (Page.Value().end_) break;
@@ -271,7 +281,9 @@ Scan ScanArchive(operations::ArchiveOperationRequest Request, const std::shared_
         QDateTime Modified;
         if (Entry.modifiedUtcMs_ && (!Entry.hints_.contains("isoHasTime") || Entry.hints_.at("isoHasTime") == "1"))
             Modified = QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);
-        filetools::Entry Item; Item.path_ = QString::fromStdString(Entry.locator_.nesting_.back().entry_); Item.identity_ = QByteArray::fromStdString(Serialize(Entry.id_));
+        filetools::Entry Item;
+        Item.path_ = Remote ? "/" + QString::fromStdString(Entry.name_) : QString::fromStdString(Entry.locator_.nesting_.back().entry_);
+        Item.identity_ = QByteArray::fromStdString(Serialize(Entry.id_));
         Item.modified_ = Modified; Item.directory_ = Entry.directory_; Item.size_ = Entry.size_; Item.attributes_ = Entry.attributes_;
         S.entries_.append(Item);
     }
@@ -354,7 +366,8 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     if (!jobOwner_ || !Supported || !Count || Count > 100000) { SetMessage(tr("지원 위치에서 1~100,000개 항목을 선택하세요."), true); return; }
     if (InArchive) {
         const auto& At = archive_->request_.destination_;
-        SetSummary(tr("%1개 · %2 · %3").arg(Count).arg(QDir::toNativeSeparators(QString::fromStdString(At.root_)), QString::fromStdString(At.nesting_.back().entry_)));
+        if (At.kind_ == storage::LocatorKind::Plugin) SetSummary(tr("%1개 · %2").arg(Count).arg(remote::panel::Readable(remote::panel::Path(At))));
+        else SetSummary(tr("%1개 · %2 · %3").arg(Count).arg(QDir::toNativeSeparators(QString::fromStdString(At.root_)), QString::fromStdString(At.nesting_.back().entry_)));
     }
     SetMessage(tr("선택한 원본을 256개씩 확인하고 있습니다…"));
     scanStarted_ = true;
@@ -414,7 +427,10 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
                 if (columns::IsTagField(Id) && !Fields.contains(Id)) Fields.append(Id);
         const auto Config = !archive_ && !Fields.isEmpty() && tagsEnabled() ? settings::Paths().directory_ : QString{};
         auto Keys = std::make_shared<QHash<QString,meta::FileKey>>();
-        if (archive_ && archive_->request_.destination_.nesting_.back().entry_ == "/") {
+        if (archive_ && archive_->request_.destination_.kind_ == storage::LocatorKind::Plugin) {
+            Input.parentName_ = remote::panel::LastSegment(archive_->request_.destination_,
+                settings::AppSettings().CommittedObject()["connections"].toObject());
+        } else if (archive_ && archive_->request_.destination_.nesting_.back().entry_ == "/") {
             const auto& Root = archive_->request_.archive_;
             Input.parentName_ = QFileInfo(QString::fromStdString(Root.nesting_.size() == 1 ? Root.root_ : Root.nesting_[Root.nesting_.size() - 2].entry_)).fileName();
         }
@@ -975,7 +991,9 @@ void BatchRenameDialog::computeStemLengths() {
 }
 void BatchRenameDialog::updateSummaryHeader() {
     if (sources_.isEmpty()) return;
-    const auto Where = archive_ ? QString::fromStdString(archive_->request_.destination_.nesting_.back().entry_) : QDir::toNativeSeparators(QFileInfo(sources_.first().path_).absolutePath());
+    const auto Where = archive_ && archive_->request_.destination_.kind_ == storage::LocatorKind::Plugin
+        ? remote::panel::Readable(remote::panel::Path(archive_->request_.destination_))
+        : archive_ ? QString::fromStdString(archive_->request_.destination_.nesting_.back().entry_) : QDir::toNativeSeparators(QFileInfo(sources_.first().path_).absolutePath());
     SetSummary(tr("%1개 · %2 · 번호 순서: %3").arg(sources_.size()).arg(Where, OrderNames().value(counterOrder_->currentIndex())));
 }
 
@@ -1381,7 +1399,7 @@ void BatchRenameDialog::run(bool Undo, bool Background) {
         const auto Started = archive_->submit_(std::move(Request), Background);
         if (!Started.HasValue()) { SetMessage(hc::ui::ErrorText(Started.Failure()), true); notifyAuto(); return; }
         rememberRules();
-        if (Background) { QDialog::accept(); return; }
+        if (Background || archive_->request_.destination_.kind_ == storage::LocatorKind::Plugin) { QDialog::accept(); return; }
         beginRun(tr("압축 파일 확인 중"));
         watch(Started.Value(), [this, Names](const operations::JobResult& Result) { finishArchive(Result, Names); });
         return;

@@ -22,8 +22,9 @@ namespace hc::search
     {
         class SavedEditor final : public QDialog {
         public:
-            SavedEditor(QWidget* Parent,int Row,const Preferences& Draft,const QList<QPair<QString,QString>>& Scopes)
-                : QDialog(Parent,Qt::Dialog | Qt::FramelessWindowHint), draft_(Draft), row_(Row)
+            SavedEditor(QWidget* Parent,int Row,const Preferences& Draft,const QList<QPair<QString,QString>>& Scopes,
+                QList<PeerComputer> Computers)
+                : QDialog(Parent,Qt::Dialog | Qt::FramelessWindowHint), draft_(Draft), computers_(std::move(Computers)), row_(Row)
             {
                 const bool Rename = Row>=0;
                 if (Rename) item_ = Draft.history_.Saved().at(Row);
@@ -150,7 +151,7 @@ namespace hc::search
                     if (Item.savedIndex_>=0) {
                         const auto Saved = draft_.history_.Saved().at(Item.savedIndex_);
                         item_.options_ = Saved.options_;
-                        if (Scope->findData(Saved.scope_)<0) Scope->addItem(Saved.scope_,Saved.scope_);
+                        if (Scope->findData(Saved.scope_)<0) Scope->addItem(ScopeText(Saved.scope_,computers_),Saved.scope_);
                         Scope->setCurrentIndex(Scope->findData(Saved.scope_));
                         target_->button(Saved.content_)->click();
                     }
@@ -179,6 +180,7 @@ namespace hc::search
             }
 
             Preferences draft_;
+            QList<PeerComputer> computers_;
             int row_;
             QLineEdit* name_;
             SearchQueryEdit* query_ = nullptr;
@@ -192,7 +194,7 @@ namespace hc::search
     {
         const int Row = Rename ? saved_->currentRow() : -1;
         if (Rename && Row<0) return;
-        auto* Dialog = new SavedEditor(this,Row,draft_,scopes());
+        auto* Dialog = new SavedEditor(this,Row,draft_,scopes(),services_.peers_.Computers());
         Dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(Dialog,&QDialog::accepted,this,[this,Dialog,Row] {
             if (draft_.history_.Save(Dialog->item_,Row).isEmpty())

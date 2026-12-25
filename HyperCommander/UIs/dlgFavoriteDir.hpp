@@ -39,6 +39,7 @@ private:
 
     QVector<CFavoriteDirMgr::TyFavoriteDir> items_;
     CFavoriteDirMgr::TyEnDrivesOn     drivesOn_ = CFavoriteDirMgr::DRIVES_ON_NONE;
+    CFavoriteDirMgr::TyEnDrivesOn connectionsOn_ = CFavoriteDirMgr::DRIVES_ON_BOTTOM;
     CFavoriteDirMgr::TyEnDrivesOn shellPathsOn_ = CFavoriteDirMgr::DRIVES_ON_NONE;
     QComboBox* shellPaths_ = nullptr;
     Ui::dlgFavoriteDir              ui;

@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "jobScheduler.hpp"
+#include "remotePath.hpp"
 #include "fileElevation.hpp"
 #include "../storage/writableStorage.hpp"
 #include "../storage/entryIndex.hpp"
@@ -12,6 +13,7 @@ namespace hc::operations
     // An archive's outer file participates in the same exclusion as native files.
     inline std::string FileOperationLane(const storage::Locator& At)
     {
+        if (RemoteOuter(At)) return "path:" + RemoteKey(At.root_);
         if (At.kind_ != storage::LocatorKind::Plugin) return "path:" + FileOperationPath(At.root_);
         auto Path = At.root_; std::replace(Path.begin(), Path.end(), '/', '\\');
         for (auto& Letter : Path) if (Letter >= 'A' && Letter <= 'Z') Letter += 'a' - 'A';

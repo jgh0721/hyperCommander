@@ -50,7 +50,7 @@ namespace hc::operations
                 {"completed", QString::number(Snapshot.completedItems_)}, {"skipped", QString::number(Snapshot.skippedItems_)}, {"failed", QString::number(Snapshot.failedItems_)},
                 {"items", Items}, {"cleanup", Cleanup}};
             Out.insert("writes", bool(Result.writes_));
-            Out.insert("metadata", QJsonObject{{"label", S(Snapshot.metadata_.label_)}, {"source", S(Snapshot.metadata_.source_)}, {"destination", S(Snapshot.metadata_.destination_)}, {"options", S(Snapshot.metadata_.options_)}, {"retryOf", S(Snapshot.metadata_.retryOf_)}});
+            Out.insert("metadata", QJsonObject{{"label", S(Snapshot.metadata_.label_)}, {"requestedBy", S(Snapshot.metadata_.requestedBy_)}, {"source", S(Snapshot.metadata_.source_)}, {"destination", S(Snapshot.metadata_.destination_)}, {"options", S(Snapshot.metadata_.options_)}, {"retryOf", S(Snapshot.metadata_.retryOf_)}});
             auto Presentation = Out["metadata"].toObject(); Presentation.insert("kind", int(Snapshot.metadata_.kind_)); Out.insert("metadata", Presentation);
             Out.insert("currentSource", S(Snapshot.progress_.source_)); Out.insert("currentDestination", S(Snapshot.progress_.destination_));
             Out.insert("phase", int(Snapshot.progress_.phase_)); Out.insert("activeFiles", int(Snapshot.progress_.activeFiles_));
@@ -94,6 +94,7 @@ namespace hc::operations
             Snapshot.skippedItems_ = Object["skipped"].toString().toULongLong(); Snapshot.failedItems_ = Object["failed"].toString().toULongLong();
             const auto Metadata = Object["metadata"].toObject();
             Snapshot.metadata_ = {Metadata["label"].toString().toStdString(), Metadata["source"].toString().toStdString(), Metadata["destination"].toString().toStdString(), Metadata["options"].toString().toStdString(), Metadata["retryOf"].toString().toStdString()};
+            Snapshot.metadata_.requestedBy_ = Metadata["requestedBy"].toString().toStdString();
             const auto Kind = Metadata["kind"].toInt();
             if (Kind >= 0 && Kind <= int(JobKind::ComicInfoUndo)) Snapshot.metadata_.kind_ = JobKind(Kind);
             Snapshot.progress_.source_ = Object["currentSource"].toString().toStdString();

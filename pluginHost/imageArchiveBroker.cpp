@@ -1,4 +1,9 @@
 ﻿#include "imageArchiveBroker.hpp"
+#include "commonLibs/remote/view/ranges.hpp"
+#include "commonLibs/storage/materializedContent.hpp"
+#include "commonLibs/remote/storage/read.hpp"
+#include "commonLibs/remote/storage/computers.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include "archiveCodec.hpp"
 #include "approvedWcxBackend.hpp"
 #include "pipeChannel.hpp"
@@ -12,6 +17,7 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtEndian>
+#include <deque>
 #include <map>
 #include <list>
 #include <QSet>
@@ -165,6 +171,108 @@ class SharedPayload final
     char *view_ = nullptr;
     bool ready_ = false;
 };
+
+// The viewer's explorer shows the registered PCs. The viewer never names a path, a peer or a
+// revision: it can only return the numbers handed out here. Numbers list a folder or open one
+// file for reading; nothing here writes, watches or runs anything on the other PC.
+class RemoteTree final
+{
+  public:
+    QJsonArray Places()
+    {
+        QJsonArray Result;
+        for (const auto &Pc : remote::peer::Computers(settings::Paths().directory_))
+        {
+            const auto Uri = QStringLiteral("hc://%1/").arg(Pc.id_);
+            std::lock_guard Lock(mutex_);
+            Result.append(QJsonObject{{"node", number(Uri, true)}, {"uri", Uri}});
+        }
+        return Result;
+    }
+    // One page of a folder. The cursor belongs to the other PC, which checks it against the folder.
+    Result<QByteArray> List(const std::shared_ptr<remote::Client> &Client, qint64 Id, const QString &Token, const OperationContext &C)
+    {
+        const auto Folder = find(Id, true);
+        if (Folder.isEmpty()) return denied();
+        const auto Server = endpoint(Client, Folder);
+        auto Page = Server.Call("fs.list", {{1, Folder}, {2, Token.section('\n', 0, 0)}, {3, 256}, {4, Token.section('\n', 1)}, {6, true}}, C);
+        if (!Page.HasValue()) return Page.Failure();
+        const auto At = remote::Parse(Folder);
+        QCborArray Rows;
+        for (const auto &Value : std::as_const(Page.Value().rows_))
+        {
+            const auto Row = Value.toMap();
+            auto Child = At;
+            if (!Folder.endsWith('/')) Child = remote::Child(*At, Row.value(1).toByteArray());
+            else for (const auto &Name : Row.value(12).toString().split('/', Qt::SkipEmptyParts)) if (Child) Child = remote::Child(*Child, Name.toUtf8());
+            if (!Child) return Error{ErrorCategory::InvalidRequest, "name.invalid"};
+            const bool Link = Row.value(5).toInteger() & FILE_ATTRIBUTE_REPARSE_POINT;
+            const bool Directory = Link ? Row.value(10).toBool() : Row.value(4).toInteger() == 2;
+            const auto Uri = remote::Uri(*Child);
+            std::lock_guard Lock(mutex_);
+            Rows.append(QCborMap{{1, Uri}, {2, Row.value(12).isString() ? Row.value(12).toString() : QString::fromUtf8(Row.value(1).toByteArray())},
+                {3, Directory}, {4, Row.value(5)}, {5, Row.value(2)}, {6, Row.value(3)}, {7, number(Uri, Directory)}});
+        }
+        const auto Next = Page.Value().fields_.value(2).toString();
+        return remote::Encode({{1, Rows}, {2, Next.isEmpty() ? QString() : Page.Value().fields_.value(1).toString() + '\n' + Next}});
+    }
+    Result<std::shared_ptr<IContentSource>> Open(const std::shared_ptr<remote::Client> &Client, qint64 Id, const OperationContext &C)
+    {
+        const auto Path = find(Id, false);
+        if (Path.isEmpty()) return denied();
+        auto Reader = remote::MakeReader(endpoint(Client, Path));
+        auto Entry = Reader->Resolve(*remote::Parse(Path), C).get();
+        if (!Entry.HasValue()) return Entry.Failure();
+        if (Entry.Value().directory_ || Entry.Value().size_ > INT64_MAX) return denied();
+        std::shared_ptr<IContentSource> Source = std::make_shared<ProviderContentSource>(std::move(Reader), Entry.Value());
+        std::lock_guard Lock(mutex_);
+        opened_.push_back(Source);
+        if (opened_.size() > 256) opened_.pop_front();
+        return Source;
+    }
+    // The peer whose folder this number names; empty when it was never handed out.
+    QString Peer(qint64 Id) { return find(Id, true).section('/', 2, 2); }
+
+  private:
+    struct Node
+    {
+        QString uri_;
+        bool folder_ = false;
+    };
+    static Error denied() { return Error{ErrorCategory::AccessDenied, "peer.scope"}; }
+    static remote::Endpoint endpoint(const std::shared_ptr<remote::Client> &Client, const QString &Uri)
+    {
+        remote::Endpoint Server{Client, Uri.section('/', 2, 2)};
+        Server.peer_ = true;
+        return Server;
+    }
+    qint64 number(const QString &Uri, bool Folder)
+    {
+        auto &Id = known_[Uri];
+        if (!Id) Id = ++last_;
+        nodes_[Id] = {Uri, Folder};
+        return Id;
+    }
+    // A PC that was removed since is no longer served.
+    QString find(qint64 Id, bool Folder)
+    {
+        Node Found;
+        {
+            std::lock_guard Lock(mutex_);
+            Found = nodes_.value(Id);
+        }
+        if (Found.uri_.isEmpty() || Found.folder_ != Folder) return {};
+        const auto Peer = Found.uri_.section('/', 2, 2);
+        for (const auto &Pc : remote::peer::Computers(settings::Paths().directory_))
+            if (Pc.id_ == Peer) return Found.uri_;
+        return {};
+    }
+    std::mutex mutex_;
+    QHash<qint64, Node> nodes_;
+    QHash<QString, qint64> known_;
+    qint64 last_ = 0;
+    std::deque<std::shared_ptr<IContentSource>> opened_;
+};
 } // namespace
 
 struct ImageArchiveBroker::State
@@ -173,6 +281,15 @@ struct ImageArchiveBroker::State
             token_ = QUuid::createUuid().toString(QUuid::Id128);
     std::mutex mutex_;
     QSet<QString> roots_, files_;
+    struct Binding
+    {
+        std::weak_ptr<IContentSource> owner_;
+        std::shared_ptr<IContentSource> refreshed_;
+        qint64 generation_ = 0;
+    };
+    QHash<QString, Binding> sources_;
+    std::shared_ptr<remote::Client> lines_;
+    RemoteTree tree_;
     // Paths already resolved to an allowed file. On a server each resolution takes several round trips.
     QSet<QString> resolved_;
     std::shared_ptr<ArchiveEpoch> epoch_ = std::make_shared<ArchiveEpoch>();
@@ -387,7 +504,124 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
         else Reply["id"] = Resource;
     };
     const auto Op = Request["op"].toString(), Id = Request["id"].toString(), Path = Request["path"].toString();
-    if (Op == "open" || Op == "stream" || Op == "extract")
+    const bool Picture = Op == "view.tile" || Op == "view.pdf";
+    if (Picture || Op == "view.read" || Op == "view.lines" || Op == "view.page" || Op == "view.reload")
+    {
+        std::shared_ptr<IContentSource> Source;
+        std::shared_ptr<remote::Client> Lines;
+        {
+            std::lock_guard Guard(mutex_);
+            const auto Binding = sources_.value(Id);
+            auto Original = Binding.owner_.lock();
+            if (Original && (Op == "view.reload" || Request["generation"].toInteger() == Binding.generation_))
+                Source = Binding.refreshed_ ? Binding.refreshed_ : std::move(Original);
+            if (Source && (Picture || Op == "view.lines" || Op == "view.page"))
+            {
+                if (!lines_) lines_ = std::make_shared<remote::Client>(settings::Paths().directory_);
+                Lines = lines_;
+            }
+        }
+        const auto Offset = Request["offset"].toInteger(-1);
+        if (!Source || Offset < 0 || quint64(Offset) > Source->Describe().size_) Denied();
+        else if (Op == "view.reload")
+        {
+            // A reload may change the revision but never the path or provider.
+            auto Provider = std::dynamic_pointer_cast<ProviderContentSource>(Source);
+            if (!Provider || !Provider->ReadProvider()) Denied();
+            else {
+                auto Entry = Provider->ReadProvider()->Resolve(Provider->Describe().locator_, C).get();
+                if (!Entry.HasValue()) Fail(Entry.Failure());
+                else if (Entry.Value().directory_ || Entry.Value().size_ > INT64_MAX) Denied();
+                else {
+                    std::lock_guard Guard(mutex_);
+                    auto It = sources_.find(Id);
+                    if (It == sources_.end() || It->owner_.expired()) Denied();
+                    else {
+                        It->refreshed_ = std::make_shared<ProviderContentSource>(Provider->ReadProvider(), Entry.Value());
+                        Reply["length"] = qint64(Entry.Value().size_);
+                        Reply["generation"] = ++It->generation_;
+                    }
+                }
+            }
+        }
+        else if (Op == "view.read")
+        {
+            auto Range = remote::ReadRange(*Source, Offset, Request["count"].toInt(), C);
+            if (!Range.HasValue()) Fail(Range.Failure());
+            else Bytes = std::move(Range.Value());
+        }
+        else
+        {
+            const auto Entry = Source->Describe();
+            const auto Uri = QString::fromStdString(Entry.locator_.root_);
+            remote::Endpoint Server{Lines, Uri.section('/', 2, 2)};
+            Server.peer_ = Picture || Op == "view.page";
+            if (!Entry.id_.revision_ || !Server.Owns(Entry.locator_)) Denied();
+            else if (Server.peer_) {
+                // The guest supplies a position, never a path, peer id or revision.
+                auto Token = Entry.hints_.contains("linkReadToken") ? Entry.hints_.at("linkReadToken") : Entry.id_.revision_->token_;
+                auto Page = Picture ? Server.Call(Op, {{1, Uri}, {3, Request["width"].toInt(-1)}, {4, Request["height"].toInt(-1)},
+                    {5, QByteArray::fromStdString(Token)}, {6, Request["x"].toInt(-1)}, {7, Request["y"].toInt(-1)},
+                    {8, Request["page"].toInt(-1)}, {9, Request["dx"].toInt(-1)}, {10, Request["dy"].toInt(-1)}}, C)
+                    : Server.Call("view.lines", {{1, Uri}, {3, Offset}, {4, Request["encoding"].toString()},
+                    {5, QByteArray::fromStdString(Token)}, {6, Request["pattern"].toString()}, {7, Request["ignoreCase"].toBool()}}, C);
+                if (!Page.HasValue()) Fail(Page.Failure());
+                else Bytes = remote::Encode(Page.Value().fields_);
+            }
+            else
+            {
+                auto Count = Server.Call("view.lines", {{1, Uri}, {3, Offset},
+                    {5, QByteArray::fromStdString(Entry.id_.revision_->token_)}}, C);
+                if (!Count.HasValue()) Fail(Count.Failure());
+                else Reply["lines"] = Count.Value().fields_.value(1).toInteger(-1);
+            }
+        }
+    }
+    else if (Op.startsWith("tree."))
+    {
+        std::shared_ptr<remote::Client> Client;
+        {
+            std::lock_guard Guard(mutex_);
+            if (!lines_) lines_ = std::make_shared<remote::Client>(settings::Paths().directory_);
+            Client = lines_;
+        }
+        const auto Node = Request["node"].toInteger();
+        if (Op == "tree.places") Reply["places"] = tree_.Places();
+        else if (Op == "tree.list")
+        {
+            auto Page = tree_.List(Client, Node, Request["cursor"].toString(), C);
+            if (!Page.HasValue()) Fail(Page.Failure());
+            else Bytes = std::move(Page.Value());
+        }
+        else if (Op == "tree.open")
+        {
+            auto Source = tree_.Open(Client, Node, C);
+            if (!Source.HasValue()) Fail(Source.Failure());
+            else {
+                const auto Entry = Source.Value()->Describe();
+                const auto Shared = QUuid::createUuid().toString(QUuid::Id128);
+                std::lock_guard Guard(mutex_);
+                sources_.removeIf([](auto It) { return It.value().owner_.expired(); });
+                sources_.insert(Shared, Binding{Source.Value()});
+                Reply = {{"remoteId", Shared}, {"remoteUri", QString::fromStdString(Entry.locator_.root_)},
+                    {"name", QString::fromStdString(Entry.name_)}, {"length", qint64(Entry.size_)}};
+            }
+        }
+        else if (Op == "tree.link" || Op == "tree.retry")
+        {
+            const auto Peer = tree_.Peer(Node);
+            if (Peer.isEmpty()) Denied();
+            else if (Op == "tree.retry") Client->Retry();
+            else {
+                const auto Links = Client->Wait(Client->Submit({"links", {}, 0, 5000}));
+                if (Links.kind_ == remote::Kind::Response)
+                    for (const auto &Value : Links.Fields().value(1).toArray())
+                        if (Value.toArray().at(0).toString() == Peer) Reply["state"] = Value.toArray().at(1).toInteger();
+            }
+        }
+        else Reply = {{"error", "image-archive-operation"}};
+    }
+    else if (Op == "open" || Op == "stream" || Op == "extract")
     {
         const auto Kind = ImageArchiveKindForPath(Path);
         Value = std::make_shared<ArchiveResource>();
@@ -547,6 +781,7 @@ void ImageArchiveBroker::Clear()
     {
         std::lock_guard Lock(state_->mutex_);
         state_->files_.clear();
+        state_->sources_.clear();
         state_->roots_.clear();
         state_->resolved_.clear();
         Stop = state_->epoch_->stop_;
@@ -557,6 +792,14 @@ void ImageArchiveBroker::Clear()
 void ImageArchiveBroker::BindClient(std::uint32_t Process)
 {
     state_->client_ = Process;
+}
+QString ImageArchiveBroker::Share(const std::shared_ptr<IContentSource> &Source)
+{
+    const auto Id = QUuid::createUuid().toString(QUuid::Id128);
+    std::lock_guard Lock(state_->mutex_);
+    state_->sources_.removeIf([](auto It) { return It.value().owner_.expired(); });
+    state_->sources_.insert(Id, State::Binding{Source});
+    return Id;
 }
 void ImageArchiveBroker::Allow(const QString &Path)
 {

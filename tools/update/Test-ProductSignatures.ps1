@@ -26,6 +26,7 @@ $Floor = Get-UpdateFloor
 foreach ($Required in @(@('HyperCommander.exe','HyperCommanderAdmin.exe','HyperEditor.exe','HyperCommanderUpdater.exe','hc-plugin-host-x64.exe','hc-plugin-inspect.exe','hc-search-index.exe',
     'Libs/ExifTool/exiftool.exe','Libs/ExifTool/exiftool_files/perl.exe','Libs/ExifTool/exiftool_files/perl532.dll',
     'Libs/ExifTool/exiftool_files/exiftool.pl','Libs/XMPToolkit/hc-xmp.dll',
+    'Libs/ssh.dll','Libs/ghostty-vt.dll','Licenses/libssh/COPYING','Licenses/libssh/agent.diff','Licenses/ghostty-vt/LICENSE',
     'Libs/libheif/libheif.dll','Libs/Chromaprint/chromaprint.dll','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','Libs/platforms/qwindows.dll','Addons/WLX/HyperViewer/HyperViewer.dll',
     'Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64','Addons/WCX/IsoImage/hc_iso_core.dll','Third-Party/SevenZip/7z.dll','pdfium.dll') + @($Floor.carried | ForEach-Object { $Floor.carrier + $_ }))) {
     if (-not $Seen.Contains($Required)) { throw "Missing required signed product: $Required" }

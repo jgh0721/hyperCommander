@@ -71,7 +71,7 @@ namespace hc::index
         QString Detail;
         if (!Query.offset_) {
             auto Stats = KnownStats ? KnownStats : Client.Request(Message::Stats, {}, 500, Stop);
-            if (!Stats && !Stop.stop_requested() && UserStartupMode() == StartupMode::OnDemand && StartUserIndexer(StartupMode::OnDemand)) {
+            if (!Stats && !Client.Remote() && !Stop.stop_requested() && UserStartupMode() == StartupMode::OnDemand && StartUserIndexer(StartupMode::OnDemand)) {
                 for (int Try = 0; Try < 10 && !Stats && !Stop.stop_requested(); ++Try) {
                     QThread::msleep(50);
                     Stats = Client.Request(Message::Stats, {}, 500, Stop);

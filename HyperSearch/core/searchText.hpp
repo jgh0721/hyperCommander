@@ -69,5 +69,6 @@ namespace hc::search::text
     inline const QString Start = "색인기 시작", Settings = "색인 설정 열기", Fallback = "Everything 으로 찾기";
     inline const QString Empty = "‘%1’ 와 일치하는 항목이 없습니다";
     inline const QString EmptyFiltered = "조건 %1개가 함께 걸려 있습니다. 경로까지 찾거나 조건을 지우거나, 파일 내용에서 찾아 보세요.";
+    inline const QString LostRows = "%1의 결과는 끊기기 전에 받은 것";
     inline const QString EmptyName = "이름에서만 찾았습니다. 경로까지 찾거나 파일 내용에서 찾아 보세요.";
 }

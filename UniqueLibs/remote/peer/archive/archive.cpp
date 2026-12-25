@@ -1,0 +1,227 @@
+﻿#include "stdafx.h"
+#include "archive.hpp"
+#include "../browse/wcx.hpp"
+
+/// 고유 라이브러리
+#include "UniqueLibs/archiveExtractJob.hpp"
+#include "UniqueLibs/nativeWritableStorage.hpp"
+#include "UniqueLibs/wcxMutation.hpp"
+#include "UniqueLibs/wcxStorage.hpp"
+/// 공통 라이브러리
+#include "commonLibs/operations/archiveOperation.hpp"
+/// 플랫폼/프레임워크 헤더파일
+#include <QFileInfo>
+
+namespace hc::remote::peer
+{
+namespace
+{
+using namespace operations;
+using namespace storage;
+using namespace plugins;
+
+QString local(const policy::Resolved& Item)
+{
+    auto Name = Item.actual_;
+    if (Name.startsWith("\\\\?\\UNC\\")) Name = "\\\\" + Name.mid(8);
+    else if (Name.startsWith("\\\\?\\")) Name.remove(0, 4);
+    Name = QDir::fromNativeSeparators(Name);
+    return Item.object_ ? Name : QDir(Name).filePath(Item.leaf_);
+}
+
+storage::Error denied() { return {ErrorCategory::AccessDenied, "peer.scope"}; }
+
+std::shared_ptr<IArchiveBackend> backend(const ArchiveCatalog& Catalog, const QString& Name, bool Update)
+{
+    if (!Catalog.select_) return {};
+    auto Options = Catalog.select_(Name, Update);
+    if (!Options) return {};
+    Options->passwordPrompt_ = {};
+    return MakeApprovedWcxBackend(std::move(*Options));
+}
+
+Result<PreparedJob> create(const ArchiveCatalog& Catalog, const JobSpec& Spec, Locator Target,
+    std::vector<OperationSource> Sources, OperationContext Context)
+{
+    archive::CreateJobRequest Job;
+    auto& R = Job.value_;
+    const auto Settings = Spec.options_.value(14).toMap();
+    R.format_ = Spec.options_.value(10).toString().toStdString();
+    R.output_ = std::move(Target);
+    R.composition_.preservePaths_ = Spec.options_.value(11).toBool(true);
+    R.composition_.separateArchives_ = Spec.options_.value(12).toBool();
+    R.composition_.includeSubdirectories_ = Settings.value(13).toBool(true);
+    R.composition_.omitSelectedFolderRoot_ = Settings.value(14).toBool();
+    R.volumeBytes_ = Settings.value(11).toInteger();
+    R.selfExtracting_ = Settings.value(12).toBool();
+    Job.requestPassword_ = Settings.value(8).toBool();
+    Job.sources_ = std::move(Sources);
+    auto Creator = std::ranges::find_if(Catalog.creators_, [&](const auto& Item) {
+        return Item.available_ && std::ranges::any_of(Item.descriptor_.formats_,
+            [&](const auto& Format) { return Format.format_ == R.format_; });
+    });
+    if (Creator == Catalog.creators_.end()) return denied();
+    Job.creator_ = *Creator;
+    Job.creator_.options_.passwordPrompt_ = {};
+    R.creator_ = Creator->descriptor_;
+    if (R.creator_.kind_ == ArchiveCreatorKind::BuiltinSevenZip) {
+        SevenZipCreateSettings S;
+        S.level_ = unsigned(Settings.value(1).toInteger(5));
+        S.method_ = SevenZipMethod(Settings.value(2).toInteger(R.format_ == "zipx" ? int(SevenZipMethod::PerFile) : 0));
+        if (Settings.contains(3)) S.dictionaryBytes_ = Settings.value(3).toInteger();
+        if (Settings.contains(4)) S.wordSize_ = unsigned(Settings.value(4).toInteger());
+        if (Settings.contains(5)) S.threads_ = unsigned(Settings.value(5).toInteger());
+        S.solid_ = ArchiveSolidMode(Settings.value(6).toInteger(R.format_ == "7z" ? 1 : 0));
+        if (Settings.contains(7)) S.solidBlockBytes_ = Settings.value(7).toInteger();
+        S.encrypt_ = Job.requestPassword_;
+        S.encryptHeaders_ = Settings.value(9).toBool();
+        S.verifyContents_ = Settings.value(10).toBool(true);
+        if (S.encryptHeaders_ && R.format_ != "7z") return denied();
+        R.settings_ = S;
+    } else if (R.creator_.kind_ == ArchiveCreatorKind::BuiltinIso) {
+        IsoCreateSettings S;
+        S.profile_ = IsoCreateProfile(Settings.value(15).toInteger(2));
+        if (Settings.contains(16)) S.volumeLabel_ = Settings.value(16).toString().toStdString();
+        S.shareDuplicateContents_ = Settings.value(17).toBool();
+        S.maxImageBytes_ = Settings.value(18).toInteger();
+        S.preserveEntryTimes_ = Settings.value(19).toBool(true);
+        S.verifyContents_ = Settings.value(10).toBool(true);
+        R.settings_ = S;
+    } else R.settings_ = ExternalArchiveCreateSettings{Job.requestPassword_, Settings.value(9).toBool(), false};
+    return archive::PrepareCreation(std::move(Job), Context);
+}
+
+Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
+    const std::shared_ptr<policy::Authority>& Auth, policy::Checked& Bound)
+{
+    const auto& Spec = Bound.spec_;
+    const bool Remove = Spec.op_ == "removeArchive", Add = Spec.op_ == "addArchive";
+    OperationContext Context;
+    Context.stopToken_ = Bound.stop_;
+    auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+    auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+    auto Choice = Spec.options_.value(6).toString();
+    auto Conflict = Choice == "replace" ? ConflictPolicy::Replace : Choice == "number" ? ConflictPolicy::Number :
+        Choice == "skip" ? ConflictPolicy::Skip : ConflictPolicy::Ask;
+    Locator Target{LocatorKind::Local};
+    if (Bound.destination_) {
+        auto& Destination = *Bound.destination_;
+        Target.root_ = local(Destination).toStdString();
+        if (Destination.object_ && !Destination.directory_) {
+            if (Destination.held_.empty() || Destination.held_.back().value_ != Destination.object_
+                || paths::identity(Destination.object_, nullptr, true).isEmpty()) return denied();
+            // Native publication reopens the leaf with DELETE. Keep all parents pinned.
+            Destination.held_.pop_back();
+            Destination.object_ = nullptr;
+        }
+    }
+    std::vector<OperationSource> Sources;
+    ExtractRequest Extract;
+    std::set<std::string> Seen;
+    for (auto& Source : Bound.sources_) {
+        if (Source.hops_.size() > 1 || paths::identity(Source.object_, nullptr, true).isEmpty()) return denied();
+        if (Remove) {
+            if (Source.held_.empty() || Source.held_.back().value_ != Source.object_) return denied();
+            Source.held_.pop_back();
+            Source.object_ = nullptr;
+            Source.actual_.truncate(Source.actual_.lastIndexOf('\\') + 1);
+            if (Source.actual_.isEmpty()) return denied();
+            continue;
+        }
+        Locator At{LocatorKind::Local, local(Source).toStdString()};
+        if (Spec.op_ == "extract") {
+            if (Source.directory_) return denied();
+            if (!Source.hops_.isEmpty()) {
+                if (Seen.contains(At.root_) && !Extract.members_.contains(At.root_)) return denied();
+                Extract.members_[At.root_].push_back(Source.hops_.front().toStdString());
+            } else if (Extract.members_.contains(At.root_)) return denied();
+            if (!Seen.insert(At.root_).second) continue;
+        }
+        auto File = Reader->Resolve(At, Context).get();
+        if (!File.HasValue()) return File.Failure();
+        if (File.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return denied();
+        Sources.push_back({std::move(File.Value()), Reader, Writer});
+    }
+    if (Spec.op_ == "createArchive") return create(Catalog, Spec, Target, std::move(Sources), Context);
+    if (Spec.op_ == "extract") {
+        Extract.archives_ = std::move(Sources);
+        Extract.destination_ = Target;
+        Extract.writer_ = Writer;
+        Extract.conflict_ = Conflict;
+        Extract.preservePaths_ = Spec.options_.value(11).toBool(true);
+        Extract.separateFolders_ = Spec.options_.value(12).toBool();
+        Extract.includePattern_ = Spec.options_.value(13).toString("*.*").toStdString();
+        Extract.preserveTime_ = Spec.options_.value(8).toBool(true);
+        if (Auth->Allows(Who, policy::Right::Password)) Extract.saved_ = Catalog.saved_;
+        Extract.readers_ = [Catalog](const EntrySnapshot& Source) {
+            std::vector<std::shared_ptr<IStorageProvider>> Results;
+            auto Backend = backend(Catalog, QString::fromStdString(Source.locator_.root_), false);
+            Locator Root{LocatorKind::Archive, Source.locator_.root_, {{"wcx", "/"}}};
+            if (Backend) Results.push_back(MakeWcxReadProvider({}, Root, {}, std::move(Backend)));
+            return Results;
+        };
+        return PrepareExtract(std::move(Extract), Context);
+    }
+    if (!Add && !Remove) return denied();
+    if (Remove) Target.root_ = local(Bound.sources_.front()).toStdString();
+    auto Backend = backend(Catalog, QString::fromStdString(Target.root_), true);
+    if (!Backend) return denied();
+    ArchiveOperationRequest Change;
+    Change.archive_ = {LocatorKind::Archive, Target.root_, {{"wcx", "/"}}};
+    Change.destination_ = Change.archive_;
+    Change.reader_ = MakeWcxReadProvider({}, Change.archive_, {}, Backend);
+    Change.conflict_ = Conflict;
+    Change.confirmDelete_ = false;
+    if (Remove) {
+        Change.operation_ = FileOperation::Delete;
+        for (const auto& Source : Bound.sources_) {
+            if (Source.hops_.size() != 1 || local(Source).toStdString() != Target.root_) return denied();
+            auto At = Change.archive_;
+            At.nesting_.back().entry_ = "/" + Source.hops_.front().toStdString();
+            auto File = Change.reader_->Resolve(At, Context).get();
+            if (!File.HasValue()) return File.Failure();
+            Sources.push_back({std::move(File.Value()), Change.reader_, {}});
+        }
+    }
+    Change.sources_ = std::move(Sources);
+    Change.begin_ = [Backend, Writer, Root = Change.archive_, Mounted = Change.reader_](OperationContext C) {
+        return BeginWcxMutation({}, Root, Mounted, {}, {}, C, Writer, Backend);
+    };
+    return PrepareArchiveOperation(std::move(Change), Context);
+}
+}
+
+ArchiveCursor ListArchives(ArchiveCatalog Catalog)
+{
+    return [Catalog = std::move(Catalog)](const policy::Resolved& File, const QStringList& Hops, OperationContext Context) {
+        WcxBackends Parents;
+        auto Name = File.actual_;
+        for (qsizetype I = 0; I < Hops.size(); ++I) {
+            auto Backend = backend(Catalog, Name, false);
+            if (!Backend) break;
+            if (I + 1 == Hops.size()) return WcxListing(File, Hops, Context, {}, Backend, std::move(Parents));
+            Parents.push_back(std::move(Backend));
+            Name = Hops[I];
+        }
+        return std::unique_ptr<IEntryCursor>{};
+    };
+}
+
+void EnableArchives(Jobs& Tasks, Browse& Files, ArchiveCatalog Catalog)
+{
+    Files.SetMembers([Catalog](const policy::Resolved& File, storage::Locator& At) -> std::shared_ptr<storage::IStorageProvider> {
+        if (File.directory_ || File.hops_.size() != 1 || paths::identity(File.object_, nullptr, true).isEmpty()) return {};
+        auto Name = local(File);
+        auto Backend = backend(Catalog, Name, false);
+        if (!Backend) return {};
+        At = {storage::LocatorKind::Archive, Name.toStdString(), {{"wcx", "/" + File.hops_.front().toStdString()}}};
+        auto Root = At;
+        Root.nesting_.back().entry_ = "/";
+        return storage::MakeWcxReadProvider({}, Root, {}, Backend);
+    });
+    Tasks.SetArchives([Catalog = std::move(Catalog)](const Principal& Who,
+        const std::shared_ptr<policy::Authority>& Auth, policy::Checked& Checked) {
+        return prepare(Catalog, Who, Auth, Checked);
+    });
+}
+}

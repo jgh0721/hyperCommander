@@ -8,7 +8,8 @@ namespace hc::compare
 {
     struct DirectoryTransferScope
     {
-        explicit DirectoryTransferScope(const QStringList& Paths);
+        explicit DirectoryTransferScope(const QStringList& Paths, bool Sensitive = false);
+        bool sensitive_ = false;
         bool Contains(const QString& FoldedPath) const;
         QSet<QString> selected_, parents_;
     };
@@ -22,6 +23,8 @@ namespace hc::compare
     void ExportDirectoryPlan(const Request& Input, Result& Value, const Budget& Limits);
     // Shared by export/apply. Rejects reparse ancestors and ambiguous native path syntax.
     QString CheckedDirectoryPath(const QString& Path);
+    // Windows destinations must not collapse two source names into one file.
+    void ValidateDirectoryNames(const QString &Output, const QStringList &Paths);
     bool DirectoryPathsOverlap(const QString& A, const QString& B);
     inline bool DirectoryCopyExtras(storage::CopyOptions Copy) { return Copy.metadata_ || Copy.acl_ || Copy.streams_; }
     QJsonObject DirectoryCopyEvidence(const storage::EntrySnapshot& Entry, const Budget& Limits, storage::CopyOptions Copy);

@@ -94,6 +94,29 @@ private:
         return row.back();
     }
 private slots:
+    void remoteRequestLocations()
+    {
+        const QString Server = "sftp://12345678-1234-4567-89ab-123456789abc/srv/a%20b.zip!/Makefile";
+        const QString Pc = "hc://12345678-1234-4567-89ab-123456789abc/D:/file";
+        const auto Three = Parse({"HyperCompare", "-file1", Server, "-file2", Pc, "-file3", "local"}, false);
+        QVERIFY2(Three.error_.isEmpty(), qPrintable(Three.error_));
+        QCOMPARE(Three.request_.file1_, Server);
+        QCOMPARE(Three.request_.file2_, Pc);
+        QCOMPARE(Three.request_.file3_, QFileInfo("local").absoluteFilePath());
+        QTemporaryDir Dir;
+        const auto File = Dir.filePath("compare.json");
+        requestFile(File, Server, "local");
+        const auto Two = ParseRequestFile(File, {}, false, {});
+        QVERIFY2(Two.error_.isEmpty(), qPrintable(Two.error_));
+        QCOMPARE(Two.request_.file1_, Server);
+        QCOMPARE(Two.request_.file2_, Dir.filePath("local"));
+        const auto Bad = Parse({"HyperCompare", "-file1", "sftp://secret@bad/name", "-file2", Pc}, false);
+        QVERIFY(!Bad.error_.isEmpty());
+        QVERIFY(!Bad.error_.contains("secret"));
+        QVERIFY(!DirectoryPathsOverlap(Server, Pc));
+        QVERIFY(!DirectoryPathsOverlap(Server, Server.toLower()));
+        QVERIFY(DirectoryPathsOverlap(Pc, Pc + "/child"));
+    }
     void gitToolConfigurationAndShellQuoting()
     {
         QTemporaryDir dir; const auto script = dir.filePath(QString::fromUtf8("도구 ' $ & [x].sh"));
@@ -3668,6 +3691,9 @@ private slots:
         QCOMPARE(Count, 300); Channel.Push({}, {}); QCOMPARE(Notifications, 2);
         Channel.Prioritize("a"); Channel.Prioritize("b"); Channel.Prioritize("A");
         QCOMPARE(Channel.TakePriorities(), QStringList({"a", "b"}));
+        Channel.caseSensitive_ = true;
+        Channel.Prioritize("a"); Channel.Prioritize("A");
+        QCOMPARE(Channel.TakePriorities(), QStringList({"A", "a"}));
     }
     void directoryProgressQueueCancellation()
     {
@@ -3777,7 +3803,13 @@ private slots:
         }
         write(r.file2_ + "/a.txt", QByteArray::fromHex("b0a10d0a")); QCOMPARE(Execute(r, cancel, false).exitCode_, 1);
         r.inputEncodings_[1] = "CP949"; QCOMPARE(Execute(r, cancel, false).entries_.first().Status(), QString("Equivalent"));
-        r.inputEncodings_[1].clear(); write(r.file2_ + "/a.txt", QString("가\n").toUtf8()); QCOMPARE(Execute(r, cancel, false).exitCode_, 1);
+        r.inputEncodings_[1].clear(); write(r.file2_ + "/a.txt", QString("가\n").toUtf8());
+        const auto Equivalent = Execute(r, cancel, false);
+        QCOMPARE(Equivalent.exitCode_, 0);
+        QCOMPARE(Equivalent.entries_.first().Status(), QString("Equivalent"));
+        QVERIFY(Equivalent.entries_.first().lineEndingsOnly_);
+        auto Bytes = r; Bytes.directory_.level_ = "bytes"; QCOMPARE(Execute(Bytes, cancel, false).exitCode_, 1);
+        write(r.file2_ + "/a.txt", QString("가").toUtf8()); QCOMPARE(Execute(r, cancel, false).exitCode_, 1);
         write(r.file1_ + "/a.txt", QByteArray("a\0b", 3)); write(r.file2_ + "/a.txt", QByteArray("a\0c", 3)); QCOMPARE(Execute(r, cancel, false).exitCode_, 1);
         write(r.file1_ + "/a.txt", "AB"); write(r.file2_ + "/a.txt", "AB"); r.inputEncodings_[1] = "UTF-16LE";
         QCOMPARE(Execute(r, cancel, false).exitCode_, 1); r.inputEncodings_[1].clear();

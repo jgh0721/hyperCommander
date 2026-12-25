@@ -149,7 +149,11 @@ namespace hc::ui
         const auto Destination = !Request.destination_.empty() ? Request.destination_ : !snapshot_.progress_.destination_.empty() ? snapshot_.progress_.destination_ : snapshot_.metadata_.destination_;
         originalName_ = QFileInfo(Display(Destination)).fileName();
         const bool Disconnected = Kind == InteractionKind::RetryFailure && Request.reason_.starts_with("network-disconnected:");
-        headingText_ = Disconnected ? tr("원격 위치와의 연결이 끊겼습니다.") : Kind == InteractionKind::Overwrite ? tr("대상에 같은 이름의 항목이 있습니다.")
+        const bool InvalidName = Request.reason_ == "windows-name-invalid";
+        const bool Collision = Request.reason_ == "windows-name-collision";
+        headingText_ = InvalidName ? tr("Windows에서 사용할 수 없는 이름입니다.")
+            : Collision ? tr("Windows에서 같은 이름으로 보이는 항목이 있습니다.")
+            : Disconnected ? tr("원격 위치와의 연결이 끊겼습니다.") : Kind == InteractionKind::Overwrite ? tr("대상에 같은 이름의 항목이 있습니다.")
             : Kind == InteractionKind::Rename ? Request.reason_ == "destination-reserved"
                 ? tr("다른 작업이 이 경로를 사용 중입니다. 다른 이름을 선택하거나 작업이 끝난 뒤 다시 입력하세요.")
                 : tr("사용할 이름이 이미 있습니다. 다른 이름을 지정하세요.")
@@ -158,7 +162,8 @@ namespace hc::ui
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("읽기 전용 항목의 삭제를 허용하시겠습니까?")
             : Kind == InteractionKind::Elevation ? has(InteractionChoice::CopyOnly) ? tr("대상에 저장했지만 원본을 제거하지 못했습니다.") : Request.reason_ == "win32:5" ? tr("Windows에서 파일 접근을 거부했습니다.") : tr("작업을 완료하지 못했습니다.")
             : tr("작업을 계속할 수 없습니다.");
-        messageText_ = Disconnected ? tr("연결을 복구한 뒤 다시 시도를 누르면 중단된 지점부터 계속합니다.")
+        messageText_ = InvalidName || Collision ? tr("이 PC에 저장할 다른 이름을 입력하거나 이 항목을 건너뛰세요. 서버의 원래 이름은 바뀌지 않습니다.")
+            : Disconnected ? tr("연결을 복구한 뒤 다시 시도를 누르면 중단된 지점부터 계속합니다.")
             : Kind == InteractionKind::Overwrite ? tr("원본과 기존 대상을 확인하고 처리 방법을 선택하세요.")
             : Kind == InteractionKind::DeleteConfirmation ? Request.reason_ == "confirm-recycle-delete" ? tr("Windows 휴지통으로 이동합니다.") : tr("휴지통으로 이동하지 않습니다. 이미 삭제한 항목은 취소로 복원되지 않습니다.")
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("삭제 허용은 현재 항목만 처리합니다. 건너뛰면 항목을 남겨두고 계속합니다.")
@@ -383,7 +388,8 @@ namespace hc::ui
             // 휴지통 복원: 새 이름을 붙여 둘 다 남기는 쪽이 안전하므로 맨 앞에 두고 기본 단추로 쓴다.
             if (KeepBoth) Add(Primary, InteractionChoice::RenameIncoming, tr("둘 다 남기기(&B)"));
             Add(Primary, InteractionChoice::Replace, tr("덮어쓰기(&O)"));
-            Add(Primary, InteractionChoice::Retry, has(InteractionChoice::CopyOnly) ? tr("원본 제거 다시 시도(&T)") : tr("다시 시도(&T)"));
+            Add(Primary, InteractionChoice::Retry, has(InteractionChoice::CopyOnly) ? tr("원본 제거 다시 시도(&T)")
+                : snapshot_.interaction_->reason_.starts_with("network-disconnected:") ? tr("이어서 다시 시도(&T)") : tr("다시 시도(&T)"));
             Add(Primary, InteractionChoice::Elevate, tr("관리자 권한으로 재시도(&E)..."));
             Add(Primary, InteractionChoice::CopyOnly, tr("복사만 완료(&O)"));
             Add(Primary, InteractionChoice::Skip, tr("건너뛰기(&S)"));
@@ -563,6 +569,8 @@ namespace hc::ui
             const auto Width = rect().marginsRemoved(layout()->contentsMargins()).marginsRemoved(Footer->layout()->contentsMargins()).width();
             actions_->layout()->invalidate();
             actions_->setMinimumHeight(qMax(0, actions_->layout()->totalHeightForWidth(qMax(1, Width))));
+            // 바깥 배치가 이전 너비의 단추 높이를 기억하고 있으면 좁힌 창이 단추보다 작아진다.
+            for (auto* Outer : {static_cast<QLayout*>(footer_), Footer->layout()}) { Outer->invalidate(); Outer->activate(); }
             layout()->invalidate(); layout()->activate();
             return layout()->hasHeightForWidth() ? layout()->totalHeightForWidth(width()) : layout()->totalSizeHint().height();
         };

@@ -14,6 +14,10 @@ class QButtonGroup;
 
 namespace hc::passwords
 {
+    hc::storage::Result<hc::storage::ProviderInteractionReply> ShowWfxInteraction(
+        const hc::storage::ProviderInteractionRequest& Query, const hc::storage::OperationContext& Context);
+    hc::storage::Task<hc::storage::ProviderInteractionReply> StartWfxInteraction(
+        const hc::storage::ProviderInteractionRequest& Query, const hc::storage::OperationContext& Context);
     Store& RuntimeStore();
     bool UnlockStore(Store& Value, QWidget* Parent);
 

@@ -37,7 +37,7 @@ class CViewT : public QWidget
 {
     Q_OBJECT
 public:
-    enum TyEnViewMode { VM_NONE, VM_GRID, VM_QUICK, VM_LISTER, VM_SYSTEM, VM_DETAIL };
+    enum TyEnViewMode { VM_NONE, VM_GRID, VM_QUICK, VM_LISTER, VM_SYSTEM, VM_DETAIL, VM_TERMINAL };
     CViewT( QWidget* Parent = nullptr, Qt::WindowFlags f = Qt::WindowFlags() );
 
     TyEnViewMode                    GetViewMode() const { return viewMode_; }
@@ -177,6 +177,8 @@ public:
     bool SetGroupingLevels(const QVector<hc::columns::GroupingState>& Levels);
     const QVector<hc::columns::GroupingState>& GroupingLevels() const { return groupingLevels_; }
     QString ColumnSourceText() const;
+    // 위치의 기본 열 세트를 늦게 알게 되었을 때 다시 고른다(파일 시스템 플러그인).
+    void RequestAutomaticColumns() { requestAutomaticColumns(); }
     // 평면 폴더 세트를 이 탭에 적용한다. Origin은 평면 보기를 시작한 탭의 일반 세트다. Source는 상태 표시줄의 출처 문구다.
     bool ApplyFlatProfile(const hc::columns::FlatProfile& Profile, const hc::columns::ColumnProfile& Origin, const QString& Source);
     void ClearFlatProfile();

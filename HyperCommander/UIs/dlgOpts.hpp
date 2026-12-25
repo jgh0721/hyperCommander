@@ -10,6 +10,7 @@ struct TyColorScheme;
 class QPluginManagementPage;
 class CGridView;
 class QtColumnProfileEditor;
+namespace hc::remote::ui { class Connections; }
 namespace hc::passwords { class SettingsPage; }
 namespace hc::ui { class SettingsSearch; class OsIntegrationSettings; class AliasBackend; class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class FontSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; }
 
@@ -82,6 +83,7 @@ private:
     hc::ui::FontSettingsPage* fontSettings_ = nullptr;
     hc::ui::ThemeSettingsPage* themeSettings_ = nullptr;
     hc::ui::KeyboardSettingsPage* keyboardSettings_ = nullptr;
+    hc::remote::ui::Connections* connections_ = nullptr;
     hc::passwords::SettingsPage* passwordSettings_ = nullptr;
 
     hc::ui::MenuBarSettingsPage* menuSettings_ = nullptr;

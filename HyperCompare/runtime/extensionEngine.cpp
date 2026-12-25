@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "extensionEngine.hpp"
+#include "compareStorage.hpp"
 #include "binarySession.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "engineRegistry.hpp"
@@ -36,8 +37,8 @@ namespace hc::compare
             std::array<hc::crypto::Sha256, 2> Hashes;
             std::array<bool, 2> Eof{}; std::array<std::uint64_t, 2> Sizes{};
             for (int Side = 0; Side < 2; ++Side) {
-                const storage::Locator At{Paths[Side].startsWith("//") || Paths[Side].startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Paths[Side].toUtf8().toStdString()};
-                Readers[Side] = storage::MakeNativeReadProvider(At.kind_);
+                const auto At = CompareLocation(Paths[Side]);
+                Readers[Side] = CompareReader(At);
                 Entries[Side] = checked(Readers[Side]->Resolve(At, Context).get());
                 if (Entries[Side].directory_ || (Entries[Side].attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) throw Failure("BinaryExpectedRegularFile");
                 Streams[Side] = checked(Readers[Side]->OpenRead(Entries[Side].id_, Context).get());

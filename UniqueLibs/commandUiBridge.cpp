@@ -1,8 +1,11 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/passwords/passwordUi.hpp"
 #include "solTypeDefs_Ver.hpp"
 #include "media/mediaDialog.hpp"
 #include "media/mediaJob.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "commonLibs/remote/path/location.hpp"
+#include "UniqueLibs/remote/locationMime.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -28,6 +31,7 @@
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "navigationError.hpp"
 #include "HyperCommander/UIs/dlgMain.hpp"
+#include "HyperCommander/UIs/Components/terminalPage.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
 #include "UniqueLibs/system/environmentCommands.hpp"
@@ -97,6 +101,12 @@
 #include "automation/ruleRunner.hpp"
 #include "columnPluginFields.hpp"
 #include "qtWorkspaceRestore.hpp"
+#include "remote/panelLocation.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
+#include "remote/panelName.hpp"
+#include "remote/renameBatch.hpp"
+#include "remote/panelSessions.hpp"
+#include "remote/peerCommands.hpp"
 #include "wcxMutation.hpp"
 #include "wcxStorage.hpp"
 #include "wcxBackend.hpp"
@@ -212,6 +222,10 @@ namespace
 
     QByteArray NativeClipboardToken(const QMimeData* Mime)
     {
+        if (Mime && Mime->hasFormat(hc::remote::LocationMime)) {
+            const auto Bytes = Mime->data(hc::remote::LocationMime);
+            return hc::remote::DecodeLocations(Bytes).isEmpty() ? QByteArray{} : hc::crypto::Sha256::Hash(Bytes);
+        }
         if (!Mime || !Mime->hasUrls()) return {};
         QJsonArray Urls;
         for (const auto& Url : Mime->urls()) {
@@ -370,6 +384,8 @@ namespace
             return Error{ErrorCategory::Unsupported, "archive-destination-not-open"};
         const auto Pack = dynamic_cast<nsHC::CFSPack*>(ArchiveModel->GetRoot().get());
         if (!Pack || !Pack->GetWCX()) return Error{ErrorCategory::Unsupported, "archive-plugin-required"};
+        // 원격 압축 파일은 받아 온 사본이다. 사본을 고치면 원본은 그대로인데 성공으로 보인다.
+        if (Pack->property("hc.remoteMount").isValid()) return Error{ErrorCategory::Unsupported, "remote-archive-read-only"};
         const auto Policy = Pack->GetWCX()->WritePolicy(BatchRename); if (!Policy.HasValue()) return Policy.Failure();
         hc::operations::ArchiveMoveEndpoint Value{Pack->ReadLocation("/"), ArchiveModel->SnapshotProvider()};
         const auto Plugin = Pack->GetWCX()->PluginPath().toStdString();
@@ -390,6 +406,7 @@ namespace
             const auto Native = [](const Locator& At) { return At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb; };
             const auto Folder = QDir::cleanPath(QString::fromStdString(Current.root_));
             if (std::any_of(Locations.begin(), Locations.end(), [&](const Locator& At) {
+                    if (hc::remote::panel::IsRemote(Current)) return At == Current;
                     return (At.kind_ == Current.kind_ || (Native(At) && Native(Current)))
                         && QDir::cleanPath(QString::fromStdString(At.root_)).compare(Folder, Qt::CaseInsensitive) == 0;
                 })) Model->Refresh();
@@ -747,7 +764,11 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 RefreshChangedLocations(Model, {{LocatorKind::Local, Folder.toStdString()}});
         }
         const auto It = Guard->affectedLocations_.find(Result.snapshot_.id_);
-        if (It == Guard->affectedLocations_.end()) return;
+        if (It == Guard->affectedLocations_.end()) {
+            if (const auto Folders = hc::remote::panel::ChangedFolders(Result.snapshot_.metadata_); Result.snapshot_.external_ && !Folders.empty())
+                for (auto* Model : Guard->main_->findChildren<CFSModel*>()) RefreshChangedLocations(Model, Folders);
+            return;
+        }
         using hc::operations::JobKind;
         const auto Kind = hc::jobs::BaseKind(Result.snapshot_.metadata_.kind_);
         const bool WatchedDeletion = Kind == JobKind::Delete || Kind == JobKind::Recycle;
@@ -783,7 +804,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                         continue;
                     }
                     const auto Current = Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
-                    if (Current.kind_ == At.kind_ && QDir::cleanPath(QString::fromStdString(At.root_)).compare(
+                    if (hc::remote::panel::IsRemote(Current) ? At == Current :
+                        Current.kind_ == At.kind_ && QDir::cleanPath(QString::fromStdString(At.root_)).compare(
                         QDir::cleanPath(QString::fromStdString(Current.root_)), Qt::CaseInsensitive) == 0)
                     {
                         QStringList Removed;
@@ -948,6 +970,12 @@ Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariant
         else return Ready<CommandOutcome>(Error{ErrorCategory::InvalidRequest, "unsupported-ui-parameter"});
     }
     if ((Id == "hc.viewer.open" || Id == "hc.file.edit") && !Invocation.parameters_.contains("requestToken")) {
+        if (hc::wfx::IsWfx(Invocation.context_.location_)) if (auto* Model = findModel(Invocation.context_.tabId_)) {
+            std::vector<EntrySnapshot> Linked;
+            for (const auto& At : DocumentRows(Model, Invocation.context_, commandIndex()))
+                if (const auto Entry = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Entry && Entry->storageEntry_) Linked.push_back(*Entry->storageEntry_);
+            if (openLinkedFiles(Id, Linked)) return Ready<CommandOutcome>(CommandOutcome{CommandOutcome::Status::Accepted});
+        }
         auto Token = captureDocument(Invocation, findModel(Invocation.context_.tabId_));
         if (!Token.HasValue()) {
             if (auto* Window = qobject_cast<QMainWindow*>(main_.data()))
@@ -1303,8 +1331,12 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     {
         Path = QString::fromStdString(std::get<std::string>(Invocation.parameters_.at("path")));
         if (Path.size() == 2 && Path.endsWith(':')) Path += '\\';
-        if (!QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) return Error{ErrorCategory::InvalidRequest, "absolute-path-required"};
-        Path = QDir::toNativeSeparators(QDir::cleanPath(Path));
+        if (hc::remote::panel::IsRemote(Path)) {
+            if (!hc::remote::panel::ParsePath(Path)) return Error{ErrorCategory::InvalidRequest, "invalid-remote-path"};
+        } else {
+            if (!QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) return Error{ErrorCategory::InvalidRequest, "absolute-path-required"};
+            Path = QDir::toNativeSeparators(QDir::cleanPath(Path));
+        }
     }
     if (!NavigateToPath && !(Invocation.context_.location_ == Model->WorkspaceLocation()))
         return Error{ErrorCategory::StaleRevision, "navigation-context-changed"};
@@ -1744,8 +1776,16 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     hc::ui::CommandState State;
     auto* Command = Action(Id);
     if (!Command && Id != "hc.view.columns") { State.available_ = false; return State; }
+    if (hc::remote::panel::IsRemote(Target.folder_) && (Id == "hc.file.shellMenu" || Id == "hc.file.runAsAdmin"
+        || Id == "hc.file.openWith" || Id == "hc.file.properties" || Id == "hc.file.ads.allowInternetBlock"
+        || Id == "hc.file.permissions" || Id.startsWith("hc.index."))) {
+        State.available_ = false;
+        return State;
+    }
     if (Command) { State.key_ = Command->property("hc.keyLabel").toString(); State.enabled_ = Command->isEnabled(); }
     const auto Deny = [&State](const QString& Reason) { State.enabled_ = false; State.reason_ = Reason; };
+    if (const auto At = hc::remote::panel::IsPeer(Target.folder_) ? hc::remote::panel::ParsePath(Target.folder_) : std::nullopt)
+        if (const auto Reason = hc::remote::panel::BlockedReason(*At, Id); !Reason.isEmpty()) { Deny(Reason); return State; }
     const auto Allow = [&State](bool Enabled, const QString& Reason) { State.enabled_ = Enabled; if (!Enabled) State.reason_ = Reason; };
     const bool Native = hc::filecontext::IsNative(Target.place_);
     const int Count = Target.totalCount_;
@@ -1770,7 +1810,7 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
         else if (Target.selectAll_ || Count > 16) Deny(tr("16개 이하를 선택했을 때 사용할 수 있습니다."));
     } else if (Id == "hc.clipboard.paste") {
         const bool Into = Parameters.contains("destination");
-        if (!clipboard_ || !ownsFileClipboard()) Deny(tr("클립보드에 HyperCommander로 복사하거나 잘라낸 파일이 없습니다."));
+        if ((!clipboard_ && clipboardRemote_.isEmpty()) || !ownsFileClipboard()) Deny(tr("클립보드에 HyperCommander로 복사하거나 잘라낸 파일이 없습니다."));
         else if (Target.searchResults_) Deny(tr("검색 결과에는 붙여넣을 수 없습니다."));
         else if (Into) Allow(Native, tr("로컬 또는 SMB 폴더에만 붙여넣을 수 있습니다."));
         else if (!Target.writable_ || Target.place_ == Place::Archive || Target.place_ == Place::Shell) Deny(tr("이 위치에는 붙여넣을 수 없습니다."));
@@ -1785,11 +1825,13 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
         const auto Endpoint = ArchiveEndpoint(Model, true);
         if (!Endpoint.HasValue()) Deny(tr("현재 압축 처리기에서 내부 이름 변경을 지원하지 않습니다."));
     } else if (Id == "hc.archive.extract") {
-        if (!Native && Target.place_ != Place::Archive && !Target.searchResults_) Deny(tr("로컬 · SMB · 압축 내부 · 검색 결과에서 사용할 수 있습니다."));
+        if (!Native && Target.place_ != Place::Archive && !Target.searchResults_ && !hc::remote::panel::IsPeer(Target.folder_)) Deny(tr("로컬 · SMB · 압축 내부 · 검색 결과에서 사용할 수 있습니다."));
     } else if (Id == "hc.iso.inspect") {
         Allow(Single && !Cursor->directory_ && hc::filecontext::Extension(Cursor->name_) == "iso" && Native, tr("로컬 또는 SMB의 ISO 파일 하나를 고르면 사용할 수 있습니다."));
     } else if (Id == "hc.file.attributes" || Id == "hc.file.ads.allowInternetBlock") {
-        if (!Native) Deny(tr("로컬 또는 SMB 파일 · 폴더에서 사용할 수 있습니다."));
+        if (Id == "hc.file.attributes" && (Target.folder_.startsWith("sftp://") || Target.folder_.startsWith("wfx:")))
+            Allow(Count > 0, tr("파일이나 폴더를 선택하세요."));
+        else if (!Native) Deny(tr("로컬 또는 SMB 파일 · 폴더에서 사용할 수 있습니다."));
     } else if (Id == "hc.file.permissions") {
         if (!(Target.place_ == Place::Local || Target.searchResults_)) Deny(tr("로컬 파일 · 폴더와 검색 결과에서 사용할 수 있습니다. SMB 위치의 권한은 확인할 수 없습니다."));
     } else if (Id == "hc.file.shellMenu") {
@@ -1801,7 +1843,10 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     } else if (Id == "hc.file.openWith") {
         Allow(Single && !Cursor->directory_ && (Native || Target.searchResults_), tr("로컬 또는 SMB 파일 하나를 고르면 사용할 수 있습니다."));
     } else if (Id == "hc.file.properties") {
-        Allow(Complete && Count > 0 && (Native || Target.searchResults_), tr("로컬 · SMB · 검색 결과에서 %1개 이하를 고르면 사용할 수 있습니다.").arg(hc::filecontext::MaxDetailed));
+        const auto Mounted = Target.folder_.startsWith("wfx:") ? hc::wfx::Mounts::Shared().Find(Target.folder_) : nullptr;
+        if (Mounted && !Mounted->Has("FsExecuteFile")) State.available_ = false;
+        else if (Mounted) Allow(Single, tr("파일이나 폴더 하나를 고르면 사용할 수 있습니다."));
+        else Allow(Complete && Count > 0 && (Native || Target.searchResults_), tr("로컬 · SMB · 검색 결과에서 %1개 이하를 고르면 사용할 수 있습니다.").arg(hc::filecontext::MaxDetailed));
     } else if (Id == "hc.file.hash") {
         if (Folders) Deny(tr("파일만 계산할 수 있습니다. 폴더를 선택에서 빼세요."));
         else Allow(Complete && Count > 0 && (Native || Target.searchResults_), tr("로컬 · SMB · 검색 결과의 파일 %1개 이하에서 사용할 수 있습니다.").arg(hc::filecontext::MaxDetailed));
@@ -1840,7 +1885,8 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     Target.place_ = PlaceOf(Location.kind_);
     Target.searchResults_ = Model->IsSearchResults();
     Target.background_ = Background;
-    Target.folder_ = QDir::toNativeSeparators(Model->GetCurrentPathWithRoot());
+    Target.folder_ = hc::remote::panel::IsRemote(Location) ? hc::remote::panel::Path(Location)
+        : QDir::toNativeSeparators(Model->GetCurrentPathWithRoot());
     if (const auto Bin = hc::recycle::ViewOf(Model)) {
         using Kind = hc::recycle::PanelView::Kind;
         Target.bin_ = Bin.kind_ == Kind::Drive || Bin.kind_ == Kind::Everywhere ? RecyclePlace::List : Bin.kind_ == Kind::Others ? RecyclePlace::Others
@@ -1850,7 +1896,8 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     }
     Target.writable_ = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb
         || (Location.kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider());
-    if (clipboard_ && ownsFileClipboard())
+    if (!clipboardRemote_.isEmpty() && ownsFileClipboard()) Target.clipboardCount_ = int(clipboardRemote_.size());
+    else if (clipboard_ && ownsFileClipboard())
         Target.clipboardCount_ = clipboard_->selection_ ? int(clipboard_->selection_->Count()) : int(clipboard_->sources_.size());
     std::vector<ResourceId> Ids;
     QModelIndex CursorSource = SourceIndex(Cursor);
@@ -1867,7 +1914,10 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
             Ids.push_back(Item->storageEntry_ ? Item->storageEntry_->id_ : ResourceId{{"legacy"}, Item->Name_.toStdString(), IdentityScope::NavigationSession, {}});
             if (int(Target.items_.size()) >= MaxDetailed) continue;
             TargetItem Entry;
-            Entry.name_ = Item->Name_; Entry.path_ = QDir::toNativeSeparators(Model->GetFileFullPath(At)); Entry.probePath_ = Model->FieldQueryPath(Item);
+            Entry.name_ = Item->Name_;
+            Entry.path_ = Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)
+                ? hc::remote::panel::Path(Item->storageEntry_->locator_) : QDir::toNativeSeparators(Model->GetFileFullPath(At));
+            Entry.probePath_ = Model->FieldQueryPath(Item);
             Entry.attributes_ = Item->Attributes_; Entry.reparseTag_ = Item->Reserved0_;
             Entry.directory_ = Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY;
             Entry.size_ = Entry.directory_ ? (Item->directorySize_ ? qint64(*Item->directorySize_) : -1) : Item->Size_;
@@ -1921,7 +1971,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     };
     const auto CursorView = View->ViewIndex(CursorSource);
     Inputs.compareAvailable_ = !Target.background_ && !Target.selectAll_ && Target.totalCount_ <= 3
-        && (IsNative(Target.place_) || Target.searchResults_) && CompareArguments(CursorView).HasValue();
+        && CompareArguments(CursorView).HasValue();
     const QPointer<CGridView> Owner(View); const QPointer<CFSModel> Listing(Model);
     auto* Menu = new hc::ui::FileContextMenu(Target, Inputs, [this, Owner, Target, Compare = Inputs.compareAvailable_](const QString& Id, const QVariantMap& Parameters) {
         return contextCommandState(Id, Parameters, Target, Owner, Compare);
@@ -2055,6 +2105,7 @@ void CommandUiBridge::openWith(const QModelIndex& Index)
 
 void CommandUiBridge::showProperties(const QModelIndex& Index)
 {
+    if (activePanel_ && activePanel_->ShowPluginProperties(findModel(captureFiles(Index, false).tabId_), SourceIndex(Index))) return;
     QString Reason;
     const auto Paths = nativeTargetPaths(Index, false, hc::filecontext::MaxDetailed, &Reason);
     if (Paths.isEmpty()) { statusMessage(Reason); return; }
@@ -2105,7 +2156,7 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
         const auto Results = Watcher->result();
         QStringList Lines;
         for (const auto& Item : Results) {
-            Lines << QDir::toNativeSeparators(Item.path_);
+            Lines << (hc::remote::panel::IsRemote(Item.path_) ? Item.path_ : QDir::toNativeSeparators(Item.path_));
             if (!Item.error_.isEmpty()) Lines << "  " + tr("오류: %1").arg(Item.error_);
             else Lines << "  SHA-256  " + QString::fromLatin1(Item.sha256_.toHex()) << "  SHA-1    " + QString::fromLatin1(Item.sha1_.toHex())
                        << "  MD5      " + QString::fromLatin1(Item.md5_.toHex());
@@ -2152,6 +2203,35 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
     }));
 }
 
+bool CommandUiBridge::terminalActive() const { return activePanel_ && activePanel_->Terminal(); }
+
+// 셸로 보내지 않는 키는 이 여섯 개뿐이다. 사용자가 바꾼 기능 키 막대와 섞지 않는다.
+void CommandUiBridge::showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible)
+{
+    if (Old && Old->property("hc.terminal").toBool()) { Old->setVisible(Visible); return; }
+    if (Old) { Layout->removeWidget(Old); delete Old; }
+    auto* Bar = new fm::ui::FunctionKeyBar(Layout->parentWidget());
+    Bar->setObjectName("hc.functionBar");
+    Bar->setProperty("hc.terminal", true);
+    const auto Key = [&](const char* Keys, const QString& Text, const char* Name, auto Run) {
+        auto* Button = Bar->addKey(Keys, Text);
+        Button->setObjectName(Name);
+        Button->setFocusPolicy(Qt::NoFocus);
+        Button->setAccessibleName(Text + ' ' + Keys);
+        connect(Button, &QPushButton::clicked, this, [this, Run] {
+            if (auto* Page = activePanel_ ? activePanel_->Terminal() : nullptr) Run(Page);
+        });
+    };
+    Key("Ctrl+Shift+C", tr("복사"), "hc.terminal.copy", [](CTerminalPage* Page) { Page->Copy(); });
+    Key("Ctrl+Shift+V", tr("붙여넣기"), "hc.terminal.paste", [](CTerminalPage* Page) { Page->Paste(); });
+    Key("Ctrl+Shift+F", tr("찾기"), "hc.terminal.find", [](CTerminalPage* Page) { Page->Find(); });
+    Key("Ctrl+Shift+K", tr("화면 지우기"), "hc.terminal.clear", [](CTerminalPage* Page) { Page->Clear(); });
+    Key("Ctrl+`", tr("파일 패널로"), "hc.terminal.files", [](CTerminalPage* Page) { emit Page->panelRequested(); });
+    Key("Ctrl+Tab", tr("다음 탭"), "hc.terminal.next", [](CTerminalPage* Page) { emit Page->nextTabRequested(); });
+    Layout->addWidget(Bar);
+    Bar->setVisible(Visible);
+}
+
 int CommandUiBridge::recycleCaptions() const
 {
     const auto View = activePanel_ ? activePanel_->RecycleView() : hc::recycle::PanelView{};
@@ -2159,11 +2239,21 @@ int CommandUiBridge::recycleCaptions() const
     return recycle_ && recycle_->OtherIsBin() ? 2 : 0;
 }
 
+void CommandUiBridge::SyncTerminalKeys()
+{
+    if (terminalActive() != (functionBarKind_ == 4)) RefreshFunctionBar();
+}
+
 void CommandUiBridge::RefreshFunctionBar() {
     auto* Window = qobject_cast<QMainWindow*>(main_.data()); if (!Window) return;
     auto* Layout = qobject_cast<QVBoxLayout*>(Window->centralWidget()->layout()); if (!Layout) return;
     auto* Old = Window->findChild<fm::ui::FunctionKeyBar*>("hc.functionBar");
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
+    if (terminalActive()) {
+        functionBarKind_ = 4;
+        showTerminalKeys(Layout, Old, General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
+        return;
+    }
     // 활성 패널이 프로세스·서비스 보기면 그 보기의 기능 키 막대를 보인다.
     functionBarKind_ = environmentCommands_ && environmentCommands_->Active() ? 3 : registryCommands_ && registryCommands_->Active() ? 2 : system_ ? system_->ActiveKind() : -1;
     functionBarRecycle_ = recycleCaptions();
@@ -2303,6 +2393,10 @@ void CommandUiBridge::refreshActionState()
     const auto* Model = PanelModel(activePanel_);
     if (auto* Compatibility = Action("hc.navigate.compatibility")) Compatibility->setChecked(Model && !Model->ProviderEnabled());
     const bool Ready = Model && Model->GetRoot() && !Model->HasNavigationFallback() && Model->CanUseSnapshot();
+    const auto Here = Ready ? Model->WorkspaceLocation() : Locator{};
+    const auto Enable = [&](const QString& Id, bool Enabled) {
+        hc::remote::panel::EnableCommand(Action(Id), Id, Enabled, hc::remote::panel::BlockedReason(Here, Id));
+    };
     for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
         if (It.key().startsWith("hc.selection.") && It.value()) It.value()->setEnabled(Ready);
     if (auto* Command = Action("hc.file.folderSize")) Command->setEnabled(Ready && Model->ProviderEnabled());
@@ -2310,21 +2404,25 @@ void CommandUiBridge::refreshActionState()
         if (auto* Command = Action(Id)) Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
     for (const auto* Id : {"hc.file.mklink", "hc.file.copy", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.delete", "hc.file.new",
         "hc.file.compare", "hc.file.edit", "hc.viewer.open", "hc.viewer.quick", "hc.file.permissions", "hc.archive.create", "hc.archive.extract", "hc.iso.create"})
-        if (auto* Command = Action(Id)) Command->setEnabled(Ready);
+        Enable(Id, Ready);
     // These legacy handlers are still empty. Keep their IDs for old settings,
     // but don't advertise an operation which cannot change anything yet.
     for (const auto* Id : {"hc.file.normalize"}) if (auto* Command = Action(Id)) Command->setEnabled(false);
     for (const auto* Id : {"hc.file.new", "hc.file.mkdir"})
-        if (auto* Command = Action(Id)) Command->setEnabled(Ready && (!Model->IsSearchResults() || (Model->IsFlatListing() && QString(Id) == "hc.file.mkdir")));
+        Enable(Id, Ready && (!Model->IsSearchResults() || (Model->IsFlatListing() && QString(Id) == "hc.file.mkdir")));
     // HC 문맥 메뉴는 모든 위치에서 열린다. 쓸 수 없는 항목은 메뉴가 항목마다 이유와 함께 끈다(설계 8.3절).
     const bool NativeLocation = Ready && (Model->IsSearchResults() || Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
         || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
-    if (auto* Command = Action("hc.file.batchRename"))
-        Command->setEnabled(NativeLocation || (Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Archive
+        Enable("hc.file.batchRename", NativeLocation || (Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Plugin
+            && hc::remote::panel::IsRemote(Model->WorkspaceLocation()) && Model->GetRoot()->WriteProvider())
+            || (Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Archive
             && ArchiveEndpoint(Model, true).HasValue()));
     for (const auto* Id : {"hc.file.contextMenu", "hc.clipboard.copyPath"}) if (auto* Command = Action(Id)) Command->setEnabled(Ready);
     for (const auto* Id : {"hc.navigate.linkTarget", "hc.file.runAsAdmin", "hc.file.openWith", "hc.file.properties", "hc.file.hash"})
         if (auto* Command = Action(Id)) Command->setEnabled(NativeLocation);
+    // 파일 시스템 플러그인은 자기 속성 창을 연다.
+    if (const auto Mounted = Ready ? hc::wfx::Mounts::Shared().Find(Model->WorkspaceLocation()) : nullptr)
+        if (auto* Command = Action("hc.file.properties")) Command->setEnabled(Mounted->Has("FsExecuteFile"));
     // 권한 확인은 로컬과 검색 결과만 지원한다. SMB에서 켜 둔 채 아무 안내 없이 끝나지 않게 한다.
     if (auto* Command = Action("hc.file.permissions"))
         Command->setEnabled(Ready && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local));
@@ -2332,11 +2430,11 @@ void CommandUiBridge::refreshActionState()
         Convert->setVisible(NativeLocation);
     const bool ClipboardSource = Ready && Model->ProviderEnabled() && Model->SnapshotProvider();
     if (auto* Command = Action("hc.clipboard.copy")) Command->setEnabled(ClipboardSource);
-    if (auto* Command = Action("hc.clipboard.cut")) Command->setEnabled(ClipboardSource
+    Enable("hc.clipboard.cut", ClipboardSource
         && (Model->IsSearchResults() || Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
             || Model->WorkspaceLocation().kind_ == LocatorKind::Smb
             || (Model->WorkspaceLocation().kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())));
-    if (auto* Command = Action("hc.clipboard.paste")) Command->setEnabled(ClipboardSource && clipboard_
+    Enable("hc.clipboard.paste", ClipboardSource && (clipboard_ || !clipboardRemote_.isEmpty())
         && !Model->IsSearchResults() && (Model->WorkspaceLocation().kind_ == LocatorKind::Local
             || Model->WorkspaceLocation().kind_ == LocatorKind::Smb
             || (Model->WorkspaceLocation().kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())));
@@ -2365,8 +2463,11 @@ void CommandUiBridge::refreshActionState()
         Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
     if (auto* Command = Action("hc.file.attributes")) {
         const bool Native = Ready && (Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
-        Command->setEnabled(Native);
-        Command->setToolTip(Native ? tr("선택한 파일·폴더의 속성과 수정 시각을 변경합니다.") : tr("로컬 또는 SMB 파일·폴더에서 사용할 수 있습니다."));
+        const bool Remote = Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Plugin
+            && (Model->WorkspaceLocation().root_.starts_with("sftp://") || hc::wfx::IsWfx(Model->WorkspaceLocation()));
+        Command->setEnabled(Native || Remote);
+        Command->setToolTip(Remote ? tr("원격 파일이나 폴더의 권한을 변경합니다.")
+            : Native ? tr("선택한 파일·폴더의 속성과 수정 시각을 변경합니다.") : tr("로컬 또는 SMB 파일·폴더에서 사용할 수 있습니다."));
     }
     // 휴지통에서 막는 명령. 위의 규칙이 켠 것만 끈다.
     if (activePanel_ && activePanel_->RecycleView()) {
@@ -2392,7 +2493,7 @@ void CommandUiBridge::refreshActionState()
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
             if (It.value() && It.value()->isEnabled() && !hc::ui::IsSystemViewGlobalCommand(It.key())) { It.value()->setEnabled(false); systemDisabled_.insert(It.key()); }
     }
-    if (Kind != functionBarKind_ || recycleCaptions() != functionBarRecycle_) RefreshFunctionBar();
+    if ((terminalActive() ? 4 : Kind) != functionBarKind_ || recycleCaptions() != functionBarRecycle_) RefreshFunctionBar();
 }
 
 void CommandUiBridge::createCommandUi()
@@ -2517,6 +2618,20 @@ void CommandUiBridge::createCommandUi()
     system_ = new hc::sys::SystemCommands(Window, this, [this] { return activePanel_.data(); });
     registryCommands_ = new hc::registry::RegistryCommands(Window, this, [this] { return activePanel_.data(); });
     environmentCommands_ = new hc::environment::EnvironmentCommands(Window, this, [this] { return activePanel_.data(); });
+    Add("hc.terminal.toggle", tr("파일 패널과 터미널 오가기"), [this] {
+        if (auto* Main = qobject_cast<QMainUI*>(main_.data())) Main->ToggleTerminal();
+    });
+    Add("hc.terminal.open", tr("이 폴더에서 새 터미널 열기"), [this] {
+        if (auto* Main = qobject_cast<QMainUI*>(main_.data())) Main->OpenTerminalHere();
+    });
+    Add("hc.connection.add", tr("연결 추가"), [this] {
+        QMainOpts Options(main_);
+        Options.ShowSearchPage("connections");
+        QTimer::singleShot(0, &Options, [&Options] {
+            if (auto* Add = Options.findChild<QPushButton*>("remote.add")) Add->click();
+        });
+        Options.exec();
+    });
     Add("hc.view.flat.toggle", tr("평면 보기"), [this] {
         if (!activePanel_) return;
         if (activePanel_->HasSystemToolView() && !activePanel_->HideSystemView()) return;
@@ -2822,7 +2937,8 @@ void CommandUiBridge::extractArchive() {
     const auto Context = captureFiles(commandIndex(), false); auto* Model = findModel(Context.tabId_);
     if (!Model || !Model->GetRoot() || !Model->ProviderEnabled() || !Model->CanUseSnapshot()) return;
     const bool Inside = !Model->IsSearchResults() && Context.location_.kind_ == LocatorKind::Archive;
-    if (!Model->IsSearchResults() && !Inside && Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) {
+    const bool OnPeer = hc::remote::panel::IsPeer(Context.location_);
+    if (!Model->IsSearchResults() && !Inside && !OnPeer && Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) {
         hc::ui::MessageDialog::information(main_, tr("파일 압축 해제"), tr("로컬·SMB의 압축 파일 또는 열린 압축 파일 안의 항목을 선택하세요.")); return;
     }
     std::vector<hc::operations::OperationSource> Sources; QStringList Names; auto Reader = Model->SnapshotProvider();
@@ -2840,6 +2956,7 @@ void CommandUiBridge::extractArchive() {
     if (Sources.empty() && !Context.selectionManifest_) { hc::ui::MessageDialog::information(main_, tr("파일 압축 해제"), tr("압축 파일이나 내부 항목을 먼저 선택하세요.")); return; }
     auto Destination = QString::fromStdString(Context.location_.root_); if (Inside) Destination = QFileInfo(Destination).absolutePath();
     if (Model->IsSearchResults() && !Sources.empty()) Destination = QFileInfo(QString::fromStdString(Sources.front().entry_.locator_.root_)).absolutePath();
+    if (OnPeer) { extractOnPeer(Context, std::move(Sources), Names); return; }
     const auto RelativeBase = Destination;
     for (auto* Other : main_->findChildren<CmpPanel*>()) if (Other != PanelOf(Model)) if (auto* Target = PanelModel(Other); Target && Target->GetRoot() && !Target->IsSearchResults()) {
         const auto Location = Target->WorkspaceLocation(); if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb) Destination = QString::fromStdString(Location.root_);
@@ -2926,7 +3043,9 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     const auto Count = Context.selectionManifest_ ? Context.selectionManifest_->Count() : Sources.size();
     if (!Count) { hc::ui::MessageDialog::information(main_, tr("파일 압축"), tr("압축할 파일이나 폴더를 먼저 선택하십시오.")); return; }
     auto Directory = QString::fromStdString(Context.location_.root_);
-    if (Context.location_.kind_ == LocatorKind::Archive) Directory = QFileInfo(Directory).absolutePath();
+    const auto Computer = hc::remote::panel::IsPeer(Context.location_) ? hc::remote::panel::PcLabel(hc::remote::panel::Id(Context.location_)) : QString{};
+    if (!Computer.isEmpty()) Directory = hc::remote::panel::FolderOnPc(Context.location_);
+    else if (Context.location_.kind_ == LocatorKind::Archive) Directory = QFileInfo(Directory).absolutePath();
     else if (Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) Directory = QDir::homePath();
     auto SourceLocation = Context.location_;
     if (Model->IsSearchResults() && !Sources.empty()) {
@@ -2936,7 +3055,7 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     std::vector<EntrySnapshot> Preview;
     for(const auto& Source:Sources){if(Preview.size()==128)break;Preview.push_back(Source.entry_);}
     if(Context.selectionManifest_){auto Page=Context.selectionManifest_->Read(0,std::min<uint64_t>(Count,128),{});if(Page.HasValue())Preview=std::move(Page.Value().entries_);}
-    hc::archive::CreationDialog Dialog(hc::settings::AppSettings(), SourceLocation, Directory, Count, main_, InitialFormat, std::move(Preview));
+    hc::archive::CreationDialog Dialog(hc::settings::AppSettings(), SourceLocation, Directory, Count, main_, InitialFormat, std::move(Preview), Computer);
     if (Dialog.exec() != QDialog::Accepted) return;
     hc::archive::CreateJobRequest Request; Request.value_ = Dialog.Request(); Request.creator_ = Dialog.Creator();
     Request.sources_ = std::move(Sources); Request.selection_ = Context.selectionManifest_;
@@ -2946,6 +3065,15 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     OperationContext Operation; Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
     auto Secret = Dialog.TakePassword();
     const bool Protected = Secret.has_value();
+    if (!Computer.isEmpty()) {
+        auto Work = hc::remote::panel::ArchiveWork(Context.location_, Request.value_, Request.selection_, std::move(Secret));
+        if (!Work) { hc::ui::MessageDialog::information(main_, tr("파일 압축"), tr("%1의 폴더를 D:\\폴더처럼 입력하세요.").arg(Computer)); return; }
+        Work->foreground_ = !Dialog.Background();
+        auto Folder = *Work->destination_;
+        if (!Request.value_.composition_.separateArchives_) Folder = hc::remote::Parent(Folder).value_or(Folder);
+        submitOnPeer(std::move(*Work), Context, tr("파일 압축"), {Folder});
+        return;
+    }
     auto Prepared = hc::archive::PrepareCreation(Request, Operation, std::move(Secret));
     if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Prepared.Failure())); return; }
     auto Affected = Request.value_.output_; const auto Path = QString::fromStdString(Affected.root_);
@@ -3159,10 +3287,12 @@ void CommandUiBridge::openDataPlugin(bool Metadata, bool Dopus)
         OpenResult Result;
         if (!Metadata)
         {
+            if (!Dopus) Process->SetWfxInteraction(hc::passwords::StartWfxInteraction);
             auto Store = MakeNativeContentStore(Cache); if (!Store.HasValue()) return Store.Failure();
             auto Storage = Dopus ? MakeHostedDopusVfsProvider(Process, {Session}, Store.Value(), Options.approval_.granted_.contains(Permission::WriteContent), NativeRoot)
                 : MakeHostedWfxProvider(Process, {Session}, Store.Value(), Options.approval_.granted_.contains(Permission::WriteContent));
             if (!Storage.HasValue()) return Storage.Failure(); Result.storage_ = std::move(Storage.Value());
+            if (!Dopus) hc::wfx::Mounts::Shared().Register(Session, Process, Options.binaryPath_, Options.manifestPath_);
             Result.storage_.reader_ = WorkerOwned(std::move(Result.storage_.reader_));
             if (Result.storage_.writer_) Result.storage_.writer_ = WorkerOwned(std::move(Result.storage_.writer_));
         }
@@ -3304,7 +3434,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     if (!File || !File->storageEntry_) return Error{ErrorCategory::StaleRevision, "selection-changed"};
     const auto Selected = File->storageEntry_;
     if (Selected->directory_ && Invocation.id_ == "hc.viewer.open") return Error{ErrorCategory::Unsupported, "viewer-directory"};
-    Reader = Model->ProviderFor(*Selected);
+    Reader = hc::wfx::LinkedReader(Model->ProviderFor(*Selected), Selected->locator_);
     auto Writer = Selected->locator_.kind_ == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
         : Selected->locator_.kind_ == LocatorKind::Local || Selected->locator_.kind_ == LocatorKind::Smb
             ? MakeNativeWritableStorage(Selected->locator_.kind_, Reader) : nullptr;
@@ -3421,6 +3551,9 @@ Result<QStringList> CommandUiBridge::compareArguments(const CommandContext& Cont
                 const auto Current = Entry->storageEntry_ ? Entry->storageEntry_->id_ : ResourceId{{"legacy"}, Entry->Name_.toStdString(), IdentityScope::NavigationSession, {}};
                 if (!(Current == Id)) continue;
                 const auto Location = Entry->storageEntry_ ? Entry->storageEntry_->locator_ : Source->WorkspaceLocation();
+                if (Entry->storageEntry_ && !hc::remote::Uri(Location).isEmpty()) {
+                    Items.append({hc::remote::Uri(Location), bool(Entry->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)}); Found = true; break;
+                }
                 if (Location.kind_ != LocatorKind::Local && Location.kind_ != LocatorKind::Smb)
                     return Error{ErrorCategory::Unsupported, "compare-native-path-required"};
                 const auto Path = QDir::toNativeSeparators(Source->GetFileFullPath(Index));
@@ -3455,7 +3588,8 @@ Result<QStringList> CommandUiBridge::compareArguments(const CommandContext& Cont
     for (int i = 0; i < Items.size(); ++i) {
         if (Items[i].directory_ != Items[0].directory_) return Error{ErrorCategory::InvalidRequest, "compare-mixed-files-and-folders"};
         for (int j = 0; j < i; ++j)
-            if (QDir::cleanPath(Items[i].path_).compare(QDir::cleanPath(Items[j].path_), Qt::CaseInsensitive) == 0)
+            if (Items[i].path_.startsWith("sftp://") ? Items[i].path_ == Items[j].path_ :
+                QDir::cleanPath(Items[i].path_).compare(QDir::cleanPath(Items[j].path_), Qt::CaseInsensitive) == 0)
                 return Error{ErrorCategory::InvalidRequest, "compare-same-path"};
     }
     if (Items[0].directory_ && Items.size() != 2) return Error{ErrorCategory::InvalidRequest, "compare-select-two-folders"};
@@ -3547,6 +3681,11 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
     DialogRequest.source_ = QString::fromStdString(Invocation.context_.location_.root_);
     DialogRequest.manifestSelection_ = bool(Invocation.context_.selectionManifest_);
     DialogRequest.nativeSource_ = Invocation.context_.location_.kind_ == LocatorKind::Local || Invocation.context_.location_.kind_ == LocatorKind::Smb;
+    const auto SourcePc = hc::remote::panel::IsPeer(Invocation.context_.location_) ? hc::remote::panel::Id(Invocation.context_.location_) : QString{};
+    if (!SourcePc.isEmpty()) {
+        DialogRequest.source_ = hc::remote::panel::Label(Invocation.context_.location_, {}, true);
+        DialogRequest.computer_ = hc::remote::panel::PcLabel(SourcePc);
+    }
     if (Model->IsSearchResults()) DialogRequest.nativeSource_ = true;
     QSet<QString> FlatFolders;
     // 휴지통에서 꺼내는 항목은 꺼낸 뒤의 이름으로 보인다. 이름이 같은 항목은 서로 다른 이름을 받는다.
@@ -3614,10 +3753,17 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         const bool Archive = Destination.kind_ == LocatorKind::Archive;
         DialogRequest.copyEngine_ = !Archive && (Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy");
         auto Default = Archive ? QString::fromStdString(Destination.nesting_.back().entry_) : QString::fromStdString(Destination.root_);
+        const bool ToPeer = hc::remote::panel::IsPeer(Destination);
+        if (const auto Reason = hc::remote::panel::ReadOnlyReason(Destination); !Reason.isEmpty()) {
+            hc::ui::MessageDialog::information(main_, tr("파일 작업을 시작할 수 없습니다"), Reason); return;
+        }
+        if (ToPeer && !Archive) Default = hc::remote::panel::Label(Destination, {}, true);
+        // 두 위치가 같은 PC일 때만 그 PC가 혼자 실행한다.
+        if (!ToPeer || Archive || hc::remote::panel::Id(Destination) != SourcePc) DialogRequest.computer_.clear();
         if (NameOnly) Default = Id == "hc.file.mkdir" ? tr("새 폴더") : DialogRequest.names_.value(0);
         DialogRequest.initialValue_ = Default;
         DialogRequest.relativeBase_ = FromBin ? Default : DialogRequest.nativeSource_ ? DialogRequest.source_
-            : Invocation.context_.location_.kind_ == LocatorKind::Archive ? QFileInfo(DialogRequest.source_).absolutePath() : Default;
+            : Invocation.context_.location_.kind_ == LocatorKind::Archive && SourcePc.isEmpty() ? QFileInfo(DialogRequest.source_).absolutePath() : Default;
         DialogRequest.nativeDestination_ = (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
         DialogRequest.providerKey_ = Destination.kind_ == LocatorKind::Local ? "local" : Destination.kind_ == LocatorKind::Smb ? "smb" : "";
         hc::ui::FileOperationDialog Dialog(DialogRequest, main_);
@@ -3639,7 +3785,31 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         if (DialogRequest.flatFolders_ > 0) Invocation.parameters_["keepStructure"] = Dialog.KeepStructure();
 
         if (!NameOnly) Invocation.parameters_["conflict"] = Dialog.Conflict().toStdString();
-        if (Destination.kind_ == LocatorKind::Plugin)
+        if (Destination.kind_ == LocatorKind::Plugin && hc::remote::panel::IsRemote(Destination))
+        {
+            namespace R = hc::remote::panel;
+            const auto Section = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+            const auto Codec = R::Charset(R::Profile(Section, R::Id(Destination)));
+            std::optional<Locator> Target;
+            if (NameOnly) {
+                if (auto Bytes = hc::remote::NameBytes(Input, Codec)) Target = hc::remote::Child(Destination, *Bytes);
+            } else {
+                const auto Prefix = R::Path(Destination).section('/', 0, 2);
+                const auto Path = Input.startsWith('/') ? Prefix + Input : Input;
+                Target = ToPeer && !R::IsRemote(Path) ? R::PcPath(Path, R::Id(Destination)) : R::ParsePath(Path, Codec);
+                Invocation.parameters_["destinationTab"] = DestinationTab;
+                Invocation.parameters_["destinationLocation"] = Serialize(Destination);
+            }
+            if (!Target || Target->kind_ != LocatorKind::Plugin || R::Id(*Target) != R::Id(Destination)
+                || R::Path(Destination).section('/', 0, 0) != R::Path(*Target).section('/', 0, 0)) {
+                if (auto* Window = qobject_cast<QMainWindow*>(main_.data()))
+                    Window->statusBar()->showMessage(ToPeer && !NameOnly ? tr("%1의 폴더를 ‘%1 D:\\폴더’처럼 입력하세요.").arg(R::PcLabel(R::Id(Destination)))
+                        : tr("같은 연결의 폴더 또는 올바른 파일 이름을 입력하세요."), 6000);
+                return;
+            }
+            Invocation.parameters_["destination"] = Serialize(*Target);
+        }
+        else if (Destination.kind_ == LocatorKind::Plugin)
         {
             auto Target = Destination;
             auto Path = QDir::toNativeSeparators(Input);
@@ -3734,7 +3904,14 @@ void CommandUiBridge::submitInlineRename(const QModelIndex& Index, const QString
     Invocation.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString();
     if (archiveChanging(Invocation.context_.location_)) { Completion(hc::ui::InlineRenameResult::Failed); return; }
     auto Destination = Invocation.context_.location_;
-    if (Destination.kind_ == LocatorKind::Plugin)
+    if (Destination.kind_ == LocatorKind::Plugin && hc::remote::panel::IsRemote(Destination)) {
+        namespace R = hc::remote::panel;
+        const auto Section = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+        const auto Bytes = hc::remote::NameBytes(Name, R::Charset(R::Profile(Section, R::Id(Destination))));
+        const auto Target = Bytes ? hc::remote::Child(Destination, *Bytes) : std::nullopt;
+        if (!Target) { Completion(hc::ui::InlineRenameResult::Failed); return; }
+        Destination = *Target;
+    } else if (Destination.kind_ == LocatorKind::Plugin)
         Destination.root_ += (Destination.root_.ends_with('\\') ? "" : "\\") + Name.toStdString();
     else if (Destination.kind_ == LocatorKind::Archive && !Destination.nesting_.empty())
         Destination.nesting_.back().entry_ = QDir(QString::fromStdString(Destination.nesting_.back().entry_)).filePath(Name).toStdString();
@@ -3832,12 +4009,17 @@ void CommandUiBridge::updateClipboard()
     jobSelections_.erase("clipboard");
     clipboardImportStop_.request_stop(); clipboardImportStop_ = std::stop_source{};
     const auto Generation = ++clipboardGeneration_;
-    clipboard_.reset(); clipboardToken_.clear(); clipboardLocations_.clear(); cutKeys_.clear(); cutRoot_.clear();
+    clipboard_.reset(); clipboardToken_.clear(); clipboardLocations_.clear(); clipboardRemote_.clear(); cutKeys_.clear(); cutRoot_.clear();
     clipboardExternal_ = false; clipboardImporting_ = false;
     refreshClipboardVisuals(); refreshActionState();
     const auto* Mime = QApplication::clipboard()->mimeData();
     const auto Token = NativeClipboardToken(Mime);
     if (Token.isEmpty()) return;
+    if (Mime->hasFormat(hc::remote::LocationMime)) {
+        clipboardRemote_ = hc::remote::DecodeLocations(Mime->data(hc::remote::LocationMime));
+        clipboardToken_ = Token; clipboardExternal_ = true;
+        refreshActionState(); return;
+    }
     const auto Urls = Mime->urls();
     const auto Effect = Mime->data("application/x-qt-windows-mime;value=\"Preferred DropEffect\"");
     const bool Cut = Effect == QByteArray("\x02\0\0\0", 4);
@@ -3870,24 +4052,40 @@ void CommandUiBridge::updateClipboard()
     }));
 }
 
-void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action)
+void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action,
+                                std::vector<hc::operations::OperationSource> RemoteSources)
 {
     using namespace hc::operations;
-    if (Paths.isEmpty() || Destination.contains(QChar::Null) || !QDir::isAbsolutePath(Destination)
+    namespace R = hc::remote::panel;
+    const bool Remote = R::IsRemote(Destination);
+    if (Paths.isEmpty() || Destination.contains(QChar::Null) || (!Remote && !QDir::isAbsolutePath(Destination))
+        || ((Remote || !RemoteSources.empty()) && Action == Qt::LinkAction)
         || (Action != Qt::CopyAction && Action != Qt::MoveAction && Action != Qt::LinkAction)) return;
-    const auto Target = QDir::toNativeSeparators(QDir::cleanPath(Destination));
+    const auto Target = Remote ? Destination : QDir::toNativeSeparators(QDir::cleanPath(Destination));
     const auto Kind = Target.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive) || (Target.startsWith("\\\\") && !Target.startsWith("\\\\?\\"))
         ? LocatorKind::Smb : LocatorKind::Local;
-    const Locator At{Kind, Target.toStdString()};
     if (hc::recycle::IsBinPath(Target)) { statusMessage(hc::ui::DescribeError(QStringLiteral("recycle-destination")).Summary()); return; }
+    Locator At{Kind, Target.toStdString()};
+    std::shared_ptr<IWritableStorage> Writer;
+    if (Remote) {
+        const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+        auto Parsed = R::ParsePath(Target, R::Charset(R::Profile(Profiles, Target.section('/', 2, 2))));
+        if (!Parsed || Parsed->kind_ != LocatorKind::Plugin) return;
+        At = *Parsed;
+        auto Route = R::Sessions::Shared().Route(At, Profiles);
+        if (!Route.HasValue() || !Route.Value().writer_) return;
+        Writer = Route.Value().writer_;
+    }
     const auto PathKey = [](const QString& Path) { return QDir::cleanPath(QDir::fromNativeSeparators(Path)).toCaseFolded(); };
-    QSet<QString> SourcePaths; for (const auto& Path : Paths) SourcePaths.insert(PathKey(Path));
+    QSet<QString> SourcePaths;
+    for (const auto& Path : Paths) SourcePaths.insert(R::IsRemote(Path) ? Path : PathKey(Path));
     std::vector<std::function<void()>> Selections;
     for (auto* View : main_->findChildren<CGridView*>()) if (auto* Model = qobject_cast<CFSModel*>(View->BaseModel())) {
         CommandContext Context; Context.tabId_ = Model->property("hc.tabId").toString().toStdString();
         for (const auto& Index : View->SelectedSourceIndexes()) {
             const auto Entry = Model->GetFileInfo(Index);
-            if (Entry && Entry->storageEntry_ && SourcePaths.contains(PathKey(Model->GetFileFullPath(Index))))
+            if (Entry && Entry->storageEntry_ && SourcePaths.contains(R::IsRemote(Entry->storageEntry_->locator_)
+                ? R::Path(Entry->storageEntry_->locator_) : PathKey(Model->GetFileFullPath(Index))))
                 Context.selection_.push_back(Entry->storageEntry_->id_);
         }
         if (auto Completion = captureSelectionRemoval(Context)) Selections.push_back(std::move(Completion));
@@ -3909,19 +4107,27 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
         return;
     }
     const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
-    QList<QUrl> Urls; for (const auto& Path : Paths) Urls.append(QUrl::fromLocalFile(Path));
+    QList<QUrl> Urls;
+    if (RemoteSources.empty()) for (const auto& Path : Paths) {
+        if (R::IsRemote(Path)) return;
+        Urls.append(QUrl::fromLocalFile(Path));
+    }
     using ImportResult = Result<FileOperationRequest>;
     auto* Watcher = new QFutureWatcher<ImportResult>(this);
-    connect(Watcher, &QFutureWatcher<ImportResult>::finished, this, [this, Watcher, At, Options, RemoveSelection] {
+    connect(Watcher, &QFutureWatcher<ImportResult>::finished, this, [this, Watcher, At, Options, RemoveSelection, Writer] {
         auto Loaded = Watcher->result(); Watcher->deleteLater();
         if (!Loaded.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), tr("파일을 확인할 수 없습니다: %1").arg(hc::ui::ErrorText(Loaded.Failure()))); return; }
         auto Request = std::move(Loaded.Value()); Request.destination_ = At;
-        Request.destinationWriter_ = MakeNativeWritableStorage(At.kind_, MakeNativeReadProvider(At.kind_));
+        Request.destinationWriter_ = Writer ? Writer : MakeNativeWritableStorage(At.kind_, MakeNativeReadProvider(At.kind_));
         Request.copyOptions_.metadata_ = Options["copyMetadata"].toBool(hc::defaults::DefaultValue("options/copyMetadata").toBool()); Request.copyOptions_.verify_ = Options["copyVerify"].toBool(hc::defaults::DefaultValue("options/copyVerify").toBool());
         Request.copyOptions_.acl_ = Options["copyAcl"].toBool(hc::defaults::DefaultValue("options/copyAcl").toBool()); Request.copyOptions_.streams_ = Options["copyStreams"].toBool(hc::defaults::DefaultValue("options/copyStreams").toBool());
         Request.bytesPerSecondLimit_ = quint64(qBound(0, Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()), 1048576)) * 1024 * 1024;
         std::vector<Locator> Affected{At};
         for (const auto& Source : Request.sources_) {
+            if (R::IsRemote(Source.entry_.locator_)) {
+                if (auto Parent = R::Up(Source.entry_.locator_)) Affected.push_back(*Parent);
+                continue;
+            }
             auto Parent = Source.entry_.locator_; Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString(); Affected.push_back(std::move(Parent));
         }
         auto Started = fileJobs_->Submit(std::move(Request), OperationContext{});
@@ -3930,7 +4136,13 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     });
     // Resolve immutable source paths away from the GUI thread; navigation and
     // clipboard changes during import must not redirect this drop.
-    Watcher->setFuture(QtConcurrent::run([Urls, Action] { return NativeFileRequest(Urls, Action == Qt::MoveAction, {}); }));
+    Watcher->setFuture(QtConcurrent::run([Urls, Action, Sources = std::move(RemoteSources)]() mutable -> ImportResult {
+        if (Sources.empty()) return NativeFileRequest(Urls, Action == Qt::MoveAction, {});
+        FileOperationRequest Request;
+        Request.sources_ = std::move(Sources);
+        Request.operation_ = Action == Qt::MoveAction ? hc::operations::FileOperation::Move : hc::operations::FileOperation::Copy;
+        return Request;
+    }));
 }
 
 void CommandUiBridge::DropToBin(const QStringList& Paths, CFSModel* Bin)
@@ -3963,10 +4175,69 @@ bool CommandUiBridge::CancelClipboard()
     jobSelections_.erase("clipboard");
     const bool Owned = ownsFileClipboard();
     clipboardImportStop_.request_stop(); ++clipboardGeneration_; clipboardImporting_ = false; clipboardExternal_ = false;
-    clipboard_.reset(); clipboardToken_.clear(); cutKeys_.clear(); cutRoot_.clear(); clipboardLocations_.clear();
+    clipboard_.reset(); clipboardToken_.clear(); cutKeys_.clear(); cutRoot_.clear(); clipboardLocations_.clear(); clipboardRemote_.clear();
     if (Owned) QApplication::clipboard()->clear();
     refreshClipboardVisuals(); refreshActionState();
     return true;
+}
+
+// 다른 PC의 파일은 붙여 넣을 때 확인한다. 클립보드가 바뀐 것만으로는 그 PC에 접속하지 않는다.
+// PC마다 작업을 하나씩 만든다. 대상과 같은 PC의 파일은 그 PC가 스스로 복사할 수 있다.
+Result<CommandOutcome> CommandUiBridge::pasteLocations(hc::operations::FileOperationRequest Target, const CommandInvocation& Invocation)
+{
+    using hc::operations::FileOperationRequest;
+    using Requests = Result<std::vector<FileOperationRequest>>;
+    namespace R = hc::remote::panel;
+    struct Group { hc::remote::StorageRoute route_; std::vector<Locator> files_; };
+    std::map<QString, Group> Groups;
+    QList<QUrl> Here;
+    auto& Sessions = R::Sessions::Shared();
+    Sessions.Ensure(hc::settings::Paths().directory_);
+    for (const auto& Text : clipboardRemote_) {
+        if (!R::IsRemote(Text)) { Here.append(QUrl::fromLocalFile(Text)); continue; }
+        const auto At = hc::settings::PeerFolder(Text) ? hc::remote::Parse(Text) : std::nullopt;
+        if (!At) return Error{ErrorCategory::InvalidRequest, "name.invalid"};
+        auto& Owner = Groups[R::Id(*At)];
+        if (!Owner.route_.reader_) {
+            auto Route = Sessions.Route(*At, {});
+            if (!Route.HasValue()) return Route.Failure();
+            Owner.route_ = std::move(Route.Value());
+        }
+        Owner.files_.push_back(*At);
+    }
+    std::vector<Locator> Affected{Invocation.context_.location_};
+    if (Target.destination_ != Invocation.context_.location_) Affected.push_back(Target.destination_);
+    auto* Watcher = new QFutureWatcher<Requests>(this);
+    connect(Watcher, &QFutureWatcher<Requests>::finished, this, [this, Watcher, Affected, Operation = Invocation.operation_] {
+        auto Loaded = Watcher->result(); Watcher->deleteLater();
+        const auto Fail = [this](const Error& Reason) { hc::ui::MessageDialog::warning(main_, tr("붙여넣기"), hc::ui::ErrorText(Reason)); };
+        if (!Loaded.HasValue()) return Fail(Loaded.Failure());
+        for (auto& Request : Loaded.Value()) {
+            auto Started = fileJobs_->Submit(std::move(Request), Operation);
+            if (!Started.HasValue()) return Fail(Started.Failure());
+            affectedLocations_[Started.Value().id_] = Affected;
+        }
+    });
+    Watcher->setFuture(QtConcurrent::run([Target = std::move(Target), Groups = std::move(Groups), Here]() -> Requests {
+        std::vector<FileOperationRequest> All;
+        if (!Here.isEmpty()) {
+            auto Local = NativeFileRequest(Here, false, {});
+            if (!Local.HasValue()) return Local.Failure();
+            All.push_back(Target);
+            All.back().sources_ = std::move(Local.Value().sources_);
+        }
+        for (const auto& [Id, Owner] : Groups) {
+            All.push_back(Target);
+            for (const auto& File : Owner.files_) {
+                auto Entry = Owner.route_.reader_->Resolve(File, {}).get();
+                if (!Entry.HasValue()) return Entry.Failure();
+                All.back().sources_.push_back({std::move(Entry.Value()), Owner.route_.reader_, Owner.route_.writer_});
+            }
+        }
+        return All;
+    }));
+    statusMessage(tr("붙여넣을 파일을 확인하는 중…"), 4000);
+    return CommandOutcome{};
 }
 
 Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation& Invocation, CFSModel* Model)
@@ -3985,17 +4256,34 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         if (Format != "full" && Format != "name" && Format != "parent" && Format != "stored") return Error{ErrorCategory::InvalidRequest, "copy-path-format-unknown"};
         QStringList Lines;
         const auto Add = [&](const QString& Path, const QString& Name) {
+            if (hc::remote::panel::IsRemote(Path)) {
+                const auto Location = hc::remote::panel::ParsePath(Path);
+                if (!Location) return;
+                const auto Parent = hc::remote::panel::Up(*Location);
+                Lines << (Format == "name" ? Name : Format == "parent" && Parent ? hc::remote::panel::Path(*Parent) : Path);
+                return;
+            }
+            if (const auto Shown = hc::wfx::DisplayPath(Path); !Shown.isEmpty()) {
+                Lines << (Format == "name" ? Name : Format == "parent" ? Shown.left(std::max(Shown.lastIndexOf('\\'), Shown.indexOf('\\') + 1)) : Shown);
+                return;
+            }
             const auto Native = QDir::toNativeSeparators(Path);
             Lines << (Format == "name" ? Name : Format == "parent" ? QDir::toNativeSeparators(QFileInfo(Path).absolutePath()) : Native);
         };
-        if (Text("scope", "selection") == "folder") Add(Model->GetCurrentPathWithRoot(), QFileInfo(Model->GetCurrentPathWithRoot()).fileName());
+        if (Text("scope", "selection") == "folder") {
+            const auto Here = Model->WorkspaceLocation();
+            if (hc::remote::panel::IsRemote(Here))
+                Add(hc::remote::panel::Path(Here), hc::remote::panel::LastSegment(Here, hc::settings::AppSettings().CommittedObject()["connections"].toObject()));
+            else Add(Model->GetCurrentPathWithRoot(), QFileInfo(Model->GetCurrentPathWithRoot()).fileName());
+        }
         else {
             if (Invocation.context_.selectionManifest_) return Error{ErrorCategory::InvalidRequest, "copy-path-select-all-unsupported"};
             for (const auto& At : SelectedEntries(Model, Invocation.context_))
                 if (const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Item && Item->Name_ != "..") {
                     // 휴지통에서는 지우기 전의 경로가 쓸모 있다. 디스크의 $R… 경로는 따로 고른다.
                     const auto Original = Format != "stored" && Item->storageEntry_ && Model->IsRecycleView() ? hc::recycle::OriginalPath(*Item->storageEntry_) : QString{};
-                    Add(Original.isEmpty() ? Model->GetFileFullPath(At) : Original, Item->Name_);
+                    Add(!Original.isEmpty() ? Original : Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)
+                        ? hc::remote::panel::Path(Item->storageEntry_->locator_) : Model->GetFileFullPath(At), Item->Name_);
                 }
         }
         if (Lines.isEmpty()) return Error{ErrorCategory::InvalidRequest, "copy-path-selection-empty"};
@@ -4012,25 +4300,32 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
     const auto Kind = Model->IsRecycleView() ? LocatorKind::Local : Invocation.context_.location_.kind_;
     if (Invocation.id_ == "hc.clipboard.paste") {
         if (hc::recycle::ViewOf(Model)) return Error{ErrorCategory::Unsupported, "recycle-destination"};
-        if (!clipboard_ || !ownsFileClipboard()) return Error{ErrorCategory::Unavailable, "file-clipboard-empty"};
+        if ((!clipboard_ && clipboardRemote_.isEmpty()) || !ownsFileClipboard()) return Error{ErrorCategory::Unavailable, "file-clipboard-empty"};
         if (Model->IsSearchResults()) return Error{ErrorCategory::InvalidRequest, "search-results-have-no-destination"};
         if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Plugin)
             return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
         if (std::any_of(clipboardMoves_.begin(), clipboardMoves_.end(), [this](const auto& Move) { return Move.second == clipboardToken_; }))
             return Error{ErrorCategory::Unavailable, "clipboard-move-in-progress"};
-        auto Request = *clipboard_;
+        auto Request = clipboard_ ? *clipboard_ : FileOperationRequest{};
         Request.destination_ = Invocation.context_.location_;
         // "이 폴더에 붙여넣기": 현재 목록에 보이는 하위 폴더만 받는다. 임의 경로로 쓰지 않는다.
         if (const auto Into = Text("destination", ""); !Into.isEmpty()) {
-            if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb) return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
+            if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && !hc::remote::panel::IsRemote(Invocation.context_.location_))
+                return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
             bool Listed = false;
             for (int Row = 0; Row < Model->rowCount() && !Listed; ++Row) {
                 const auto At = Model->index(Row, 0); const auto Item = Model->GetFileInfo(At);
+                if (Kind == LocatorKind::Plugin) {
+                    Listed = Item && Item->Name_ != ".." && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
+                        && Item->storageEntry_ && hc::remote::panel::Path(Item->storageEntry_->locator_) == Into;
+                    if (Listed) Request.destination_ = Item->storageEntry_->locator_;
+                    continue;
+                }
                 Listed = Item && Item->Name_ != ".." && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
                     && QDir::toNativeSeparators(Model->GetFileFullPath(At)).compare(QDir::toNativeSeparators(Into), Qt::CaseInsensitive) == 0;
             }
             if (!Listed) return Error{ErrorCategory::StaleRevision, "paste-destination-not-listed"};
-            Request.destination_ = Locator{Kind, QDir::toNativeSeparators(Into).toStdString()};
+            if (Kind != LocatorKind::Plugin) Request.destination_ = Locator{Kind, QDir::toNativeSeparators(Into).toStdString()};
         }
         if (Request.destination_.kind_ == LocatorKind::Local && hc::recycle::IsBinPath(QString::fromStdString(Request.destination_.root_)))
             return Error{ErrorCategory::Unsupported, "recycle-destination"};
@@ -4044,6 +4339,7 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         Request.copyOptions_.acl_ = Options["copyAcl"].toBool(hc::defaults::DefaultValue("options/copyAcl").toBool());
         Request.copyOptions_.streams_ = Options["copyStreams"].toBool(hc::defaults::DefaultValue("options/copyStreams").toBool());
         Request.bytesPerSecondLimit_ = quint64(qBound(0, Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()), 1048576)) * 1024 * 1024;
+        if (!clipboard_) return pasteLocations(std::move(Request), Invocation);
         const auto Destination = Request.destination_;
         auto Started = fileJobs_->Submit(std::move(Request), Invocation.operation_);
         if (!Started.HasValue()) return Started.Failure();
@@ -4113,7 +4409,7 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         }
     }
     clipboardImportStop_.request_stop(); ++clipboardGeneration_; clipboardImporting_ = false; clipboardExternal_ = false;
-    clipboard_ = std::move(Request); clipboardToken_ = Token; clipboardLocations_ = std::move(Locations);
+    clipboard_ = std::move(Request); clipboardToken_ = Token; clipboardLocations_ = std::move(Locations); clipboardRemote_.clear();
     cutKeys_ = Cut ? std::move(Keys) : QSet<QString>{};
     cutRoot_ = Cut && clipboard_->selection_ ? hc::workspace::LocationKey(Invocation.context_.location_) : QString{};
     jobSelections_.erase("clipboard"); rememberJobSelection("clipboard", Invocation.context_);
@@ -4161,7 +4457,10 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         const auto Type = Invocation.parameters_.contains("template") ? std::get<std::int64_t>(Invocation.parameters_.at("template")) : 0;
         if (Type < 0 || Type >= hc::filetools::Templates().size()) return Error{ErrorCategory::InvalidRequest, "invalid-file-template"};
         const bool Bom = Invocation.parameters_.contains("bom") && std::get<bool>(Invocation.parameters_.at("bom"));
-        auto Prepared = hc::filetools::PrepareCreate(Writer, Invocation.context_.location_, Name, int(Type), Bom, Invocation.operation_, fileJobs_->ElevationService(), !Invocation.operation_.workload_.IsAutomatic());
+        const auto Resolve = hc::remote::panel::NewName(Invocation.context_.location_,
+            hc::settings::AppSettings().CommittedObject()["connections"].toObject());
+        auto Prepared = hc::filetools::PrepareCreate(Writer, Invocation.context_.location_, Name, int(Type), Bom,
+            Invocation.operation_, Resolve ? nullptr : fileJobs_->ElevationService(), !Invocation.operation_.workload_.IsAutomatic(), Resolve);
         if (!Prepared.HasValue()) return Prepared.Failure();
         Prepared.Value().request_.correlationId_ = Invocation.correlationId_;
         Prepared.Value().request_.deferred_ = Invocation.parameters_.contains("queued") && std::get<bool>(Invocation.parameters_.at("queued"));
@@ -4259,7 +4558,13 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         Request.destinationName_ = Target.fileName().toStdString(); Request.destination_.root_ = QDir::toNativeSeparators(Target.absolutePath()).toStdString();
         if (RenameToOtherFolder) Request.operation_ = hc::operations::FileOperation::Move;
     }
-    if (Request.deleteMode_ == DeleteMode::Recycle && Kind != LocatorKind::Local)
+    const bool OnPeer = hc::remote::panel::IsPeer(Invocation.context_.location_);
+    if (OnPeer && Flag("targetIsName") && hc::remote::panel::IsPeer(Request.destination_)) {
+        const auto Folder = hc::remote::Parent(Request.destination_);
+        if (!Folder || Request.selection_ || Request.sources_.size() != 1) return Error{ErrorCategory::InvalidRequest, "single-source-name-required"};
+        Request.destinationName_ = hc::remote::panel::LastSegment(Request.destination_, {}).toStdString(); Request.destination_ = *Folder;
+    }
+    if (Request.deleteMode_ == DeleteMode::Recycle && Kind != LocatorKind::Local && !(OnPeer && Kind == LocatorKind::Plugin))
         return Error{ErrorCategory::Unsupported, "recycle-requires-fixed-local-volume"};
     const auto FromBin = hc::recycle::ViewOf(Model);
     // 휴지통에 있는 것을 다시 휴지통으로 보낼 수는 없다.
@@ -4281,7 +4586,10 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     {
         auto Destination = Request.destination_;
         if (Destination.kind_ != LocatorKind::Archive && (Request.operation_ == hc::operations::FileOperation::Rename || Request.operation_ == hc::operations::FileOperation::MakeDirectory))
-            Destination.root_ = QFileInfo(QString::fromStdString(Destination.root_)).path().toStdString();
+        {
+            if (hc::remote::panel::IsRemote(Destination)) Destination = hc::remote::Parent(Destination).value_or(Destination);
+            else Destination.root_ = QFileInfo(QString::fromStdString(Destination.root_)).path().toStdString();
+        }
         Affected.push_back(std::move(Destination));
     }
     // 휴지통을 드나드는 작업은 드라이브 하나 · 모든 드라이브의 휴지통 목록을 함께 바꾼다.
@@ -4330,7 +4638,11 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
                 const auto Current = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
                 if (Invocation.parameters_.contains("destinationLocation") && Serialize(Current) != std::get<std::string>(Invocation.parameters_.at("destinationLocation")))
                     return Error{ErrorCategory::StaleRevision, "plugin-destination-location-changed"};
-                if (Current.kind_ != LocatorKind::Plugin || Current.root_.substr(0, Current.root_.find('\\')) != Request.destination_.root_.substr(0, Request.destination_.root_.find('\\')))
+                const auto ProviderKey = [](const Locator& At) {
+                    if (hc::remote::panel::IsRemote(At)) return hc::remote::panel::Path(At).section('/', 0, 2).toStdString();
+                    return At.root_.substr(0, At.root_.find('\\'));
+                };
+                if (Current.kind_ != LocatorKind::Plugin || ProviderKey(Current) != ProviderKey(Request.destination_))
                     return Error{ErrorCategory::InvalidRequest, "plugin-destination-session-mismatch"};
                 auto Writer = Target->GetRoot()->WriteProvider();
                 if (!Writer) return Error{ErrorCategory::Unsupported, "plugin-write-not-approved"};
@@ -4352,9 +4664,15 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         && !SameArchiveContainer(Request.destination_, Invocation.context_.location_);
     const bool ArchiveMutation = Request.destination_.kind_ == LocatorKind::Archive
         || (Kind == LocatorKind::Archive && Request.operation_ != hc::operations::FileOperation::Copy);
-    if ((CrossMove || ArchiveMutation) && (!Request.copyOptions_.metadata_ || Request.copyOptions_.verify_ || Request.copyOptions_.acl_ || Request.copyOptions_.streams_
+    auto PeerJob = hc::remote::panel::PeerWork::Of(Request);
+    if (!PeerJob && (CrossMove || ArchiveMutation) && (!Request.copyOptions_.metadata_ || Request.copyOptions_.verify_ || Request.copyOptions_.acl_ || Request.copyOptions_.streams_
         || Request.includePattern_ != "*" || Request.bytesPerSecondLimit_)) return Error{ErrorCategory::Unsupported, "archive-copy-options-pending"};
-    if (CrossMove)
+    if (PeerJob)
+    {
+        PeerJob->deferred_ = Deferred; PeerJob->foreground_ = !Deferred && !Background;
+        Started = fileJobs_->Submit(std::move(*PeerJob), ShowForeground);
+    }
+    else if (CrossMove)
     {
         MoveOperationRequest Move;
         Move.conflict_ = Request.conflict_;
@@ -4420,6 +4738,8 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     else if (Invocation.id_ == "hc.file.mkdir") {
         const auto& Source = Invocation.context_.location_;
         const bool ArchiveTarget = FullTarget.kind_ == LocatorKind::Archive && SameArchiveContainer(FullTarget, Source);
+        if (hc::remote::panel::IsPeer(FullTarget) && !ArchiveTarget)
+            createdFileFocus_[Started.Value().id_] = {Invocation.context_.tabId_, Source, Model, hc::remote::panel::LastSegment(FullTarget, {}), false};
         if ((NativeTarget && FullTarget.kind_ == Source.kind_) || ArchiveTarget) {
             const auto SourcePath = QString::fromStdString(ArchiveTarget ? Source.nesting_.back().entry_ : Source.root_);
             const auto TargetPath = QString::fromStdString(ArchiveTarget ? FullTarget.nesting_.back().entry_ : FullTarget.root_);
@@ -4479,6 +4799,46 @@ void CommandUiBridge::PromptFileTools(bool Rename, const QModelIndex& Index, con
             if (!hc::ui::StartChildProcess(Dialog.EditorProgram(), Dialog.EditorArguments(), QFileInfo(Dialog.CreatedPath()).absolutePath()))
                 hc::ui::MessageDialog::warning(main_, tr("편집기 열기 실패"), tr("파일은 생성되었으나 텍스트 편집기를 시작하지 못했습니다."));
         }
+        return;
+    }
+    if (Context.location_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsRemote(Context.location_)) {
+        using namespace hc::operations;
+        auto Writer = Model->GetRoot()->WriteProvider();
+        if (!Writer || !Model->SnapshotProvider()) return;
+        hc::ui::BatchRenameDialog::ArchiveInput Input;
+        auto& Request = Input.request_;
+        Request.operation_ = hc::operations::FileOperation::Rename;
+        Request.destination_ = Context.location_;
+        Request.reader_ = Model->SnapshotProvider();
+        if (!Context.selectionManifest_) for (const auto& At : SelectedEntries(Model, Context)) {
+            const auto Item = Model->GetFileInfo(At);
+            if (!Item || !Item->storageEntry_ || Item->Name_ == "..") return;
+            Request.sources_.push_back({*Item->storageEntry_, Request.reader_, Writer});
+        }
+        const auto Resolve = hc::remote::panel::NewName(Context.location_,
+            hc::settings::AppSettings().CommittedObject()["connections"].toObject());
+        Input.submit_ = [this, Writer, Resolve, RemoveSelection](ArchiveOperationRequest Batch, bool Background) -> Result<JobHandle> {
+            auto Work = std::make_unique<hc::remote::panel::RenameBatch>();
+            Work->writer_ = Writer;
+            for (size_t I = 0; I < Batch.sources_.size(); ++I) {
+                const auto Target = Resolve(QString::fromStdString(Batch.renameNames_.at(I)));
+                if (!Target) return Error{ErrorCategory::InvalidRequest, "unsafe-destination-name"};
+                Work->moves_.emplace_back(std::move(Batch.sources_[I].entry_), *Target);
+            }
+            if (Work->moves_.empty()) return Error{ErrorCategory::InvalidRequest, "empty-rename"};
+            PreparedJob Job;
+            Job.request_.metadata_ = {tr("다중 이름 변경").toStdString(), Batch.destination_.root_, {}, {}, {}, JobKind::BatchRename};
+            Job.request_.resourceLanes_ = {FileOperationLane(Batch.destination_)};
+            Job.task_ = std::move(Work);
+            auto Started = fileJobs_->Submit(std::move(Job), tr("다중 이름 변경"), {}, {}, Background, !Background);
+            if (Started.HasValue()) {
+                affectedLocations_[Started.Value().id_] = {Batch.destination_};
+                if (RemoveSelection) jobSelections_[Started.Value().id_] = RemoveSelection;
+            }
+            return Started;
+        };
+        hc::ui::BatchRenameDialog Dialog({}, true, main_, Context.selectionManifest_, fileJobs_, std::move(Input));
+        StartRename(Dialog);
         return;
     }
     if (Context.location_.kind_ == LocatorKind::Archive) {
@@ -4707,6 +5067,16 @@ void CommandUiBridge::PromptFileAttributes(const QModelIndex& Index)
     const auto Context = captureFiles(Index, false);
     auto* Model = findModel(Context.tabId_);
     if (!Model || !Model->GetRoot() || !Model->CanUseSnapshot()) return;
+    if (Context.location_.kind_ == LocatorKind::Plugin && (Context.location_.root_.starts_with("sftp://") || hc::wfx::IsWfx(Context.location_))) {
+        std::vector<EntrySnapshot> Remote;
+        if (!Context.selectionManifest_) for (const auto& At : SelectedEntries(Model, Context)) {
+            const auto Entry = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};
+            if (Entry && Entry->storageEntry_ && Entry->Name_ != "..") Remote.push_back(*Entry->storageEntry_);
+        }
+        const QPointer<CFSModel> Guard(Model);
+        if (promptPermissions(Context.location_, Remote) && Guard) RefreshChangedLocations(Guard, {Context.location_});
+        return;
+    }
     if (!Model->IsSearchResults() && !Model->IsRecycleView() && Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) {
         hc::ui::MessageDialog::information(main_, tr("속성 변경"), tr("이 저장소에서는 속성 변경을 지원하지 않습니다.")); return;
     }

@@ -25,11 +25,14 @@
 #include <QMap>
 #include <QPointer>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
 
 #include <functional>
+#include <memory>
+#include <optional>
 
 class QAction;
 class QFrame;
@@ -60,9 +63,24 @@ namespace hc::rst
     class WorkspaceController;
 }
 
+namespace hc::remote
+{
+    class Client;
+    class ShellSession;
+}
+
 namespace hc::document
 {
     class RstPreviewProcess;
+
+    /// 등록한 PC 에 있는 Sphinx 프로젝트.
+    struct RemoteSphinxProject
+    {
+        std::shared_ptr< remote::Client > client_;
+        QString computer_;                               // 등록 번호
+        QString name_;                                   // 화면에 보일 PC 이름
+        QString folder_;                                 // conf.py 가 있는 폴더의 위치( hc://… )
+    };
 
     /// reStructuredText 문서 보기: 개요 | 소스 | 미리보기, 아래에 진단 · 빌드 로그.
     ///
@@ -123,11 +141,15 @@ namespace hc::document
         QWidget*                        TakePreview();
         void                            ReturnPreview();
         [[nodiscard]] bool              IsPreviewTaken() const { return previewTaken_; }
+        /// 그 PC 의 HyperEditor 환경으로 빌드한다. 출력과 취소는 이 PC 의 프로젝트와 같다.
+        void                            BuildRemoteProject( const RemoteSphinxProject& Project );
 
     signals:
         void                            Changed();
         /// 넘긴 패널을 보여 달라( "outline" · "problems" · "output" ).
         void                            ToolPanelRequested( const QString& Kind );
+        /// 다른 PC 의 빌드 결과 폴더를 HyperCommander 에서 열어 달라.
+        void                            RemoteFolderRequested( const QString& Uri );
         void                            OpenRequested( const QString& Path );
         /// 다른 파일을 열고 그 줄( 1부터 )로 간다.
         void                            OpenAtRequested( const QString& Path, int Line );
@@ -182,6 +204,9 @@ namespace hc::document
         void                            showDiagnosticsMenu( const QPoint& Position );
         void                            showLogMenu( const QPoint& Position );
         void                            appendLog( const QString& Text );
+        void                            buildStarted();
+        void                            buildRemote();
+        void                            finishRemote( const QString& Message, bool Failed );
         void                            goTo( const QString& Path, int Line );
 
         // 미리보기
@@ -200,6 +225,9 @@ namespace hc::document
         [[nodiscard]] QString           projectLabel() const;
 
         QTextView*                      source_;
+        /// 서버나 다른 PC 의 문서면 빈 임시 폴더에 같은 이름의 빈 파일을 만들어 그 경로를 쓴다.
+        void                            place( const QString& Path );
+        std::unique_ptr< QTemporaryDir > standIn_;
         QString                         path_, mode_;
         bool                            editorHost_ = false, readOnly_ = false;
         hc::rst::WorkspaceController*   workspace_ = nullptr;
@@ -262,6 +290,8 @@ namespace hc::document
         bool                            previewBusy_ = false, previewFailed_ = false, previewShown_ = false;
         bool                            previewActive_ = false, declinedEnvironment_ = false;
         bool                            projectBuilding_ = false;
+        std::optional< RemoteSphinxProject > remoteProject_;
+        std::unique_ptr< remote::ShellSession > remoteBuild_;
         double                          zoom_ = 1;
         QTimer                          focusPoll_, bannerTimer_;
 

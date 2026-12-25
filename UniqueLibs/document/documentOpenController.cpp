@@ -1,4 +1,5 @@
 ﻿#include "documentOpenController.hpp"
+#include "remotePath.hpp"
 #include "commonLibs/storage/progressReporting.hpp"
 #include <QObject>
 #include "commonLibs/document/epub/epubAppearance.hpp"
@@ -318,22 +319,28 @@ QStringList DocumentOpenController::ProductEditorPrefix(const QStringList& Files
 }
 
 QStringList DocumentOpenController::Arguments(const QString& Template, const QStringList& Paths) {
+    const auto Native = [](const QString& File) { return RemotePath(File) ? File : QDir::toNativeSeparators(File); };
     auto Result = QProcess::splitCommand(Template); bool Found = false;
     QStringList Expanded;
     for (auto Argument : Result) {
-        if (Argument == "%FILES%") { for (const auto& File : Paths) Expanded.append(QDir::toNativeSeparators(File)); Found = true; continue; }
-        if (Argument.contains("%FILE%") && !Paths.empty()) { Argument.replace("%FILE%", QDir::toNativeSeparators(Paths.front())); Found = true; }
+        if (Argument == "%FILES%") { for (const auto& File : Paths) Expanded.append(Native(File)); Found = true; continue; }
+        if (Argument.contains("%FILE%") && !Paths.empty()) { Argument.replace("%FILE%", Native(Paths.front())); Found = true; }
         Expanded.append(Argument);
     }
-    if (!Found) for (const auto& File : Paths) Expanded.append(QDir::toNativeSeparators(File)); return Expanded;
+    if (!Found) for (const auto& File : Paths) Expanded.append(Native(File)); return Expanded;
 }
 void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest Request, DocumentHandlerTarget Target, HandlerSelection Selection) {
     const bool NonNative = std::any_of(Request.documents_.begin(), Request.documents_.end(), [](const auto& Input) {
         const auto Kind = Input.source_->Describe().locator_.kind_; return Kind != LocatorKind::Local && Kind != LocatorKind::Smb;
     });
-    // Non-native HyperEditor inputs use the existing product broker so Save
-    // targets the original provider, never the materialized local copy.
-    const bool Plugin = Target.descriptor_.kind_ == HandlerKind::Plugin || (Target.productEditor_ && NonNative);
+    // Only the product editor can reopen an SSH provider from its canonical identity.
+    const bool Direct = Target.productEditor_ && NonNative && std::ranges::all_of(Request.documents_, [](const auto& Input) {
+        const auto Entry = Input.source_->Describe();
+        return Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb ||
+            (Entry.locator_.kind_ == LocatorKind::Plugin && Entry.locator_.nesting_.empty() &&
+             RemotePath(QString::fromStdString(Entry.locator_.root_)));
+    });
+    const bool Plugin = Target.descriptor_.kind_ == HandlerKind::Plugin || (Target.productEditor_ && NonNative && !Direct);
     const auto Stop = std::make_shared<std::stop_source>(); pending_.insert(Token, Stop);
     auto* Watcher = new QFutureWatcher<PreparedOpen>(this);
     connect(Watcher, &QFutureWatcher<PreparedOpen>::finished, this, [this, Watcher, Token, Request, Target, Plugin, NonNative, Selection] {
@@ -381,14 +388,14 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
             for (qsizetype I = 0; I < Shared->paths_.size(); ++I) Start({Shared->paths_[I]});
         } else Start(Shared->paths_);
     });
-    Watcher->setFuture(QtConcurrent::run([Request, Plugin, Stop] {
+    Watcher->setFuture(QtConcurrent::run([Request, Plugin, Stop, Direct] {
         // A large file may take long to extract; only a transfer that stops making progress ends.
         PreparedOpen Result; const auto Context = AdvanceOnProgress(OperationContext::WithStallLimit(Stop->get_token(), std::chrono::seconds(30)));
         for (const auto& Input : Request.documents_) {
             auto Verified = Input.source_->Verify(Context).get(); if (!Verified.HasValue()) { Result.error_ = QString::fromStdString(Verified.Failure().code_); return Result; }
             if (Plugin) continue;
             const auto Entry = Input.source_->Describe();
-            if (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) { Result.paths_.append(QString::fromStdString(Entry.locator_.root_)); continue; }
+            if (Direct || Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) { Result.paths_.append(QString::fromStdString(Entry.locator_.root_)); continue; }
             if (!Result.materializer_) {
                 auto Factory = MakeNativeMaterializer(QDir::tempPath().toStdString());
                 if (!Factory.HasValue()) { Result.error_ = QString::fromStdString(Factory.Failure().code_); return Result; } Result.materializer_ = Factory.Value();

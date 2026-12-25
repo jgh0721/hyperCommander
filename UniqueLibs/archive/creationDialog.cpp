@@ -67,12 +67,17 @@ private:
 };
 }
 CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoot, QString Directory, uint64_t SelectionCount,
-    QWidget* Parent, const std::string& InitialFormat, std::vector<EntrySnapshot> SelectionEntries)
-    : QDialog(Parent), settingsRepository_(Settings), sourceRoot_(std::move(SourceRoot)), directory_(std::move(Directory)),
+    QWidget* Parent, const std::string& InitialFormat, std::vector<EntrySnapshot> SelectionEntries, QString Computer)
+    : QDialog(Parent), settingsRepository_(Settings), sourceRoot_(std::move(SourceRoot)), directory_(std::move(Directory)), computer_(std::move(Computer)),
       catalog_(CreatorCatalog(Settings)), checked_(catalog_.size(), false), preferences_(CreationPreferences(Settings)),
       selection_(std::move(SelectionEntries)), selectionCount_(SelectionCount)
 {
     setObjectName("hc.archive.create"); setWindowTitle(tr("파일 압축")); resize(760, 610); setMinimumWidth(340);
+    if (!computer_.isEmpty()) {
+        // 그 PC에 어떤 플러그인이 있는지 알 수 없으므로 어디에나 있는 내장 작성기만 보인다.
+        std::erase_if(catalog_, [](const auto& One) { return One.descriptor_.kind_ != ArchiveCreatorKind::BuiltinSevenZip && One.descriptor_.kind_ != ArchiveCreatorKind::BuiltinIso; });
+        checked_.assign(catalog_.size(), false);
+    }
     auto* Layout = new QVBoxLayout(this);
     auto* Selection = new QLabel(tr("선택한 %1개 파일·폴더로 압축 파일 또는 ISO 이미지를 생성합니다.").arg(QLocale().toString(SelectionCount)), this);
     Selection->hide(); Layout->addWidget(Selection);
@@ -84,7 +89,8 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     auto* OutputRow = new QWidget(Content); auto* OutputLayout = new QHBoxLayout(OutputRow); OutputLayout->setContentsMargins(0, 0, 0, 0);
     output_ = new QLineEdit(QDir::toNativeSeparators(directory_), OutputRow); hc::theme::BindCodeFont(output_); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
     auto* Browse = new QPushButton(tr("찾아보기…"), OutputRow); Browse->setAutoDefault(false); OutputLayout->addWidget(Browse);
-    outputLabel_ = new QLabel(tr("저장 폴더(&P)"), Content); outputLabel_->setBuddy(output_); Form->addRow(outputLabel_, OutputRow);
+    Browse->setVisible(computer_.isEmpty());
+    outputLabel_ = new QLabel(computer_.isEmpty() ? tr("저장 폴더(&P)") : tr("%1의 폴더(&P)").arg(computer_), Content); outputLabel_->setBuddy(output_); Form->addRow(outputLabel_, OutputRow);
     auto* NameRow = new QWidget(Content); auto* NameLayout = new QHBoxLayout(NameRow); NameLayout->setContentsMargins(0,0,0,0); NameLayout->setSpacing(8);
     filename_ = new QLineEdit(NameRow); filename_->setObjectName("hc.archive.create.filename"); filename_->setAccessibleName(tr("생성 파일명")); NameLayout->addWidget(filename_,1);
     auto* Restore = new QPushButton(tr("추천 이름 적용"), NameRow); Restore->setAutoDefault(false); Restore->setObjectName("hc.archive.create.recommend"); NameLayout->addWidget(Restore,0,Qt::AlignLeft);
@@ -536,7 +542,7 @@ QString CreationDialog::suggestedName() const
         const auto First = SuggestedArchiveName(selection_.front(),Format);
         if (std::ranges::all_of(selection_,[&](const auto& Entry){return SuggestedArchiveName(Entry,Format).compare(First,Qt::CaseInsensitive)==0;})) return First;
     }
-    auto Path = QDir::fromNativeSeparators(QString::fromStdString(sourceRoot_.root_));
+    auto Path = QDir::fromNativeSeparators(computer_.isEmpty() ? QString::fromStdString(sourceRoot_.root_) : directory_);
     if (sourceRoot_.kind_ == LocatorKind::Archive && !sourceRoot_.nesting_.empty()) Path = QString::fromStdString(sourceRoot_.nesting_.back().entry_);
     auto Name = QFileInfo(QDir::cleanPath(Path)).fileName();
     if (Name.isEmpty()) Name = Path.size()>=2&&Path[1]==':'?tr("%1 드라이브").arg(Path.left(1).toUpper()):tr("선택 항목");
@@ -547,6 +553,8 @@ void CreationDialog::refreshPreview()
     const bool Multiple=individual_->isChecked()&&selectionCount_>1;
     filename_->parentWidget()->setVisible(!Multiple);filenameLabel_->setVisible(!Multiple);filesToggle_->setVisible(Multiple&&!selection_.empty());
     files_->setVisible(Multiple&&filesToggle_->isChecked());
+    // 다른 PC에서 각각 압축하면 그 PC가 이름을 정한다.
+    if (!computer_.isEmpty()) files_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     if(files_->rowCount()!=int(selection_.size())){
         const QSignalBlocker Block(files_);files_->setRowCount(int(selection_.size()));std::set<QString> Names;
         for(int Row=0;Row<int(selection_.size());++Row){

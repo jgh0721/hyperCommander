@@ -22,6 +22,21 @@ public:
         : sourceLanes_(std::move(Sources)), request_(std::move(Request)), secret_(std::move(Secret)) { if (qEnvironmentVariableIsSet("HC_ARCHIVE_TIMINGS")) elapsed_.start(); }
     JobStep Advance(JobStepContext Context) override
     {
+        if (request_.requestPassword_ && !secret_) {
+            if (!Context.answer_) {
+                JobStep Question{JobState::WaitingForUser};
+                Question.interaction_ = InteractionRequest{{}, InteractionKind::Password, "archive-create-password",
+                    {InteractionChoice::Confirm, InteractionChoice::Cancel}, {}, request_.value_.output_.root_};
+                return Question;
+            }
+            if (Context.answer_->choice_ != InteractionChoice::Confirm) return JobStep{JobState::Cancelled};
+            secret_.emplace(std::move(Context.answer_->value_));
+            Context.answer_.reset();
+            auto Text = QString::fromStdString(secret_->Value());
+            const bool Valid = ValidCreationPassword(Text, request_.value_.format_);
+            Text.fill(QChar::Null);
+            if (!Valid) return failed({ErrorCategory::InvalidRequest, "archive-create-invalid-password"});
+        }
         const auto StartPhase = phase_;
         const auto StartGroup = group_;
         const auto Start = elapsed_.isValid() ? elapsed_.nsecsElapsed() : 0;
@@ -599,7 +614,7 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     if (!R.composition_.separateArchives_ && QFileInfo(QString::fromStdString(R.output_.root_)).suffix().compare(
             QString::fromStdString(R.FinalExtension()), Qt::CaseInsensitive))
         return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-output-name"};
-    if ((Secret && !Encrypt) || (External && Encrypt && !Secret))
+    if (((Secret || Request.requestPassword_) && !Encrypt) || (External && Encrypt && !Secret && !Request.requestPassword_))
         return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-protection"};
     if (Secret) {
         const auto& Bytes = Secret->Value();

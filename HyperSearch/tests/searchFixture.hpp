@@ -26,6 +26,7 @@ private slots:
     void facets();
     void scale();
     void history();
+    void scopes();
     void settings();
     void recovery();
     void refine();

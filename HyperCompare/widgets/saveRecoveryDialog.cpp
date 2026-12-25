@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "runtime/compareStorage.hpp"
 #include "saveRecoveryDialog.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include "runtime/saveRecovery.hpp"
@@ -145,7 +146,7 @@ namespace hc::compare
     {
         const auto& info = last_.saveRecovery_;
         for (const auto& pair : {std::pair{destination_, "destination"}, {backup_, "backup"}, {stage_, "stage"}})
-        { pair.first->setText(QDir::toNativeSeparators(info[pair.second].toString())); pair.first->setCursorPosition(0); }
+        { pair.first->setText(CompareDisplay(info[pair.second].toString())); pair.first->setCursorPosition(0); }
         const QMap<QString, QString> phases{{"writing", tr("임시 파일 기록")}, {"prepared", tr("게시 준비")}, {"backedUp", tr("원본 백업")}, {"published", tr("결과 게시")}, {"finished", tr("저장 완료")}, {"aborted", tr("저장 중단")}};
         phase_->setText(phases.value(info["phase"].toString(), info["phase"].toString()));
         if (!last_.error_.isEmpty())
@@ -158,7 +159,7 @@ namespace hc::compare
         QStringList lines{tr("기록: %1").arg(QDir::toNativeSeparators(selectedPath_))};
         if (!last_.error_.isEmpty()) lines << tr("오류: %1").arg(hc::ui::ErrorText(last_.error_));
         for (const auto& warning : last_.warnings_) lines << tr("알림: %1").arg(warning.toString());
-        if (task_ == Task::Recover) { lines << tr("보존된 경로:"); for (const auto& path : last_.recovery_) lines << QDir::toNativeSeparators(path.toString()); }
+        if (task_ == Task::Recover) { lines << tr("보존된 경로:"); for (const auto& path : last_.recovery_) lines << CompareDisplay(path.toString()); }
         details_->setPlainText(lines.join('\n'));
     }
     void SaveRecoveryDialog::updateControls()

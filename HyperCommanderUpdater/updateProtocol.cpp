@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
 #include "updateProtocol.hpp"
 #include "updateTransaction.hpp"
+#include "updateOwnershipPolicy.hpp"
+#include "commonLibs/layout/productLayout.hpp"
+#include <algorithm>
 
 namespace hc::update {
 namespace {
@@ -35,6 +38,27 @@ Manifest ParseManifest(std::string_view Bytes) {
         && Result.notes_ == "https://github.com/jgh0721/hyperCommander/releases/tag/v" + Result.version_, "update-manifest-url");
     return Result;
 }
+void CheckPluginCarriers(const std::vector<Json>& Files) {
+    const auto Prefix = std::string(layout::RootCarrier) + '/';
+    std::set<std::string_view> Found;
+    bool HasRemoteRuntime = false;
+    for (const auto& File : Files) {
+        const std::string_view Relative = File.At("path", String).text_;
+        if (Relative == "Libs/ssh.dll" || Relative == "Libs/ghostty-vt.dll") HasRemoteRuntime = true;
+        Require(!Relative.starts_with(std::string(layout::HyperSshPackage) + '/'), "update-plugin-carriers");
+        if (Relative.size() < Prefix.size() || _strnicmp(Relative.data(), Prefix.c_str(), Prefix.size()) != 0) continue;
+        const auto Name = Relative.substr(Prefix.size());
+        if (Name.find('/') == Name.npos) continue;
+        Require(Relative.starts_with(Prefix) && std::ranges::find(policy::CarriedRootFiles, Name) != policy::CarriedRootFiles.end()
+            && Found.insert(Name).second, "update-plugin-carriers");
+    }
+    for (const auto Package : {layout::HyperTagPackage, layout::HyperSshPackage}) {
+        const auto Directory = std::string(Package) + '/';
+        const auto Count = std::ranges::count_if(Found, [&](auto Name) { return Name.starts_with(Directory); });
+        const bool Required = HasRemoteRuntime && std::string_view(Package) == layout::HyperSshPackage;
+        Require(Count == 3 || (!Required && Count == 0), "update-plugin-carriers");
+    }
+}
 Inventory ParseInventory(std::string_view Bytes) {
     const auto Root = ParseJson(Bytes); Inventory Result;
     Require(Root.At("schemaVersion", Number).number_ == 1 && Root.At("product", String).text_ == "HyperCommander" && Root.At("configuration", String).text_ == "Release"
@@ -42,6 +66,7 @@ Inventory ParseInventory(std::string_view Bytes) {
     Result.version_ = Root.At("version", String).text_; ParseVersion(Result.version_);
     const auto& Entries = Root.At("files", Json::Kind::Array).array_;
     Require(!Entries.empty() && Entries.size() < 4096, "update-inventory-count"); std::set<std::wstring, LessPath> Seen;
+    CheckPluginCarriers(Entries);
     for (const auto& Entry : Entries) {
         ProductFile File{Entry.At("path", String).text_, Entry.At("sha256", String).text_, Entry.At("size", Number).number_};
         CheckProductRelative(File.path_);

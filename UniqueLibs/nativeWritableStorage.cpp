@@ -1605,7 +1605,9 @@ namespace hc::storage
                 ParentPins Parents, Handle File, std::wstring StagePath)
                 : id_(std::move(Id)), destination_(std::move(Destination)), path_(std::move(Path)), expected_(std::move(Expected)),
                   parents_(std::move(Parents)), file_(std::move(File)), stagePath_(std::move(StagePath)) {}
-            ~NativeWriteSession() override { Abort(); if (streamSearch_ != INVALID_HANDLE_VALUE) FindClose(streamSearch_); }
+            // An existing upload is owned and published by the calling provider.
+            void RetainStage() { retainStage_ = true; }
+            ~NativeWriteSession() override { if (!retainStage_) Abort(); if (streamSearch_ != INVALID_HANDLE_VALUE) FindClose(streamSearch_); }
             void EnableVerification(bool Enabled)
             {
                 if (Enabled) sourceHash_ = std::make_unique<hc::crypto::Sha256>();
@@ -1617,6 +1619,10 @@ namespace hc::storage
                 if (expectedBytes_ && *expectedBytes_ > uint64_t(INT64_MAX))
                     return Error{ErrorCategory::Unsupported, "native-file-size-range", id_};
                 copyToNewStage_ = Context.copyToNewStage_;
+                if (Context.copyResumeSource_ && Context.copyResumeSource_->locator_.kind_ == LocatorKind::Plugin
+                    && (Context.copyResumeSource_->locator_.root_.starts_with("sftp://") || Context.copyResumeSource_->locator_.root_.starts_with("hc://")))
+                    downloadHash_ = std::make_unique<hc::crypto::Sha256>();
+                resumeRemote_ = copyToNewStage_ && Context.copyResumeSource_ && GetFileAttributesW(stagePath_.c_str()) != INVALID_FILE_ATTRIBUTES;
                 if (!sourceHash_ && !checkpoint_) serverCopyKey_ = Context.serverCopyKey_;
                 stageAccess_ = StageAccess;
                 resumeStages_ = std::move(ResumeStages);
@@ -1772,6 +1778,7 @@ namespace hc::storage
                     return Failure(Code, id_);
                 }
                 if (Written != Bytes.size()) { failed_ = true; return Error{ErrorCategory::Unavailable, "short-write", id_}; }
+                if (downloadHash_) downloadHash_->AddData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), Written));
                 appendedBytes_ += Written;
                 Timing.SetBytes(Written);
                 return Unit{};
@@ -1834,6 +1841,33 @@ namespace hc::storage
                     }
                 }
             }
+            // Recheck the local stage against the running digest. Only the
+            // last MiB travels over SSH after the source revision was checked.
+            std::unique_ptr<hc::crypto::Sha256> downloadHash_;
+            Result<CopyResumeProgress> AdvanceReconnect(IReadStream& Source, uint64_t At, uint64_t End, OperationContext Context) override
+            {
+                if (!downloadHash_ || At) return IWriteSession::AdvanceReconnect(Source, At, End, Context);
+                const Handle Input(CreateFileW(stagePath_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (Input.value_ == INVALID_HANDLE_VALUE) return Failure(GetLastError(), id_);
+                hc::crypto::Sha256 Actual;
+                QByteArray Buffer(1024 * 1024, Qt::Uninitialized);
+                for (uint64_t Offset = 0; Offset < End;) {
+                    if (const auto Stop = Context.Check(id_)) return *Stop;
+                    auto N = DWORD(std::min<uint64_t>(End - Offset, Buffer.size()));
+                    DWORD Read = 0;
+                    if (!ReadFile(Input.value_, Buffer.data(), N, &Read, nullptr)) return Failure(GetLastError(), id_);
+                    if (!Read) return Error{ErrorCategory::StaleRevision, "copy-resume-mismatch", id_};
+                    Actual.AddData(QByteArrayView(Buffer.constData(), Read));
+                    Offset += Read;
+                    Context.Advance();
+                }
+                if (Actual.Result() != downloadHash_->Result()) return Error{ErrorCategory::StaleRevision, "copy-resume-mismatch", id_};
+                At = End > 1024 * 1024 ? End - 1024 * 1024 : 0;
+                auto Seek = Source.Seek(At, Context).get();
+                if (!Seek.HasValue()) return Seek.Failure();
+                return IWriteSession::AdvanceReconnect(Source, At, End, Context);
+            }
             Result<bool> CheckWritten(const std::vector<WrittenBytes>& Expected, OperationContext Context) override
             {
                 if (closed_ || failed_ || file_.value_ == INVALID_HANDLE_VALUE) return Error{ErrorCategory::InvalidRequest, "write-session-closed", id_};
@@ -1864,7 +1898,7 @@ namespace hc::storage
             Result<Unit> ProduceContent(ContentProducer Producer, OperationContext Context) override
             {
                 if (!CanProduceContent(Context) || closed_ || failed_ || productionStarted_
-                    || (copyToNewStage_ ? !Producer.copyToNewFile_ : (!Producer.produce_ && !Producer.take_)))
+                    || (copyToNewStage_ ? !(Producer.copyToNewFile_ || (Producer.remoteDownload_ && Producer.produce_)) : (!Producer.produce_ && !Producer.take_)))
                     return Error{ErrorCategory::InvalidRequest, "produced-content-state", id_};
                 if (const auto Stop = Context.Check(id_)) return *Stop;
                 productionStarted_ = true;
@@ -2114,7 +2148,18 @@ namespace hc::storage
                         return CopyExtraProgress{false, 0};
                     }
                 }
-                if (options_.acl_) {
+                if (options_.acl_ && retainStage_) {
+                    // A same-name replacement keeps the original DACL. The
+                    // inheritance-aware copy API can reclassify explicit ACEs.
+                    DWORD Size{};
+                    GetKernelObjectSecurity(sourceFile_.value_, DACL_SECURITY_INFORMATION, nullptr, 0, &Size);
+                    if (!Size) return extraFailure(GetLastError(), "copy-acl-read:");
+                    QByteArray Descriptor(Size, Qt::Uninitialized);
+                    if (!GetKernelObjectSecurity(sourceFile_.value_, DACL_SECURITY_INFORMATION, Descriptor.data(), Size, &Size))
+                        return extraFailure(GetLastError(), "copy-acl-read:");
+                    if (!SetKernelObjectSecurity(file_.value_, DACL_SECURITY_INFORMATION, Descriptor.data()))
+                        return extraFailure(GetLastError(), "copy-acl-write:");
+                } else if (options_.acl_) {
                     PACL Dacl = nullptr; PSECURITY_DESCRIPTOR Descriptor = nullptr;
                     auto Code = GetSecurityInfo(sourceFile_.value_, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &Dacl, nullptr, &Descriptor);
                     if (Code != ERROR_SUCCESS) return extraFailure(Code, "copy-acl-read:");
@@ -2366,6 +2411,19 @@ namespace hc::storage
                 const auto Restored = restoreBackup();
                 std::optional<Error> Error;
                 if (!Restored.HasValue()) Error = Restored.Failure();
+                if (preserveRemoteStage_) {
+                    file_.Close();
+                    parents_.reset();
+                    closed_ = true;
+                    if (GetFileAttributesW(stagePath_.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                        auto Kept = storage::Error{ErrorCategory::Unavailable, "wfx-preserved-stage", id_};
+                        Kept.nativePath_ = Utf8(stagePath_);
+                        Kept.userAction_ = "preserved-stage:" + Kept.nativePath_;
+                        return Kept;
+                    }
+                    if (Error) return *Error;
+                    return Unit{};
+                }
                 if (reopenAppend_ && stableStageIdentity()) file_.Close();
                 const auto& StageIdentity = copyToNewStage_ ? record_.stageIdentity_ : stageFileIdentity_;
                 if (file_.value_ == INVALID_HANDLE_VALUE && (copyToNewStage_ || (reopenAppend_ && stableStageIdentity())) && !StageIdentity.empty()) {
@@ -2473,7 +2531,30 @@ namespace hc::storage
             {
                 try {
                     operations::OperationMetric Timing("payload.produce", *expectedBytes_);
-                    auto Produced = Producer.copyToNewFile_(Utf8(stagePath_), Context, record_.stageIdentity_);
+                    Result<Unit> Produced = Unit{};
+                    if (Producer.remoteDownload_) {
+                        // Set this before entering the SDK. Even a broken pipe may
+                        // mean MOVE already deleted the source. Never unlink it.
+                        preserveRemoteStage_ = Producer.providerMove_ || Producer.resume_.has_value();
+                        Handle Pin;
+                        BY_HANDLE_FILE_INFORMATION Before{};
+                        if (resumeRemote_) {
+                            Pin = Handle(CreateFileW(stagePath_.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                            if (Pin.value_ == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(Pin.value_, &Before)
+                                || Before.nNumberOfLinks != 1 || (Before.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                                || FileSize(Before.nFileSizeHigh, Before.nFileSizeLow) >= *expectedBytes_)
+                                return Error{ErrorCategory::StaleRevision, "wfx-stage-changed", id_};
+                        }
+                        Produced = Producer.produce_(Utf8(stagePath_), Context);
+                        Handle Probe(CreateFileW(stagePath_.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                        BY_HANDLE_FILE_INFORMATION Info{};
+                        if (Probe.value_ != INVALID_HANDLE_VALUE && GetFileInformationByHandle(Probe.value_, &Info)
+                            && Info.nNumberOfLinks == 1 && !(Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                            && (!resumeRemote_ || Identity(Info) == Identity(Before)))
+                            record_.stageIdentity_ = native::PersistentIdentity(Probe.value_, Info);
+                    } else Produced = Producer.copyToNewFile_(Utf8(stagePath_), Context, record_.stageIdentity_);
                     if (!Produced.HasValue()) return Produced;
                 } catch (...) { return Error{ErrorCategory::Unavailable, "content-producer-exception", id_}; }
                 if (const auto Stop = Context.Check(id_)) return *Stop;
@@ -2546,6 +2627,7 @@ namespace hc::storage
                 FILE_BASIC_INFO Basic{};
                 if (metadata_.modifiedUtcMs_)
                     Basic.LastWriteTime.QuadPart = (*metadata_.modifiedUtcMs_ + 11644473600000LL) * 10000ULL;
+                if (metadata_.creationTicks_) Basic.CreationTime.QuadPart = *metadata_.creationTicks_;
                 Basic.FileAttributes = finalAttributes();
                 // Apply readonly after rename so failed commits remain removable.
                 Basic.FileAttributes &= ~FILE_ATTRIBUTE_READONLY;
@@ -2577,6 +2659,8 @@ namespace hc::storage
             FILE_BASIC_INFO initialTimes_{};
             std::wstring productionDirectory_;
             bool copyToNewStage_ = false;
+            bool retainStage_ = false;
+            bool preserveRemoteStage_ = false, resumeRemote_ = false;
             bool productionStarted_ = false;
             Handle productionPin_;
             Result<Unit> openExtraStream(bool Resume)
@@ -3013,7 +3097,21 @@ namespace hc::storage
                     ResumeStages = FindCopyStages(Path.Value(), Tag, *Context.expectedWriteBytes_);
                     StageKind += L"-" + Tag.substr(0, Tag.size() - 1);
                 }
-                const auto Temp = TemporaryName(Parent, StageKind.c_str());
+                auto Temp = TemporaryName(Parent, StageKind.c_str());
+                if (Context.copyToNewStage_ && Context.copyResumeSource_ && Context.expectedWriteBytes_) {
+                    const auto Tag = CopyStageTag(Path.Value(), *Context.copyResumeSource_);
+                    Temp = TemporaryName(Parent, (L"stage-" + Tag.substr(0, Tag.size() - 1)).c_str());
+                    for (const auto& Candidate : FindCopyStages(Path.Value(), Tag, *Context.expectedWriteBytes_)) {
+                        if (std::filesystem::path(Candidate).filename().wstring().substr(StagePrefix.size()).starts_with(Tag)) {
+                            WIN32_FILE_ATTRIBUTE_DATA Data{};
+                            if (GetFileAttributesExW(Candidate.c_str(), GetFileExInfoStandard, &Data)
+                                && FileSize(Data.nFileSizeHigh, Data.nFileSizeLow) < *Context.expectedWriteBytes_) {
+                                Temp = Candidate;
+                                break;
+                            }
+                        }
+                    }
+                }
                 if (Options.acl_ || Options.streams_) {
                     const auto Extras = native::CopyExtrasAt(Path.Value().root_, Context);
                     Options.acl_ = Options.acl_ && Extras.acl_; Options.streams_ = Options.streams_ && Extras.streams_;
@@ -3449,6 +3547,40 @@ namespace hc::storage
         if (Receipt.destinationIdentity_.empty() && !Record.originalIdentity_.empty())
             Receipt.cleanupErrors_.push_back({ErrorCategory::Unavailable, "write-recovery-original-missing", Id, {}, false, "inspect-preserved-files"});
         return Receipt;
+    }
+    Result<Unit> CopyNativeReplacementExtras(EntrySnapshot Original, void* Upload, OperationContext Context,
+        const std::function<bool()>& Progress)
+    {
+        const auto Id = Original.id_.providerId_;
+        wchar_t Name[32768];
+        auto Size = GetFinalPathNameByHandleW(Upload, Name, DWORD(std::size(Name)), FILE_NAME_NORMALIZED);
+        if (!Size || Size >= std::size(Name)) return Failure(GetLastError(), Id);
+        const auto Kind = Original.locator_.kind_;
+        Locator Stage{Kind, Utf8(std::wstring(Name, Size))};
+        auto Path = Normalize(Stage, Kind, Id);
+        if (!Path.HasValue()) return Path.Failure();
+        auto Parents = OpenParents(Path.Value(), Id, true);
+        if (!Parents.HasValue()) return Parents.Failure();
+        BY_HANDLE_FILE_INFORMATION Info{};
+        if (!GetFileInformationByHandle(Upload, &Info)) return Failure(GetLastError(), Id);
+        if (Info.nNumberOfLinks != 1 || (Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+            return Error{ErrorCategory::AccessDenied, "invalid-upload-stage", Id};
+        HANDLE Copy{};
+        if (!DuplicateHandle(GetCurrentProcess(), Upload, GetCurrentProcess(), &Copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+            return Failure(GetLastError(), Id);
+        Handle Borrowed(Copy);
+        NativeWriteSession Session(Id, Stage, Path.Value(), {}, Parents.Value(), std::move(Borrowed), Path.Value().path_);
+        // A caller-owned upload is already complete. Never initialize, append,
+        // replace, or dispose its main stream in the metadata pass.
+        Session.RetainStage();
+        auto Configured = Session.ConfigureCopy(std::move(Original), {true, false, true, true}, Context);
+        if (!Configured.HasValue()) return Configured.Failure();
+        for (;;) {
+            if (Progress && !Progress()) return Failure(ERROR_OPERATION_ABORTED, Id);
+            auto Extra = Session.AdvanceCopyExtras(UINT64_MAX, Context);
+            if (!Extra.HasValue()) return Extra.Failure();
+            if (Extra.Value().done_) return Unit{};
+        }
     }
     std::shared_ptr<IWritableStorage> MakeNativeWritableStorage(LocatorKind Kind, std::shared_ptr<IStorageProvider> Reader)
     {

@@ -2942,7 +2942,7 @@ private slots:
         QCOMPARE(request.directoryProgress_->Priority(), row.path_);
         // Right has not been enumerated, but its real content must not become empty.
         const auto actual = Execute(opened, std::make_shared<std::atomic_bool>(false), false);
-        QCOMPARE(actual.exitCode_, 0); QCOMPARE(actual.inputs_.size(), std::size_t(2)); QCOMPARE(actual.inputs_[1].utf8_, QByteArray("actual"));
+        QVERIFY2(actual.exitCode_ == 0, qPrintable(actual.error_)); QCOMPARE(actual.inputs_.size(), std::size_t(2)); QCOMPARE(actual.inputs_[1].utf8_, QByteArray("actual"));
         view.EndProgress(); QVERIFY(tree->isExpanded(parent)); view.close();
     }
     void directoryProgressKeepsSelectionAndUpdatesStatus()

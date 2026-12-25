@@ -11,6 +11,7 @@
 #include <QtTest>
 #include <QtWidgets>
 #include <QtConcurrent>
+#include "remote/captureBoard.hpp"
 
 using namespace hc::passwords;
 using namespace hc::storage;
@@ -41,6 +42,28 @@ private slots:
         fm::style::ThemeManager::instance().setScheme(fm::style::ThemeManager::Scheme::Light);
     }
     void init() { ForgetSessionPasswords(); }
+    void scopedWfxPasswords()
+    {
+        QTemporaryDir Dir; Store Value(Dir.filePath("passwords")); QVERIFY(Value.Load());
+        QVERIFY(Value.Add("archive", "archive-secret")); QVERIFY(Value.Save());
+        QVERIFY(Value.Load()); QCOMPARE(Value.Entries().size(), 1);
+        QVERIFY(Value.SaveWfx("one", "server", "secret-one", true));
+        QVERIFY(Value.SaveWfx("two", "server", "secret-two"));
+        QVERIFY(Value.Save()); QVERIFY(Value.Load());
+        QCOMPARE(Value.Value(Value.FindWfx("one", "server")), QString("secret-one"));
+        QCOMPARE(Value.Value(Value.FindWfx("two", "server")), QString("secret-two"));
+        QVERIFY(!Value.Entries()[Value.FindWfx("one", "server")].automatic_);
+        QVERIFY(Value.TrustedWfx("one")); QVERIFY(!Value.TrustedWfx("two"));
+        QCOMPARE(Value.FindWfx("one", "SERVER"), -1);
+        const auto Bytes = read(Value.Path()); QVERIFY(!Bytes.contains("secret-one"));
+        const auto Envelope = QJsonDocument::fromJson(Bytes).object();
+        const auto Legacy = QJsonDocument::fromJson(Store::Reveal(QByteArray::fromBase64(Envelope["data"].toString().toLatin1()))).object();
+        QCOMPARE(Legacy["entries"].toArray().size(), 1);
+        QCOMPARE(Legacy["entries"].toArray().first().toObject()["name"].toString(), QString("archive"));
+        QVERIFY(Value.SetMaster("test-master")); QVERIFY(Value.Save()); QVERIFY(Value.Load());
+        QVERIFY(Value.Locked()); QVERIFY(Value.Unlock("test-master"));
+        QCOMPARE(Value.Value(Value.FindWfx("two", "server")), QString("secret-two"));
+    }
     void accountProtection()
     {
         QTemporaryDir Dir; Store Value(Dir.filePath("passwords")); QVERIFY(Value.Load());
@@ -213,6 +236,93 @@ private slots:
         auto Cancelled = AcquireArchivePassword(Archive.toStdString(), 1, Context); QVERIFY(NestedOpened); QVERIFY(!Cancelled.HasValue()); QCOMPARE(Cancelled.Failure().category_, ErrorCategory::Cancelled);
         QVERIFY(!qApp->activeModalWidget()); QVERIFY(RuntimeStore().Locked());
     }
+    void wfxQuestions()
+    {
+        QTemporaryDir Dir;
+        Store Value(Dir.filePath("passwords")); QVERIFY(Value.Load()); RuntimeStore() = Value;
+        auto& Theme = fm::style::ThemeManager::instance();
+        Theme.install(*qApp);
+        Theme.setDesign(fm::style::Design::PaperFluent);
+        auto Restore = qScopeGuard([&] { Theme.setDesign(fm::style::Design::Watercolor); });
+        const auto Out = qEnvironmentVariable("HC_PASSWORD_CAPTURES");
+        if (!Out.isEmpty()) QVERIFY(QDir().mkpath(Out));
+        hc::tests::CaptureFonts Look(!Out.isEmpty());
+        const auto OriginalScheme = Theme.scheme();
+        auto RestoreScheme = qScopeGuard([&] { Theme.setScheme(OriginalScheme); });
+        for(int Scheme=0; Scheme<(Out.isEmpty()?1:2); ++Scheme) {
+        if (!Out.isEmpty()) {
+            Theme.setScheme(Scheme ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+            if (Scheme) { Store Another(Dir.filePath("dark")); QVERIFY(Another.Load()); RuntimeStore()=Another; }
+        }
+        QPixmap Board;
+        for (int Stage = 0; Stage < 4; ++Stage) {
+            ProviderInteractionRequest Query;
+            Query.plugin_ = "FTPS:fixture"; Query.subject_ = "배포 서버";
+            Query.kind_ = Stage == 1 ? ProviderInteractionKind::WfxCrypt : Stage == 2 ? ProviderInteractionKind::WfxResume : ProviderInteractionKind::WfxRequest;
+            Query.type_ = Stage == 0 ? 2 : Stage == 1 ? 1 : Stage == 2 ? 0 : 9;
+            Query.capacity_ = 32;
+            if (Stage == 1) Query.initial_ = "test-only";
+            if (Stage == 2) { Query.subject_ = "backup-1223.tar"; Query.title_ = "배포 서버"; Query.text_ = "4.10 / 8.92 GB"; Query.initial_ = "2026-12-24 09:41"; }
+            if (Stage == 3) Query.text_ = "이미 열린 연결이 있습니다. 끊고 새로 연결할까요?";
+            bool Shown = false, Captured = false;
+            QTimer::singleShot(100, qApp, [&] {
+                auto* Dialog = qobject_cast<QDialog*>(qApp->activeModalWidget());
+                if (!Dialog) return;
+                Shown = Dialog->objectName() == "hc.wfx.ask";
+                if (auto* Edit = Dialog->findChild<QLineEdit*>("hc.wfx.value")) QTest::keyClicks(Edit,"test-only");
+                if (!Out.isEmpty()) {
+                    Dialog->activateWindow();
+                    QTest::qWait(30);
+                    if (Board.isNull()) Board=hc::tests::Board(*Dialog, "플러그인이 묻는 대화상자",
+                        "어느 플러그인의 요청인지 항상 표시합니다. 플러그인이 보낸 문구는 HC의 안내와 구분합니다.",736);
+                    QPainter P(&Board);
+                    P.drawPixmap(64+672*(Stage%2),132+284*(Stage/2),Dialog->grab());
+                }
+                Captured = true;
+                if (Stage == 1) if (auto* Check = Dialog->findChild<QCheckBox*>()) QTest::keyClick(Check, Qt::Key_Space);
+                Dialog->accept();
+            });
+            auto Result = StartWfxInteraction(Query, {});
+            QTRY_VERIFY(Result.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+            auto Answer = Result.get(); QVERIFY(Answer.HasValue() && Answer.Value().accepted_);
+            QVERIFY(Shown && Captured);
+            if (!Stage) QCOMPARE(Answer.Value().value_.Value(), std::string("test-only"));
+        }
+        if (!Out.isEmpty()) QVERIFY(Board.save(QDir(Out).filePath(QString("WfxAsk-%1-%2.png")
+            .arg(Scheme ? "dark" : "light").arg(qRound(Board.devicePixelRatio()*100)))));
+        }
+        QVERIFY(RuntimeStore().TrustedWfx("FTPS:fixture"));
+        QVERIFY(!TryAutomaticArchivePassword("test.7z", 1, {}).has_value());
+        ProviderInteractionRequest Load{ProviderInteractionKind::WfxCrypt};
+        Load.plugin_ = "FTPS:fixture"; Load.subject_ = "배포 서버"; Load.type_ = 3;
+        auto Reply = StartWfxInteraction(Load, {});
+        QTRY_VERIFY(Reply.wait_for(std::chrono::seconds(0)) == std::future_status::ready);
+        auto Secret = Reply.get(); QVERIFY(Secret.HasValue()); QCOMPARE(Secret.Value().value_.Value(), std::string("test-only"));
+    }
+    void wfxVaultOperations()
+    {
+        QTemporaryDir Dir;
+        Store Value(Dir.filePath("passwords")); QVERIFY(Value.Load());
+        QVERIFY(Value.SaveWfx("FTPS:fixture", "source", "test-only", true));
+        QVERIFY(Value.Save()); RuntimeStore() = Value;
+        ProviderInteractionRequest Query{ProviderInteractionKind::WfxCrypt};
+        Query.plugin_ = "FTPS:fixture"; Query.subject_ = "source";
+        auto Call = [&](int Mode, std::string Argument = {}) {
+            Query.type_ = Mode; Query.initial_ = std::move(Argument);
+            auto Answer = ShowWfxInteraction(Query, {});
+            return Answer.HasValue() && Answer.Value().accepted_;
+        };
+        QVERIFY(Call(4, "copied"));
+        QVERIFY(Call(5, "moved"));
+        QVERIFY(!Call(3));
+        Query.subject_ = "copied"; QVERIFY(Call(2));
+        QVERIFY(Call(6)); QVERIFY(!Call(3));
+        Query.subject_ = "moved"; QVERIFY(Call(3));
+        Query.plugin_ = "FTPS:other"; QVERIFY(!Call(3));
+        QVERIFY(Value.Load());
+        QCOMPARE(Value.Entries().size(), 1);
+        QCOMPARE(Value.Value(Value.FindWfx("FTPS:fixture", "moved")), QString("test-only"));
+    }
     void renderScreens()
     {
         const auto Out = qEnvironmentVariable("HC_PASSWORD_CAPTURES"); if (Out.isEmpty()) return;
@@ -232,5 +342,14 @@ private slots:
         }
     }
 };
-QTEST_MAIN(PasswordTests)
+int main(int Argc, char** Argv)
+{
+    QApplication App(Argc, Argv);
+    if (Argc == 2 && QByteArray(Argv[1]) == "--probe-dpr") {
+        QTextStream(stdout) << App.primaryScreen()->devicePixelRatio() << Qt::endl;
+        return 0;
+    }
+    PasswordTests Tests;
+    return QTest::qExec(&Tests, Argc, Argv);
+}
 #include "tstPasswords.moc"

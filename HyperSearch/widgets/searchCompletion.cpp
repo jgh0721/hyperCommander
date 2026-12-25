@@ -17,6 +17,7 @@ namespace hc::search
         destroyDocks();
         delete popup_;
         delete counts_;
+        qDeleteAll(peerCounts_);
     }
 
     void SearchWindow::buildCompletion()
@@ -53,6 +54,10 @@ namespace hc::search
         suggesting_ = false;
         valueField_.clear();
         counts_->Cancel();
+        for (auto* Requests : std::as_const(peerCounts_)) Requests->Cancel();
+        tallies_.clear();
+        peerValues_.clear();
+        asked_.clear();
         popup_->hide();
         candidates_.rows_.clear();
     }
@@ -80,7 +85,7 @@ namespace hc::search
         In.facets_ = prefs_.facets_;
         In.fields_ = services_.fields_;
         In.tagsAvailable_ = session_->TagsAvailable() && !session_->Everything();
-        if (scope_ == rowScope_ && rowConditions_ == input_.conditions_ && !session_->Cache().Stale()) {
+        if (scope_ == rowScope_ && rowConditions_ == rowFilters() && !session_->Cache().Stale()) {
             In.rows_ = rows_;
             if (session_->Status() == IndexSession::State::Results && !session_->Cache().Complete())
                 In.rows_ = session_->Cache().Rows();
@@ -136,8 +141,114 @@ namespace hc::search
             }
             if (Plan.method_ == CountPlan::Method::Totals) Plan.candidates_ = std::move(Filtered);
         }
+        if (session_->Many() && (!Base.field_.isEmpty() || Plan.method_ == CountPlan::Method::Totals
+            || Plan.method_ == CountPlan::Method::MediaStream)) {
+            askPeers(Plan,Base);
+            return;
+        }
         counts_->Start(Plan,Base,In.rows_,exhausted_ && !session_->Cache().Stale()
-            && rowScope_ == In.scope_ && rowConditions_ == input_.conditions_);
+            && rowScope_ == In.scope_ && rowConditions_ == rowFilters());
+    }
+
+    CountRequests* SearchWindow::peerCounts(quint32 Source)
+    {
+        auto& Requests = peerCounts_[Source];
+        if (Requests) return Requests;
+        Requests = new CountRequests(session_->Reader(Source),this);
+        connect(Requests,&CountRequests::counted,this,[this,Source](quint64 G, qsizetype Item, const QString& Count) {
+            if (G == generation_ && candidates_.showCounts_ && popup_->isVisible()) tally(Source,Item,Count);
+        });
+        connect(Requests,&CountRequests::tagsUnavailable,this,[this,Source](quint64 G) {
+            if (G != generation_ || !suggesting_) return;
+            // 태그를 모르는 PC만 뺀다. 남은 PC가 없을 때만 태그 후보를 거둔다.
+            asked_.remove(Source);
+            uncounted_ = true;
+            if (!asked_.empty()) { showTallies(); return; }
+            candidates_.tagsAvailable_ = false;
+            updateCompletion();
+            search(false);
+        });
+        connect(Requests,&CountRequests::valuesReady,this,[this,Source](quint64 G, const QStringList& Values) {
+            if (G != generation_ || !suggesting_) return;
+            peerValues_[Source] = Values;
+            QStringList All;
+            for (const auto& Each : std::as_const(peerValues_)) for (const auto& Value : Each)
+                if (!All.contains(Value,Qt::CaseInsensitive)) All << Value;
+            candidates_.tagValues_.insert(valueField_,All);
+            updateCompletion();
+            showTallies();
+            if (!input_.query_.Valid() && choices_.Selectable()) search(false);
+        });
+        return Requests;
+    }
+
+    void SearchWindow::askPeers(const CountPlan& Plan, const SearchInput& Base)
+    {
+        // 필터의 PC와 드라이브는 PC마다 다르다. 물을 필요가 없는 PC에는 보내지 않는다.
+        asked_.clear();
+        tallies_.clear();
+        uncounted_ = false;
+        const auto Scope = SearchScope::Parse(scope_);
+        for (const auto& Pc : session_->Computers()) {
+            QStringList Conditions;
+            const auto* Place = Scope.Find(Pc.id_);
+            if (!Place || !peerConditions(Pc.number_,Conditions)) continue;
+            // 검색어가 바뀐 직후에는 아직 답하지 않은 상태다. 끊긴 것이 확인된 PC만 뺀다.
+            if (Pc.Lost() || Pc.link_ == SearchSession::Pc::Link::Skipped) { uncounted_ = true; continue; }
+            auto Mine = Plan;
+            auto Input = Base;
+            Input.scope_ = Mine.scope_ = Place->folder_;
+            const auto Narrow = [&](search::Query& Q) {
+                if (Conditions.empty()) return true;
+                const auto With = ParseQuery((Q.expression_.isEmpty() ? QString{} : '<' + Q.expression_ + "> ")
+                    + Conditions.join(' '),Q.options_);
+                if (!With.Valid() || Q.Media() || Q.options_ & ~index::DisableInitials) return false;
+                Q = With;
+                return true;
+            };
+            if (Mine.method_ == CountPlan::Method::Totals && !std::all_of(Mine.candidates_.begin(),Mine.candidates_.end(),
+                [&](auto& Candidate) { return Narrow(Candidate.query_); })) { uncounted_ = true; continue; }
+            asked_.insert(Pc.number_);
+            peerCounts(Pc.number_)->Start(Mine,Input);
+        }
+    }
+
+    void SearchWindow::tally(quint32 Source, qsizetype Item, const QString& Count)
+    {
+        // 태그 값의 순번은 PC마다 다르다. 그 PC가 준 값으로 만든 목록에서 이름을 찾아 더한다.
+        auto Items = choices_.items_;
+        if (!valueField_.isEmpty()) {
+            auto Mine = candidates_;
+            Mine.tagValues_.insert(valueField_,peerValues_.value(Source));
+            Items = Suggest(Mine).items_;
+        }
+        if (Item < 0 || Item >= Items.size()) return;
+        tallies_[Items[Item].label_][Source] = Count;
+        showTallies();
+    }
+
+    void SearchWindow::showTallies()
+    {
+        for (qsizetype I = 0; I < choices_.items_.size(); ++I) {
+            const auto Each = tallies_.constFind(choices_.items_[I].label_);
+            if (Each == tallies_.cend()) continue;
+            quint64 Sum = 0;
+            bool More = uncounted_;
+            for (const auto Source : std::as_const(asked_)) {
+                const auto Count = Each->constFind(Source);
+                if (Count == Each->cend()) {
+                    // 값을 다 알려 준 PC에 없는 태그 값은 0개다.
+                    const auto Values = peerValues_.constFind(Source);
+                    More |= Values == peerValues_.cend() || Values->size() >= CountPlan::MaxCandidates;
+                    continue;
+                }
+                quint64 N = 0;
+                for (const auto Ch : *Count) if (Ch.isDigit()) N = N*10 + Ch.digitValue();
+                Sum += N;
+                More |= Count->contains('+');
+            }
+            popup_->SetCount(I,choices_.counts_.Display(Sum,!More));
+        }
     }
 
     void SearchWindow::receiveRows()
@@ -145,7 +256,9 @@ namespace hc::search
         const auto& Cache = session_->Cache();
         const auto& Rows = Cache.Rows();
         if (!jump_.isEmpty()) {
-            const auto It = std::find_if(Rows.cbegin(),Rows.cend(),[this](const auto& R) { return R.path_ == jump_; });
+            const auto It = std::find_if(Rows.cbegin(),Rows.cend(),[this](const auto& R) {
+                return R.path_ == jump_ && R.source_ == jumpSource_;
+            });
             if (It != Rows.cend()) { Select(int(It-Rows.cbegin())); jump_.clear(); }
             else if (!Cache.Complete()) { session_->Next(); return; }
             else jump_.clear();
@@ -161,7 +274,7 @@ namespace hc::search
             rows_.detach();
         }
         rowScope_ = input_.scope_;
-        rowConditions_ = input_.conditions_;
+        rowConditions_ = rowFilters();
         exhausted_ = Cache.Complete() && !Cache.Approximate() && input_.query_.expression_.trimmed().isEmpty()
             && !input_.query_.Media() && !input_.query_.content_;
         if (suggesting_ && candidates_.source_ == query_ && valueField_.isEmpty()) {
@@ -182,6 +295,7 @@ namespace hc::search
         if (!Item.jumpPath_.isEmpty()) {
             if (session_->Status() != IndexSession::State::Results) search(true);
             jump_ = Item.jumpPath_;
+            jumpSource_ = Item.jumpSource_;
             if (session_->Status() == IndexSession::State::Results) receiveRows();
             return;
         }

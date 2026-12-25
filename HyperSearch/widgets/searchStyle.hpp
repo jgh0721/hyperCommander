@@ -103,6 +103,7 @@ namespace hc::search
         G glyph_ = G::None;
         QString hint_, badge_;
         T dot_ = T::Count, textColor_ = T::Fg;
+        bool plainOff_ = false; // 쓸 수 없을 때 강조색을 빼고 글자만 옅게 그린다.
 
         BarButton(QWidget* Parent, QString Name, QString Text, int Width, int Height, Kind Look = Normal)
             : QToolButton(Parent), kind_(Look)
@@ -114,6 +115,21 @@ namespace hc::search
             setFace(this,Height == 24 ? 12 : 15);
         }
 
+    private:
+        void paintOff(QPainter& P)
+        {
+            const auto& C = themeColorsFor(this);
+            const QColor Soft(C.isDark() ? 0x5f5f57 : 0xb9b8a6);
+            const auto Fill = mix(C[T::Win],C[T::Fg],4);
+            frame(P,rect(),Fill,C[T::BtnLine]);
+            P.setFont(font());
+            P.setPen(Soft);
+            if (hint_.isEmpty()) { P.drawText(rect(),Qt::AlignCenter,text()); return; }
+            P.drawText(rect().adjusted(17,0,0,0),Qt::AlignVCenter,text());
+            P.setPen(mix(Fill,Soft,80));
+            P.drawText(rect().adjusted(0,0,-17,0),Qt::AlignVCenter | Qt::AlignRight,hint_);
+        }
+
     protected:
         void paintEvent(QPaintEvent*) override
         {
@@ -121,6 +137,7 @@ namespace hc::search
             const auto& C = themeColorsFor(this);
             const bool On = isChecked() || isDown() || property("active").toBool();
             const bool Hot = isEnabled() && underMouse();
+            if (!isEnabled() && plainOff_) { paintOff(P); return; }
             const auto Ink = kind_ == Primary ? T::OnAccent : On ? T::AccentFg : kind_ == Segment ? T::Fg2 : textColor_;
             auto Fill = kind_ == Primary ? C[T::Accent] : kind_ == Chip || On ? C[T::AccentSoft] :
                 mix(C[T::Win], C[T::Fg], 4);

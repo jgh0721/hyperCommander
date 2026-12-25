@@ -210,6 +210,7 @@ public:
     void setTheme(Theme theme) override;
 
 signals:
+    void RemoteFindNext();
     void ContentChanged();
     void EncodingRequested(const QString& Encoding);
     void encodingChanged(const QString& encoding);

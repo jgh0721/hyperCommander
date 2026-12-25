@@ -76,6 +76,68 @@ private slots:
         QVERIFY(OpenScope(Test.path(),Config) != OpenScope(Config,Config));
     }
 
+    void peerPaths()
+    {
+        const QString Pc = "hc://11111111-1111-4111-8111-111111111111/";
+        const auto Folder = Pc + "D:/%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8";
+        for (const auto& Path : {Pc, Pc + "D:", Folder}) {
+            const OpenRequest Original{Path, {}, {}, false};
+            const auto Copy = OpenRequest::Decode(Original.Encode());
+            QVERIFY2(Copy,qPrintable(Path));
+            QCOMPARE(Copy->folder_,Path);
+            QVERIFY(!AbsoluteFolder(Path));
+        }
+        for (const auto& Bad : {QString("hc:/C:/x"),QString("hc://PC/D:/x"),Pc + "D:/../x",Pc + "D:/",Pc + "D:/a.zip!/b",
+            QString("HC://11111111-1111-4111-8111-111111111111/D:"),QString("sftp://11111111-1111-4111-8111-111111111111/home")})
+            QVERIFY2(!OpenRequest::Decode(OpenRequest{Bad}.Encode()),qPrintable(Bad));
+        OpenRequest Add;
+        Add.page_ = "addPc";
+        QVERIFY(OpenRequest::Decode(Add.Encode()));
+
+        // HC에서 넘긴 자리는 그대로 범위가 된다. 압축 안이면 압축 파일이 있는 폴더다.
+        for (const auto& Path : {Pc, Pc + "D:", Folder}) {
+            const auto Args = SearchArguments("C:/x","C:/x",Path);
+            QCOMPARE(Args,QStringList({"--scope",Path}));
+            const auto Request = Launch::Parse(QStringList{"HyperSearch"} + Args);
+            QVERIFY(Request);
+            QCOMPARE(Request->scope_.value_or("x"),Path);
+        }
+        QCOMPARE(SearchArguments("C:/x","C:/x",Folder + "/a.zip!/b"),QStringList({"--scope",Folder}));
+        QCOMPARE(SearchArguments("C:/x","C:/x","hc://PC/D:/x"),QStringList({"--scope="}));
+        for (const auto* Bad : {"hc://PC/D:/x","hc:","HC://11111111-1111-4111-8111-111111111111/D:"})
+            QVERIFY2(!Launch::Parse({"HyperSearch","--scope",Bad}),Bad);
+    }
+
+    void peerSend()
+    {
+        QTemporaryDir Root;
+        const auto Scope = OpenScope(Root.path(), Root.path());
+        QList<OpenRequest> Seen;
+        OpenReceiver Receiver(nullptr, [] { return 1; }, [&](const auto& R) { Seen.append(R); });
+        QVERIFY(Receiver.Listen(Scope));
+        HcBridge Bridge({Root.path(),Root.path(),[](const auto&) { return GetCurrentProcessId(); },{}});
+        QSignalSpy Done(&Bridge,&HcBridge::completed);
+        const QString Pc = "hc://11111111-1111-4111-8111-111111111111/";
+        Bridge.OpenLocation(Pc + "D:/a/%EA%B2%AC%EC%A0%81%EC%84%9C%20v2.xlsx");
+        Bridge.SendToPanel(Pc + "D:/a",true,false);
+        Bridge.OpenLocation(Pc + "D:/a.txt");
+        Bridge.OpenSettings(HcBridge::Page::AddPc);
+        QTRY_COMPARE_WITH_TIMEOUT(Done.size(),4,8000);
+        QTRY_COMPARE(Seen.size(),4);
+        QCOMPARE(Seen[0].folder_,Pc + "D:/a");
+        QCOMPARE(Seen[0].cursor_,"견적서 v2.xlsx");
+        QCOMPARE(Seen[1].folder_,Pc + "D:/a");
+        QVERIFY(Seen[1].cursor_.isEmpty() && !Seen[1].newTab_);
+        QCOMPARE(Seen[2].folder_,Pc + "D:");
+        QCOMPARE(Seen[2].cursor_,"a.txt");
+        QCOMPARE(Seen[3].page_,"addPc");
+        for (const auto& Bad : {QString("hc://PC/D:/x"),QString("hc:/x"),Pc + "D:",Pc + "D:/a.zip!/b"}) {
+            Bridge.OpenLocation(Bad);
+            QCOMPARE(Done.last().first().value<Result>(),Result::Rejected);
+        }
+        QCOMPARE(Seen.size(),4);
+    }
+
     void zOrder()
     {
         using C = HcBridge::Candidate;

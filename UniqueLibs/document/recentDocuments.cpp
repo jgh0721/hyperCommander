@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "recentDocuments.hpp"
+#include "remotePath.hpp"
 
 /// 모듈
 
@@ -149,6 +150,7 @@ namespace hc::document
         QString FolderText( const QString& Path )
         {
             // 문자열만 다룬다. QFileInfo 의 경로 계산은 디스크를 읽지 않는다.
+            if (RemotePath(Path)) return Path.section('/', 0, -2);
             const auto Parent = QFileInfo( Path ).absolutePath();
             const auto Name   = QFileInfo( Parent ).fileName();
             // 루트 바로 아래 파일은 생략할 상위 폴더가 없으므로 루트를 그대로 보인다.
@@ -163,7 +165,7 @@ namespace hc::document
                 const auto Root = Path.left( 3 ).toUpper();
                 auto State = RecentPathProbe::State::Unchecked;
                 // UNC · 원격 드라이브는 확인하지 않는다. 예산을 넘긴 드라이브의 나머지 항목도 건너뛴다.
-                if( !SlowRoots.contains( Root ) && hc::filetools::LocalFolder( Path ) ) {
+                if( !RemotePath(Path) && !SlowRoots.contains( Root ) && hc::filetools::LocalFolder( Path ) ) {
                     QElapsedTimer Clock;
                     Clock.start();
                     const bool Exists = QFileInfo::exists( Path );
@@ -178,6 +180,7 @@ namespace hc::document
     QString RecentKey( const QString& Path )
     {
         if( Path.isEmpty() ) return {};
+        if (RemotePath(Path)) return Path;
         return QDir::cleanPath( QFileInfo( Path ).absoluteFilePath() ).toCaseFolded();
     }
 
@@ -305,7 +308,7 @@ namespace hc::document
     void RecentDocumentStore::Record( RecentDocument Document )
     {
         if( Document.path_.trimmed().isEmpty() ) return;
-        Document.path_ = QDir::toNativeSeparators( QDir::cleanPath( QFileInfo( Document.path_ ).absoluteFilePath() ) );
+        if (!RemotePath(Document.path_)) Document.path_ = QDir::toNativeSeparators( QDir::cleanPath( QFileInfo( Document.path_ ).absoluteFilePath() ) );
         if( !Document.openedAt_.isValid() ) Document.openedAt_ = QDateTime::currentDateTime();
         Operation Op;
         Op.kind_     = Operation::Kind::Record;

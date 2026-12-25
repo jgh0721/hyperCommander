@@ -1,0 +1,166 @@
+﻿#include "stdafx.h"
+#include "peerCommands.hpp"
+
+/// 고유 라이브러리
+#include "panelSessions.hpp"
+/// 플랫폼/프레임워크 헤더파일
+#include <QAction>
+#include <QCborArray>
+
+namespace hc::remote::panel
+{
+    using namespace hc::operations;
+
+    bool ChangesFiles(const QString &Command)
+    {
+        static const QSet<QString> Commands{"hc.file.move", "hc.file.rename", "hc.file.batchRename", "hc.file.mkdir", "hc.file.new", "hc.file.delete",
+            "hc.file.attributes", "hc.archive.create", "hc.archive.extract", "hc.iso.create", "hc.clipboard.cut", "hc.clipboard.paste"};
+        return Commands.contains(Command);
+    }
+
+    QString ReadOnlyReason(const QString &PathText)
+    {
+        const auto Key = IsPeer(PathText) ? PathText.section('/', 2, 2) : QString();
+        return Key.isEmpty() || !Sessions::Shared().ReadOnly(Key) ? QString()
+            : QObject::tr("%1에서 이 PC에 읽기만 허용했습니다. 바꾸려면 그 PC의 연결 설정에서 권한을 바꾸세요.").arg(PcLabel(Key));
+    }
+
+    QString ReadOnlyReason(const storage::Locator &At) { return ReadOnlyReason(QString::fromStdString(At.root_)); }
+
+    QString BlockedReason(const storage::Locator &At, const QString &Command)
+    {
+        if (!IsPeer(At) || !ChangesFiles(Command))
+            return {};
+        if (const auto Denied = ReadOnlyReason(At); !Denied.isEmpty())
+            return Denied;
+        if (At.kind_ != storage::LocatorKind::Archive || Command == "hc.archive.extract")
+            return {};
+        // 압축 파일 하나의 항목은 그 PC가 지운다. 압축 속 압축은 받아 온 사본이라 고쳐도 그 PC에 남지 않는다.
+        return Command == "hc.file.delete" && At.nesting_.size() == 1 ? QString()
+            : QObject::tr("다른 PC의 압축 파일 안에서는 이 명령을 쓸 수 없습니다. 압축을 푼 뒤 바꾸세요.");
+    }
+
+    void EnableCommand(QAction *Command, const QString &Id, bool Enabled, const QString &Denied)
+    {
+        if (!Command)
+            return;
+        const bool Blocked = Enabled && !Denied.isEmpty() && ChangesFiles(Id);
+        const auto Own = Command->property("hc.ownToolTip");
+        if (Blocked && Command->toolTip() != Denied)
+        {
+            if (!Own.isValid())
+                Command->setProperty("hc.ownToolTip", Command->toolTip());
+            Command->setToolTip(Denied);
+        }
+        else if (!Blocked && Own.isValid())
+        {
+            Command->setToolTip(Own.toString());
+            Command->setProperty("hc.ownToolTip", {});
+        }
+        Command->setEnabled(Enabled && !Blocked);
+    }
+
+    storage::Locator Outside(storage::Locator At)
+    {
+        if (At.kind_ != storage::LocatorKind::Archive)
+            return At;
+        At.nesting_.clear();
+        At.kind_ = storage::LocatorKind::Plugin;
+        return remote::Parent(At).value_or(At);
+    }
+
+    QString FolderOnPc(const storage::Locator &At) { return PcFolder(Outside(At)); }
+
+    std::optional<storage::Locator> OnPc(const QString &Pc, const QString &Path)
+    {
+        if (Path.size() < 2 || Path[1] != ':')
+            return {};
+        const auto First = ParsePath("hc://" + Pc + '/');
+        return First ? Within(*First, Path, {}) : std::nullopt;
+    }
+
+    std::vector<storage::Locator> ChangedFolders(const JobMetadata &Meta)
+    {
+        std::vector<storage::Locator> Found;
+        const auto Add = [&](const std::string &Text, bool Itself) {
+            const auto At = IsPeer(QString::fromStdString(Text)) ? ParsePath(QString::fromStdString(Text)) : std::nullopt;
+            if (!At)
+                return;
+            const auto Folder = Outside(*At);
+            if (Itself && At->kind_ != storage::LocatorKind::Archive)
+                Found.push_back(Folder);
+            if (const auto Up = At->kind_ == storage::LocatorKind::Archive ? std::optional(Folder) : remote::Parent(Folder))
+                Found.push_back(*Up);
+        };
+        if (Meta.kind_ != JobKind::Copy && Meta.kind_ != JobKind::Extract)
+            Add(Meta.source_, false);
+        Add(Meta.destination_, true);
+        return Found;
+    }
+
+    PeerWork ExtractWork(const storage::Locator &From, std::vector<storage::EntrySnapshot> Sources,
+                         std::shared_ptr<storage::ISelectionManifest> Selection, const ExtractChoice &Choice)
+    {
+        PeerWork Work;
+        Work.pc_ = Id(From);
+        Work.op_ = "extract";
+        Work.sources_ = std::move(Sources);
+        Work.selection_ = std::move(Selection);
+        Work.destination_ = Choice.destination_;
+        Work.createParents_ = true;
+        Work.options_ = {{6, Choice.conflict_}, {8, true}, {11, Choice.paths_}, {12, Choice.separate_}, {13, Choice.pattern_}};
+        return Work;
+    }
+
+    std::optional<PeerWork> ArchiveWork(const storage::Locator &From, const plugins::ArchiveCreateRequest &Request,
+                                        std::shared_ptr<storage::ISelectionManifest> Selection, std::optional<storage::Password> Secret)
+    {
+        PeerWork Work;
+        Work.pc_ = Id(From);
+        Work.op_ = "createArchive";
+        Work.sources_ = Request.sources_;
+        Work.selection_ = std::move(Selection);
+        Work.destination_ = OnPc(Work.pc_, QString::fromStdString(Request.output_.root_));
+        if (!Work.destination_)
+            return {};
+        Work.createParents_ = true;
+        const auto &Parts = Request.composition_;
+        QCborMap Settings{{13, Parts.includeSubdirectories_}, {14, Parts.OmitSelectedFolderRoot()}};
+        if (Request.volumeBytes_)
+            Settings.insert(11, qint64(Request.volumeBytes_));
+        if (Request.selfExtracting_)
+            Settings.insert(12, true);
+        const auto Number = [&](int Key, const auto &Value) { if (Value) Settings.insert(Key, qint64(*Value)); };
+        if (const auto *Seven = std::get_if<plugins::SevenZipCreateSettings>(&Request.settings_))
+        {
+            Settings.insert(1, int(Seven->level_));
+            Settings.insert(2, int(Seven->method_));
+            Number(3, Seven->dictionaryBytes_);
+            Number(4, Seven->wordSize_);
+            Number(5, Seven->threads_);
+            Settings.insert(6, int(Seven->solid_));
+            Number(7, Seven->solidBlockBytes_);
+            if (Seven->encrypt_)
+                Settings.insert(8, true);
+            if (Seven->encrypt_ && Seven->encryptHeaders_)
+                Settings.insert(9, true);
+            Settings.insert(10, Seven->verifyContents_);
+        }
+        else if (const auto *Iso = std::get_if<plugins::IsoCreateSettings>(&Request.settings_))
+        {
+            Settings.insert(10, Iso->verifyContents_);
+            Settings.insert(15, int(Iso->profile_));
+            Settings.insert(16, QString::fromStdString(Iso->volumeLabel_));
+            Settings.insert(17, Iso->shareDuplicateContents_);
+            Settings.insert(18, qint64(Iso->maxImageBytes_));
+            Settings.insert(19, Iso->preserveEntryTimes_);
+        }
+        else
+            return {};
+        Work.options_ = {{6, "ask"}, {10, QString::fromStdString(Request.format_)}, {11, Parts.preservePaths_},
+            {12, Parts.separateArchives_}, {14, Settings}};
+        if (Secret)
+            Work.password_ = std::make_shared<storage::Password>(std::move(*Secret));
+        return Work;
+    }
+} // namespace hc::remote::panel

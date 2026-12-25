@@ -1,8 +1,11 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/passwords/passwordUi.hpp"
 #include "qtWorkspaceRestore.hpp"
+#include "remote/panelLocation.hpp"
 #include "builtInFsModel.hpp"
 #include "qtPluginHostSettings.hpp"
 #include "storageProviders.hpp"
+#include "plugin/wfxMount.hpp"
 #include "fileContainerOpen.hpp"
 #include "pluginHost/hostedDataProviders.hpp"
 #include <QtConcurrent>
@@ -42,6 +45,83 @@ void NativeRoot(CFSModel* Model, const Locator& Location, const nsHC::TySpFileSy
         ? Cached : nsHC::TySpFileSystem(new WorkspaceNative(Root, Location.kind_)));
     Model->SetCurrentPath(Path.mid(Root.size()));
 }
+
+// 압축 파일을 연 상태로 되돌린다. Source 는 가장 바깥 압축 파일, Parent 는 그 파일이 있는 폴더를 여는 함수다.
+void restoreArchive(CFSModel* Model, const hc::workspace::TabState& Tab, const QString& Ticket, const Locator& Source,
+    std::shared_ptr<IStorageProvider> Reader, std::function<void()> Parent, std::function<void(const Error&)> Failed)
+{
+    auto Candidates = hc::navigation::FileContainerCandidates();
+    std::erase_if(Candidates, [](const auto& Choice) { return Choice.dopus_; });
+    using OpenResult = Result<std::vector<hc::navigation::OpenedContainer>>;
+    auto* Watcher = new QFutureWatcher<OpenResult>(Model);
+    auto Stop = std::make_shared<std::stop_source>(); Model->setProperty("hc.restorePending", true);
+    QObject::connect(Watcher, &QObject::destroyed, [Stop] { Stop->request_stop(); });
+    QObject::connect(Model, &CFSModel::NavigationCancelled, Watcher, [Stop] { Stop->request_stop(); });
+    QObject::connect(Watcher, &QFutureWatcher<OpenResult>::finished, Model, [Model, Watcher, Ticket, Tab, Source, Parent = std::move(Parent), Failed = std::move(Failed)] {
+        auto Result = Watcher->future().takeResult(); Watcher->deleteLater();
+        if (Model->property("hc.restoreTicket").toString() != Ticket || !Model->HasPlaceholder()) return;
+        Model->setProperty("hc.restorePending", false);
+        if (!Result.HasValue()) { Failed(Result.Failure()); return; }
+        Parent();
+        const auto Remote = hc::remote::panel::Path(Source);
+        QString Display = Remote.isEmpty() ? QString::fromStdString(Source.root_) : Remote;
+        auto Mount = Source;
+        for (std::size_t Level = 0; Level < Result.Value().size(); ++Level) {
+            auto& Opened = Result.Value()[Level]; const auto Wcx = TySpWCX(new CTCPlugInWCX);
+            Wcx->LoadWCX(Opened.choice_.wcx_, Opened.backend_); Wcx->OpenArchive(QString::fromStdString(Opened.location_.root_));
+            auto* Pack = new nsHC::CFSPack(Display, Wcx); Pack->SetParent(Model->GetCurrentPath());
+            Pack->SetArchiveChain(Opened.location_, Opened.ancestors_); Pack->UseReadProvider(Opened.reader_);
+            const auto& Hop = Tab.location_.nesting_[Level];
+            if (!Remote.isEmpty()) {
+                Mount.kind_ = LocatorKind::Archive; Mount.nesting_.push_back({"wcx", "/"});
+                Pack->setProperty("hc.remoteMount", hc::remote::panel::Path(Mount));
+                Mount.nesting_.back() = Hop;
+            }
+            Model->AppendRoot(nsHC::TySpFileSystem(Pack));
+            auto Internal = QString::fromStdString(Hop.entry_);
+            if (!Internal.startsWith('/')) Internal.prepend('/');
+            Model->SetCurrentPath(Level + 1 == Result.Value().size() ? Internal : QFileInfo(Internal).path()); Display += Internal;
+        }
+        Model->ClearPlaceholder(); Model->Refresh();
+    });
+    Watcher->setFuture(QtConcurrent::run([Candidates = std::move(Candidates), Tab, Source, Reader = std::move(Reader), Stop]() mutable -> OpenResult {
+        OperationContext Context; Context.stopToken_ = Stop->get_token();
+        // 원격 압축 파일은 먼저 임시 사본을 받는다. 멈춘 전송은 연결 쪽 시간 제한이 끝낸다.
+        if (!hc::remote::panel::IsRemote(Source)) Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        std::vector<hc::navigation::OpenedContainer> Opened;
+        for (std::size_t Level = 0; Level < Tab.location_.nesting_.size(); ++Level) {
+            hc::navigation::ContainerRequest Request; Request.candidates_ = Candidates;
+            if (Level + 1 == Tab.location_.nesting_.size() && !Tab.provider_.isEmpty())
+                std::erase_if(Request.candidates_, [&](const auto& Choice) { return Choice.options_.manifestPath_.compare(Tab.provider_, Qt::CaseInsensitive) != 0; });
+            if (!Level) {
+                Request.entry_.locator_ = Source; Request.source_ = Reader;
+            } else {
+                Request.source_ = Opened.back().reader_; Request.entry_.locator_ = Opened.back().location_;
+                Request.entry_.locator_.nesting_.back().entry_ = Tab.location_.nesting_[Level - 1].entry_;
+                Request.ancestors_ = Opened.back().ancestors_; Request.ancestors_.push_back(Opened.back().backend_);
+            }
+            auto Result = hc::navigation::OpenFileContainer(std::move(Request), Context); if (!Result.HasValue()) return Result.Failure();
+            Opened.push_back(std::move(Result.Value()));
+        }
+        return Opened;
+    }));
+}
+}
+
+void RestoreRemoteArchive(CFSModel* Model, const Locator& Target, const hc::remote::StorageRoute& Route, std::function<void(const Error&)> Failed)
+{
+    auto Source = Target; Source.kind_ = LocatorKind::Plugin; Source.nesting_.clear();
+    hc::workspace::TabState Tab; Tab.location_ = Target;
+    const auto Ticket = Model->property("hc.restoreTicket").toString();
+    if (!Model->HasPlaceholder()) Model->SetPlaceholder(Target, QObject::tr("위치 연결 중…"), true);
+    Model->setProperty("hc.restoreTicket", Ticket);
+    Model->setProperty("hc.workspaceProvider", {}); Model->setProperty("hc.workspaceNativeRoot", {});
+    restoreArchive(Model, Tab, Ticket, Source, Route.reader_, [Model, Source, Route] {
+        const auto Folder = hc::remote::panel::Path(hc::remote::panel::Up(Source).value_or(Source));
+        const auto Root = Folder.section('/', 0, 2) + '/';
+        Model->SetRoot(nsHC::TySpFileSystem(new nsHC::CFSPlugin(*hc::remote::panel::ParsePath(Root), Route.reader_, Route.writer_)));
+        Model->SetCurrentPath(Folder.mid(Root.size() - 1).replace('/', '\\'));
+    }, std::move(Failed));
 }
 
 void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Tab, nsHC::TySpFileSystem Native)
@@ -54,6 +134,18 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
     Model->setProperty("hc.workspaceProvider", Tab.provider_); Model->setProperty("hc.workspaceNativeRoot", Tab.nativeRoot_);
     Model->setProperty("hc.restoreTicket", Ticket);
     const auto& Location = Tab.location_;
+    if (hc::remote::panel::IsRemote(Location)) {
+        const auto Uri = hc::remote::panel::Path(Location);
+        const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+        const auto Profile = hc::remote::panel::Profile(Profiles, hc::remote::panel::Id(Location));
+        Model->setProperty("hc.workspaceProvider", {});
+        Model->setProperty("hc.workspaceNativeRoot", {});
+        Model->setProperty("hc.restorePending", false);
+        Model->SetPlaceholder(Location, Uri.isEmpty() ? QObject::tr("잘못된 원격 위치입니다.")
+            : Profile.isEmpty() ? QObject::tr("삭제되었거나 등록되지 않은 연결입니다.") : QObject::tr("연결 안 됨"));
+        if (!Uri.isEmpty()) emit Model->sigChangedDirectory(Uri);
+        return;
+    }
     const auto Root = Model->GetRoot();
     if (Location.kind_ == LocatorKind::Local && Location.nesting_.empty() && Root && !Root->IsRemote()
         && Model->ProviderEnabled() && !Model->HasNavigationFallback()
@@ -84,53 +176,11 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
         && std::ranges::all_of(Location.nesting_, [](const ContainerHop& Hop) { return Hop.provider_ == "wcx"; })) {
         const auto Path = QString::fromStdString(Location.root_);
         if (!QDir::isAbsolutePath(Path)) { Model->SetPlaceholder(Location, QObject::tr("전체 경로가 필요합니다.")); return; }
-        auto Candidates = hc::navigation::FileContainerCandidates();
-        std::erase_if(Candidates, [](const auto& Choice) { return Choice.dopus_; });
-        using OpenResult = Result<std::vector<hc::navigation::OpenedContainer>>;
-        auto* Watcher = new QFutureWatcher<OpenResult>(Model);
-        auto Stop = std::make_shared<std::stop_source>(); Model->setProperty("hc.restorePending", true);
-        QObject::connect(Watcher, &QObject::destroyed, [Stop] { Stop->request_stop(); });
-        QObject::connect(Model, &CFSModel::NavigationCancelled, Watcher, [Stop] { Stop->request_stop(); });
-        QObject::connect(Watcher, &QFutureWatcher<OpenResult>::finished, Model, [Model, Watcher, Ticket, Tab, Native, Path] {
-            auto Result = Watcher->future().takeResult(); Watcher->deleteLater();
-            if (Model->property("hc.restoreTicket").toString() != Ticket || !Model->HasPlaceholder()) return;
-            Model->setProperty("hc.restorePending", false);
-            if (!Result.HasValue()) { Model->SetPlaceholder(Tab.location_, QString::fromStdString(Result.Failure().code_)); return; }
-            auto Parent = Tab.location_; Parent.kind_ = Path.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local;
-            Parent.nesting_.clear(); Parent.root_ = QFileInfo(Path).absolutePath().toStdString(); NativeRoot(Model, Parent, Native);
-            QString Display = Path;
-            for (std::size_t Level = 0; Level < Result.Value().size(); ++Level) {
-                auto& Opened = Result.Value()[Level]; const auto Wcx = TySpWCX(new CTCPlugInWCX);
-                Wcx->LoadWCX(Opened.choice_.wcx_, Opened.backend_); Wcx->OpenArchive(QString::fromStdString(Opened.location_.root_));
-                auto* Pack = new nsHC::CFSPack(Display, Wcx); Pack->SetParent(Model->GetCurrentPath());
-                Pack->SetArchiveChain(Opened.location_, Opened.ancestors_); Pack->UseReadProvider(Opened.reader_);
-                Model->AppendRoot(nsHC::TySpFileSystem(Pack));
-                const auto Internal = QString::fromStdString(Tab.location_.nesting_[Level].entry_);
-                Model->SetCurrentPath(Level + 1 == Result.Value().size() ? Internal : QFileInfo(Internal).path()); Display += Internal;
-            }
-            Model->ClearPlaceholder(); Model->Refresh();
-        });
-        Watcher->setFuture(QtConcurrent::run([Candidates = std::move(Candidates), Tab, Stop]() mutable -> OpenResult {
-            OperationContext Context; Context.stopToken_ = Stop->get_token(); Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-            std::vector<hc::navigation::OpenedContainer> Opened;
-            for (std::size_t Level = 0; Level < Tab.location_.nesting_.size(); ++Level) {
-                hc::navigation::ContainerRequest Request; Request.candidates_ = Candidates;
-                if (Level + 1 == Tab.location_.nesting_.size() && !Tab.provider_.isEmpty())
-                    std::erase_if(Request.candidates_, [&](const auto& Choice) { return Choice.options_.manifestPath_.compare(Tab.provider_, Qt::CaseInsensitive) != 0; });
-                if (!Level) {
-                    const auto Path = QString::fromStdString(Tab.location_.root_);
-                    Request.entry_.locator_ = {Path.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local, Tab.location_.root_};
-                    Request.source_ = MakeNativeReadProvider(Request.entry_.locator_.kind_);
-                } else {
-                    Request.source_ = Opened.back().reader_; Request.entry_.locator_ = Opened.back().location_;
-                    Request.entry_.locator_.nesting_.back().entry_ = Tab.location_.nesting_[Level - 1].entry_;
-                    Request.ancestors_ = Opened.back().ancestors_; Request.ancestors_.push_back(Opened.back().backend_);
-                }
-                auto Result = hc::navigation::OpenFileContainer(std::move(Request), Context); if (!Result.HasValue()) return Result.Failure();
-                Opened.push_back(std::move(Result.Value()));
-            }
-            return Opened;
-        }));
+        const auto Kind = Path.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local;
+        restoreArchive(Model, Tab, Ticket, {Kind, Location.root_}, MakeNativeReadProvider(Kind), [Model, Tab, Native, Path, Kind] {
+            auto Parent = Tab.location_; Parent.kind_ = Kind; Parent.nesting_.clear();
+            Parent.root_ = QFileInfo(Path).absolutePath().toStdString(); NativeRoot(Model, Parent, Native);
+        }, [Model, Tab](const Error& Failure) { Model->SetPlaceholder(Tab.location_, QString::fromStdString(Failure.code_)); });
         return;
     }
     if (Location.kind_ != LocatorKind::Plugin || Tab.provider_.isEmpty() || !Location.nesting_.empty()) {
@@ -181,11 +231,13 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
                 auto Started = PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, {}, Operation, Options.defaultIniPath_);
                 if (!Started.HasValue()) return Started.Failure();
                 auto Process = std::shared_ptr<PluginProcess>(Started.Value().release(), [](PluginProcess* Value) { (void)QtConcurrent::run([Value] { delete Value; }); });
+                if (Format == PluginFormat::Wfx) Process->SetWfxInteraction(hc::passwords::StartWfxInteraction);
                 auto Store = MakeNativeContentStore(QDir::tempPath().toStdString()); if (!Store.HasValue()) return Store.Failure();
                 const ProviderId Session{QUuid::createUuid().toString(QUuid::Id128).toStdString()};
                 auto Storage = Format == PluginFormat::DopusVfs ? MakeHostedDopusVfsProvider(Process, Session, Store.Value(), Options.approval_.granted_.contains(Permission::WriteContent), Native)
                     : MakeHostedWfxProvider(Process, Session, Store.Value(), Options.approval_.granted_.contains(Permission::WriteContent));
                 if (!Storage.HasValue()) return Storage.Failure();
+                if (Format == PluginFormat::Wfx) hc::wfx::Mounts::Shared().Register(Session.value_, Process, Options.binaryPath_, Options.manifestPath_);
                 Storage.Value().reader_ = WorkerOwned(std::move(Storage.Value().reader_));
                 if (Storage.Value().writer_) Storage.Value().writer_ = WorkerOwned(std::move(Storage.Value().writer_));
                 return Storage;

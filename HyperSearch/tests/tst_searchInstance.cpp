@@ -191,9 +191,13 @@ private slots:
         QVERIFY(!Seen.last().query_);
         Send({"--background"}, 3);
         QCOMPARE(Seen.last().action_, Launch::Action::Background);
+        // 떠 있는 창에도 다른 PC의 폴더를 주소 그대로 넘긴다.
+        const QString Remote = "hc://11111111-1111-4111-8111-111111111111/D:/%ED%94%84%EB%A1%9C%EC%A0%9D%ED%8A%B8";
+        Send({"--query","견적서","--scope",Remote}, 4);
+        QCOMPARE(Seen.last().scope_.value(), Remote);
         QProcess Quit;
         Quit.start(qApp->applicationDirPath() + "/HyperSearch.exe", {"--config-dir",Test.path(),"--quit"});
-        QTRY_COMPARE(Seen.size(), 4);
+        QTRY_COMPARE(Seen.size(), 5);
         QTRY_COMPARE(Quit.state(), QProcess::NotRunning);
         QCOMPARE(Quit.exitCode(), 0);
         QCOMPARE(Seen.last().action_, Launch::Action::Quit);

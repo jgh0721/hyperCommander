@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "fileToolsDialogs.hpp"
+#include "UniqueLibs/remote/panelName.hpp"
 #include "commonLibs/Qt/elidedLabel.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -29,7 +30,8 @@ void SaveToolGeometry(QDialog* Dialog, const QString& Key) {
 }
 NewFileDialog::NewFileDialog(const QString& Folder, bool Supported, QWidget* Parent)
     : DialogShell(tr("새 파일 만들기"), Parent), folder_(Folder), supported_(Supported) {
-    setObjectName("hc.newFile"); resize(680, 520); SetSummary(QDir::toNativeSeparators(Folder));
+    setObjectName("hc.newFile"); resize(680, 520);
+    SetSummary(remote::panel::IsRemote(Folder) ? remote::panel::Readable(Folder) : QDir::toNativeSeparators(Folder));
     RestoreToolGeometry(this, "newFileGeometry");
     controls_ = new QWidget(this); auto* Layout = new QVBoxLayout(controls_); Layout->setContentsMargins(0,0,0,0); BodyLayout()->addWidget(controls_);
     auto* Form = new QFormLayout; Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Layout->addLayout(Form);
@@ -76,22 +78,29 @@ QStringList NewFileDialog::EditorArguments() const {
 void NewFileDialog::SetProvider(std::shared_ptr<storage::IWritableStorage> Writer, storage::Locator Location,
     std::function<storage::Result<operations::JobHandle>(operations::PreparedJob)> Submit, std::function<void(const std::string&)> Cancel) {
     writer_ = std::move(Writer); location_ = std::move(Location); submit_ = std::move(Submit); cancel_ = std::move(Cancel);
-    supported_ = bool(writer_) && bool(submit_); open_->setEnabled(location_.kind_ != storage::LocatorKind::Plugin); validate();
+    supported_ = bool(writer_) && bool(submit_);
+    open_->setEnabled(location_.kind_ != storage::LocatorKind::Plugin);
+    if (!open_->isEnabled()) open_->setChecked(false);
+    validate();
 }
 void NewFileDialog::done(int Result) { SaveToolGeometry(this, "newFileGeometry"); QDialog::done(Result); }
 void NewFileDialog::accept() {
     if (busy_ || !AcceptButton()->isEnabled()) return;
     if (submit_) {
-        auto Prepared = filetools::PrepareCreate(writer_, location_, name_->text(), type_, bom_->isChecked(), {}, {}, true);
+        const auto Resolve = remote::panel::NewName(location_, settings::AppSettings().CommittedObject()["connections"].toObject());
+        auto Prepared = filetools::PrepareCreate(writer_, location_, name_->text(), type_, bom_->isChecked(), {}, {}, true, Resolve);
         if (!Prepared.HasValue()) { SetMessage(hc::ui::ErrorText(Prepared.Failure()), true); return; }
         auto Submitted = submit_(std::move(Prepared.Value()));
         if (!Submitted.HasValue()) { SetMessage(hc::ui::ErrorText(Submitted.Failure()), true); return; }
         busy_ = true; controls_->setEnabled(false); SetAcceptEnabled(false); CancelButton()->setEnabled(true); SetMessage(tr("작업 관리자를 통해 파일을 만들고 있습니다…"));
         const auto Handle = Submitted.Value(); jobId_ = Handle.id_; const auto Name = name_->text(); auto* Timer = new QTimer(this);
-        connect(Timer, &QTimer::timeout, this, [this, Timer, Handle, Name] {
+        connect(Timer, &QTimer::timeout, this, [this, Timer, Handle, Name, Resolve] {
             if (Handle.completion_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
             const auto Result = Handle.completion_.get(); Timer->stop(); Timer->deleteLater(); busy_ = false; jobId_.clear(); controls_->setEnabled(true);
-            if (Result.snapshot_.state_ == operations::JobState::Completed) { createdPath_ = QDir(folder_).filePath(Name); QDialog::accept(); }
+            if (Result.snapshot_.state_ == operations::JobState::Completed) {
+                createdPath_ = Resolve ? remote::panel::Path(*Resolve(Name)) : QDir(folder_).filePath(Name);
+                QDialog::accept();
+            }
             else { validate(); SetMessage(Result.snapshot_.error_ ? hc::ui::ErrorText(*Result.snapshot_.error_) : tr("생성을 취소했습니다."), true); }
         }); Timer->start(50); return;
     }

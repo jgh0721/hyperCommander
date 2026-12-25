@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "runtime/compareStorage.hpp"
 #include "archiveCompareView.hpp"
 #include "runtime/controllerMemory.hpp"
 #include "runtime/saveRecovery.hpp"
@@ -70,7 +71,7 @@ namespace hc::compare
     ArchiveCompareView::ArchiveCompareView(const QJsonObject& Comparison, const QStringList& Paths, QWidget* Parent) : ExtensionView(Parent)
     {
         setObjectName("archiveCompareView"); auto* layout = new QVBoxLayout(this);
-        auto* roots = new QLabel(QDir::toNativeSeparators(Paths.join("\n")), this); roots->setTextFormat(Qt::PlainText); roots->setWordWrap(true); layout->addWidget(roots);
+        auto* roots = new QLabel([&] { QStringList Labels; for (const auto &Path : Paths) Labels << CompareDisplay(Path); return Labels.join("\n"); }(), this); roots->setTextFormat(Qt::PlainText); roots->setWordWrap(true); layout->addWidget(roots);
         auto* summary = new QLabel((Comparison["contentsEqual"].toBool() ? (Comparison["rawEqual"].toBool() ? tr("파일·내부 항목 동일") : tr("내부 항목 동일 · 압축 파일 바이트 다름")) : tr("내부 항목 내용 또는 구성 다름")) + tr(" · 읽기 전용"), this);
         summary->setObjectName("archiveSummary"); layout->addWidget(summary);
         auto* row = new QHBoxLayout; auto* search = new QLineEdit(this); search->setObjectName("archiveQuery"); search->setPlaceholderText(tr("내부 경로 검색")); search->setAccessibleName(tr("압축 내부 경로 검색"));
@@ -174,10 +175,10 @@ namespace hc::compare
     {
         if (!session_ || Busy() || readOnly() || Side < 0 || Side > 1) return;
         run([input = input_, current = session_, Side, Path](const Budget& Limits) {
-            const bool newDestination = !Path.isEmpty() && QFileInfo(Path).absoluteFilePath().compare(QFileInfo(current->originals_[Side].path_).absoluteFilePath(), Qt::CaseInsensitive) != 0;
+            const bool newDestination = !Path.isEmpty() && CompareKey(ComparePath(Path)) != CompareKey(ComparePath(current->originals_[Side].path_));
             if (!newDestination) for (const auto& original : current->originals_) { const auto now = ReadFileSnapshot(original.path_, 16 * 1024 * 1024, Limits); if (now.entry_.id_.revision_ != original.entry_.id_.revision_ || now.raw_ != original.raw_) throw Failure("ArchiveInputChanged"); }
             auto next = std::make_shared<ArchiveSession>(*current); auto expected = next->originals_[Side];
-            if (!Path.isEmpty() && QFileInfo(Path).absoluteFilePath() != QFileInfo(expected.path_).absoluteFilePath()) { expected.path_ = QFileInfo(Path).absoluteFilePath(); if (QFileInfo::exists(Path)) expected = ReadFileSnapshot(Path, 16 * 1024 * 1024, Limits); else { expected.exists_ = false; expected.entry_ = {}; } }
+            if (!Path.isEmpty() && ComparePath(Path) != ComparePath(expected.path_)) { expected.path_ = ComparePath(Path); if (CompareInspect(Path, Limits)) expected = ReadFileSnapshot(Path, 16 * 1024 * 1024, Limits); else { expected.exists_ = false; expected.entry_ = {}; } }
             auto protectedInput = input; for (int side = 0; side < 2; ++side) if (side != Side || expected.path_ != current->originals_[side].path_) protectedInput.protectedInputs_.append(current->originals_[side].path_);
             next->originals_[Side] = SaveArchiveSnapshot(protectedInput, expected, next->working_[Side], Limits); Response result{next}; result.saved_ = Side; return result;
         });

@@ -119,6 +119,18 @@ namespace hc::compare
                     if (OnEntry) OnEntry(entry);
                 }
             }
+            int Ordinal(const QJsonValue &Value) const {
+                if (Value.isDouble()) return Value.toInt(-1);
+                if (!Value.isString()) throw Failure("ArchiveMemberOrdinalInvalid");
+                int Index = -1;
+                for (int I = 0; I < int(headers_.size()); ++I) {
+                    if (QString::fromStdString(headers_[I].name_) != Value.toString()) continue;
+                    if (Index >= 0) throw Failure("ArchiveMemberAmbiguous");
+                    Index = I;
+                }
+                if (Index < 0) throw Failure("ArchiveEntryUnavailable");
+                return Index;
+            }
             QByteArray Read(int Ordinal, QFile* Output = nullptr) const {
                 if (Ordinal < 0 || Ordinal >= int(headers_.size()) || headers_[Ordinal].directory_) throw Failure("ArchiveEntryUnavailable");
                 const auto Index = std::uint32_t(Ordinal);
@@ -249,7 +261,8 @@ namespace hc::compare
                     auto archive = std::make_unique<Archive>(codec, std::move(bytes), password.isString() ? password.toString() : QString{}, limits, onEntry, depth < chain.size() || operation == "read" || operation == "read-file" || operation == "read-pair" || operation == "rewrite",
                         depth == 0 ? resources[side].toObject() : QJsonObject{});
                     if (depth == chain.size()) { archives.push_back(std::move(archive)); break; }
-                    if (!chain[depth].isDouble() || chain[depth].toInt(-1) < 0) throw Failure("ArchiveMemberOrdinalInvalid"); bytes = archive->Read(chain[depth].toInt());
+                    if (!chain[depth].isDouble() && operation != "read-file") throw Failure("ArchiveMemberOrdinalInvalid");
+                    bytes = archive->Read(archive->Ordinal(chain[depth]));
                     if (operation == "rewrite" && side == Payload["target"].toInt(-1)) { archive->raw_.clear(); targetLevels.push_back(std::move(archive)); }
                 } catch (const Failure& error) {
                     if (error.code_.find("password") != std::string::npos) throw Failure("ArchivePasswordRequired:" + std::to_string(side) + ":" + std::to_string(depth)); throw;
@@ -282,7 +295,7 @@ namespace hc::compare
             QFile Output(Payload["destination"].toString());
             if (!Output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) throw Failure("ArchiveTemporaryWriteFailed");
             try {
-                const auto Digest = readSide(Side, Payload["ordinal"].toInt(-1), &Output);
+                const auto Digest = readSide(Side, archives[Side]->Ordinal(Payload["ordinal"]), &Output);
                 if (!Output.flush()) throw Failure("ArchiveTemporaryWriteFailed");
                 return {{"status", "Complete"}, {"sha256", QString::fromLatin1(Digest)}};
             } catch (...) { Output.remove(); throw; }

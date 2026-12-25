@@ -166,7 +166,40 @@ namespace hc::ui
         };
         // Stable product identifiers have explicit explanations; originals remain
         // in code_ for diagnostics, journals, scripts and support.
-        if (Code == "tag-disabled")
+        if (Code == "host-wfx-exists") Set(ErrorKind::Changed, QObject::tr("대상에 같은 이름의 파일이 있습니다."));
+        else if (Code == "host-wfx-not-found") Set(ErrorKind::NotFound, QObject::tr("원본 파일을 찾을 수 없습니다."));
+        else if (Code == "host-wfx-read-error") Set(ErrorKind::Unavailable, QObject::tr("플러그인이 원본 파일을 읽지 못했습니다."));
+        else if (Code == "host-wfx-write-error") Set(ErrorKind::Unavailable, QObject::tr("플러그인이 대상 파일에 쓰지 못했습니다."));
+        else if (Code == "host-wfx-cancelled") Set(ErrorKind::Cancelled, QObject::tr("전송을 취소했습니다."));
+        else if (Code == "host-wfx-unsupported") Set(ErrorKind::Unsupported, QObject::tr("플러그인이 이 전송 방식을 지원하지 않습니다."));
+        else if (Code == "host-wfx-resume-allowed") Set(ErrorKind::Changed, QObject::tr("받다 만 파일을 이어받을 수 있습니다."));
+        else if (Code == "host-wfx-ansi-path" || Code == "host-wfx-ansi-name")
+            Set(ErrorKind::InvalidInput, QObject::tr("경로가 너무 길거나 이 플러그인에서 사용할 수 없는 문자가 있습니다."));
+        else if (Code == "wfx-interaction-required") Set(ErrorKind::AccessDenied, QObject::tr("플러그인의 질문에 답하려면 직접 연결하세요."));
+        else if (Code == "wfx-preserved-stage") Set(ErrorKind::Changed, QObject::tr("받은 파일을 작업 폴더에 남겼습니다."));
+        else if (Code == "remote-archive-read-only")
+            Set(ErrorKind::Unsupported, QObject::tr("원격 압축 파일 안은 바꿀 수 없습니다."), QObject::tr("압축을 푼 뒤 바꾸세요."));
+        else if (Code == "peer.scope")
+            Set(ErrorKind::AccessDenied, QObject::tr("그 PC에서 허용한 폴더 밖이거나 허용하지 않은 작업입니다."), QObject::tr("그 PC의 연결 설정에서 허용한 폴더와 권한을 확인하세요."));
+        else if (Code == "peer.job-too-many")
+            Set(ErrorKind::LimitExceeded, QObject::tr("다른 PC에서 실행하는 작업은 한 번에 16,384개까지 고를 수 있습니다."), QObject::tr("나누어 선택한 뒤 다시 실행하세요."));
+        else if (Code == "peer.job-missing")
+            Set(ErrorKind::NotFound, QObject::tr("그 PC에 이 작업의 기록이 없어 결과를 확인할 수 없습니다."), QObject::tr("대상 폴더를 열어 결과를 확인하세요. 자동으로 다시 실행하지 않습니다."));
+        else if (Code == "save.publication-unconfirmed")
+            Set(ErrorKind::Unavailable, QObject::tr("작업 도중 그 PC의 HyperCommander가 종료되어 결과를 확인할 수 없습니다."), QObject::tr("대상 폴더를 열어 결과를 확인하세요. 자동으로 다시 실행하지 않습니다."));
+        else if (Code == "admin.required")
+            Set(ErrorKind::AccessDenied, QObject::tr("그 PC의 관리자 권한이 필요합니다."), QObject::tr("그 PC에서 직접 실행하거나 이 항목을 건너뛰세요."));
+        else if (Code == "peer.lost" || Code == "peer.offline")
+            Set(ErrorKind::Unavailable, QObject::tr("다른 PC와 연결이 끊겼습니다."), QObject::tr("다시 연결한 뒤 시도하세요."));
+        else if (Code == "peer.updating")
+            Set(ErrorKind::Unavailable, QObject::tr("그 PC의 HyperCommander를 업데이트하고 있습니다."), QObject::tr("업데이트가 끝나면 다시 연결합니다."));
+        else if (Code == "file.missing") Set(ErrorKind::NotFound, QObject::tr("그 PC에서 파일이나 폴더를 찾을 수 없습니다."), QObject::tr("목록을 새로 고친 뒤 다시 시도하세요."));
+        else if (Code == "file.readonly") Set(ErrorKind::AccessDenied, QObject::tr("읽기 전용 파일이거나 쓰기가 금지된 위치입니다."), QObject::tr("파일 속성과 위치를 확인하세요."));
+        else if (Code == "file.locked") Set(ErrorKind::InUse, QObject::tr("그 PC의 다른 프로그램이 파일을 사용하고 있습니다."), QObject::tr("파일을 닫은 뒤 다시 시도하세요."));
+        else if (Code == "file.exists") Set(ErrorKind::Changed, QObject::tr("같은 이름의 파일이나 폴더가 이미 있습니다."), QObject::tr("다른 이름을 지정하세요."));
+        else if (Code == "file.full") Set(ErrorKind::DiskFull, QObject::tr("그 PC의 디스크 공간이 부족합니다."), QObject::tr("공간을 확보한 뒤 다시 시도하세요."));
+        else if (Code == "file.failed") Set(ErrorKind::Unavailable, QObject::tr("그 PC에서 파일 작업을 마치지 못했습니다."), QObject::tr("그 PC의 파일과 디스크 상태를 확인한 뒤 다시 시도하세요."));
+        else if (Code == "tag-disabled")
             Set(ErrorKind::Unavailable, QObject::tr("태그 읽기가 꺼져 있습니다."), QObject::tr("설정의 실험실에서 태그 플러그인을 켜세요."));
         else if (Code == "rule-out-of-scope" || Code == "rule-approval")
             Set(ErrorKind::AccessDenied, QObject::tr("승인한 폴더나 동작 범위를 확인하고 규칙을 다시 승인하세요."));
@@ -292,6 +325,25 @@ namespace hc::ui
     {
         auto P = DescribeError(Code);
         if (P.domain_ != ErrorDomain::Application || Code.isEmpty()) return P;
+        const auto Explain = [&](ErrorKind Kind, const QString &Text) {
+            P.kind_ = Kind;
+            P.description_ = Text;
+            P.recovery_.clear();
+            return P;
+        };
+        if (Code == "host.changed") return Explain(ErrorKind::AccessDenied, QObject::tr("서버의 지문이 바뀌어 연결하지 않았습니다. 서버 관리자에게 확인하세요."));
+        if (Code.startsWith("profile.")) return Explain(ErrorKind::NotFound, QObject::tr("저장한 연결을 찾을 수 없습니다. 연결 설정을 확인하세요."));
+        if (Code.startsWith("auth.")) return Explain(ErrorKind::AccessDenied, QObject::tr("로그인하지 못했습니다. 사용자 이름과 인증 방법을 확인하세요."));
+        if (Code == "link.timeout") return Explain(ErrorKind::Timeout, QObject::tr("연결 시간이 초과되었습니다. 다시 시도하세요."));
+        if (Code.startsWith("link.")) return Explain(ErrorKind::Unavailable, QObject::tr("연결이 끊겼습니다. 네트워크를 확인하고 다시 시도하세요."));
+        if (Code.startsWith("broker.")) return Explain(ErrorKind::Unavailable, QObject::tr("연결 중개자와 통신하지 못했습니다. 다시 연결하세요."));
+        if (Code == "name.invalid") return Explain(ErrorKind::InvalidInput, QObject::tr("사용할 수 없는 이름입니다. 다른 이름을 입력하세요."));
+        if (Code == "permission.unsupported") return Explain(ErrorKind::Unsupported, QObject::tr("이 위치에서 지원하지 않는 작업입니다."));
+        if (Code.startsWith("permission.")) return Explain(ErrorKind::AccessDenied, QObject::tr("이 작업을 할 권한이 없습니다. 파일과 폴더의 권한을 확인하세요."));
+        if (Code == "save.changed" || Code == "view.changed") return Explain(ErrorKind::Changed, QObject::tr("원본 파일이 바뀌었습니다. 다시 읽고 변경 내용을 확인하세요."));
+        if (Code.startsWith("save.")) return Explain(ErrorKind::Unavailable, QObject::tr("저장하지 못했습니다. 남은 공간과 파일 권한을 확인하세요."));
+        if (Code == "stream.stale") return Explain(ErrorKind::Unavailable, QObject::tr("파일 연결이 만료되었습니다. 다시 연결하세요."));
+        if (Code.startsWith("view.")) return Explain(ErrorKind::Unavailable, QObject::tr("요청한 부분을 읽지 못했습니다. 파일을 다시 여세요."));
         if(Code=="document-save-target-busy") {P.description_=QObject::tr("현재 저장을 마친 뒤 다른 대상에 저장하십시오.");P.recovery_.clear();return P;}
         if(Code=="document-save-worker-failed") {P.description_=QObject::tr("저장을 완료하지 못했습니다. 편집 내용은 유지됩니다. 다시 저장하거나 다른 이름으로 저장하십시오.");P.recovery_.clear();return P;}
         if(Code.startsWith("epubcheck-")) {P.description_=QObject::tr("EPUBCheck를 통과하지 못했습니다. 기본 검사·EPUBCheck 진단과 설정의 Java·JAR 경로를 확인한 뒤 다시 저장하십시오.");P.recovery_.clear();return P;}

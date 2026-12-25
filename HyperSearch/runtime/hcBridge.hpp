@@ -15,7 +15,7 @@ namespace hc::search
     public:
         enum class Result { Accepted, AlreadyAccepted, Rejected, Timeout, Unavailable };
         Q_ENUM(Result)
-        enum class Page { FileIndex, Theme };
+        enum class Page { FileIndex, Theme, AddPc };
 
         explicit HcBridge(QString Config, QObject* Parent = nullptr);
         void OpenLocation(const QString& File);

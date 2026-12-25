@@ -947,6 +947,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     Check(ExplorerCard, "documentViews/explorer/showAllFiles", tr("모든 파일 보기 (끄면 열 수 있는 문서만)"));
     Check(ExplorerCard, "documentViews/explorer/showHidden", tr("숨김 파일 보기"));
     Check(ExplorerCard, "documentViews/explorer/showAllDrives", tr("문서 모드에서 모든 드라이브 보기"));
+    Check(ExplorerCard, "documentViews/explorer/showComputers", tr("등록한 다른 PC 보기"));
     Check(ExplorerCard, "documentViews/explorer/confirmRecycle", tr("휴지통으로 보내기 전에 묻기"));
     {
         auto* Field = new QLineEdit(this); Field->setObjectName("documentViews/explorer/excludedFolders"); Field->setMaxLength(4096);

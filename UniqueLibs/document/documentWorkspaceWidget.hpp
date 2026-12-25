@@ -51,6 +51,8 @@ namespace hc::document
     class DocumentSettingsDialog;
     class DocumentWindowSize;
     class ExplorerPanel;
+    struct RemoteDocument;
+    struct RemoteWorkspaceState;
     class DocumentWorkspaceWidget : public QWidget
     {
         Q_OBJECT
@@ -251,6 +253,9 @@ namespace hc::document
             const QString& RecoveryPath = {}, const QString& DisplayName = {}, QJsonObject ReadPrefix = {},
             UntitledKind Untitled = UntitledKind::None);
         void save(const std::shared_ptr<Tab>& Tab, const QString& Destination, bool Overwrite = false, bool SaveEpubOriginal = false);
+        // 저장 실패 뒤 편집본을 유지하면서 다시 연결하거나 다른 저장 방법을 고른다.
+        void remoteFailure(const std::shared_ptr<Tab>& Tab, storage::Error Failure);
+        void mergeRemote(const std::shared_ptr<Tab>& Tab, storage::EntrySnapshot Current);
         void startSave(const std::shared_ptr<Tab>& Tab, std::shared_ptr<LocalSave> Request);
         void load(const std::shared_ptr<Tab>& Tab, bool Discard = false, const QString& RecoveryPath = {});
         using ImageNavigation = std::variant<QString, int>;
@@ -358,6 +363,9 @@ namespace hc::document
         std::vector<std::shared_ptr<Tab>> documents_;
         // 탐색기 도구 창 · 워크스페이스 모드(documentWorkspaceExplorer 절).
         ExplorerPanel* explorer_ = nullptr;
+        std::shared_ptr<RemoteWorkspaceState> remoteState_;
+        std::weak_ptr<RemoteDocument> remoteBase_;
+        std::shared_ptr<std::stop_source> folderOpen_, remoteScan_;
         fm::dock::DockWidget* explorerTool_ = nullptr;
         QString workspaceRoot_;
         QTimer* workspaceSave_ = nullptr;
@@ -384,7 +392,13 @@ namespace hc::document
         QString activeDocumentFolder() const;
         void showOpenFolderDialog();
         void openInEditor(const QString& Path, bool Folder);
-        bool bindWorkspace(const QString& Root, WorkspaceOrigin Origin);
+        bool bindWorkspace(const QString& Root, WorkspaceOrigin Origin, const std::optional<workspace::State>& Remote = {});
+        bool openRemoteWorkspace(const QString& Root, WorkspaceOrigin Origin, bool BindOnly = false, const QString& File = {});
+        void ancestorOpened(const QString& File);
+        void refreshComputers();
+        QString displayPath(const QString& Path) const;
+        QString folderName(const QString& Root) const;
+        void renameRemote(const QString& Path, const QString& NewName);
         void unbindWorkspace();
         void restoreWorkspaceDocuments(const workspace::State& State, bool Layout);
         void scheduleWorkspaceSave();
@@ -392,6 +406,8 @@ namespace hc::document
         workspace::State captureWorkspace() const;
         workspace::Store workspaceStore() const;
         void scanWorkspaceProjects();
+        void scanRemoteProjects();
+        void buildWhenLoaded(const std::shared_ptr<Tab>& Target, const QString& Folder);
         void recordRecentWorkspace(const QString& Root);
         void considerAncestors(const QString& Path, const QString& Mode);
         void applyAncestorResult(const QString& Path, const QString& Mode, const QList<workspace::Candidate>& Candidates);

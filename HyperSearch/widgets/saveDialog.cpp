@@ -110,8 +110,9 @@ namespace hc::search
     {
         auto Expression = combined();
         for (const auto& Step : refine_->Stack().Steps()) Expression += " <"+Step+">";
-        auto* Dialog = new SaveDialog(this,{query_,Expression.trimmed(),scope_,options_,input_.query_.content_},prefs_.history_,
-            scopeLabel() + (input_.query_.content_ ? " · 내용" : " · 이름"),
+        const auto Scope = savedScope();
+        auto* Dialog = new SaveDialog(this,{query_,Expression.trimmed(),Scope,options_,input_.query_.content_},prefs_.history_,
+            scopeLabel(Scope) + (input_.query_.content_ ? " · 내용" : " · 이름"),
             prefs_.pages_["font"].toObject()["mono"].toObject()["family"].toString(),KeySuffix(prefs_,"recent"));
         Dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(Dialog,&QDialog::accepted,this,[this,Dialog] {

@@ -51,7 +51,7 @@ private:
     void dismissMenu();
     void navigate(const QString& Path);
 
-    QString fullPath_, pendingPath_;
+    QString fullPath_, pendingPath_, remoteDisplay_;
     QList<Crumb> crumbs_;
     QRect overflow_;
     int firstVisible_ = 0, hover_ = -1, pressed_ = -1, keyboard_ = 0;

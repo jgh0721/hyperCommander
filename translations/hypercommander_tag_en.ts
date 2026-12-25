@@ -4301,4 +4301,43 @@ Same in %1 files</translation>
         <translation>Close</translation>
     </message>
 </context>
+<context>
+    <name>hc::terminal::CTerminalView</name>
+    <message>
+        <source>터미널</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <source>찾기</source>
+        <translation>Find</translation>
+    </message>
+    <message>
+        <source>여러 줄을 붙여 넣기 전에 확인</source>
+        <translation>Confirm before pasting multiple lines</translation>
+    </message>
+    <message>
+        <source>터미널에 여러 줄을 붙여 넣을까요?</source>
+        <translation>Paste multiple lines into the terminal?</translation>
+    </message>
+    <message>
+        <source>붙여넣기(&amp;O)</source>
+        <translation>Paste (&amp;O)</translation>
+    </message>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>Cancel (&amp;C)</translation>
+    </message>
+    <message>
+        <source>복사</source>
+        <translation>Copy</translation>
+    </message>
+    <message>
+        <source>붙여넣기</source>
+        <translation>Paste</translation>
+    </message>
+    <message>
+        <source>화면 지우기</source>
+        <translation>Clear screen</translation>
+    </message>
+</context>
 </TS>

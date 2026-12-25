@@ -11,6 +11,10 @@ namespace hc::passwords
         QString id_, name_;
         QByteArray protectedValue_;
         bool automatic_ = true;
+        // Empty plugin means archive. WFX rows live in a separate array so
+        // older readers never offer these values to an archive.
+        QString plugin_, connection_;
+        bool trusted_ = false;
     };
 
     class Store
@@ -26,6 +30,9 @@ namespace hc::passwords
         bool Add(const QString& Name, const QString& Value, bool Automatic = true);
         bool Edit(int Row, const QString& Name, const QString& Value, bool Automatic);
         bool Remove(int Row);
+        int FindWfx(const QString& Plugin, const QString& Connection) const;
+        bool SaveWfx(const QString& Plugin, const QString& Connection, const QString& Value, bool Trust = false);
+        bool TrustedWfx(const QString& Plugin) const;
         QString Value(int Row) const;
         const QVector<Entry>& Entries() const { return entries_; }
         bool Locked() const { return locked_; }

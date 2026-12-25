@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "UniqueLibs/automation/backgroundController.hpp"
+#include "UniqueLibs/remote/peer/host/model.hpp"
 #include "UniqueLibs/automation/ruleWatch.hpp"
 #include "UniqueLibs/automation/planPreview.hpp"
 #include "UniqueLibs/jobs/fileJobService.hpp"
@@ -82,6 +83,31 @@ void BackgroundTests::watch()
     F.write("one");
     F.close();
     QTRY_VERIFY_WITH_TIMEOUT(Changed.contains(F.fileName()),5000);
+}
+
+void BackgroundTests::receiver()
+{
+    QTemporaryDir Root;
+    settings::Repository Repository(Root.path());
+    auto Jobs = std::make_shared<operations::FileJobService>(operations::FileJobService::Events(), Root.filePath("jobs"), false, false, 2);
+    remote::peer::Model Host;
+    Host.state_.settings_.enabled_ = true;
+    BackgroundController C(Repository, Jobs, qApp, &Host);
+    QVERIFY(!C.KeepAlive());
+    Host.apply_ = [](remote::peer::Settings, QList<remote::peer::Access>) {};
+    QVERIFY(C.KeepAlive());
+    QVERIFY(C.StartAtLogin(false));
+    Host.state_.settings_.login_ = false;
+    QVERIFY(!C.StartAtLogin(false));
+    QVERIFY(C.StartAtLogin(true));
+    QVERIFY(C.KeepAlive());
+    Host.state_.settings_.enabled_ = false;
+    QVERIFY(!C.KeepAlive());
+    QVERIFY(C.StartAtLogin(true));
+    Host.state_.tasks_["a"].append({"job", "copy", 50});
+    QVERIFY(C.KeepAlive());
+    Host.state_.tasks_.clear();
+    QVERIFY(!C.KeepAlive());
 }
 
 void BackgroundTests::lifecycle()

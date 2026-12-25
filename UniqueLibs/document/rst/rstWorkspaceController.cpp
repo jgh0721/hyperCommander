@@ -1000,8 +1000,9 @@ void WorkspaceController::requestPreviewBuild( const bool immediate, const bool 
     request.fallbackPythonExe = pythonEnv_->pythonExe();
     request.builderScript = pythonEnv_->previewBuilderScript();
     request.sourceFile = context->path;
-    const bool Shadow = previewApplyUnsavedEdits_ && view->isModified();
-    request.shadowMaxReadMs = previewUnsavedMaxReadMs_;
+    // 서버나 다른 PC 의 문서는 이 PC 에 빈 파일만 있다. 고치지 않았어도 편집기의 본문으로 만든다.
+    const bool Shadow = view->isStandIn() || ( previewApplyUnsavedEdits_ && view->isModified() );
+    request.shadowMaxReadMs = view->isStandIn() ? -1 : previewUnsavedMaxReadMs_;
     request.stubDoxygenForShadow = previewStubDoxygenWhileTyping_;
     // 가상 프로젝트( 단독 파일 )는 지문을 남기지 않는다. 빌드 산출물이 QTemporaryDir 안이라 세션과 함께
     // 사라지므로 지문이 가리킬 대상이 없다.

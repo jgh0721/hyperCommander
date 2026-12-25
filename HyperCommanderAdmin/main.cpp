@@ -1,9 +1,23 @@
-﻿#include "UniqueLibs/permissionService.hpp"
+﻿#include "stdafx.h"
+#include "service/install/install.hpp"
+#include "service/install/firewall.hpp"
+#include "UniqueLibs/permissionService.hpp"
 #include "UniqueLibs/nativeFileElevation.hpp"
 #include "UniqueLibs/fileLockService.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
 #include "HyperCommanderUpdater/updateTransaction.hpp"
 int main(int Argc, char** Argv) {
+    if (Argc >= 2 && (!strncmp(Argv[1], "--admin-", 8) || !strcmp(Argv[1], "--approved-job"))) {
+        if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)
+            || !SetDllDirectoryW(L"")) return ERROR_ACCESS_DENIED;
+        QCoreApplication App(Argc, Argv);
+        QCoreApplication::setLibraryPaths({});
+        if (Argc == 4 && !strcmp(Argv[1], "--admin-firewall"))
+            return hc::permissions::Elevated() ? hc::remote::admin::Firewall(App.arguments()) : ERROR_ELEVATION_REQUIRED;
+        if (Argc == 2 && !strcmp(Argv[1], "--admin-service")) return hc::remote::admin::Dispatch();
+        if (Argc == 3 && !strcmp(Argv[1], "--approved-job")) return hc::remote::admin::ApprovedJob(App.arguments()[2]);
+        return hc::remote::admin::Maintenance(App.arguments());
+    }
     if (!hc::update::StartupAllowed(hc::update::ExecutableRoot())) return ERROR_BUSY;
     QCoreApplication App(Argc, Argv);
     const auto Args = App.arguments();

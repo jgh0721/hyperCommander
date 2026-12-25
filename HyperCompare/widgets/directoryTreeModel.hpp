@@ -25,6 +25,8 @@ namespace hc::compare
     public:
         enum { VisibleRole = Qt::UserRole + 1, PathRole, EntryRole, MutableSidesRole };
         explicit DirectoryTreeModel(QObject* Parent = nullptr) : QAbstractItemModel(Parent) {}
+        // Preserve distinct SFTP names during both discovery and final sorting.
+        void SetCaseSensitive(bool Value) { sensitive_ = Value; }
         void SetEntries(DirectoryEntries Entries);
         DirectoryEntries Entries() const { return entries_; }
         void ApplyProgress(const DirectoryProgress& Progress);
@@ -45,10 +47,12 @@ namespace hc::compare
         QVariant headerData(int Section, Qt::Orientation Orientation, int Role) const override;
         QJsonObject Entry(const QModelIndex& Index) const;
         QModelIndex ForEntry(int Row) const;
-        QModelIndex ForPath(const QString& Path) const { return indexFor(paths_.value(Path.toCaseFolded())); }
+        QModelIndex ForPath(const QString& Path) const { return indexFor(paths_.value(keyFor(Path))); }
         QModelIndex NextDifference(const QModelIndex& Current, int Direction) const;
         int VisibleEntries() const { return visibleEntries_; }
     private:
+        bool sensitive_ = false;
+        QString keyFor(const QString &Path) const { return sensitive_ ? Path : Path.toCaseFolded(); }
         struct Node
         {
             QString path_;

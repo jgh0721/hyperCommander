@@ -3,6 +3,8 @@
 #include "cmpView.hpp"
 #include "builtInFsModel.hpp"
 #include "UniqueLibs/quickFindHighlight.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
+#include "UniqueLibs/plugin/wfxPictures.hpp"
 #include "qtWorkspaceState.hpp"
 #include <QtitanGrid.h>
 #include <QTextLayout>
@@ -22,6 +24,11 @@ ThumbnailModel::ThumbnailModel(CGridView* Owner) : QAbstractTableModel(Owner), o
         Repaint(); // Admit newly visible tiles after the bounded queue drains.
     });
     connect(provider_, &ThumbnailProvider::settingsChanged, this, &ThumbnailModel::Repaint);
+    connect(&hc::wfx::Pictures::Shared(), &hc::wfx::Pictures::Ready, this, [this](QObject* Owner, const QString& Locator) {
+        if (Owner != this) return;
+        for (int Row = 0; Row < tiles_.size(); ++Row)
+            if (QString::fromStdString(tiles_[Row].entry_.locator_.root_) == Locator) emit dataChanged(index(Row, 0), index(Row, ColumnCount - 1), {ArtRole, ThumbnailRole});
+    });
 }
 int ThumbnailModel::rowCount(const QModelIndex& Parent) const { return Parent.isValid() ? 0 : tiles_.size(); }
 int ThumbnailModel::columnCount(const QModelIndex& Parent) const { return Parent.isValid() ? 0 : ColumnCount; }
@@ -160,6 +167,12 @@ QVariant ThumbnailModel::data(const QModelIndex& Index, int Role) const
     case ModifiedRole: return QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);
     case DateTextRole: return Entry.modifiedUtcMs_ ? QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_).toString("yyyy-MM-dd") : QString{};
     case ArtRole: case ThumbnailRole: {
+        // 서버 파일은 내려받지 않고 플러그인이 주는 작은 그림만 쓴다.
+        if (!Tile.up_ && enabled_ && hc::wfx::IsWfx(Entry.locator_)) {
+            const auto Picture = Directory ? hc::wfx::Pictures::Art{} : hc::wfx::Pictures::Shared().Preview(Entry, 256, const_cast<ThumbnailModel*>(this));
+            if (Role == ThumbnailRole) return Picture.image_.isNull() ? QVariant{} : QVariant(Picture.image_);
+            return int(!Picture.image_.isNull() ? Art::Image : Picture.pending_ ? Art::Loading : Art::None);
+        }
         if (Directory || !enabled_ || Tile.path_.isEmpty() || !provider_->isTarget(Extension))
             return Role == ArtRole ? QVariant(int(Art::None)) : QVariant{};
         const auto Time = QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);

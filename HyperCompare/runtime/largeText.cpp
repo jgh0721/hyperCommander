@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "largeText.hpp"
+#include "compareStorage.hpp"
 #include "controllerMemory.hpp"
 #include "saveRecovery.hpp"
 #include "requestFile.hpp"
@@ -19,7 +20,7 @@ namespace hc::compare
         template<class T> T require(storage::Result<T> Value)
         { if (!Value.HasValue()) throw Failure(Value.Failure().code_); return std::move(Value.Value()); }
         storage::Locator locator(const QString& Path)
-        { return {Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()}; }
+        { return CompareLocation(Path); }
         storage::OperationContext context(const Budget& Limits)
         { storage::OperationContext result; result.workerRead_ = true; result.denyConcurrentMutation_ = true; result.deadline_ = Limits.deadline_; return result; }
         std::shared_ptr<LargeTextBacking> backing()
@@ -113,13 +114,14 @@ namespace hc::compare
     LargeTextDocument ReadLargeText(const QString& Path, const QString& Encoding, const Budget& Limits,
         bool AllowMissing, const std::function<void(QByteArrayView)>& FirstText)
     {
-        Limits.Check(); const auto at = locator(Path); const auto provider = storage::MakeNativeReadProvider(at.kind_); const auto ctx = context(Limits);
+        Limits.Check(); const auto at = locator(Path); const auto provider = CompareReader(at); const auto ctx = context(Limits);
         LargeTextDocument result; result.original_.path_ = Path;
         if (AllowMissing) {
-            const auto entry = require(storage::MakeNativeWritableStorage(at.kind_, provider)->Inspect(at, ctx));
+            const auto entry = require(CompareWriter(at)->Inspect(at, ctx));
             if (!entry) { result.original_.exists_ = false; result.original_.encoding_ = Encoding.isEmpty() ? QString("UTF-8") : Encoding; result.rawHash_ = hc::crypto::Sha256::Hash(QByteArray{}); return result; }
             result.original_.entry_ = *entry;
         } else result.original_.entry_ = require(provider->Resolve(at, ctx).get());
+        ObserveRemote(result.original_);
         const auto& entry = result.original_.entry_;
         if (entry.directory_ || entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) throw Failure("LargeTextExpectedRegularFile");
         if (entry.size_ > largeTextMaximum) throw Failure("LargeTextSizeLimit");
@@ -154,7 +156,7 @@ namespace hc::compare
         if (readBytes != entry.size_ || current.id_.revision_ != entry.id_.revision_) throw Failure("ChangedDuringRead");
         if (!store->file_.flush()) throw Failure("LargeTextTemporaryWriteFailed");
         result.bytes_ = std::uint64_t(store->file_.size()); if (result.bytes_) result.pieces_.push_back({store, 0, result.bytes_});
-        result.rawHash_ = rawHash.Result();
+        result.original_.streamedHash_ = result.rawHash_ = rawHash.Result();
         return result;
     }
     LargeTextDocument IndexLargeText(LargeTextDocument Document, const Budget& Limits)
@@ -263,19 +265,19 @@ namespace hc::compare
     LargeTextSave SaveLargeText(const Request& Input, const LargeTextDocument& Document, const Budget& Limits)
     {
         Limits.Check(); CheckProtectedInputs(Input, {Document.original_.path_}, Limits);
-        const auto at = locator(Document.original_.path_); const auto provider = storage::MakeNativeReadProvider(at.kind_);
-        const auto writer = storage::MakeNativeWritableStorage(at.kind_, provider); auto ctx = context(Limits);
+        const auto at = locator(Document.original_.path_); const auto provider = CompareReader(at);
+        const auto writer = CompareWriter(at, CompareBaseline(Document.original_)); auto ctx = context(Limits);
         const auto current = require(writer->Inspect(at, ctx));
         if (bool(current) != Document.original_.exists_ || (current && current->id_.revision_ != Document.original_.entry_.id_.revision_)) throw Failure("InputChangedBeforeSave");
         SaveRecoveryJournal journal; ctx.writeCheckpoint_ = journal.Checkpoint(); std::unique_ptr<storage::IWriteSession> output;
         LargeTextSave result; bool committed = false;
         try {
             if (!current) {
-                QStringList parents; auto parent = QFileInfo(Document.original_.path_).absolutePath();
+                QStringList parents; auto parent = CompareParent(Document.original_.path_);
                 for (;;) {
                     Limits.Check(); const auto entry = require(writer->Inspect(locator(parent), ctx));
                     if (entry) { if (!entry->directory_) throw Failure("ExpectedDirectory"); break; }
-                    parents.prepend(parent); const auto next = QFileInfo(parent).absolutePath(); if (next == parent) throw Failure("MissingDestinationRoot"); parent = next;
+                    parents.prepend(parent); const auto next = CompareParent(parent); if (next == parent) throw Failure("MissingDestinationRoot"); parent = next;
                 }
                 for (const auto& path : parents) { Limits.Check(); require(writer->MakeDirectory(locator(path), ctx)); }
             }
@@ -307,7 +309,8 @@ namespace hc::compare
             }
             const auto VerifiedHash = actualHash.Result();
             if (expectedHash.Result() != VerifiedHash || require(provider->Stat(result.snapshot_.entry_.id_, ctx).get()).id_.revision_ != result.snapshot_.entry_.id_.revision_) throw Failure("InputChangedAfterSave");
-            result.rawHash_ = VerifiedHash;
+            result.snapshot_.streamedHash_ = result.rawHash_ = VerifiedHash;
+            ObserveRemote(result.snapshot_);
             journal.Complete(receipt, result.warnings_, result.recovery_);
             return result;
         } catch (...) {

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "workspaceState.hpp"
+#include "../remotePath.hpp"
 
 /// 모듈
 
@@ -196,7 +197,7 @@ namespace hc::document::workspace
     {
         LoadResult Result;
         QString FolderError, ProfileError;
-        const auto Folder = ReadObject( FolderStatePath( Root ), &FolderError );
+        const auto Folder = RemotePath(Root) ? std::nullopt : ReadObject( FolderStatePath( Root ), &FolderError );
         const auto Profile = configDirectory_.isEmpty() ? std::nullopt : ReadObject( ProfileStatePath( Root ), &ProfileError );
         std::optional< State > FromFolder, FromProfile;
         if( Folder && !Folder->isEmpty() ) FromFolder = FromJson( *Folder, Root );
@@ -214,6 +215,7 @@ namespace hc::document::workspace
     {
         SaveResult Result;
         const auto Write = [ this, &Root, &Value ]( Location Where, QString* Error ) {
+            if (Where == Location::Folder && RemotePath(Root)) return false;
             const auto Path = Where == Location::Folder ? FolderStatePath( Root ) : ProfileStatePath( Root );
             if( Where == Location::Profile && configDirectory_.isEmpty() ) { *Error = QStringLiteral( "no-profile" ); return false; }
             // 더 새 판이 쓴 파일은 덮어쓰지 않는다(새 판의 상태를 옛 판이 망치지 않게).

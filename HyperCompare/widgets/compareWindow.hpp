@@ -65,6 +65,8 @@ namespace hc::compare
         void closeEvent(QCloseEvent* Event) override;
     private:
         void start(bool Preserve = false, bool Reintegrate = false);
+        void openConnections(QStringList Ids, bool Preserve, bool Reintegrate);
+        quint64 opening_ = 0;
         void setupReview();
         void openReview();
         void updatePairVisibility();

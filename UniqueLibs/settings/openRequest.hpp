@@ -2,6 +2,7 @@
 
 /// 공통 라이브러리
 #include "commonLibs/Qt/sha256.hpp"
+#include "commonLibs/remote/path/location.hpp"
 #include "commonLibs/system/processInfo.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
@@ -34,6 +35,14 @@ namespace hc::settings
         return !Parts.contains("..") && !Parts.contains(".");
     }
 
+    // 다른 PC의 폴더는 hc 주소 그대로 주고받는다. 로컬 절대 경로로 바꾸기 전에 이 함수로 가른다.
+    inline bool PeerFolder(const QString& Path)
+    {
+        if (!Path.startsWith("hc://")) return false;
+        const auto At = remote::Parse(Path);
+        return At && At->nesting_.empty() && remote::Uri(*At) == Path;
+    }
+
     inline bool ChildName(const QString& Name)
     {
         if (Name.isEmpty() || Name == "." || Name == ".." || Name.endsWith('.') || Name.endsWith(' ')) return false;
@@ -55,9 +64,19 @@ namespace hc::settings
         return Path;
     }
 
+    // 다른 PC의 파일은 여기서 확인하지 않는다. 압축 안이면 압축 파일이 있는 폴더까지만 남긴다.
+    inline QString PeerScope(const QString& Location)
+    {
+        const auto At = remote::Parse(Location);
+        if (!Location.startsWith("hc://") || !At) return {};
+        if (At->nesting_.empty()) return remote::Uri(*At);
+        const auto Folder = remote::Parent({storage::LocatorKind::Plugin,At->root_});
+        return Folder ? remote::Uri(*Folder) : QString{};
+    }
+
     inline QStringList SearchArguments(const QString& Root, const QString& Config, const QString& Location)
     {
-        const auto Scope = NearestFolder(Location);
+        const auto Scope = Location.startsWith("hc://") ? PeerScope(Location) : NearestFolder(Location);
         // 명시적인 빈 범위는 이전 검색의 범위까지 해제한다. 무인자 실행과 구별한다.
         QStringList Args = Scope.isEmpty() ? QStringList{"--scope="} : QStringList{"--scope", Scope};
         if (QDir(Root) != QDir(Config)) Args << "--config-dir" << Config;
@@ -73,8 +92,8 @@ namespace hc::settings
         {
             if (QUuid(id_).isNull()) return false;
             if (folder_.isEmpty()) return cursor_.isEmpty() && newTab_
-                && (page_.isEmpty() || page_ == "fileIndex" || page_ == "theme");
-            return page_.isEmpty() && AbsoluteFolder(folder_) && (cursor_.isEmpty() || ChildName(cursor_));
+                && (page_.isEmpty() || page_ == "fileIndex" || page_ == "theme" || page_ == "addPc");
+            return page_.isEmpty() && (PeerFolder(folder_) || AbsoluteFolder(folder_)) && (cursor_.isEmpty() || ChildName(cursor_));
         }
 
         QJsonArray Paths() const

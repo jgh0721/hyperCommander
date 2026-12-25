@@ -1,0 +1,11 @@
+function(hc_configure_ssh)
+    set_target_properties(ssh PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_link_options(ssh PRIVATE "LINKER:/DEFAULTLIB:ucrt$<$<CONFIG:Debug>:d>.lib"
+        "LINKER:/NODEFAULTLIB:libucrt$<$<CONFIG:Debug>:d>.lib")
+    target_link_libraries(ssh PRIVATE crypt32 bcrypt advapi32 user32 ws2_32)
+endfunction()
+if(PROJECT_NAME STREQUAL "libssh")
+    file(TO_CMAKE_PATH "$ENV{PROGRAMDATA}" ProgramDataPath)
+    set(ENV{PROGRAMDATA} "${ProgramDataPath}")
+    cmake_language(DEFER CALL hc_configure_ssh)
+endif()

@@ -5,6 +5,7 @@
 #include "UniqueLibs/comic/comicSettings.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/meta/tagSettings.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "media/mediaConversion.hpp"
 
@@ -266,7 +267,7 @@ namespace hc::ui
         addCommand(this, "hc.clipboard.cut", QObject::tr("잘라내기"), 'T', {});
         addCommand(this, "hc.clipboard.copy", QObject::tr("복사"), 'C', Plain(Glyph::Copy));
         const auto PasteLabel = target_.clipboardCount_ > 0 ? QObject::tr("붙여넣기 · %1개").arg(target_.clipboardCount_) : QObject::tr("붙여넣기");
-        addCommand(this, "hc.clipboard.paste", PasteLabel, 'P', {}, {}, {}, nullptr, QObject::tr("현재 폴더에 붙여넣습니다: %1").arg(target_.folder_));
+        addCommand(this, "hc.clipboard.paste", PasteLabel, 'P', {}, {}, {}, nullptr, QObject::tr("현재 폴더에 붙여넣습니다: %1").arg(hc::wfx::Shown(target_.folder_)));
         // 폴더 하나를 대상으로 연 메뉴는 그 폴더 안에 붙여넣을 수 있다(10절 P2).
         if (target_.totalCount_ == 1 && target_.items_.size() == 1 && target_.items_.front().directory_ && target_.clipboardCount_ > 0)
             addCommand(this, "hc.clipboard.paste", QObject::tr("이 폴더에 붙여넣기"), {}, {}, {{"destination", target_.items_.front().path_}}, "folder",
@@ -295,7 +296,7 @@ namespace hc::ui
         addCommand(this, "hc.file.attributes", QObject::tr("속성 변경…"), 'A', fm::style::themedGlyphIcon(Glyph::Info, this));
         auto* Tools = addMenu(fm::style::menuIcon(u"wrench", this), QObject::tr("도구(&I)")); Tools->setObjectName("hc.fileContext.toolsMenu"); Tools->setToolTipsVisible(true);
         addCommand(Tools, "hc.file.openWith", QObject::tr("연결 프로그램 선택…"), 'O', {});
-        addCommand(Tools, "hc.file.properties", QObject::tr("Windows 속성…"), 'R', {});
+        addCommand(Tools, "hc.file.properties", hc::wfx::DisplayPath(target_.folder_).isEmpty() ? QObject::tr("Windows 속성…") : QObject::tr("플러그인 속성…"), 'R', {});
         addCommand(Tools, "hc.media.convert", QObject::tr("포맷 변환기…"), {}, {});
         addCommand(Tools, "hc.file.hash", QObject::tr("해시 계산…"), 'H', {});
         Tools->addSeparator();
@@ -313,7 +314,7 @@ namespace hc::ui
     {
         const auto Plain = [this](Glyph Kind) { return fm::style::themedGlyphIcon(Kind, this); };
         const auto PasteLabel = target_.clipboardCount_ > 0 ? QObject::tr("붙여넣기 · %1개").arg(target_.clipboardCount_) : QObject::tr("붙여넣기");
-        defaultAction_ = addCommand(this, "hc.clipboard.paste", PasteLabel, 'P', {}, {}, {}, nullptr, QObject::tr("현재 폴더에 붙여넣습니다: %1").arg(target_.folder_));
+        defaultAction_ = addCommand(this, "hc.clipboard.paste", PasteLabel, 'P', {}, {}, {}, nullptr, QObject::tr("현재 폴더에 붙여넣습니다: %1").arg(hc::wfx::Shown(target_.folder_)));
         addCommand(this, "hc.file.mkdir", QObject::tr("새 폴더"), 'N', Plain(Glyph::NewFolder));
         addCommand(this, "hc.file.new", QObject::tr("새 파일…"), 'W', Plain(Glyph::NewFile));
         addSeparator();
@@ -329,7 +330,7 @@ namespace hc::ui
         addCommand(View, "hc.view.columns", QObject::tr("열 설정…"), 'C', {});
         addSeparator();
         addCommand(this, "hc.file.folderSize", QObject::tr("하위 폴더 크기 계산"), 'Z', {}, {}, {}, nullptr, QObject::tr("현재 목록의 모든 하위 폴더 크기를 계산합니다."));
-        addCommand(this, "hc.clipboard.copyPath", QObject::tr("경로 복사"), 'H', fm::style::menuIcon(u"pathcopy", this), {{"format", "full"}, {"scope", "folder"}}, "folder", nullptr, target_.folder_);
+        addCommand(this, "hc.clipboard.copyPath", QObject::tr("경로 복사"), 'H', fm::style::menuIcon(u"pathcopy", this), {{"format", "full"}, {"scope", "folder"}}, "folder", nullptr, hc::wfx::Shown(target_.folder_));
         if (!userItems_.isEmpty()) { const auto Before = actions().size(); buildUserItems(this, userItems_, 0); if (actions().size() != Before) insertSeparator(actions().at(Before)); }
         addSeparator();
         addCommand(this, "hc.file.shellMenu", QObject::tr("탐색기 메뉴…"), 'X', fm::style::themedGlyphIcon(Glyph::More, this));

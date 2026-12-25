@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "commonLibs/index/indexProtocol.hpp"
+#include "commonLibs/index/remotePipe.hpp"
 #include "commonLibs/index/propsProtocol.hpp"
 #include <QByteArray>
 #include <QCryptographicHash>
@@ -87,13 +88,16 @@ namespace hc::index
         class Connection {
             friend class IndexClient;
             HANDLE handle_ = nullptr;
+            QString name_;
         public:
             Connection() = default;
             Connection(const Connection&) = delete;
             ~Connection() { Reset(); }
-            void Reset() { if (handle_) CloseHandle(std::exchange(handle_, nullptr)); }
+            void Reset() { if (handle_) CloseHandle(std::exchange(handle_, nullptr)); name_.clear(); }
         };
         explicit IndexClient(QString Pipe = SelectedPipeName()) : pipe_(std::move(Pipe)) {}
+
+        bool Remote() const { return RemotePipe(pipe_); }
 
         // 접근 거절, 응답 실패와 파이프 자체가 없는 경우를 구분한다.
         std::optional<QByteArray> RequestStats(DWORD& OpenError, std::stop_token Stop = {}) const
@@ -117,7 +121,7 @@ namespace hc::index
         // Nonblocking, read-only wakeup channel. The owner reconnects if the daemon restarts.
         bool Subscribe(QLocalSocket& Socket, const QString& Folder, std::function<void(QStringList)> Notify) const
         {
-            if (!propsWire::LocalPath(Folder) || pipe_.isEmpty() || pipe_.contains('/') || pipe_.contains('\\')) return false;
+            if (RemotePipe(pipe_) || !propsWire::LocalPath(Folder) || pipe_.isEmpty() || pipe_.contains('/') || pipe_.contains('\\')) return false;
             const auto Name = (QStringLiteral("\\\\.\\pipe\\") + pipe_).toStdWString();
             const bool Service = pipe_ == "HyperCommander.Index";
             const auto Pipe = CreateFileW(Name.c_str(), GENERIC_READ | FILE_WRITE_DATA,
@@ -200,6 +204,7 @@ namespace hc::index
             const auto Name = (QStringLiteral("\\\\.\\pipe\\") + pipe_).toStdWString();
             HANDLE PipeHandle = INVALID_HANDLE_VALUE;
             if (Session && Session->handle_) {
+                if (Session->name_ != pipe_ && (Remote() || RemotePipe(Session->name_))) return {};
                 if (!DuplicateHandle(GetCurrentProcess(), Session->handle_, GetCurrentProcess(), &PipeHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)) return {};
             } else for (;;) {
                 // A user-mode server never needs to impersonate the caller to answer a request.
@@ -214,11 +219,13 @@ namespace hc::index
                     return {};
                 }
             }
+            if (RemotePipe(pipe_) && !PipeLease::Check(pipe_, PipeHandle)) { CloseHandle(PipeHandle); return {}; }
             if (pipe_ == QStringLiteral("HyperCommander.Index") && !RegisteredServicePeer(PipeHandle)) { CloseHandle(PipeHandle); return {}; }
             if (Session && !Session->handle_ && !DuplicateHandle(GetCurrentProcess(), PipeHandle, GetCurrentProcess(), &Session->handle_, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
                 CloseHandle(PipeHandle);
                 return {};
             }
+            if (Session) Session->name_ = pipe_;
             if (!Socket.setSocketDescriptor(reinterpret_cast<qintptr>(PipeHandle))) { CloseHandle(PipeHandle); return {}; }
             HANDLE Peer = nullptr;
             const auto Release = qScopeGuard([&] { if (Peer) CloseHandle(Peer); });

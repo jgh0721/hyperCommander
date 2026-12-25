@@ -198,6 +198,7 @@ void CmpPanel::addRecycleLocations(QMenu* Menu)
     if (!Enabled("recycleView") || !Enabled("recycleLocationMenu")) return;
     Menu->addSeparator();
     auto* Title = Menu->addAction(tr("휴지통")); Title->setEnabled(false); Title->setObjectName("hc.location.header");
+    Title->setProperty("fm.menuCaption", true);
     auto Font = QApplication::font("QMenu"); Font.setPointSizeF(std::max(7.0, Font.pointSizeF() - 1.5)); Title->setFont(Font);
 
     const auto View = RecycleView();

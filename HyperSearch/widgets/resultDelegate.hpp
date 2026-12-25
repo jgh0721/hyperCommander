@@ -20,6 +20,10 @@ namespace hc::search
         }
         static int TextLeft(QRect Image, bool Two) { return Image.right()+1+(Two ? 8 : 6); }
         QFont name_, meta_, mono_;
+        // 격자의 칸 순서에 놓인 열. 격자는 모델의 열 순서를 바꾸지 못한다.
+        QList<int> order_;
+        // 연결이 끊긴 PC. 그 PC의 행만 흐리게 그린다.
+        QSet<quint32> lost_;
         QSet<int> selection_;
         int current_ = -1, last_ = ResultModel::Attributes;
         bool two_ = false, dim_ = false, highlight_ = true;

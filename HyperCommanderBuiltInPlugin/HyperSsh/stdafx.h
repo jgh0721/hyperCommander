@@ -1,0 +1,12 @@
+﻿#pragma once
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <windows.h>
+#include <libssh/libssh.h>
+#include <libssh/server.h>
+#include <memory>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <algorithm>

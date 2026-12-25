@@ -98,7 +98,8 @@ private:
 };
 class ArchiveExtractDialog final : public DialogShell {
 public:
-    ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent = nullptr, const QString& BaseDirectory = {});
+    // Computer: 다른 PC에서 풀 때 그 PC의 이름. 대상은 그 PC의 'D:\폴더'이며 이 PC의 디스크는 읽지 않는다.
+    ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent = nullptr, const QString& BaseDirectory = {}, const QString& Computer = {});
     QString Destination() const;
     QString Conflict() const;
     bool SeparateFolders() const;
@@ -134,6 +135,8 @@ struct FileOperationDialogRequest
     // (선택 요약 줄에 그대로 그린다). 없으면 종류 그림. 위치 순 초기화를 쓰는 곳이 있어 맨 뒤에 둔다.
     QList<QIcon> icons_;
     QList<bool> directories_;
+    // 원본과 대상이 모두 이 이름의 다른 PC에 있다. 그 PC가 혼자 실행한다.
+    QString computer_;
     // 휴지통에서 꺼낼 때: names_ 는 꺼낸 뒤의 이름이고, 디스크의 실제 경로와 보여 줄 위치 · 안내는 따로 준다.
     QStringList paths_;
     QString sourceText_, note_;

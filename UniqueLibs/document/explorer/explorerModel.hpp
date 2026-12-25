@@ -18,6 +18,8 @@
 
 namespace hc::document::explorer
 {
+    class RemoteModel;
+
     /// 탐색기 필터 문구 하나. `*` 나 `?` 가 있으면 대소문자를 가리지 않는 **전체 일치** 와일드카드,
     /// 없으면 대소문자를 가리지 않는 부분 일치다(`*.rst` 는 사람들이 파일 트리에 실제로 치는 형태다).
     /// MRE src/uis/FileTreeFilterProxy.cpp:74-88, 164-180. 필터 프록시와 바깥 묶음이 같은 규칙을 쓰도록 떼어 냈다.
@@ -120,6 +122,9 @@ namespace hc::document::explorer
         void                            SetAllowedTopLevelRoots( const QStringList& Roots );
         [[nodiscard]] QStringList       AllowedTopLevelRoots() const { return allowedRoots_; }
 
+        /// 다른 PC 의 문서나 폴더만 보는 동안 로컬 줄을 모두 감춘다.
+        void                            SetHidden( bool Hidden );
+
         /// 원본 인덱스가 디렉터리인가(QFileSystemModel 이면 isDir, 아니면 hasChildren).
         [[nodiscard]] bool              IsDirectory( const QModelIndex& SourceIndex ) const;
         /// 원본 인덱스의 경로('/' 구분). 맨 위 드라이브 행은 캐시된 이름만 써서 끊긴 드라이브를 건드리지 않는다.
@@ -142,6 +147,8 @@ namespace hc::document::explorer
         [[nodiscard]] bool              isDisconnectedRemoteDrive( const QModelIndex& SourceIndex ) const;
         [[nodiscard]] bool              excludesAnything() const { return !showHidden_ && !excludedKeys_.isEmpty(); }
         void                            changeFilter( const std::function< void() >& Change );
+        /// None: 바꾼 뒤에 통과할 로컬 줄이 하나도 없다.
+        void                            changeFilter( const std::function< void() >& Change, bool None );
 
         NameMatcher                     matcher_;
         QPersistentModelIndex           rootSourceIndex_;
@@ -151,6 +158,7 @@ namespace hc::document::explorer
         QStringList                     excludedNames_;
         QSet< QString >                 excludedKeys_;      // 소문자
         bool                            showHidden_ = false;
+        bool                            hidden_ = false;
         QStringList                     allowedRoots_;
         QStringList                     allowedKeys_;       // 소문자, 끝 '/' 없음
         /// "file2" 가 "file10" 앞에 오게 한다. 만드는 비용이 있어 하나만 둔다.
@@ -190,11 +198,19 @@ namespace hc::document::explorer
 
         void                            SetFilterText( const QString& Text );
         [[nodiscard]] QString           FilterText() const { return matcher_.Text(); }
+        /// 원격 파일의 이름(Name)이나 전체 위치를 화면에 보일 글자로 바꾼다.
+        std::function< QString( const QString&, bool Name ) > describe_;
 
         /// 묶음 이름과 말풍선. 기본은 '워크스페이스 밖'.
         void                            SetGroupLabel( const QString& Label );
         void                            SetGroupToolTip( const QString& ToolTip );
         [[nodiscard]] QString           GroupLabel() const { return groupLabel_; }
+
+        /// 다른 PC 와 SSH 의 트리. 맨 위 줄은 로컬 줄 다음, 묶음 앞에 놓인다. 이 모델이 살아 있는 동안 한 번만 붙인다.
+        void                            SetRemote( RemoteModel* Remote );
+        [[nodiscard]] bool              IsRemote( const QModelIndex& Index ) const;
+        [[nodiscard]] QModelIndex       ToRemote( const QModelIndex& Index ) const;
+        [[nodiscard]] QModelIndex       FromRemote( const QModelIndex& Index, int Column = 0 ) const;
 
         /// 묶음 행. 보이는 파일이 없거나 루트를 잃었으면 무효.
         [[nodiscard]] QModelIndex       GroupIndex() const;
@@ -223,6 +239,8 @@ namespace hc::document::explorer
     private:
         [[nodiscard]] bool              groupAllowed() const;
         [[nodiscard]] bool              atRoot( const QModelIndex& Parent ) const;
+        [[nodiscard]] int               localRows() const;
+        [[nodiscard]] int               remoteRows() const;
         [[nodiscard]] int               groupRow() const;
         void                            applyVisible( const QStringList& Wanted );
         [[nodiscard]] QStringList       classify() const;
@@ -230,6 +248,7 @@ namespace hc::document::explorer
 
         QString                         rootPath_;
         QPersistentModelIndex           root_;
+        RemoteModel*                    remote_ = nullptr;
         QStringList                     candidates_;    // SetFiles 로 받은 것(정규화, 중복 제거)
         QStringList                     files_;         // 그 가운데 루트 밖
         QStringList                     visible_;       // 필터를 거친 것 = 묶음 행

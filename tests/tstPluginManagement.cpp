@@ -431,7 +431,7 @@ private slots:
     }
     void builtinsAndUnifiedDocuments() {
         QPluginManagementPage Page(nullptr, "X:/missing-product"); Page.LoadDocument({});
-        auto* Tree = Page.findChild<QTreeWidget*>("pluginCatalog"); QCOMPARE(Tree->topLevelItemCount(), 1); QCOMPARE(Tree->topLevelItem(0)->childCount(), 6);
+        auto* Tree = Page.findChild<QTreeWidget*>("pluginCatalog"); QCOMPARE(Tree->topLevelItemCount(), 1); QCOMPARE(Tree->topLevelItem(0)->childCount(), 7);
         auto* Roles = Page.findChild<QListWidget*>("pluginRoles"); QCOMPARE(Roles->count(), 5); QCOMPARE(Roles->item(2)->text(), QString("문서"));
         Roles->setCurrentRow(2); QCOMPARE(Tree->topLevelItem(0)->childCount(), 3);
         QStringList Actions; for (int Row = 0; Row < 3; ++Row) Actions.append(Tree->topLevelItem(0)->child(Row)->text(1));

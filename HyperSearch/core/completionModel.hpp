@@ -13,6 +13,7 @@ namespace hc::search
         QString insert_, jumpPath_;
         bool disabled_ = false, whole_ = false, keep_ = false;
         qsizetype cursor_ = 0, savedIndex_ = -1;
+        quint32 jumpSource_ = 0; // jumpPath_가 있는 PC. 두 PC에 같은 경로가 있을 수 있다.
     };
     struct CountPlan {
         enum class Method { None, Totals, MediaStream, VisibleRows };

@@ -4,6 +4,13 @@
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "panelPathBar.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
+#include "dlgOpts.hpp"
+#include "UniqueLibs/remote/panelSessions.hpp"
+#include "UniqueLibs/remote/linkFailure.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
+#include "UniqueLibs/remote/peerCommands.hpp"
+#include "UniqueLibs/remote/peerDrives.hpp"
 #include "UniqueLibs/quickFindSettings.hpp"
 #include "UniqueLibs/qtWorkspaceRestore.hpp"
 #include "UniqueLibs/shellDriveSort.hpp"
@@ -69,8 +76,15 @@
 namespace {
 // 방문 기록 단추 메뉴에 보이는 최대 항목 수
 constexpr int HistoryMenuItems = 10;
+namespace RemotePanel = hc::remote::panel;
+QJsonObject ConnectionProfiles()
+{
+    return hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+}
+
 QString ArchiveDisplayPath(const hc::storage::Locator& Location)
 {
+    if (RemotePanel::IsRemote(Location)) return RemotePanel::Path(Location);
     auto Path = QString::fromStdString(Location.root_);
     for (const auto& Hop : Location.nesting_) {
         if (!Path.endsWith('/') && !Path.endsWith('\\')) Path += '/';
@@ -331,10 +345,17 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         if (vecTabStates.value(ui.tabWidget->currentIndex()) == State) { updateNavigationProgress(); processPanelStatusText(); }
     });
     connect(Model, &CFSModel::RetryRequested, this, [this, Model] {
+        if (RemotePanel::IsRemote(Model->WorkspaceLocation()) && retrieveFocusState() && retrieveFocusState()->Model == Model) {
+            ChangeCurrentPath(RemotePanel::Path(Model->WorkspaceLocation()), {});
+            return;
+        }
         for (int Index = 0; Index < vecTabStates.size(); ++Index)
             if (vecTabStates[Index]->Model == Model) { restoreTab(Index); break; }
     });
     connect(Model, &CFSModel::DirectoryReadFailed, this, [this, Model, Owner = std::weak_ptr<TyTabState>(State)](const QString& Path, bool Local) {
+        const bool RemotePath = RemotePanel::IsRemote(Path);
+        if (const auto Failure = Model->LastNavigationError(); RemotePath && Failure && RemotePanel::Dropped(QString::fromStdString(Failure->code_)))
+            return remoteFailure(Model, Path, QString::fromStdString(Failure->code_));
         // 오류 화면 · 패널 상태 줄이 쓰는 마지막 실패. 파일(압축 · 컨테이너)로 열다 실패했으면 이 폴더에 머문다(알림 띠).
         if (const auto Tab = Owner.lock(); Tab && Tab->Model == Model) {
             Tab->failedPath_ = Path; Tab->failedAt_ = QDateTime::currentDateTime();
@@ -351,6 +372,7 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         if (State->tool_ || (State->SystemView && !TagEditor()) || (qobject_cast<CRegistryDetailView*>(State->QuickView) || qobject_cast<CEnvironmentDetailView*>(State->QuickView))) return;
         const auto Generation = Model->DirectoryGeneration();
         const bool Denied = Error->category_ == hc::storage::ErrorCategory::AccessDenied;
+        if (RemotePath) { updateWorkspaceStatus(); syncPanelChrome(); return; }
         const auto Presentation = hc::ui::DescribeNavigationError(*Error, Path);
         const auto Screen = hc::ui::DescribeNavigationScreen(*Error, Path, State->failedFile_ && State->failedPath_ == Path);
         auto* Dialog = new hc::ui::MessageDialog(QMessageBox::Warning, tr("폴더를 열 수 없습니다"),
@@ -406,6 +428,16 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         Dialog->open();
     });
     connect(Model, &CFSModel::sigRefreshCompleted, this, [this, Model] {
+        const auto Where = Model->WorkspaceLocation();
+        if (RemotePanel::IsRemote(Where) && !Model->HasPlaceholder()) {
+            if (!Model->LastNavigationError()) {
+                Model->setProperty("hc.remoteFailed", {});
+                Model->setProperty("hc.remoteError", {});
+                Model->setProperty("hc.remoteReceived", QTime::currentTime().toString("HH:mm"));
+                Model->setProperty("hc.remoteReceivedAt", QTime::currentTime().toString("HH:mm:ss"));
+                RemotePanel::Sessions::Shared().Set(RemotePanel::Id(Where), RemotePanel::State::Ready);
+            }
+        }
         for (const auto& Tab : vecTabStates) {
             if (Tab->Model != Model) continue;
             Tab->automaticSnapshot_ = Model->IsAutomaticRefresh();
@@ -420,7 +452,8 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
                 }
                 Tab->restoreSelection_ = false;
             }
-            if (!Tab->revealName_.isEmpty() && !Model->IsLoading() && !Model->HasPlaceholder()) {
+            // 원격 폴더를 여는 동안에는 새 탭이 이어받은 이전 폴더의 취소 신호가 먼저 올 수 있다.
+            if (!Tab->revealName_.isEmpty() && !Model->IsLoading() && !Model->HasPlaceholder() && !Model->property("hc.restorePending").toBool()) {
                 // 탭 전환 또는 재탐색 중 이전 목록에 있는 동명 항목에 커서를 두지 않는다.
                 if (Model->LastNavigationError()) { Tab->revealName_.clear(); Tab->revealFolder_.clear(); }
                 else finishReveal(Tab);
@@ -583,7 +616,9 @@ hc::workspace::PaneState CmpPanel::captureTabs(int OnlyTab, bool Tools) const
             Tab.location_ = Model->WorkspaceLocation();
             if (!Model->GetRoot() && !Model->HasPlaceholder() && Tab.location_.root_.empty())
                 Tab.location_ = {hc::storage::LocatorKind::Local, QDir::toNativeSeparators(QDir::homePath()).toStdString()};
-            if (Tab.location_.kind_ == hc::storage::LocatorKind::Plugin || Tab.location_.kind_ == hc::storage::LocatorKind::Archive) {
+            if (RemotePanel::IsRemote(Tab.location_)) {
+                Tab.provider_.clear(); Tab.nativeRoot_.clear();
+            } else if (Tab.location_.kind_ == hc::storage::LocatorKind::Plugin || Tab.location_.kind_ == hc::storage::LocatorKind::Archive) {
                 Tab.provider_ = Model->property("hc.workspaceProvider").toString();
                 Tab.nativeRoot_ = Model->property("hc.workspaceNativeRoot").toString();
                 if (const auto Pack = dynamic_cast<nsHC::CFSPack*>(Model->GetRoot().get()); Pack && Pack->GetWCX())
@@ -629,7 +664,7 @@ void CmpPanel::RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJso
             auto State = std::make_shared<TyTabState>(); State->Index = vecTabStates.size();
             State->workspace_ = Tab; State->pending_ = true; State->restoreSelection_ = true;
             vecTabStates.append(State);
-            ui.tabWidget->addTab(new QWidget(this), QString::fromStdString(Tab.location_.root_));
+            ui.tabWidget->addTab(new QWidget(this), RemotePanel::StoredPath(Tab.location_));
         }
     }
     { QSignalBlocker Blocker(ui.tabWidget); ui.tabWidget->setCurrentIndex(Pane.active_); }
@@ -650,7 +685,7 @@ void CmpPanel::restoreTab(int Index)
     // Reuse discovered volumes, retaining their cached labels and capabilities
     // without another filesystem-information query during workspace restore.
     nsHC::TySpFileSystem Native;
-    const auto Path = QDir::toNativeSeparators(QString::fromStdString(State->workspace_.location_.root_));
+    const auto Path = RemotePanel::HistoryText(State->workspace_.location_);
     for (int Volume = 0; Volume < ui.cbxVolume->count(); ++Volume) {
         const auto Fs = ui.cbxVolume->itemData(Volume).value<nsHC::TySpFileSystem>();
         if (Fs && !Fs->GetRoot().isEmpty() && Path.startsWith(Fs->GetRoot(), Qt::CaseInsensitive)) { Native = Fs; break; }
@@ -665,6 +700,13 @@ void CmpPanel::restoreTab(int Index)
 void CmpPanel::updateWorkspaceStatus()
 {
     updateNavigationProgress();
+    if (workspaceError_) workspaceError_->setProperty("hc.invalidAddress", {});
+    if (remoteError_ && showRemoteStatus()) {
+        workspaceError_->setVisible(false);
+        processPanelStatusText();
+        applyFailureChrome();
+        return;
+    }
     if (!workspaceError_ || ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
     if (IsToolTab() || (vecTabStates[ui.tabWidget->currentIndex()]->SystemView && !TagEditor()) || (qobject_cast<CRegistryDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[ui.tabWidget->currentIndex()]->QuickView))) {
         // 숨은 파일 목록의 탐색 오류는 시스템 보기 위에 띄우지 않는다.
@@ -692,10 +734,11 @@ void CmpPanel::updateWorkspaceStatus()
     // 이 폴더에 머물면 목록 위 알림 띠. 대체 목록('..' 한 줄)이 있으면 실패한 위치에 있는 것이다.
     auto& Tab = *vecTabStates[ui.tabWidget->currentIndex()];
     const bool Fallback = Model->HasNavigationFallback() || Model->HasPlaceholder();
-    const auto Here = QString::fromStdString(Location.root_);
+    const auto Here = RemotePanel::StoredPath(Location);
     const auto Failed = Fallback || Tab.failedPath_.isEmpty() ? Here : Tab.failedPath_;
     const bool File = !Fallback && Tab.failedFile_;
-    auto Screen = hc::ui::DescribeNavigationScreen(*Error, Failed, File);
+    auto Screen = RemotePanel::IsRemote(Failed) ? RemotePanel::FolderScreen(*Error, Failed, File, ConnectionProfiles())
+        : hc::ui::DescribeNavigationScreen(*Error, Failed, File);
     // 영향 줄(시안 er-01): 로컬 고정 드라이브에서 상위 폴더가 실제로 있으면 그 이름을 알린다. 네트워크 · 이동식 · 원격 경로는
     // 확인하지 않는다(응답 없는 장치에서 UI 가 멈추지 않게). 같은 실패는 한 번만 확인한다.
     if (Screen.kind_ == hc::ui::ErrorKind::NotFound && !File && !Screen.network_) {
@@ -716,7 +759,7 @@ void CmpPanel::updateWorkspaceStatus()
     }
     hc::ui::ApplyErrorScreen(workspaceError_, Screen);
     const auto Native = QDir::toNativeSeparators(Failed);
-    const bool Remote = Native.startsWith(QLatin1String("\\\\"));
+    const bool Remote = Native.startsWith(QLatin1String("\\\\")) || RemotePanel::IsRemote(Failed);
     const bool Elevate = Error->category_ == hc::storage::ErrorCategory::AccessDenied && !Remote && !File && !hc::permissions::Elevated()
         && hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["allowElevation"].toBool(hc::defaults::DefaultValue("options/allowElevation").toBool());
     const auto ParentPath = QFileInfo(QDir::fromNativeSeparators(Failed)).path();
@@ -730,7 +773,7 @@ void CmpPanel::updateWorkspaceStatus()
     Parent->setRole(RetryFirst ? fm::ui::Button::Normal : fm::ui::Button::Primary);
     static_cast<fm::ui::Button*>(retry_)->setRole(RetryFirst && !File ? fm::ui::Button::Primary : fm::ui::Button::Subtle);
     workspaceError_->setActionOrder(RetryFirst ? QStringList{"retry", "parent", "elevate", "back"} : QStringList{"parent", "elevate", "back", "retry"});
-    placeWorkspaceError(!File);
+    placeError(workspaceError_, !File);
     processPanelStatusText();
     applyFailureChrome();
 }
@@ -746,7 +789,17 @@ CmpPanel::NavigationFailureView CmpPanel::navigationFailure(int Index)
     View.fallback_ = Model->HasNavigationFallback() || Model->HasPlaceholder();
     View.inline_ = !View.fallback_ && Tab.failedFile_;
     View.page_ = !View.inline_;
-    const auto Here = QString::fromStdString(Model->WorkspaceLocation().root_);
+    const auto Here = RemotePanel::StoredPath(Model->WorkspaceLocation());
+    // 연결 문제는 경로가 틀린 것이 아니므로 경로 줄과 탭 제목을 바꾸지 않는다. 상태는 점과 글자가 알린다.
+    const bool Remote = RemotePanel::IsRemote(Model->WorkspaceLocation());
+    if (Remote && (Model->HasPlaceholder() || RemotePanel::Dropped(QString::fromStdString(Model->LastNavigationError()->code_)))) return {};
+    if (Remote || RemotePanel::IsRemote(Tab.failedPath_)) {
+        View.path_ = View.fallback_ || Tab.failedPath_.isEmpty() ? Here : Tab.failedPath_;
+        const auto At = RemotePanel::ParsePath(View.path_);
+        View.title_ = At ? RemotePanel::TabText(*At, ConnectionProfiles()) : View.path_;
+        if (!View.fallback_) View.previous_ = RemotePanel::Label(Model->WorkspaceLocation(), ConnectionProfiles());
+        return View;
+    }
     View.path_ = QDir::toNativeSeparators(View.fallback_ || Tab.failedPath_.isEmpty() ? Here : Tab.failedPath_);
     const auto Name = QFileInfo(QDir::fromNativeSeparators(View.path_)).fileName();
     View.title_ = Name.isEmpty() ? View.path_ : Name;
@@ -776,30 +829,34 @@ void CmpPanel::applyFailureChrome()
     failureChromeShown_ = Shown;
 }
 
-void CmpPanel::placeWorkspaceError(bool Page)
+void CmpPanel::placeError(fm::ui::ErrorPanel* Panel, bool Page)
 {
     // 빈 상태는 목록(탭 페이지) 위를 덮는다 — 목록은 그대로 두어 키보드 · 자동화가 '..' 행을 계속 쓸 수 있다.
     if (Page) {
-        if (workspaceError_->parentWidget() != ui.tabWidget) {
-            ui.verticalLayout->removeWidget(workspaceError_);
-            workspaceError_->setParent(ui.tabWidget);
+        if (Panel->parentWidget() != ui.tabWidget) {
+            ui.verticalLayout->removeWidget(Panel);
+            Panel->setParent(ui.tabWidget);
         }
-        workspaceError_->setPlacement(fm::ui::ErrorPanel::Page);
-        workspaceError_->setGeometry(ui.tabWidget->rect());
-        workspaceError_->raise();
+        Panel->setPlacement(fm::ui::ErrorPanel::Page);
+        Panel->setGeometry(ui.tabWidget->rect());
+        Panel->raise();
     } else {
-        if (workspaceError_->parentWidget() == ui.tabWidget) {
-            workspaceError_->setParent(this);
+        if (Panel->parentWidget() == ui.tabWidget) Panel->setParent(this);
+        if (ui.verticalLayout->indexOf(Panel) < 0) {
             const int At = ui.verticalLayout->indexOf(ui.tabWidget);
-            ui.verticalLayout->insertWidget(At >= 0 ? At : 3, workspaceError_);
+            ui.verticalLayout->insertWidget(At >= 0 ? At : 3, Panel);
         }
-        workspaceError_->setPlacement(fm::ui::ErrorPanel::Inline);
+        Panel->setPlacement(fm::ui::ErrorPanel::Inline);
     }
-    workspaceError_->setVisible(true);
+    Panel->setVisible(true);
 }
 
 void CmpPanel::workspaceErrorAction(const QString& Id)
 {
+    if (workspaceError_->property("hc.invalidAddress").toBool()) {
+        updateWorkspaceStatus();
+        return;
+    }
     const int Index = ui.tabWidget->currentIndex();
     if (Index < 0 || Index >= vecTabStates.size() || !vecTabStates[Index]->Model) return;
     const auto State = vecTabStates[Index];
@@ -816,6 +873,10 @@ void CmpPanel::workspaceErrorAction(const QString& Id)
         // 실패한 위치에 있으면(대체 목록) '..' 행 · 상위 폴더 명령과 같고, 이전 폴더에 머물렀으면 실패한 폴더의 상위로.
         const auto Failed = State->failedPath_;
         if (Model->HasNavigationFallback() || Model->HasPlaceholder() || Failed.isEmpty()) Model->ChangeDirectory("..");
+        else if (RemotePanel::IsRemote(Failed)) {
+            const auto At = RemotePanel::ParsePath(Failed);
+            if (const auto Up = At ? RemotePanel::Up(*At) : std::nullopt) ChangeCurrentPath(RemotePanel::Path(*Up), {});
+        }
         else ChangeCurrentPath(QDir::toNativeSeparators(QFileInfo(QDir::fromNativeSeparators(Failed)).path()), {});
     }
 }
@@ -970,7 +1031,7 @@ void CmpPanel::SetFocusView( int TabIndex )
         && workspaceError_->isVisible() && workspaceError_->parentWidget() == ui.tabWidget
         && workspaceError_->focusPrimaryAction(Qt::TabFocusReason)) return;
     if( View->GetViewMode() == CViewT::VM_GRID || View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_QUICK
-        || View->GetViewMode() == CViewT::VM_DETAIL )
+        || View->GetViewMode() == CViewT::VM_DETAIL || View->GetViewMode() == CViewT::VM_TERMINAL )
         View->EnsureKeyboardFocusOnView();
 }
 
@@ -1186,7 +1247,14 @@ void CmpPanel::restoreFileTitle( int Index )
         return;
     const auto State = vecTabStates[Index];
     const auto* Model = static_cast<CFSModel*>( State->Model );
+    const auto Where = !Model || State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    if (RemotePanel::IsRemote(Where)) {
+        ui.tabWidget->setTabText(Index, RemotePanel::TabText(Where, ConnectionProfiles()));
+        ui.tabWidget->setTabToolTip(Index, RemotePanel::Readable(RemotePanel::Path(Where)));
+        return;
+    }
     const auto Path = !Model || State->pending_ || Model->HasPlaceholder() ? QString::fromStdString( State->workspace_.location_.root_ ) : Model->GetCurrentPathWithRoot();
+    if (setPluginTabText(Index, Path)) return;
     const auto Label = QDir::fromNativeSeparators( Path ).section( '/', -1 );
     ui.tabWidget->setTabText( Index, Label.isEmpty() ? QDir::toNativeSeparators( Path ) : Label );
     ui.tabWidget->setTabToolTip( Index, QDir::toNativeSeparators( Path ) );
@@ -1542,13 +1610,24 @@ void CmpPanel::ShowLocationMenu()
         drive_->showMenu();
 }
 
+// 다른 PC의 이름은 Windows처럼 대소문자를 가리지 않고, SSH 서버의 이름은 가린다.
+static bool SameFolder(const QString& First, const QString& Second)
+{
+    if (!RemotePanel::IsRemote(First) && !RemotePanel::IsRemote(Second)) return QDir(First) == QDir(Second);
+    return First.compare(Second, RemotePanel::IsPeer(First) ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
+}
+
 void CmpPanel::RevealFile( const QString& Path )
 {
+    const auto Remote = RemotePanel::IsRemote(Path) ? RemotePanel::ParsePath(Path) : std::nullopt;
+    const auto Above = Remote ? RemotePanel::Up(*Remote) : std::nullopt;
+    if (RemotePanel::IsRemote(Path) && !Above) return;
     const auto Native = QDir::toNativeSeparators( Path.trimmed() );
     if( Native.isEmpty() )
         return;
-    const auto Folder = QFileInfo( Native ).absolutePath();
-    const auto Name = QFileInfo( Native ).fileName();
+    // 원격 항목은 이름이 아니라 위치로 찾는다. 이름은 연결마다 다른 문자 집합으로 보인다.
+    const auto Folder = Above ? RemotePanel::Path(*Above) : QFileInfo( Native ).absolutePath();
+    const auto Name = Remote ? RemotePanel::Path(*Remote) : QFileInfo( Native ).fileName();
     const int Index = UseFileTab();
     if( Index < 0 || Index >= vecTabStates.size() )
         return;
@@ -1556,6 +1635,7 @@ void CmpPanel::RevealFile( const QString& Path )
     const auto State = vecTabStates[Index];
     if( State->QuickView && !CloseQuickView(Index) ) return;
     if (auto* Tags=TagEditor(Index)) {
+        if (Remote) { ChangeCurrentPath(Folder,{}); return; }
         Tags->setProperty("tagReveal",QDir::cleanPath(Path));
         if (QDir::cleanPath(Folder)==QDir::cleanPath(CurrentPath())) emit Tags->reloadRequested();
         else ChangeCurrentPath(Folder,{});
@@ -1565,7 +1645,7 @@ void CmpPanel::RevealFile( const QString& Path )
     const auto* Model = static_cast<CFSModel*>( State->Model );
     if (!Model) return;
     // 복제한 새 탭의 이전 탐색을 취소할 때도 완료 신호가 온다. 대상 탐색을 시작한 뒤 예약한다.
-    if (State->pending_ || Model->IsSearchResults() || Model->IsLoading() || QDir(Folder) != QDir(CurrentPath()))
+    if (State->pending_ || Model->IsSearchResults() || Model->IsLoading() || !SameFolder(Folder, CurrentPath()))
         ChangeCurrentPath(Folder, {});
     State->revealName_ = Name;
     State->revealFolder_ = Folder;
@@ -1578,14 +1658,16 @@ void CmpPanel::finishReveal( const TySpTabState& State )
     if (State != retrieveFocusState() || State->revealName_.isEmpty()) return;
     auto* Model = static_cast<CFSModel*>( State->Model );
     auto* View = qobject_cast<CGridView*>( State->View );
-    if (!Model || !View || Model->IsLoading() || Model->HasPlaceholder() || State->pending_) return;
+    if (!Model || !View || Model->IsLoading() || Model->HasPlaceholder() || State->pending_ || Model->property("hc.restorePending").toBool()) return;
     const auto Name = std::exchange(State->revealName_, QString{});
     const auto Folder = std::exchange(State->revealFolder_, QString{});
-    if (Model->LastNavigationError() || QDir(Model->GetCurrentPathWithRoot()) != QDir(Folder)) return;
+    const bool Remote = RemotePanel::IsRemote(Folder);
+    if (Model->LastNavigationError() || !SameFolder(Remote ? RemotePanel::Path(Model->WorkspaceLocation()) : Model->GetCurrentPathWithRoot(), Folder)) return;
     for( int Row = 0; Row < Model->rowCount(); ++Row )
     {
         const auto Entry = Model->GetFileInfo( Model->index( Row, 0 ) );
-        if( !Entry || !Entry->storageEntry_ || Entry->Name_.compare( Name, Qt::CaseInsensitive ) != 0 )
+        if( !Entry || !Entry->storageEntry_ ) continue;
+        if( Remote ? !SameFolder( RemotePanel::Path( Entry->storageEntry_->locator_ ), Name ) : Entry->Name_.compare( Name, Qt::CaseInsensitive ) != 0 )
             continue;
         const auto Key = hc::workspace::SelectionKey( *Entry->storageEntry_ );
         View->RestoreSelection( {}, Key );
@@ -1662,7 +1744,11 @@ void CmpPanel::RefreshSource( int TabIndex )
     if (auto* Detail = qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView)) { if (Detail->Source()) Detail->Source()->Refresh(); return; }
     if (auto* Registry = RegistryView(TabIndex)) { Registry->Refresh(); return; }
     if (vecTabStates[TabIndex]->pending_ || !vecTabStates[TabIndex]->Model) { restoreTab(TabIndex); return; }
-    if (static_cast<CFSModel*>(vecTabStates[TabIndex]->Model)->HasPlaceholder()) restoreTab(TabIndex);
+    auto* Model = static_cast<CFSModel*>(vecTabStates[TabIndex]->Model);
+    const auto At = Model->WorkspaceLocation();
+    if (TabIndex == ui.tabWidget->currentIndex() && Model->HasPlaceholder() && RemotePanel::IsRemote(At))
+        ChangeCurrentPath(RemotePanel::Path(At), {});
+    else if (Model->HasPlaceholder()) restoreTab(TabIndex);
     else if (!static_cast<CFSModel*>(vecTabStates[TabIndex]->Model)->RetryFailedNavigation()) vecTabStates[TabIndex]->Model->Refresh();
 }
 
@@ -1740,6 +1826,7 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
     }
     else
     {
+        if (openRemoteFile(ModelIndex)) return;
         // 해당 확장자를 처리할 수 있다고 주장하는 플러그인이 있다면 처리를 맡긴다. 
         const auto StPlugInMgr = TyStPlugInMgr::GetInstance();
         std::wstring Src = State->Model->GetFileFullPath( ModelIndex ).toStdWString();
@@ -1764,6 +1851,7 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
             && Bridge->StartAudioPreview(this, ModelIndex))
             return;
 
+        if (openPluginEntry(static_cast<CFSModel*>(State->Model), ModelIndex)) return;
         // TODO: 해당 항목이 내부 진입이 가능한 파일인지 확인한 후 아닐 때 실행한다.
         // NOTE: 토탈 커맨더의 경우 .DLL 등 명시적인 실행파일이 아닌 경우 레지스트리를 뒤져 실행가능하지 않다면 ShellExecuteExW 를 호출하지 않고, 오류창을 표시한다. 
         CoInitializeEx( NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE );
@@ -1907,7 +1995,101 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     const auto Location = Model->WorkspaceLocation();
     emit sig_NotifyPanelActivated();
     Model->setProperty("hc.historyTarget", {});
-    if (!WasSearch && Path.trimmed() == CurrentPath()) return;
+    Model->setProperty("hc.remoteFailed", {});
+    const auto Ticket = QUuid::createUuid().toString();
+    Model->setProperty("hc.restoreTicket", Ticket);
+    Model->setProperty("hc.restorePending", false);
+    if (!WasSearch && Path.trimmed() == CurrentPath() && !Model->HasPlaceholder()
+        && !RemotePanel::IsRemote(Location)) return;
+    auto Input = Path.trimmed();
+    // 화면에 보인 'FTPS:\배포 서버' 같은 위치를 입력해도 이 연결 안에서 이동한다.
+    if (const auto Mounted = hc::wfx::Mounts::Shared().Find(Location))
+        if (const auto Inner = hc::wfx::ParseDisplay(*Mounted, Input); !Inner.isEmpty()) Input = Inner;
+    if (const auto Matches = RemotePanel::Aliases(Input, ConnectionProfiles()); !Matches.isEmpty()) {
+        const int Colon = Input.indexOf(":/");
+        auto Id = Matches.firstKey();
+        if (Matches.size() > 1) {
+            QMenu Menu(this);
+            for (auto It = Matches.cbegin(); It != Matches.cend(); ++It)
+                Menu.addAction(It.value() + " · " + It.key())->setData(It.key());
+            auto* Choice = Menu.exec(path_->mapToGlobal(path_->rect().bottomLeft()));
+            if (!Choice) return;
+            Id = Choice->data().toString();
+        }
+        Input = "sftp://" + Id + Input.mid(Colon + 1);
+    }
+    if (const auto Pc = RemotePanel::PcPath(Input, RemotePanel::IsPeer(Location) ? RemotePanel::Id(Location) : QString()))
+        Input = RemotePanel::Path(*Pc);
+    if (RemotePanel::IsRemote(Input)) {
+        const auto Profile = RemotePanel::Profile(ConnectionProfiles(), Input.section('/', 2, 2));
+        const auto Next = RemotePanel::ParsePath(Input, RemotePanel::Charset(Profile));
+        if (!Next) {
+            hc::ui::ErrorScreen Screen;
+            Screen.title_ = tr("원격 주소 형식이 올바르지 않습니다.");
+            Screen.description_ = tr("서버는 '이름:/폴더', 다른 PC는 '이름 D:\\폴더' 형식으로 입력하세요.");
+            hc::ui::ApplyErrorScreen(workspaceError_, Screen);
+            for (auto Id : {"parent", "retry", "back", "elevate"}) workspaceError_->action(Id)->hide();
+            remoteError_->hide();
+            workspaceError_->setProperty("hc.invalidAddress", true);
+            placeError(workspaceError_, false);
+            return;
+        }
+        if (Profile.isEmpty() && !Input.startsWith("hc://")) {
+            remoteFailure(Model, Input, "name.invalid");
+            return;
+        }
+        if (Model->HasPlaceholder() && Location != *Next) {
+            // 보여 줄 목록이 없는 탭은 먼저 새 위치로 옮긴다. 연결하지 못해도 그 위치에서 다시 시도할 수 있다.
+            Model->SetPlaceholder(*Next, tr("연결 안 됨"));
+            emit Model->sigChangedDirectory(RemotePanel::Path(*Next));
+            Model->setProperty("hc.restoreTicket", Ticket);
+        }
+        Model->setProperty("hc.restorePending", true);
+        RemotePanel::Sessions::Shared().Open(this, Model, hc::settings::Paths().directory_, ConnectionProfiles(), *Next,
+            [this, Model, Ticket, Target = *Next, Input](const hc::remote::Frame &Reply) {
+                if (Model->property("hc.restoreTicket") != Ticket) return;
+                Model->setProperty("hc.restorePending", false);
+                Model->setProperty("hc.remoteFailed", {});
+                updateWorkspaceStatus();
+                if (Reply.kind_ != hc::remote::Kind::Response) {
+                    remoteFailure(Model, Input, Reply.Fields().value(2).toString());
+                    return;
+                }
+                auto Outer = Target;
+                Outer.kind_ = hc::storage::LocatorKind::Plugin;
+                Outer.nesting_.clear();
+                auto Result = RemotePanel::Sessions::Shared().Route(Outer, ConnectionProfiles());
+                const auto Root = Input.section('/', 0, 2) + '/';
+                const auto Base = RemotePanel::ParsePath(Root);
+                if (!Result.HasValue() || !Base) {
+                    remoteFailure(Model, Input, "permission.unsupported");
+                    return;
+                }
+                // 다른 PC의 압축 파일은 그 PC가 연다. 압축 속 압축만 받아서 연다.
+                if (Target.kind_ == hc::storage::LocatorKind::Archive && !(RemotePanel::IsPeer(Target) && Target.nesting_.size() == 1)) {
+                    RestoreRemoteArchive(Model, Target, Result.Value(), [this, Model, Target, Input](const hc::storage::Error& Failure) {
+                        const auto Code = QString::fromStdString(Failure.code_);
+                        Model->SetPlaceholder(Target, Code);
+                        emit Model->sigChangedDirectory(Input);
+                        remoteFailure(Model, Input, RemotePanel::Dropped(Code) ? Code : "archive.failed");
+                    });
+                    updateWorkspaceStatus();
+                    return;
+                }
+                Model->setProperty("hc.workspaceProvider", {});
+                Model->setProperty("hc.workspaceNativeRoot", {});
+                Model->ClearPlaceholder();
+                Model->SetRoot(nsHC::TySpFileSystem(new nsHC::CFSPlugin(*Base, Result.Value().reader_, Result.Value().writer_)));
+                Model->SetCurrentPath(RemotePanel::Path(Target).mid(Root.size()-1).replace('/', '\\'));
+                Model->Refresh();
+            }, [this, Model, Ticket, Input] {
+                if (Model->property("hc.restoreTicket") == Ticket) {
+                    Model->setProperty("hc.remoteFailed", Input);
+                    Model->setProperty("hc.remoteError", {});
+                }
+            });
+        return;
+    }
     // Shell parsing names must bypass filesystem cleanup and archive-relative navigation.
     auto ShellPath = Path.trimmed();
     if (ShellPath.startsWith("shell:", Qt::CaseInsensitive)) ShellPath.remove(0, 6);
@@ -1921,7 +2103,7 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
         updateWorkspaceStatus(); syncPanelChrome();
         return;
     }
-    if (Location.kind_ == hc::storage::LocatorKind::Archive && Model->GetRoot()) {
+    if (!RemotePanel::IsRemote(Location) && Location.kind_ == hc::storage::LocatorKind::Archive && Model->GetRoot()) {
         auto Container = Location; Container.nesting_.back().entry_ = "/";
         auto Root = ArchiveDisplayPath(Container); Root.chop(1);
         const auto Target = QDir::toNativeSeparators(Path);
@@ -1931,10 +2113,10 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
         }
     }
     if ((Location.kind_ == hc::storage::LocatorKind::Plugin || Location.kind_ == hc::storage::LocatorKind::Archive)
-        && !(Path.size() >= 3 && Path[1] == ':') && !Path.startsWith("\\\\")) {
-        auto VirtualPath = Path;
-        if (Location.kind_ == hc::storage::LocatorKind::Plugin && (Path.contains("://") || Path.startsWith("wfx:") || Path.startsWith("dopus:"))) {
-            auto Target = Location; Target.root_ = Path.toStdString(); VirtualPath = hc::workspace::PluginPath(Target);
+        && !(Input.size() >= 3 && Input[1] == ':') && !Input.startsWith("\\\\")) {
+        auto VirtualPath = Input;
+        if (Location.kind_ == hc::storage::LocatorKind::Plugin && (Input.contains("://") || Input.startsWith("wfx:") || Input.startsWith("dopus:"))) {
+            auto Target = Location; Target.root_ = Input.toStdString(); VirtualPath = hc::workspace::PluginPath(Target);
             if (VirtualPath.isEmpty()) return;
         }
         Model->ChangeDirectory(VirtualPath); return;
@@ -1989,6 +2171,7 @@ void CmpPanel::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
 
     if (const auto State = vecTabStates.value(ui.tabWidget->currentIndex()); State && State->Model) {
         if (State->Model->GetRoot()) processVolumeStatusText(State->Model->GetRoot());
+        if (tabs_) syncPanelChrome();
         processPanelStatusText();
     }
 }
@@ -2007,7 +2190,10 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
     hc::workspace::RecordNavigation(State->workspace_, Location, Requested.isValid() ? Requested.toInt() : -1);
     Model->setProperty("hc.historyTarget", {});
     QJsonObject Connection{{"provider", QString{}}, {"nativeRoot", QString{}}};
-    if (Location.kind_ == hc::storage::LocatorKind::Archive || Location.kind_ == hc::storage::LocatorKind::Plugin || State->searchOrigin_) {
+    if (RemotePanel::IsRemote(Location)) {
+        State->workspace_.location_ = Location;
+        State->workspace_.provider_.clear(); State->workspace_.nativeRoot_.clear();
+    } else if (Location.kind_ == hc::storage::LocatorKind::Archive || Location.kind_ == hc::storage::LocatorKind::Plugin || State->searchOrigin_) {
         const auto Current = CaptureWorkspace(Index).tabs_.front();
         State->workspace_.location_ = Current.location_;
         Connection = {{"provider", Current.provider_}, {"nativeRoot", Current.nativeRoot_}};
@@ -2019,13 +2205,16 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
         if (!Retained.contains(Key)) State->workspace_.historyConnections_.remove(Key);
     // Labels are lexical: no existence/volume probe on the UI thread.
     auto Label = QDir::fromNativeSeparators(CurrentPath).section('/', -1);
-    if (!State->tool_) { ui.tabWidget->setTabText(Index, Label.isEmpty() ? QDir::toNativeSeparators(CurrentPath) : Label); ui.tabWidget->setTabToolTip(Index, QDir::toNativeSeparators(CurrentPath)); }
+    if (RemotePanel::IsRemote(Location)) {
+        ui.tabWidget->setTabText(Index, RemotePanel::TabText(Location, ConnectionProfiles()));
+        ui.tabWidget->setTabToolTip(Index, RemotePanel::Readable(RemotePanel::Path(Location)));
+    } else if (!State->tool_ && !setPluginTabText(Index, CurrentPath)) { ui.tabWidget->setTabText(Index, Label.isEmpty() ? QDir::toNativeSeparators(CurrentPath) : Label); ui.tabWidget->setTabToolTip(Index, QDir::toNativeSeparators(CurrentPath)); }
     // 덮인 탭의 숨은 파일 목록이 이동해도 제목은 시스템 보기를 따른다.
     if (State->SystemView) applySystemTitle(Index);
     if (Index != ui.tabWidget->currentIndex()) return;
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
-        for (const auto& Item : State->workspace_.history_) history_->addItem(QDir::toNativeSeparators(QString::fromStdString(Item.root_)));
+        for (const auto& Item : State->workspace_.history_) history_->addItem(hc::wfx::Shown(RemotePanel::HistoryText(Item)));
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
     refreshChromeTimer_.stop();
@@ -2110,9 +2299,10 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
     if (search_) { QSignalBlocker Blocker(search_); search_->setText(Search()); }
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
-        for (const auto& Location : State->workspace_.history_) history_->addItem(QDir::toNativeSeparators(QString::fromStdString(Location.root_)));
+        for (const auto& Location : State->workspace_.history_) history_->addItem(hc::wfx::Shown(RemotePanel::HistoryText(Location)));
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
+    activateRemote(Index);
     updateWorkspaceStatus();
     syncPanelChrome();
     processVolumeStatusText(State->Model->GetRoot());
@@ -2129,8 +2319,9 @@ void CmpPanel::resizeEvent( QResizeEvent* event )
 bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == path_ && (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) updateNavigationProgress();
-    if (Object == ui.tabWidget && Event->type() == QEvent::Resize && workspaceError_ && workspaceError_->parentWidget() == ui.tabWidget)
-        workspaceError_->setGeometry(ui.tabWidget->rect());
+    if (Object == ui.tabWidget && Event->type() == QEvent::Resize)
+        for (auto* Panel : {workspaceError_, remoteError_})
+            if (Panel && Panel->parentWidget() == ui.tabWidget) Panel->setGeometry(ui.tabWidget->rect());
     if (Object == ui.tabWidget && Event->type() == QEvent::Resize && recyclePage_) recyclePage_->setGeometry(ui.tabWidget->rect());
     // 오류 단추에 포커스가 있으면 목록의 키 처리기를 거치지 않는다. 뒤에 있는 파일을 대상으로 하는 명령은 넘기지 않는다.
     if ((Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)
@@ -2171,7 +2362,7 @@ void CmpPanel::updateNavigationProgress()
     // Background change notifications keep the accepted listing visible. Do not
     // flash navigation/color progress on every write to a downloading file.
     const bool Busy = Model && !Model->IsAutomaticRefresh()
-        && (Model->IsLoading() || (ColorsPending && !State->automaticSnapshot_));
+        && (Model->IsLoading() || Model->property("hc.restorePending").toBool() || (ColorsPending && !State->automaticSnapshot_));
     navigationProgress_->setGeometry(2, qMax(0, path_->height() - 4), qMax(0, path_->width() - 4), 3);
     navigationProgress_->setVisible(Busy);
     if (Busy) {
@@ -2204,6 +2395,7 @@ void CmpPanel::initializeUIs()
         // 위치 메뉴(설계 7.6): 묶음 이름, 드라이브 오른쪽의 여유 / 전체 용량, 시스템 보기, 안내 줄.
         const auto Header = [Drives](const QString& Text) {
             auto* Item = Drives->addAction(Text); Item->setEnabled(false); Item->setObjectName("hc.location.header");
+            Item->setProperty("fm.menuCaption", true);
             auto Font = QApplication::font("QMenu");
             Font.setPointSizeF(std::max(7.0, Font.pointSizeF() - 1.5));
             Item->setFont(Font);
@@ -2234,8 +2426,10 @@ void CmpPanel::initializeUIs()
         const auto SizeStyle = static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(true));
         for (int Index = 0; !RegistryView() && Index < ui.cbxVolume->count(); ++Index) {
             const auto Text = ui.cbxVolume->itemText(Index);
-            auto* Action = Drives->addAction(ui.cbxVolume->itemIcon(Index), Text);
             const auto Fs = ui.cbxVolume->itemData(Index).value<nsHC::TySpFileSystem>();
+            // 연결 · 시스템 보기와 같은 단색 그림(시안 Location).
+            auto* Action = Drives->addAction(fm::style::themedGlyphIcon(Fs && Fs->IsRemote() ? fm::style::Glyph::Network : fm::style::Glyph::Drive, Drives), Text);
+            Action->setProperty("fm.labelColumn", 32);
             const auto Root = Fs ? Fs->GetRoot() : QString{};
             connect(Action, &QAction::triggered, this, [this, Root] { ChangeVolume(Root); });
             if (!Fs) continue;
@@ -2261,7 +2455,31 @@ void CmpPanel::initializeUIs()
             }));
         }
         if (!RegistryView()) addRecycleLocations(Drives);
+        addPeerLocations(Drives);
         // 시스템 보기도 위치로 고른다. 드라이브를 고르면 보기를 걷고 그 루트로 간다.
+        Drives->addSeparator();
+        Header(tr("연결"));
+        const auto Profiles = ConnectionProfiles()["items"].toArray();
+        const auto &Recent = RemotePanel::Sessions::Shared().recent_;
+        QList<QJsonObject> Ordered;
+        for (const auto &Value : Profiles) Ordered << Value.toObject();
+        const auto Rank = [&](const auto &Item) {
+            const auto Index = Recent.indexOf(Item["id"].toString());
+            return Index < 0 ? Recent.size() : Index;
+        };
+        std::stable_sort(Ordered.begin(), Ordered.end(), [&](const auto &A, const auto &B) { return Rank(A) < Rank(B); });
+        auto *Group = Drives;
+        for (qsizetype Row = 0; Row < Ordered.size(); ++Row) {
+            if (Row == 3) Group = Drives->addMenu(tr("다른 연결") + '\t' + tr("%1개").arg(Ordered.size() - Row));
+            RemotePanel::ConnectionAction(Group, Ordered[Row], [this](const QString &Uri) { ChangeCurrentPath(Uri, {}); });
+        }
+        RemotePanel::AddConnection(Drives, window());
+        if (const auto At = RemotePanel::ParsePath(CurrentPath()); At && RemotePanel::IsRemote(*At)) {
+            const auto Key = RemotePanel::Id(*At);
+            auto* Close = Drives->addAction(tr("연결 끊기"));
+            Close->setObjectName("hc.location.disconnect");
+            connect(Close, &QAction::triggered, this, [this, Key] { disconnectRemote(Key); });
+        }
         Drives->addSeparator();
         Header(tr("시스템"));
         const auto* Current = SystemView();
@@ -2278,8 +2496,11 @@ void CmpPanel::initializeUIs()
             connect(Action, &QAction::triggered, this, [this, Kind] { if (Kind == 3) ShowEnvironmentView(); else if (Kind == 2) ShowRegistryView(); else ShowSystemView(Kind); });
         }
         Drives->addSeparator();
-        auto* Hint = Drives->addAction(RegistryView() ? tr("하이브를 고르면 현재 레지스트리 탭에서 엽니다 · Alt+F1/Alt+F2") : tr("드라이브를 고르면 이 탭이 그 드라이브의 루트로 갑니다 · Alt+F1/Alt+F2"));
+        auto* Hint = Drives->addAction(RegistryView() ? tr("하이브를 고르면 현재 레지스트리 탭에서 엽니다 · Alt+F1/Alt+F2") : tr("드라이브를 고르면 이 탭이 그 드라이브로 갑니다. 다른 PC의 드라이브도 같습니다 · Alt+F1/Alt+F2"));
         Hint->setEnabled(false); Hint->setObjectName("hc.location.hint");
+        Hint->setProperty("fm.menuCaption", true);
+        Hint->setProperty("fm.menuNote", true);
+        Hint->setFont(fm::style::pixelFont(Drives->font(), 12));
         syncPanelChrome();
     });
     ui.horizontalLayout->insertWidget(0, drive_);
@@ -2359,7 +2580,7 @@ void CmpPanel::initializeUIs()
         const int Newest = std::min(Last, std::max(State->workspace_.historyIndex_ + 4, HistoryMenuItems - 1));
         const int Oldest = std::max(0, Newest - (HistoryMenuItems - 1));
         for (int Index = Newest; Index >= Oldest; --Index) {
-            auto* Action = HistoryMenu->addAction(QString::fromStdString(State->workspace_.history_[Index].root_));
+            auto* Action = HistoryMenu->addAction(RemotePanel::Readable(RemotePanel::StoredPath(State->workspace_.history_[Index])));
             Action->setCheckable(true); Action->setChecked(Index == State->workspace_.historyIndex_);
             connect(Action, &QAction::triggered, this, [this, Index] { navigateHistoryIndex(Index); });
         }
@@ -2412,6 +2633,9 @@ void CmpPanel::initializeUIs()
     // 알림 띠의 닫기 = 이 폴더에 머물며 오류를 접는다(대화상자 취소와 같다).
     connect(workspaceError_, &fm::ui::ErrorPanel::closeRequested, this, [this] { workspaceErrorAction("back"); });
     ui.tabWidget->installEventFilter(this);
+    initializeRemote();
+    initializeTerminal();
+    initializePlugin();
     initializeRecycle();
     status_ = new fm::ui::PanelStatusBar(this); status_->setObjectName("hc.panelStatus"); ui.verticalLayout->addWidget(status_);
     applyChromeMetrics();
@@ -2493,6 +2717,8 @@ QString CmpPanel::SearchScopePath() const
     if (!State || !State->Model || HasSystemToolView()) return {};
     const auto* Model = static_cast<CFSModel*>(State->Model);
     const auto Location = State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    // HyperSearch는 등록한 PC의 폴더도 범위로 받는다. SSH 서버에는 색인이 없다.
+    if (RemotePanel::IsRemote(Location)) return RemotePanel::IsPeer(Location) ? RemotePanel::Path(RemotePanel::Outside(Location)) : QString{};
     // 압축 안의 경로는 가장 안쪽 컨테이너 기준이다. 실제 파일은 바깥 컨테이너 하나뿐이다.
     if (Location.kind_ == hc::storage::LocatorKind::Archive)
         return QString::fromStdString(Location.root_);
@@ -2508,8 +2734,9 @@ QString CmpPanel::CurrentPath() const
     const auto State = vecTabStates[Index];
     const auto* Model = static_cast<CFSModel*>(State->Model);
     // Tab activation can reenter through focus events before materialization.
-    if (!Model) return QString::fromStdString(State->workspace_.location_.root_);
+    if (!Model) return RemotePanel::StoredPath(State->workspace_.location_);
     const auto Location = State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    if (RemotePanel::IsRemote(Location)) return RemotePanel::Path(Location);
     return State->pending_ || Model->HasPlaceholder() ? QString::fromStdString(Location.root_) : Model->GetCurrentPathWithRoot();
 }
 QString CmpPanel::Search() const
@@ -2900,7 +3127,9 @@ void CmpPanel::OpenSearchLocation()
         const auto Item = State->Model->GetFileInfo(State->Model->index(Row, 0));
         if (!Item || !Item->storageEntry_ || hc::workspace::SelectionKey(*Item->storageEntry_) != Focus) continue;
         const auto Entry = *Item->storageEntry_;
-        const auto Parent = QFileInfo(QString::fromStdString(Entry.locator_.root_)).absolutePath();
+        const auto Parent = RemotePanel::IsRemote(Entry.locator_)
+            ? RemotePanel::Path(RemotePanel::Up(Entry.locator_).value_or(hc::storage::Locator{}))
+            : QFileInfo(QString::fromStdString(Entry.locator_.root_)).absolutePath();
         ChangeCurrentPath(Parent, {});
         State->workspace_.selection_ = {Focus}; State->workspace_.focus_ = Focus; State->restoreSelection_ = true; break;
     }
@@ -2945,6 +3174,12 @@ void CmpPanel::navigateHistoryIndex(int Index)
     if (Index < 0 || Index >= State->workspace_.history_.size() || static_cast<CFSModel*>(State->Model)->IsLoading()) return;
     emit sig_NotifyPanelActivated();
     auto Saved = CaptureWorkspace(ui.tabWidget->currentIndex()).tabs_.front(); Saved.location_ = State->workspace_.history_[Index];
+    if (Saved.location_.kind_ == hc::storage::LocatorKind::Plugin && RemotePanel::IsRemote(Saved.location_)
+        && !static_cast<CFSModel*>(State->Model)->HasPlaceholder()) {
+        ChangeCurrentPath(RemotePanel::Path(Saved.location_), {});
+        State->Model->setProperty("hc.historyTarget", Index);
+        return;
+    }
     const auto Connection = Saved.historyConnections_.value(hc::workspace::LocationKey(Saved.location_)).toObject();
     Saved.provider_ = Connection.value("provider").toString(); Saved.nativeRoot_ = Connection.value("nativeRoot").toString();
     Saved.selection_.clear(); Saved.focus_.clear(); State->workspace_ = Saved;
@@ -2961,6 +3196,7 @@ void CmpPanel::syncPanelChrome()
     // 프로세스 · 서비스 · 레지스트리 · 환경 변수 보기는 파일 위치가 아니라 아이콘을 두지 않는다.
     const auto TabGlyph = [this](int Index) {
         const auto& State = *vecTabStates[Index];
+        if (Terminal(Index)) return fm::style::Glyph::Terminal;
         if (State.tool_ || TagEditor(Index)) return fm::style::Glyph::Tag;
         if (State.SystemView || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
             return fm::style::Glyph::None;
@@ -2972,6 +3208,8 @@ void CmpPanel::syncPanelChrome()
             return fm::style::Glyph::Trash;
         const bool Unc = Root.startsWith(QStringLiteral("\\\\?\\UNC\\"), Qt::CaseInsensitive)
             || ((Root.startsWith(QStringLiteral("\\\\")) || Root.startsWith(QStringLiteral("//"))) && !Root.startsWith(QStringLiteral("\\\\?\\")));
+        if (RemotePanel::IsPeer(Location)) return fm::style::Glyph::Computer;
+        if (RemotePanel::IsRemote(Location) || (State.Model && hc::wfx::IsWfx(static_cast<const CFSModel*>(State.Model)->WorkspaceLocation()))) return fm::style::Glyph::Server;
         if (Location.kind_ == hc::storage::LocatorKind::Smb || Unc) return fm::style::Glyph::Network;
         const bool DriveRoot = Root.size() >= 2 && Root.size() <= 3 && Root.at(1) == u':' && Root.at(0).isLetter()
             && (Root.size() == 2 || Root.at(2) == u'\\' || Root.at(2) == u'/');
@@ -2989,6 +3227,7 @@ void CmpPanel::syncPanelChrome()
         if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
         if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
         tabs_->setTabGlyph(Index, TabGlyph(Index));
+        syncRemoteTab(Index);
         vecTabStates[Index]->Index = Index;
     }
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());
@@ -2996,6 +3235,8 @@ void CmpPanel::syncPanelChrome()
     const bool DetailShown = State && State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
     syncRecycle();
     tabs_->setVisible(!TagDetail());
+    syncPluginHeader();
+    if (syncTerminal()) { emit sigNavigationStateChanged(); return; }
     ui.frmHDR->setVisible(!TagDetail() && !IsToolTab());
     path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && (DetailShown || (!RegistryView() && !EnvironmentView())));
     if (IsToolTab()) {
@@ -3045,7 +3286,7 @@ void CmpPanel::syncPanelChrome()
     // 평면 보기는 기준 폴더 경로를 그대로 보이고 옆의 상태 칩으로 표시한다.
     const bool Everything = SearchModel->ResultSourceKind() == CFSModel::ResultSource::Everything;
     path_->SetBreadcrumbsEnabled(!Everything
-        && (Kind == hc::storage::LocatorKind::Local || Kind == hc::storage::LocatorKind::Smb));
+        && (RemotePanel::IsRemote(SearchModel->WorkspaceLocation()) || Kind == hc::storage::LocatorKind::Local || Kind == hc::storage::LocatorKind::Smb));
     auto DisplayPath = CurrentPath();
     if (Kind == hc::storage::LocatorKind::Archive) {
         // CurrentPath is relative to the innermost container for storage I/O.
@@ -3076,7 +3317,17 @@ void CmpPanel::syncPanelChrome()
       viewMode_->setCurrentIndex(TagEditor() ? 4 : int(QStringList{"one-line", "two-line", "auto", "thumbnails"}.indexOf(View->ListMode())));
       viewMode_->button(2)->setToolTip(tr("자동 → %1 · 패널 폭과 잘린 이름 비율 기준").arg(View->IsTwoLine() ? tr("2줄") : tr("1줄"))); }
     const auto Fs = ui.cbxVolume->currentData().value<nsHC::TySpFileSystem>();
-    drive_->setText(Fs ? QDir::toNativeSeparators(Fs->GetRoot()) : tr("위치"));
+    const auto Where = SearchModel->WorkspaceLocation();
+    drive_->setProperty("fm.remote", RemotePanel::IsRemote(Where));
+    drive_->setProperty("fm.computer", false);
+    drive_->update();
+    if (syncPeerDrive(Where)) {
+    } else if (RemotePanel::IsRemote(Where)) {
+        const auto Name = RemotePanel::Profile(ConnectionProfiles(), RemotePanel::Id(Where))["name"].toString();
+        drive_->setText(Name.isEmpty() ? RemotePanel::Id(Where) : Name);
+    } else drive_->setText(Fs ? QDir::toNativeSeparators(Fs->GetRoot()) : tr("위치"));
+    syncRemoteHeader();
+    syncPluginLocation();
     historyButton_->setEnabled(!retrieveFocusState()->workspace_.history_.isEmpty());
     emit sigNavigationStateChanged();
 }
@@ -3210,6 +3461,7 @@ QVector<QModelIndex> CmpPanel::makeSrcModel( const TySpTabState& SrcState )
 void CmpPanel::processVolumeStatusText(const nsHC::TySpFileSystem& SpFileSystem)
 {
     const auto Current = retrieveFocusState();
+    if (Terminal()) { ++capacityGeneration_; syncTerminal(); return; }
     if (const auto* Environment = EnvironmentView()) { ++capacityGeneration_; ui.lblVolumeStatus->setText(Environment->SummaryText()); return; }
     // 시스템 보기의 머리줄은 드라이브 용량 대신 요약을 보인다.
     if (Current && (Current->tool_ || qobject_cast<CRegistryDetailView*>(Current->QuickView) || qobject_cast<CEnvironmentDetailView*>(Current->QuickView))) {
@@ -3233,6 +3485,50 @@ void CmpPanel::processVolumeStatusText(const nsHC::TySpFileSystem& SpFileSystem)
     if (!SpFileSystem) { ui.lblVolumeStatus->clear(); return; }
     const auto Root = SpFileSystem->GetRoot();
     const auto Cate = SpFileSystem->GetCate();
+    if (RemotePanel::IsRemote(Root)) {
+        syncRemoteHeader();
+        if (!CurrentModel || CurrentModel->HasPlaceholder() || CurrentModel->IsLoading()
+            || CurrentModel->LastNavigationError() || !CurrentModel->SnapshotProvider()) return;
+        const auto At = CurrentModel->WorkspaceLocation();
+        auto Place = At;
+        Place.nesting_.clear();
+        Place.kind_ = hc::storage::LocatorKind::Plugin;
+        const auto Server = RemotePanel::Sessions::Shared().Server(Place, ConnectionProfiles());
+        if (!Server) return;
+        auto *Watcher = new QFutureWatcher<hc::storage::Result<hc::storage::EntrySnapshot>>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Generation, Watcher, At] {
+            const auto Result = Watcher->result();
+            Watcher->deleteLater();
+            const auto Tab = retrieveFocusState();
+            if (!Tab || !Tab->Model || Generation != capacityGeneration_
+                || static_cast<CFSModel*>(Tab->Model)->WorkspaceLocation() != At) return;
+            if (!Result.HasValue()) {
+                // 다른 드라이브로 옮긴 뒤에 이전 드라이브의 용량이 남지 않게 한다.
+                if (RemotePanel::IsPeer(At)) { Tab->Model->setProperty("hc.remoteCapacity", {}); syncRemoteHeader(); }
+                return;
+            }
+            if (RemotePanel::IsPeer(At)) {
+                auto& Roots = RemotePanel::pcRoots[RemotePanel::Id(At)];
+                if (const auto Root = RemotePanel::Path(Result.Value().locator_); !Roots.contains(Root)) Roots.append(Root);
+            }
+            const auto& Hints = Result.Value().hints_;
+            if (!Hints.contains("bytesFree") || !Hints.contains("bytesTotal")) return;
+            const auto Free = QString::fromStdString(Hints.at("bytesFree")).toLongLong();
+            const auto Total = QString::fromStdString(Hints.at("bytesTotal")).toLongLong();
+            if (Free < 0 || Total <= 0) return;
+            const auto Style = static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(true));
+            const auto Capacity = tr("여유 %1 / %2").arg(GetFormattedSizeText(Free, Style), GetFormattedSizeText(Total, Style));
+            Tab->Model->setProperty("hc.remoteCapacity", Capacity);
+            syncRemoteHeader();
+        });
+        Watcher->setFuture(QtConcurrent::run([Server = *Server, Place] {
+            hc::storage::OperationContext Context;
+            Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            if (Server.peer_) return RemotePanel::PeerDriveEntry(Server, Place, Context);
+            return Server.Stat(Place, Context, nullptr, true);
+        }));
+        return;
+    }
     if (SpFileSystem->GetFeatures() & nsHC::FS_FEA_PACK) {
         const auto State = retrieveFocusState();
         const auto* Model = State ? static_cast<CFSModel*>(State->Model) : nullptr;
@@ -3302,6 +3598,7 @@ void CmpPanel::processVolumeStatusText(const nsHC::TySpFileSystem& SpFileSystem)
         }));
         return;
     }
+    if (pluginMount()) { ui.lblVolumeStatus->clear(); ui.lblVolumeStatus->setToolTip({}); syncPluginLocation(); return; }
     if (Cate != nsHC::FS_CATE_LOCAL && Cate != nsHC::FS_CATE_REMOTE) { ui.lblVolumeStatus->setText(QDir::toNativeSeparators(Root)); return; }
     const auto State = retrieveFocusState();
     const auto* Model = State ? static_cast<CFSModel*>(State->Model) : nullptr;
@@ -3353,6 +3650,7 @@ void CmpPanel::processPanelStatusText()
     if (ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
     const auto& State = retrieveFocusState();
     syncRecycle();
+    if (Terminal()) { syncTerminal(); return; }
     if (const auto* Comic = State ? qobject_cast<hc::comic::ComicDetailView*>(State->QuickView) : nullptr) {
         ui.lblStatus->setText(Comic->StatusLeft());
         if (status_) { status_->setLeftText(Comic->StatusLeft()); status_->setRightText(Comic->StatusRight()); status_->setToolTip({}); }
@@ -3418,10 +3716,22 @@ void CmpPanel::processPanelStatusText()
                            .arg( GetFormattedSizeText( State->SelectedSize, SizeStyle ) ).arg( GetFormattedSizeText( State->footerTotalSize_, SizeStyle ) )
                            .arg( State->SelectedFileCount ).arg( State->footerFileCount_ )
                            .arg( State->SelectedDirectoryCount ).arg( State->footerDirectoryCount_ ) );
-    const auto ColumnSource = static_cast<CGridView*>(State->View)->ColumnSourceText();
+    auto ColumnSource = static_cast<CGridView*>(State->View)->ColumnSourceText();
+    if (RemotePanel::IsRemote(static_cast<CFSModel*>(State->Model)->WorkspaceLocation())) {
+        if (ColumnSource.startsWith(tr("열 세트: 원격 (자동)"))) ColumnSource = tr("열 세트: 원격(자동)");
+        const auto Response = State->Model->property("hc.responseMs");
+        if (Response.isValid()) ColumnSource += tr(" · 응답 %1 ms").arg(Response.toLongLong());
+        // 다른 PC에서는 열 구성보다 작업이 어디에서 실행되는지가 중요하다.
+        if (const auto Peer = peerStatusText(static_cast<CFSModel*>(State->Model)->WorkspaceLocation()); !Peer.isEmpty()) ColumnSource = Peer;
+    } else if (const auto Mounted = pluginMount(); Mounted && Mounted->Info()->view_) {
+        // 플러그인이 정한 보기를 그대로 쓰는 동안에는 이름만 보인다.
+        const auto Own = tr("열 세트: %1").arg(Mounted->Info()->view_->title_);
+        if (ColumnSource.startsWith(Own + tr(" (자동)"))) ColumnSource = Own;
+    }
     ui.lblStatus->setText(ui.lblStatus->text() + "\n" + ColumnSource);
     if (status_) {
         const auto* SearchModel = static_cast<CFSModel*>(State->Model);
+        if (remoteStatusText()) return;
         if (SearchModel->RecycleOthers() && SearchModel->IsRecycleView()) {
             const auto Summary = hc::recycle::LastSummary(SearchModel->WorkspaceLocation(), true);
             if (!Summary.items_ && Summary.unreadable_) {
@@ -3452,7 +3762,8 @@ void CmpPanel::processPanelStatusText()
             const auto Failure = Model->LastNavigationError();
             using hc::storage::ErrorCategory;
             const auto Where = QString::fromStdString(Model->WorkspaceLocation().root_);
-            const bool Network = hc::ui::DescribeNavigationError(*Failure, Where).network_ || QDir::toNativeSeparators(Where).startsWith(QLatin1String("\\\\"));
+            const bool Network = RemotePanel::IsRemote(Where) || hc::ui::DescribeNavigationError(*Failure, Where).network_
+                || QDir::toNativeSeparators(Where).startsWith(QLatin1String("\\\\"));
             const auto Kind = Failure->category_ == ErrorCategory::Cancelled ? tr("목록 조회 취소") : Failure->category_ == ErrorCategory::NotFound ? tr("찾을 수 없음")
                 : Failure->category_ == ErrorCategory::AccessDenied ? tr("접근 거부") : Network ? tr("연결 실패") : tr("목록 조회 실패");
             return State->failedAt_.isValid() ? tr("%1 · %2에 시도").arg(Kind, QLocale().toString(State->failedAt_.time(), QStringLiteral("HH:mm:ss"))) : Kind;

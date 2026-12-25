@@ -874,6 +874,61 @@ private slots:
         QVERIFY(!Scheduler.Submit({}, std::make_unique<ScriptTask>(std::make_shared<Probe>())).HasValue());
         Scheduler.Shutdown();
     }
+    void externalJobsFollowTheirOwner()
+    {
+        struct Owner final : IExternalJob
+        {
+            std::vector<JobControl> controls_;
+            std::vector<InteractionAnswer> answers_;
+            void Control(JobControl Action) override { controls_.push_back(Action); }
+            void Reply(InteractionAnswer Answer) override { answers_.push_back(std::move(Answer)); }
+        };
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1, 16);
+        const auto Remote = std::make_shared<Owner>();
+        QVERIFY(!Scheduler.Attach(Lane("claimed"), Remote).HasValue());
+        QVERIFY(!Scheduler.Attach({}, nullptr).HasValue());
+        const auto Handle = Scheduler.Attach({}, Remote);
+        QVERIFY(Handle.HasValue());
+        const auto Id = Handle.Value().id_;
+        const auto Now = [&] { return Scheduler.Snapshot(Id).Value(); };
+        QVERIFY(Now().external_);
+        QVERIFY(Scheduler.Report(Id, [](JobSnapshot& S) { S.state_ = JobState::Running; S.progress_.bytesDone_ = 5; S.bytesPerSecond_ = 7; }).HasValue());
+        QCOMPARE(Now().state_, JobState::Running);
+        QCOMPARE(Now().bytesPerSecond_, 7.0);
+        // It holds no worker or background slot.
+        auto Local = Scheduler.Submit({}, std::make_unique<ScriptTask>(std::make_shared<Probe>()));
+        QVERIFY(Local.HasValue() && Ready(Local.Value()));
+        QCOMPARE(Local.Value().completion_.get().snapshot_.state_, JobState::Completed);
+        // A request changes nothing until the owner reports.
+        QVERIFY(Scheduler.Control({Id}, JobControl::Pause).HasValue());
+        QCOMPARE(Now().state_, JobState::Running);
+        QCOMPARE(Remote->controls_, std::vector{JobControl::Pause});
+        QVERIFY(Scheduler.Report(Id, [](JobSnapshot& S) {
+            S.state_ = JobState::WaitingForUser;
+            S.interaction_ = InteractionRequest{"question", InteractionKind::Overwrite, {}, {InteractionChoice::Replace, InteractionChoice::Cancel}};
+        }).HasValue());
+        QVERIFY(!Scheduler.Reply(Id, {"question", InteractionChoice::Skip}).HasValue());
+        QVERIFY(Scheduler.Reply(Id, {"question", InteractionChoice::Replace}).HasValue());
+        QCOMPARE(Remote->answers_.size(), size_t(1));
+        QVERIFY(!Now().interaction_);
+        // Only Complete ends it, once.
+        QVERIFY(Scheduler.Report(Id, [](JobSnapshot& S) { S.state_ = JobState::Completed; }).HasValue());
+        QVERIFY(!IsTerminal(Now().state_));
+        QVERIFY(!Scheduler.Complete(Id, JobState::Running).HasValue());
+        QVERIFY(Scheduler.Complete(Id, JobState::Completed, {{"a", ItemOutcome::Status{}}}).HasValue());
+        QVERIFY(!Scheduler.Complete(Id, JobState::Failed).HasValue());
+        QVERIFY(!Scheduler.Report(Id, [](JobSnapshot&) {}).HasValue());
+        QVERIFY(Ready(Handle.Value()));
+        QCOMPARE(Handle.Value().completion_.get().snapshot_.state_, JobState::Completed);
+        QCOMPARE(Handle.Value().completion_.get().items_.size(), size_t(1));
+        // Closing this process leaves the work of the other side alone.
+        const auto Left = Scheduler.Attach({}, Remote);
+        QVERIFY(Left.HasValue());
+        const auto Controls = Remote->controls_.size();
+        Scheduler.Shutdown();
+        QCOMPARE(Remote->controls_.size(), Controls);
+        QVERIFY(!IsTerminal(Scheduler.Snapshot(Left.Value().id_).Value().state_));
+    }
     void completedHistoryKeepsLiveSchedulingResponsive()
     {
         JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 2, 256);

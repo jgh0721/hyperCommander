@@ -357,7 +357,7 @@ namespace hc::defaults::edit
             {"pdfView/annotationToolbar", false},
             // 탐색기 · 워크스페이스 모드(설계 9절).
             {"explorer/autoReveal", true}, {"explorer/showAllFiles", false}, {"explorer/showHidden", false},
-            {"explorer/showAllDrives", false}, {"explorer/confirmRecycle", true},
+            {"explorer/showAllDrives", false}, {"explorer/showComputers", true}, {"explorer/confirmRecycle", true},
             {"explorer/excludedFolders", QStringLiteral(".git; .multiroot; __pycache__; .venv; node_modules")}, {"explorer/font", ""},
             // SQLite › 글꼴(설계 261113 4.5): 쿼리 편집기는 텍스트 편집기 글꼴을 따르고, 결과 표 · 스키마는 화면 글꼴을 따른다.
             {"sqlite/font/editorFollowText", true}, {"sqlite/font/editorFamily", "D2Coding ligature"}, {"sqlite/font/editorSizePt", 17},

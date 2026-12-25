@@ -47,6 +47,8 @@ public:
     ~UpdateController() override;
     void Check();
     static UpdateController* Attach(QWidget* Window,std::function<bool()> CanRestart);
+    std::function<bool()> preparePeers_;
+    std::function<bool()> stopBroker_;
     std::function<void(bool)> suspendAutomation_;
     bool RestartRequested() const { return restartRequested_; }
     bool LaunchPending();

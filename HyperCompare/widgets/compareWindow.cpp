@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "compareWindow.hpp"
+#include "runtime/compareStorage.hpp"
+#include "UniqueLibs/remote/ui/questions.hpp"
 #include "hexCompareView.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -62,6 +64,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStatusBar>
+#include <fmwidgets/ProgressBar.h>
 #include <QToolBar>
 #include <QTimer>
 #include <QTreeWidget>
@@ -146,7 +149,7 @@ namespace hc::compare
                 auto* pane = new QWidget;
                 auto* column = new QVBoxLayout(pane);
                 column->setContentsMargins(0, 0, 0, 0);
-                auto* label = new QLabel(QFileInfo(paths[side]).fileName());
+                auto* label = new QLabel((RemotePath(paths[side]) ? CompareDisplay(paths[side]).section('/', -1) : QFileInfo(paths[side]).fileName()));
                 label->setTextFormat(Qt::PlainText);
                 label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 label->setToolTip(paths[side]);
@@ -607,8 +610,29 @@ namespace hc::compare
         for (auto* action : findActions_) icon(action, QStyle::SP_FileDialogContentsView);
         for (auto* action : viewMenu->actions()) if (!action->isSeparator() && action->icon().isNull()) icon(action, QStyle::SP_FileDialogDetailedView);
         for (auto* action : encodingActions_) icon(action, QStyle::SP_FileDialogInfoView);
-        state_ = new QLabel(this); statusBar()->addWidget(state_, 1);
+        state_ = new QLabel(this); statusBar()->addWidget(state_);
         state_->setObjectName("compareStatus"); state_->setTextFormat(Qt::PlainText);
+        auto *Meter = new QWidget(this);
+        auto *Line = new QHBoxLayout(Meter);
+        Line->setContentsMargins(10, 0, 0, 0);
+        Line->setSpacing(8);
+        auto *Progress = new fm::ui::ProgressBar(Meter);
+        Progress->setObjectName("compareRemoteProgress");
+        Progress->setThickness(fm::ui::ProgressBar::ThinBar);
+        Progress->setFixedWidth(120);
+        Progress->setRange(0, 100);
+        Line->addWidget(Progress);
+        auto *Percent = new QLabel(Meter);
+        Line->addWidget(Percent);
+        connect(Progress, &QProgressBar::valueChanged, Percent, [Percent](int Value) {
+            Percent->setText(QString::number(Value) + '%');
+        });
+        statusBar()->addWidget(Meter);
+        statusBar()->addWidget(new QWidget(this), 1);
+        Meter->hide();
+        auto *Stats = directory_->findChild<QLabel *>("compareRemoteStats");
+        statusBar()->addPermanentWidget(Stats);
+        Stats->hide();
         inlineStatus_ = new QLabel(this); inlineStatus_->setObjectName("compareInlineStatus");
         inlineStatus_->setToolTip(tr("일부 변경 줄은 문자 강조 계산 한도를 넘었습니다. 해당 줄의 줄 단위 차이 표시와 비교·병합 결과는 유지됩니다."));
         statusBar()->addPermanentWidget(inlineStatus_); inlineStatus_->hide();
@@ -692,7 +716,7 @@ namespace hc::compare
                 else state_->setText(transfer.file_.warnings_.isEmpty() && transfer.file_.recovery_.isEmpty() ?
                     tr("결정 계획 내보내기 완료 — RESULT 저장 상태 유지") : tr("결정 계획 저장 완료 — 정리·파일 변경 확인 필요"));
             }
-            state_->setToolTip(QDir::toNativeSeparators(transfer.path_) + '\n' + QString::fromUtf8(QJsonDocument(QJsonObject{
+            state_->setToolTip(CompareDisplay(transfer.path_) + '\n' + QString::fromUtf8(QJsonDocument(QJsonObject{
                 {"warnings", transfer.file_.warnings_}, {"recovery", transfer.file_.recovery_}}).toJson()));
             if (closing_) close();
         });
@@ -700,7 +724,7 @@ namespace hc::compare
             cancel_->setEnabled(false); const auto transfer = reportWatcher_.result(); updateMerge();
             if (!transfer.error_.isEmpty()) state_->setText(tr("보고서 저장 중단: ") + hc::ui::ErrorText(transfer.error_));
             else state_->setText(transfer.file_.warnings_.isEmpty() && transfer.file_.recovery_.isEmpty() ? tr("비교 보고서 저장 완료") : tr("보고서 저장 완료 — 정리 확인 필요"));
-            state_->setToolTip(QDir::toNativeSeparators(transfer.path_) + '\n' + QString::fromUtf8(QJsonDocument(QJsonObject{
+            state_->setToolTip(CompareDisplay(transfer.path_) + '\n' + QString::fromUtf8(QJsonDocument(QJsonObject{
                 {"warnings", transfer.file_.warnings_}, {"recovery", transfer.file_.recovery_}}).toJson()));
             if (closing_) close();
         });
@@ -786,7 +810,12 @@ namespace hc::compare
             }
             if (progress->phase_ == "validate") tracePhase("validate");
             directory_->ApplyProgress(*progress);
-            if (!canceled_->load()) state_->setText(progress->phase_ == "scan" ? tr("폴더 열거 중 — 발견 %1개").arg(progress->processed_) :
+            if (!canceled_->load() && (RemotePath(request_.file1_) || RemotePath(request_.file2_))) {
+                auto *Bar = findChild<QProgressBar *>("compareRemoteProgress");
+                Bar->parentWidget()->setVisible(progress->total_ > 0 && progress->phase_ == "compare");
+                if (progress->total_ > 0) Bar->setValue(qRound(100.0 * progress->processed_ / progress->total_));
+                state_->setText(tr("비교 중 · 차이 %1개 · 충돌 %2개").arg(directory_->Differences()).arg(directory_->Conflicts()));
+            } else if (!canceled_->load()) state_->setText(progress->phase_ == "scan" ? tr("폴더 열거 중 — 발견 %1개").arg(progress->processed_) :
                 progress->phase_ == "compare" ? tr("파일 내용 비교 중 — %1 / %2").arg(progress->processed_).arg(progress->total_) : tr("디렉터리 변경 여부 재확인 중…"));
         } while (Slice.elapsed() < 6);
         if (request_.directoryProgress_->HasRows()) directoryPump_.start(1);
@@ -801,6 +830,7 @@ namespace hc::compare
             return;
         }
         directoryTimer_.stop(); directoryStreaming_ = false;
+        findChild<QProgressBar *>("compareRemoteProgress")->parentWidget()->hide();
         if (request_.directoryProgress_) request_.directoryProgress_->ready_ = {};
         request_.binaryProgress_.reset();
         request_.preview_.reset();
@@ -1036,8 +1066,8 @@ namespace hc::compare
                     ? QString(Index == 0 ? "LEFT" : "RIGHT") : QStringLiteral("FILE %1").arg(Index + 1);
                 auto* Pane = new QWidget(panes_); Pane->setObjectName(QStringLiteral("compareFailureHeader_%1").arg(Index + 1));
                 auto* Box = new QVBoxLayout(Pane); Box->setContentsMargins(2, 2, 2, 2);
-                auto* Name = new QLabel(Title + " — " + QFileInfo(Path).fileName(), Pane); Name->setTextFormat(Qt::PlainText);
-                Name->setToolTip(QDir::toNativeSeparators(Path)); Name->setMinimumWidth(0); Name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+                auto* Name = new QLabel(Title + " — " + (RemotePath(Path) ? CompareDisplay(Path).section('/', -1) : QFileInfo(Path).fileName()), Pane); Name->setTextFormat(Qt::PlainText);
+                Name->setToolTip(CompareDisplay(Path)); Name->setMinimumWidth(0); Name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
                 QStringList Facts;
                 // 원격 경로는 크기 · 존재를 묻지 않는다(응답 없는 서버에서 창이 멈추지 않게).
                 const bool Remote = Path.startsWith("\\\\") || Path.startsWith("//");
@@ -1072,6 +1102,41 @@ namespace hc::compare
     void CompareWindow::start(bool Preserve, bool Reintegrate)
     {
         if (busy() || request_.file1_.isEmpty()) return;
+        QStringList Ids;
+        for (const auto &Path : {request_.file1_, request_.file2_, request_.file3_, request_.base_, request_.output_}) {
+            if (!RemotePath(Path)) continue;
+            auto At = remote::Parse(Path, CompareCharset(Path));
+            if (!At) { state_->setText(CompareRemoteError("name.invalid")); exitCode_ = 2; return; }
+            if (Path.startsWith("sftp:")) Ids.append(Path.section('/', 2, 2));
+        }
+        if (request_.mode_ == "directory" && (RemotePath(request_.file1_) || RemotePath(request_.file2_)))
+            setWindowTitle(tr("%1 ↔ %2 — 폴더 비교 — HyperCompare").arg(CompareDisplay(request_.file1_), CompareDisplay(request_.file2_)));
+        Ids.removeDuplicates();
+        openConnections(Ids, Preserve, Reintegrate);
+    }
+
+    void CompareWindow::openConnections(QStringList Ids, bool Preserve, bool Reintegrate)
+    {
+        if (!Ids.isEmpty()) {
+            const auto Client = CompareClient();
+            const auto Ticket = Client->Submit({"open", Ids.takeFirst()});
+            opening_ = Ticket.id_;
+            cancel_->setEnabled(true);
+            state_->setText(tr("연결 중…"));
+            remote::ui::Watch(this, Client, Ticket, CompareProfiles(), [this, Ids, Preserve, Reintegrate](const remote::Frame &Reply) {
+                opening_ = 0;
+                cancel_->setEnabled(false);
+                if (closing_) { close(); return; }
+                if (Reply.kind_ != remote::Kind::Response) {
+                    const auto Error = remote::Error::Parse(Reply.Fields());
+                    state_->setText(CompareRemoteError(Error ? Error->code_ : "link.failed"));
+                    exitCode_ = 2;
+                    return;
+                }
+                openConnections(Ids, Preserve, Reintegrate);
+            });
+            return;
+        }
         if (Preserve && extensionView_ && extensionView_->Dirty()) { state_->setText(tr("수정한 작업본을 먼저 저장하거나 실행 취소하십시오.")); return; }
         if (Preserve) if (auto* large = dynamic_cast<LargeTextView*>(extensionView_); large && large->Dirty()) {
             state_->setText(tr("대용량 편집 내용을 보존했습니다. 양쪽 파일을 저장한 뒤 다시 비교하십시오.")); return;
@@ -1101,8 +1166,14 @@ namespace hc::compare
         };
         request_.progress_ = std::make_shared<ComparisonProgress>();
         request_.binaryProgress_ = std::make_shared<BinaryProgressChannel>();
+        auto Caption = font();
+        if (RemotePath(request_.file1_) || RemotePath(request_.file2_)) Caption.setPixelSize(12);
+        state_->setFont(Caption);
+        findChild<QProgressBar *>("compareRemoteProgress")->parentWidget()->setFont(Caption);
         request_.directoryProgress_ = std::make_shared<DirectoryProgressChannel>();
         request_.directoryProgress_->traceId_ = traceId_;
+        const QStringList Roots{request_.file1_, request_.file2_, request_.file3_, request_.base_};
+        request_.directoryProgress_->caseSensitive_ = std::any_of(Roots.cbegin(), Roots.cend(), [](const auto &Root) { return Root.startsWith("sftp:", Qt::CaseInsensitive); });
         request_.directoryProgress_->ready_ = [this, Channel = std::weak_ptr(request_.directoryProgress_)] {
             QMetaObject::invokeMethod(this, [this, Channel] {
                 if (!closing_ && !finishing_ && watcher_.isRunning() && Channel.lock() == request_.directoryProgress_ && !directoryPump_.isActive())
@@ -1114,6 +1185,7 @@ namespace hc::compare
         request_.preview_ = refreshing_ ? nullptr : std::make_shared<ComparisonPreviewChannel>();
         if (!refreshing_) { dirty_ = false; exitCode_ = 3; }
         save_->setEnabled(false); state_->setText(tr("비교 중…"));
+        findChild<QLabel *>("compareRemoteStats")->hide();
         cancel_->setEnabled(true);
         for (auto* editor : editors_) editor->send(SCI_SETREADONLY, 1);
         if (output_) output_->send(SCI_SETREADONLY, 1);
@@ -1189,7 +1261,7 @@ namespace hc::compare
     ScintillaEditBase* CompareWindow::addPane(const QString& Title, const QString& Path, const QByteArray& Text, bool ReadOnly, const CompareLanguage& Language)
     {
         auto* pane = new QWidget(panes_); auto* box = new QVBoxLayout(pane); box->setContentsMargins(2, 2, 2, 2);
-        auto* label = new QLabel(Title + " — " + QFileInfo(Path).fileName(), pane); label->setTextFormat(Qt::PlainText); label->setToolTip(QDir::toNativeSeparators(Path));
+        auto* label = new QLabel(Title + " — " + (RemotePath(Path) ? CompareDisplay(Path).section('/', -1) : QFileInfo(Path).fileName()), pane); label->setTextFormat(Qt::PlainText); label->setToolTip(CompareDisplay(Path));
         label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred); box->addWidget(label);
         auto* labels = new QHBoxLayout; labels->setContentsMargins(0, 0, 0, 0); box->addLayout(labels);
         auto* format = new QLabel(pane); format->setObjectName("format_" + Title);
@@ -1413,7 +1485,7 @@ namespace hc::compare
         updateFormats();
         if (result_.operation_.startsWith("directory"))
         {
-            state_->setText((result_.directoryComplete_ ? tr("디렉터리 비교 — 차이 %1개 · 충돌 %2개") : tr("디렉터리 일부 비교 — 확인한 차이 %1개 · 충돌 %2개")).arg(directory_->Differences()).arg(directory_->Conflicts()));
+            state_->setText((result_.directoryComplete_ ? ((RemotePath(request_.file1_) || RemotePath(request_.file2_)) ? tr("비교 완료 · 차이 %1개 · 충돌 %2개") : tr("디렉터리 비교 — 차이 %1개 · 충돌 %2개")) : tr("디렉터리 일부 비교 — 확인한 차이 %1개 · 충돌 %2개")).arg(directory_->Differences()).arg(directory_->Conflicts()));
         }
         if (request_.mode_ == "merge") exitCode_ = 3;
         bindInputEditors();
@@ -1757,7 +1829,7 @@ namespace hc::compare
             exitCode_ = merge_->Saved() ? 0 : 3;
             state_->setText(tr("미해결: %1 / %2 — %3").arg(model.UnresolvedCount()).arg(model.State().size()).arg(merge_->Saved() ? tr("저장 완료") : tr("결과 저장 필요")));
             if (model.ReviewRequired()) state_->setText(tr("RESULT 보존 · 전체 재검토 필요 — 새 입력 확인 후 ‘전체 수동 완료’ 또는 전체 방향 선택 (미해결 %1)").arg(model.UnresolvedCount()));
-            state_->setText(state_->text() + (unresolved_ ? tr(" · 저장 차단") : tr(" · 저장 가능")) + " · " + QDir::toNativeSeparators(request_.output_));
+            state_->setText(state_->text() + (unresolved_ ? tr(" · 저장 차단") : tr(" · 저장 가능")) + " · " + CompareDisplay(request_.output_));
             save_->setToolTip(state_->text());
         }
     }
@@ -1841,7 +1913,7 @@ namespace hc::compare
     void CompareWindow::transferWork(const QString& Path, bool Loading, bool ReplaceExisting, bool Decisions, bool RecoverText)
     {
         if (!merge_ || busy() || Path.isEmpty()) return;
-        const auto absolute = QFileInfo(Path).absoluteFilePath();
+        const auto absolute = ComparePath(Path);
         const auto expected = absolute.compare(workPath_, Qt::CaseInsensitive) == 0 ? workExpected_ : std::nullopt;
         const MergeWork work = Loading ? MergeWork{} : MergeWork{contents(output_), merge_->Model().State(), merge_->Model().ReviewRequired()};
         canceled_ = std::make_shared<std::atomic_bool>(false);
@@ -1886,7 +1958,7 @@ namespace hc::compare
         }
         auto input = request_; if (!workPath_.isEmpty()) input.protectedInputs_.append(workPath_);
         canceled_ = std::make_shared<std::atomic_bool>(false);
-        reportWatcher_.setFuture(QtConcurrent::run([path = QFileInfo(Path).absoluteFilePath(), input, session, view, ReplaceExisting, cancel = canceled_] {
+        reportWatcher_.setFuture(QtConcurrent::run([path = ComparePath(Path), input, session, view, ReplaceExisting, cancel = canceled_] {
             ReportTransfer transfer; transfer.path_ = path;
             Budget limits; limits.canceled_ = cancel.get(); limits.deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(input.timeoutMs_);
             try { transfer.file_ = SaveComparisonReport(path, input, session, view, ReplaceExisting, limits); }
@@ -2015,10 +2087,13 @@ namespace hc::compare
     void CompareWindow::BindRequest(std::function<void(int)> Completed)
     {
         completed_ = std::move(Completed); openFiles_->setEnabled(false); openFolders_->setEnabled(false);
-        setWindowTitle("HyperCompare — " + QFileInfo(request_.file1_).fileName() + " ↔ " + QFileInfo(request_.file2_).fileName());
+        if (RemotePath(request_.file1_) || RemotePath(request_.file2_)) {
+            const auto Mode = result_.operation_.startsWith("directory") || request_.mode_ == "directory" ? tr("폴더 비교") : tr("파일 비교");
+            setWindowTitle(tr("%1 ↔ %2 — %3 — HyperCompare").arg(CompareDisplay(request_.file1_), CompareDisplay(request_.file2_), Mode));
+        } else setWindowTitle("HyperCompare — " + QFileInfo(request_.file1_).fileName() + " ↔ " + QFileInfo(request_.file2_).fileName());
     }
-    bool CompareWindow::busy() const { return awaitingResult_ || finishing_ || (extensionView_ && extensionView_->Busy()) || (directory_ && directory_->Busy()) || watcher_.isRunning() || workWatcher_.isRunning() || reportWatcher_.isRunning() || inputSaveWatcher_.isRunning() || (directoryMerge_ && directoryMerge_->Busy()) || (recoveryDialog_ && recoveryDialog_->Busy()); }
-    void CompareWindow::CancelRemoteRequest() { canceled_->store(true); if (request_.directoryProgress_) request_.directoryProgress_->Wake(); tracePhase("cancel"); if (extensionView_) extensionView_->Cancel(); if (directory_) directory_->Cancel(); if (directoryMerge_) directoryMerge_->Cancel(); if (recoveryDialog_) recoveryDialog_->Cancel(); }
+    bool CompareWindow::busy() const { return opening_ || awaitingResult_ || finishing_ || (extensionView_ && extensionView_->Busy()) || (directory_ && directory_->Busy()) || watcher_.isRunning() || workWatcher_.isRunning() || reportWatcher_.isRunning() || inputSaveWatcher_.isRunning() || (directoryMerge_ && directoryMerge_->Busy()) || (recoveryDialog_ && recoveryDialog_->Busy()); }
+    void CompareWindow::CancelRemoteRequest() { if (opening_) CompareClient()->Cancel(opening_); canceled_->store(true); if (request_.directoryProgress_) request_.directoryProgress_->Wake(); tracePhase("cancel"); if (extensionView_) extensionView_->Cancel(); if (directory_) directory_->Cancel(); if (directoryMerge_) directoryMerge_->Cancel(); if (recoveryDialog_) recoveryDialog_->Cancel(); }
     void CompareWindow::closeEvent(QCloseEvent* Event)
     {
         if (busy()) { CancelRemoteRequest(); closing_ = true; Event->ignore(); return; }

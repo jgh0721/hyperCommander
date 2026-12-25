@@ -138,12 +138,15 @@ namespace hc::storage
         std::uint64_t automaticExpansionRatio_ = 1000;
         bool IsAutomatic() const { return intent_ == WorkloadIntent::Automatic; }
     };
-    enum class ProviderInteractionKind { Password, Credentials, Volume, Conflict };
+    enum class ProviderInteractionKind { Password, Credentials, Volume, Conflict, WfxRequest, WfxCrypt, WfxResume };
     struct ProviderInteractionRequest
     {
         ProviderInteractionKind kind_ = ProviderInteractionKind::Password;
         std::string id_, subject_;
         unsigned attempt_ = 1;
+        int type_ = 0;
+        unsigned capacity_ = 0;
+        std::string title_, text_, initial_, plugin_;
     };
     struct ProviderInteractionReply
     {
@@ -166,6 +169,7 @@ namespace hc::storage
     {
         std::array<std::byte, 24> bytes_{};
         std::string server_;
+        enum class Protocol { Smb, Sftp } protocol_ = Protocol::Smb;
     };
     struct CopyResumeSource
     {
@@ -235,6 +239,8 @@ namespace hc::storage
         // Applies to final payload and alternate streams at each commit.
         bool flushFileContents_ = true;
         WriteCheckpoint writeCheckpoint_;
+        // An explicit retry can bind exactly one interrupted remote write.
+        std::shared_ptr<const WriteRecoveryRecord> remoteResume_;
         // External helpers observe a paused job between their own bounded I/O
         // units. The scheduler installs a value-only, weakly owned query.
         std::function<bool()> pauseRequested_;
@@ -244,6 +250,8 @@ namespace hc::storage
         bool orderedBatchRead_ = false;
         // Coordinator-only execution hints; neither grants access to a path.
         bool directContent_ = true;
+        bool nativeUpload_ = false;
+        bool providerMove_ = false;
         bool workerRead_ = false;
         // A directory notification may use an alternate name. Resolve the exact
         // directory entry spelling when reconciling a native child.
@@ -487,6 +495,10 @@ namespace hc::storage
         // A native copy can create the stage itself. Report the output identity
         // from its open handle, even if copying fails after the file is created.
         std::function<Result<Unit>(const std::string&, OperationContext, std::string&)> copyToNewFile_;
+        // Path-based remote transfers can continue a tagged stage. A move can
+        // leave that stage as the only surviving copy, even on a failed RPC.
+        bool remoteDownload_ = false, nativeUpload_ = false, providerMove_ = false;
+        std::optional<CopyResumeSource> resume_;
     };
     class IStorageProvider
     {

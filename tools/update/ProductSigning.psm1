@@ -22,6 +22,29 @@ function Get-UpdateOwnership {
     for ($Index = 1; $Index -lt $Entries.Count; ++$Index) {
         if ([version]$Entries[$Index].since -le [version]$Entries[$Index - 1].since) { throw 'Update ownership entries need increasing versions.' }
     }
+    $Expected = @('Addons/WDX/HyperTag/','Addons/WFX/HyperSsh/')
+    foreach ($Entry in $Entries) {
+        if ($Entry.since -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$') { throw 'Invalid ownership version.' }
+        $Directories = @(Get-UpdateOwnershipValues $Entry 'directories')
+        $PluginFiles = @(Get-UpdateOwnershipValues $Entry 'carriedFiles')
+        if (-not $Entry.PSObject.Properties['carriedFiles'] -and
+            ([version]$Entry.since -le [version]$Contract.updaterFloor.version -or -not $Entry.PSObject.Properties['directories'])) { continue }
+        if ($Entry.directories -isnot [array] -or $Entry.carriedFiles -isnot [array] -or
+            @($Entry.since.Split('.') | Where-Object { [int]$_ -gt 65535 }).Count -or
+            @($Entry.PSObject.Properties).Count -ne 3 -or $Directories.Count -ne 1 -or
+            $Directories[0] -cnotin $Expected -or $PluginFiles.Count -ne 3) { throw "Invalid plugin ownership $($Entry.since)" }
+        $Directory = $Directories[0]
+        $Expected = @($Expected | Where-Object { $_ -cne $Directory })
+        if ($Directory -ceq 'Addons/WDX/HyperTag/' -and $Entry.since -ceq '2026.12.15.1') {
+            $Leaves = 'hc_tag_core.dll','hypertag.json','source-lock.json'
+        } elseif ($Directory -ceq 'Addons/WFX/HyperSsh/' -and [version]$Entry.since -gt [version]'2026.12.24.1') {
+            $Leaves = 'HyperSsh.dll','HyperSsh.json','source-lock.json'
+        } else { throw "Invalid plugin version $($Entry.since)" }
+        foreach ($Leaf in $Leaves) {
+            if ($PluginFiles -cnotcontains ($Directory + $Leaf)) { throw "Missing carried plugin file: $Leaf" }
+        }
+    }
+    if ($Expected.Count) { throw "Missing plugin ownership: $Expected" }
     return $Entries
 }
 function Get-UpdateOwnershipValues($Entry, [string]$Key) {
@@ -37,7 +60,7 @@ function Test-UpdateOwnedPath([string]$Path, $Entries) {
         if ($Path.Contains('/')) {
             foreach ($Directory in (Get-UpdateOwnershipValues $Entry 'directories')) {
                 if (-not $Path.StartsWith($Directory, [StringComparison]::Ordinal)) { continue }
-                if ($Directory -ceq 'Addons/WDX/HyperTag/') { return (Get-UpdateOwnershipValues $Entry 'carriedFiles') -ccontains $Path }
+                if ($Directory -cin @('Addons/WDX/HyperTag/','Addons/WFX/HyperSsh/')) { return (Get-UpdateOwnershipValues $Entry 'carriedFiles') -ccontains $Path }
                 return $true
             }
         } else {
@@ -85,13 +108,7 @@ function Get-UpdateFloor([version]$PackageVersion) {
         $PluginFiles = @(Get-UpdateOwnershipValues $Entry 'carriedFiles')
         $Directories = @(Get-UpdateOwnershipValues $Entry 'directories')
         if ($Directories.Count -or $PluginFiles.Count) {
-            if ($Directories.Count -ne 1 -or $Directories[0] -cne 'Addons/WDX/HyperTag/' -or $PluginFiles.Count -ne 3) {
-                throw "Unmapped directory after the updater floor $Version."
-            }
-            Assert-UpdateCarrierVersion $Entry.since $PackageVersion
-            foreach ($Leaf in 'hc_tag_core.dll','hypertag.json','source-lock.json') {
-                if ($PluginFiles -cnotcontains ($Directories[0] + $Leaf)) { throw "Missing carried plugin file: $Leaf" }
-            }
+            if ($PackageVersion -and [version]$Entry.since -gt $PackageVersion) { throw "Plugin version exceeds package version $PackageVersion" }
             $Carried += $PluginFiles
         }
     }
@@ -107,7 +124,9 @@ function Assert-UpdateFloorCompatible([string]$Root, $Inventory, [hashtable]$Sig
     $Minimum = Get-UpdateMinimumFromVersion $Inventory
     if ([version]$Minimum -gt [version]$Floor.version) { $Problems.Add("minimumFromVersion $Minimum is newer than the updater floor $($Floor.version)") }
     $Names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($Entry in $Inventory.files) { [void]$Names.Add([string]$Entry.path) }
+    foreach ($Entry in $Inventory.files) {
+        if (-not $Names.Add([string]$Entry.path)) { $Problems.Add("Repeated inventory path: $($Entry.path)") }
+    }
     foreach ($Entry in $Inventory.files) {
         $Name = [string]$Entry.path
         if (-not (Test-UpdateOwnedPath $Name $Floor.ownership)) {

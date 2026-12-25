@@ -232,7 +232,10 @@ QList<SettingsSearch::Hit> SettingsSearch::find(const QString& Text, int Composi
         const auto Name = normalized(Item.name_);
         Hit Match{I, 0};
         int Start = Name.indexOf(Query), Length = Query.size();
-        if (Start >= 0) Match.score_ = Start ? 80 : 100;
+        // A page devoted to the exact query (e.g. 글꼴) precedes a homonymous
+        // field on another page, such as the terminal font in connection settings.
+        if (Start >= 0) Match.score_ = normalized(Item.path_.section(" › ", 0, 0)) == Query
+            ? (Start ? 105 : 110) : (Start ? 80 : 100);
         else if (const auto Result = Korean ? Pattern.match(Name) : QRegularExpressionMatch{}; Korean && Result.hasMatch()) {
             Match.score_ = 70; Match.reason_ = tr("초성");
             Start = Result.capturedStart(); Length = Result.capturedLength();

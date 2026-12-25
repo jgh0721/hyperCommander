@@ -27,6 +27,9 @@
 #include <QPainter>
 #include <QStyle>
 #include "columnPluginFields.hpp"
+#include "plugin/wfxMount.hpp"
+#include "plugin/wfxPictures.hpp"
+#include "remote/peerWatch.hpp"
 #include "recycle/recycleColumns.hpp"
 #include "recycle/recycleProvider.hpp"
 #include "commonLibs/columns/sortSnapshotSource.hpp"
@@ -210,7 +213,7 @@ void CFSModel::SetColumnView(const ColumnView& View)
 
 void CFSModel::setColumnBinding(const ColumnView& View)
 {
-    columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), View.profile_), false);
+    columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::wfx::WithFields(hc::columns::PluginFields::Instance().Loader()), View.profile_), false);
     CCmnMutexLocker Locker(&lock);
     columnView_ = View;
     setSortDefinitions(columnSorts_);
@@ -396,8 +399,13 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                 }
                 if (Col == 0 && Role == Qt::DisplayRole && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && Item->Name_ != "..") {
                     const auto Style = displaySettings_["directoryStyle"].toString(hc::defaults::DefaultValue("general/directoryStyle").toString());
-                    if (Style == "brackets") { RoleWith.setData("[" + Item->Name_ + "]"); break; }
-                    if (Style == "suffix") { RoleWith.setData(Item->Name_ + "\\"); break; }
+                    // 서버(SFTP · PC)의 링크는 이름 뒤에 가리키는 곳을 함께 적는다.
+                    QString Target;
+                    if (Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_))
+                        if (const auto It = Item->storageEntry_->hints_.find("linkTarget"); It != Item->storageEntry_->hints_.end())
+                            Target = QStringLiteral(" → ") + QString::fromStdString(It->second);
+                    if (Style == "brackets") { RoleWith.setData("[" + Item->Name_ + "]" + Target); break; }
+                    if (Style == "suffix") { RoleWith.setData(Item->Name_ + "\\" + Target); break; }
                 }
                 auto Binding = columnView_.VecColumns[Col];
                 Binding.definition_.fieldId_ = hc::columns::DisplayField(columnView_.profile_, Binding.definition_);
@@ -687,11 +695,14 @@ CFSModel::CFSModel()
     connect(&fileRuleGraceTimer_, &QTimer::timeout, this, &CFSModel::endFileRuleGrace);
     connect(this, &QAbstractItemModel::modelAboutToBeReset, this, &CFSModel::resetFileRules);
     iconApplyTimer_.setSingleShot(true); iconApplyTimer_.setInterval(0);
+    connect(&hc::wfx::Pictures::Shared(), &hc::wfx::Pictures::Ready, this, [this](QObject* Owner) {
+        if (Owner == this && !iconApplyTimer_.isActive()) iconApplyTimer_.start(hc::ui::InputGate::Busy() ? 16 : 0);
+    });
     connect(&iconApplyTimer_, &QTimer::timeout, this, [this] { applyRequestedIcons(); });
     hc::icons::FileIconService::Instance().Subscribe(this, [this] { if (!iconApplyTimer_.isActive()) iconApplyTimer_.start(hc::ui::InputGate::Busy() ? 16 : 0); });
     auto& Cache = hc::columns::ValueCache::Shared();
     Cache.Configure(hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject());
-    columnQueries_ = std::make_unique<hc::columns::QueryEngine>(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_), nullptr, &Cache);
+    columnQueries_ = std::make_unique<hc::columns::QueryEngine>(hc::columns::WithLuaColumns(hc::wfx::WithFields(hc::columns::PluginFields::Instance().Loader()), columnView_.profile_), nullptr, &Cache);
     columnQueries_->SetTagLoader(hc::columns::PluginFields::Instance().TagLoader());
     collectTimer_.setInterval(16);
     connect(&collectTimer_, &QTimer::timeout, this, &CFSModel::pumpSort);
@@ -719,7 +730,7 @@ CFSModel::CFSModel()
     connect(&hc::columns::PluginFields::Instance(), &hc::columns::PluginFields::Changed, this, [this] {
         queryRefreshTimer_.stop();
         columnQueries_->SetTagLoader(hc::columns::PluginFields::Instance().TagLoader());
-        columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_)); clearRuleFields();
+        columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::wfx::WithFields(hc::columns::PluginFields::Instance().Loader()), columnView_.profile_)); clearRuleFields();
         if (rowCount() && columnCount()) emit dataChanged(index(0, 0), index(rowCount() - 1, columnCount() - 1));
         refreshColumnSortRanks();
     });
@@ -792,7 +803,17 @@ hc::storage::Locator CFSModel::WorkspaceLocation() const
     if (recoveryLocation_) return *recoveryLocation_;
     if (placeholder_) return *placeholder_;
     const auto Root = GetRoot();
-    return Root ? Root->ReadLocation(GetCurrentPathWithRoot()) : hc::storage::Locator{};
+    if (!Root) return {};
+    auto At = Root->ReadLocation(GetCurrentPathWithRoot());
+    if (At.kind_ == hc::storage::LocatorKind::Archive && !At.nesting_.empty()) {
+        if (auto Mount = hc::remote::panel::ParsePath(Root->property("hc.remoteMount").toString()); Mount && !Mount->nesting_.empty()) {
+            auto Member = At.nesting_.back().entry_;
+            if (Member.size() > 1 && Member.starts_with('/')) Member.erase(0, 1);
+            Mount->nesting_.back().entry_ = Member;
+            return *Mount;
+        }
+    }
+    return At;
 }
 
 void CFSModel::NotifyComputerChange()
@@ -808,6 +829,7 @@ void CFSModel::NotifyNetworkChange()
         tracker_->Invalidate();
 }
 
+
 void CFSModel::SetSelectionInputActive(bool Active)
 {
     if (selectionInputActive_ == Active) return;
@@ -818,7 +840,9 @@ void CFSModel::SetSelectionInputActive(bool Active)
 
 void CFSModel::SetWatchEnabled(bool Enabled, bool RetainCoverage)
 {
-    if (!Enabled && !RetainCoverage && tracker_->NotificationsAvailable()) directoryWatchGap_ = true;
+    // 숨은 탭은 다른 PC의 알림을 받지 않는다. 다시 보일 때 그 사이의 변화를 읽는다.
+    const bool Peer = hc::remote::panel::IsPeer(WorkspaceLocation());
+    if (!Enabled && (Peer ? watchEnabled_ : !RetainCoverage && tracker_->NotificationsAvailable())) directoryWatchGap_ = true;
     watchEnabled_ = Enabled;
     watchRetained_ = RetainCoverage;
     tracker_->SetSuspended(windowWatchSuspended_ || !Enabled);
@@ -828,7 +852,7 @@ void CFSModel::SetWatchEnabled(bool Enabled, bool RetainCoverage)
     }
     if (!loading_) configureDirectoryWatch(WorkspaceLocation());
     if (Enabled && !loading_ && std::exchange(directoryWatchGap_, false)) {
-        if (tracker_->NotificationsAvailable()) tracker_->Invalidate();
+        if (Peer || tracker_->NotificationsAvailable()) tracker_->Invalidate();
         else if (const auto Coverage = tracker_->Coverage()) Coverage->needsBaseline_ = true;
     }
 }
@@ -880,6 +904,12 @@ void CFSModel::configureDirectoryWatch(const hc::storage::Locator& Location)
     if ((watchEnabled_ || watchRetained_) && Root && providerEnabled_ && !searchResults_)
         tracker_->SetLocation(hc::workspace::LocationKey(Location), Native, Path, Remote);
     else tracker_->SetLocation({});
+    // 다른 PC의 폴더는 그 PC가 변화를 알린다. 보이는 탭만 구독한다.
+    using hc::remote::panel::PeerWatch;
+    const bool Peer = watchEnabled_ && Root && !searchResults_ && hc::remote::panel::IsPeer(Location);
+    if (Peer && !peerWatch_)
+        peerWatch_ = new PeerWatch(this, [this](bool Armed) { tracker_->SetNotified(Armed); }, [this] { tracker_->Invalidate(); });
+    if (peerWatch_) peerWatch_->Follow(Peer ? std::optional(Location) : std::nullopt);
 }
 
 void CFSModel::reconcileDirectoryNames(const QStringList& Names)
@@ -1203,6 +1233,49 @@ void CFSModel::publishNavigationFallback(const hc::storage::Locator& Location)
 
 void CFSModel::ChangeDirectory(const QString& Child)
 {
+    if (const auto Root = GetRoot(); !recoveryLocation_ && !placeholder_ && Root && hc::remote::panel::IsRemote(Root->GetRoot())) {
+        const auto At = WorkspaceLocation();
+        if (At.kind_ == hc::storage::LocatorKind::Archive && Root->property("hc.remoteMount").isValid()) {
+            // The mounted archive is its own root. Inside it the folders work like those of a local archive.
+            if (Child != ".." || !IsRoot() || vecFs_.size() < 2) { CFsModelT::ChangeDirectory(Child); return; }
+            auto Name = hc::remote::panel::LastSegment(At, hc::settings::AppSettings().CommittedObject()["connections"].toObject());
+            if (Name.endsWith('!')) Name.chop(1);
+            setProperty("hc.restoreTicket", {});
+            setProperty("hc.parentNavigation", true);
+            setProperty("hc.parentFocusName", Name);
+            SetCurrentPath(static_cast<nsHC::CFSPack*>(Root.get())->GetParent());
+            vecFs_.removeLast();
+            Refresh();
+            return;
+        }
+        const auto Path = hc::remote::panel::Path(At);
+        std::optional<hc::remote::Location> Next;
+        if (Child == "..") Next = hc::remote::panel::UpVisible(At);
+        else if (Child.startsWith('/') || Child.startsWith('\\'))
+            Next = hc::remote::panel::ParsePath(Root->GetRoot() + QString(Child).replace('\\', '/'));
+        else if (Child.isEmpty()) Next = At;
+        else Next = hc::remote::panel::ParsePath(Path + (Path.endsWith('/') ? "" : "/") + Child);
+        if (!Next) return;
+        auto Leaving = Child == ".." ? hc::remote::panel::LastSegment(At,
+            hc::settings::AppSettings().CommittedObject()["connections"].toObject()) : QString{};
+        // 다른 PC에서 연 압축 파일의 맨 위에서 나간다.
+        if (At.kind_ == hc::storage::LocatorKind::Archive && At.nesting_.back().entry_ == "/" && Leaving.endsWith('!')) Leaving.chop(1);
+        setProperty("hc.restoreTicket", {});
+        setProperty("hc.parentNavigation", Child == "..");
+        setProperty("hc.parentFocusName", Leaving);
+        SetCurrentPath(hc::remote::panel::Path(*Next).mid(Root->GetRoot().size()).replace('/', '\\'));
+        Refresh();
+        return;
+    }
+    if (recoveryLocation_ && hc::remote::panel::IsRemote(*recoveryLocation_) && Child != "..") {
+        const auto At = hc::remote::panel::Path(*recoveryLocation_);
+        auto Next = hc::remote::panel::ParsePath(At + (At.endsWith('/') ? "" : "/") + Child);
+        if (Next) {
+            hc::workspace::TabState Target; Target.location_ = *Next;
+            RestoreWorkspaceLocation(this, Target);
+        }
+        return;
+    }
     if (Child == ".." && recoveryLocation_) {
         hc::workspace::TabState Target;
         Target.location_ = hc::workspace::RecoveryParentLocation(*recoveryLocation_);
@@ -1342,6 +1415,7 @@ CFSModel::~CFSModel()
 
 void CFSModel::CancelNavigation(bool Superseding)
 {
+    rereading_ = false;
     automaticRefresh_ = autoRefreshRequested_ = false;
     failedNavigationRetry_ = {};
     directorySizeStop_.request_stop(); directorySizeStop_ = std::stop_source{}; directorySizePending_.clear();
@@ -1436,14 +1510,40 @@ namespace
 {
     using RawListing = hc::storage::Result<std::shared_ptr<hc::storage::PagedEntryIndex>>;
 
+    // The index still receives every entry, including the initial visible batch.
+    using FirstBatch = std::function<void(const std::vector<hc::storage::EntrySnapshot>&)>;
+    class PreviewCursor final : public hc::storage::IEntryCursor
+    {
+      public:
+        PreviewCursor(hc::storage::IEntryCursor &Source, FirstBatch Preview)
+            : source_(Source), preview_(std::move(Preview)) {}
+        hc::storage::Task<hc::storage::EntryPage> Next(size_t Count, hc::storage::OperationContext Context) override
+        {
+            if (!preview_) return source_.Next(Count, Context);
+            return std::async(std::launch::deferred, [this, Count, Context] {
+                auto Page = source_.Next(Count, Context).get();
+                if (Page.HasValue() && !Page.Value().end_ && !Page.Value().entries_.empty())
+                    std::exchange(preview_, {})(Page.Value().entries_);
+                return Page;
+            });
+        }
+      private:
+        hc::storage::IEntryCursor &source_;
+        FirstBatch preview_;
+    };
+
     RawListing enumerateFolder(const std::shared_ptr<hc::storage::IStorageProvider>& Provider,
         const hc::storage::Locator& Location, const hc::storage::OperationContext& Context,
-        const std::shared_ptr<hc::permissions::DirectoryElevationSession>& Session = {})
+        const std::shared_ptr<hc::permissions::DirectoryElevationSession>& Session = {}, FirstBatch Preview = {})
     {
         hc::startup::Span Trace("listing.enumerate");
         auto Cursor = Session ? Session->Enumerate(QString::fromStdString(Location.root_), Context, Provider)
             : Provider->Enumerate(Location, Context).get();
         if (!Cursor.HasValue()) return Cursor.Failure();
+        if (Preview) {
+            PreviewCursor Stream(*Cursor.Value(), std::move(Preview));
+            return hc::storage::PagedEntryIndex::Build(Stream, Context);
+        }
         return hc::storage::PagedEntryIndex::Build(*Cursor.Value(), Context);
     }
 
@@ -1518,7 +1618,7 @@ void CFSModel::refreshProvider()
     resetSortWorker();
     const bool PageWasBusy = pageBusy_;
     pageStop_.request_stop(); ++pageGeneration_; pageBusy_ = false;
-    requestOnlyValues_ = false; columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(), columnView_.profile_));
+    requestOnlyValues_ = false; columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::wfx::WithFields(hc::columns::PluginFields::Instance().Loader()), columnView_.profile_));
     using namespace hc::storage;
     navigationStop_.request_stop();
     navigationStop_ = std::stop_source{};
@@ -1533,10 +1633,12 @@ void CFSModel::refreshProvider()
     const auto Bin = recycleProvider(Location);
     const auto Provider = Bin ? Bin : Root->ReadProvider();
     const auto WatchedFolder = watchedFolder(Location);
-    const bool ReusedArchive = Location.kind_ == LocatorKind::Archive && Provider == acceptedProvider_;
+    // 다른 PC의 압축 파일은 그 PC가 매번 새로 연다. 바꿔 낄 읽기 도구가 여기에는 없다.
+    const bool ReusedArchive = Location.kind_ == LocatorKind::Archive && Provider == acceptedProvider_ && !hc::remote::panel::IsPeer(Location);
     const auto Session = Location.kind_ == LocatorKind::Local && elevatedDirectorySession_ && !Bin
         && elevatedDirectorySession_->Contains(QString::fromStdString(Location.root_)) ? elevatedDirectorySession_ : nullptr;
     const auto Key = hc::workspace::LocationKey(Location);
+    rereading_ = hc::remote::panel::IsRemote(Location) && !HasPlaceholder() && property("hc.snapshotLocation").toString() == Key;
     if (tracker_->LocationKey() != Key) retainDirectoryListing();
     std::shared_ptr<PagedEntryIndex> CachedSource;
     std::string CachedIdentity;
@@ -1612,9 +1714,16 @@ void CFSModel::refreshProvider()
         && !Root->IsRemote() && !Append && !Fallback && Query.isEmpty() && UsesIndexedOrder() && canApplyListingDelta()
         && Sorts == pageSorts_ && property("hc.snapshotLocation").toString() == hc::workspace::LocationKey(Location)
         ? pageView_ : std::shared_ptr<PagedEntryIndex>{};
+    QElapsedTimer Response;
+    if (hc::remote::panel::IsRemote(Location)) {
+        Response.start();
+        setProperty("hc.responseMs", {});
+    }
     auto* Watcher = new QFutureWatcher<ReadResult>(this);
-    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, InBin = bool(Bin)] {
+    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Response, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, InBin = bool(Bin)] {
         auto Result = Watcher->future().takeResult();
+        if (Generation == generation_ && Response.isValid() && Result.HasValue() && !property("hc.responseMs").isValid())
+            setProperty("hc.responseMs", Response.elapsed());
         Watcher->deleteLater();
         const bool Defer = Result.HasValue() && Result.Value().page_.entries_.size() > IndexedOrderThreshold;
         auto Apply = [this, Result = std::move(Result), Generation, TargetRoots, TargetPath, Provider, Location, Query, Match,
@@ -1690,14 +1799,40 @@ void CFSModel::refreshProvider()
             emit sigRefreshCompleted();
             const auto Notify = IsRoot() && (GetRoot()->GetFeatures() & nsHC::FS_FEA_PACK)
                 ? GetRoot()->GetRoot() : GetCurrentPathWithRoot();
-            emit sigChangedDirectory(QDir::toNativeSeparators(QDir::cleanPath(Notify)));
+            const auto At = WorkspaceLocation();
+            emit sigChangedDirectory(hc::remote::panel::IsRemote(At) ? hc::remote::panel::Path(At)
+                : QDir::toNativeSeparators(QDir::cleanPath(Notify)));
             if (UsesIndexedOrder() && (Query != pageQuery_ || Match != pageMatch_ || ShowHidden != pageShowHidden_
                 || (!CancelSort && (Sorts != columnSorts_ || RejectedBinding)) || Display != displaySettings_)) requestPage(0, true);
         };
         if (Defer) applyListingWhenIdle(std::move(Apply), Generation);
         else Apply();
     });
-    Watcher->setFuture(QtConcurrent::run([Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, Select = std::move(Select), TargetFullPath, Sorts, Fallback, SharedRead, CachedSource, CachedIdentity, WatchedFolder, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
+    FirstBatch Preview;
+    // 받아 둔 목록을 새로 읽을 때는 전체를 받은 뒤 한 번에 바꾼다. 먼저 온 묶음만 보이면 선택과 스크롤을 잃는다.
+    if (hc::remote::panel::IsRemote(Location) && !automaticRefresh_
+        && property("hc.snapshotLocation").toString() != hc::workspace::LocationKey(Location)) {
+        Preview = [Started = Response, Guard = QPointer<CFSModel>(this), TargetRoots, TargetPath, Provider, Generation, Context, TextOptions, ShowHidden, Query, Match](auto Entries) {
+            std::erase_if(Entries, [&](const EntrySnapshot& Item) {
+                return (!ShowHidden && (Item.attributes_ & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)))
+                    || !hc::workspace::DirectoryIndex{}.Matches(Item, Query, Match);
+            });
+            auto Prepared = prepareListing(Entries, false, TextOptions, Context.stopToken_);
+            if (Context.stopToken_.stop_requested()) return;
+            QMetaObject::invokeMethod(qApp, [Started, Guard, Generation, TargetRoots, TargetPath, Provider, Entries = std::move(Entries), Prepared = std::move(Prepared)]() mutable {
+                if (!Guard || Guard->generation_ != Generation || !Guard->loading_) return;
+                Guard->setProperty("hc.responseMs", Started.elapsed());
+                Guard->vecFs_ = Guard->acceptedRoots_ = TargetRoots;
+                Guard->path_ = Guard->acceptedPath_ = TargetPath;
+                Guard->acceptedProvider_ = Provider;
+                Guard->pageSource_.reset();
+                Guard->pageView_.reset();
+                Guard->publishProvider(std::move(Entries), {}, std::move(Prepared));
+                emit Guard->PageChanged();
+            }, Qt::QueuedConnection);
+        };
+    }
+    Watcher->setFuture(QtConcurrent::run([Preview = std::move(Preview), Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, Select = std::move(Select), TargetFullPath, Sorts, Fallback, SharedRead, CachedSource, CachedIdentity, WatchedFolder, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
         // Only provider ownership and immutable values enter this worker.
         try
         {
@@ -1715,7 +1850,7 @@ void CFSModel::refreshProvider()
                     return Error{ErrorCategory::StaleRevision, "history-directory-identity"};
             }
             auto Source = CachedSource ? RawListing(CachedSource)
-                : SharedRead ? SharedRead->future_.result() : enumerateFolder(Provider, Location, Context, ActiveSession);
+                : SharedRead ? SharedRead->future_.result() : enumerateFolder(Provider, Location, Context, ActiveSession, std::move(Preview));
             if (!Source.HasValue()) return Source.Failure();
             auto Columns = Select ? Select(Source.Value(), Context) : std::optional<DirectoryColumns>{};
             if (Columns && Columns->view_) {
@@ -1811,6 +1946,8 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
         }
     }
     if (Bindings.isEmpty()) { Column Name; Name.definition_.fieldId_ = "file.name"; Bindings.push_back(Name); Orders.push_back(Qt::AscendingOrder); }
+    // 폴더를 가리키는 원격 링크는 directory_ 가 아니지만 목록에서는 폴더와 함께 놓는다.
+    static constexpr auto Folder = [](const hc::storage::EntrySnapshot& Entry) { return Entry.directory_ || (Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY); };
     if (std::all_of(Bindings.begin(), Bindings.end(), IsNameOrModifiedSort)) {
         const auto TextOrder = TextCompare(Options.locale_, Options.numeric_, Options.case_);
         QVector<bool> Modified;
@@ -1819,7 +1956,7 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
         // snapshot; compare them without constructing display and sort rows.
         return hc::storage::PagedEntryIndex::Less([TextOrder, Modified, Orders](const auto& A, const auto& B) {
             if (A.hints_.contains("virtualArchiveRoot") != B.hints_.contains("virtualArchiveRoot")) return A.hints_.contains("virtualArchiveRoot");
-            if (A.directory_ != B.directory_) return A.directory_;
+            if (const bool First = Folder(A), Second = Folder(B); First != Second) return First;
             for (int At = 0; At < Orders.size(); ++At) {
                 int Order = 0;
                 if (Modified[At]) {
@@ -1845,8 +1982,8 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
     }) || Parent.contains(QLatin1String(hc::recycle::ShellLocation), Qt::CaseInsensitive) || hc::recycle::Locate(Parent).IsView();
     const auto MakeRow = [Bindings, Parent, Types, Recycled](const hc::storage::EntrySnapshot& Entry) {
         FileSnapshot Item; Item.name_ = QString::fromStdString(Entry.name_); Item.attributes_ = Entry.attributes_;
-        Item.directory_ = Entry.directory_; Item.parentPath_ = Parent;
-        if (!Entry.directory_) Item.size_ = Entry.size_;
+        Item.directory_ = Folder(Entry); Item.parentPath_ = Parent;
+        if (!Item.directory_) Item.size_ = Entry.size_;
         if (Entry.createdUtcMs_) Item.created_ = QDateTime::fromMSecsSinceEpoch(Entry.createdUtcMs_);
         if (Entry.modifiedUtcMs_) Item.modified_ = QDateTime::fromMSecsSinceEpoch(Entry.modifiedUtcMs_);
         if (const auto It = Entry.hints_.find("accessedUtcMs"); It != Entry.hints_.end()) {
@@ -1855,7 +1992,7 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
         }
         if (Types) Item.typeDescription_ = hc::storage::NativeTypeDescription(Entry);
         if (Recycled) hc::recycle::FillColumns(Item, Entry);
-        SortRow Row; Row.directory_ = Entry.directory_; Row.id_ = hc::workspace::SelectionKey(Entry);
+        SortRow Row; Row.directory_ = Item.directory_; Row.id_ = hc::workspace::SelectionKey(Entry);
         for (const auto& Binding : Bindings) {
             const auto Resolve = [&](const QString& Field) { return hc::columns::Resolve(Field, Item); };
             const auto& Def = Binding.definition_;
@@ -2750,6 +2887,7 @@ void CFSModel::SetEverythingDisplayInterval(int Interval)
 std::shared_ptr<hc::storage::IStorageProvider> CFSModel::ProviderFor(const hc::storage::EntrySnapshot& Entry) const
 {
     if (!searchResults_) return acceptedProvider_;
+    if (hc::remote::panel::IsRemote(Entry.locator_)) return {};
     return Entry.locator_.kind_ == hc::storage::LocatorKind::Smb ? searchSmb_ : searchLocal_;
 }
 
@@ -2787,7 +2925,7 @@ nsHC::TySpFileSource CFSModel::makeDisplayItem(hc::storage::EntrySnapshot Entry,
         if (Item->PIDL) memcpy(Item->PIDL, Bytes.data(), Bytes.size());
         Item->Flags_ |= nsHC::CFileSourceT::FS_FLAG_PIDL;
     }
-    Item->Icon = Entry.directory_ ? FolderIcon : FileIcon; Item->storageEntry_ = std::move(Entry);
+    Item->Icon = Entry.attributes_ & FILE_ATTRIBUTE_DIRECTORY || Entry.directory_ ? FolderIcon : FileIcon; Item->storageEntry_ = std::move(Entry);
     return Item;
 }
 
@@ -3570,6 +3708,9 @@ void CFSModel::applyRequestedIcons()
 {
     using namespace hc::icons;
     auto& Icons = FileIconService::Instance(); Icons.BeginRequests(this);
+    auto& Pictures = hc::wfx::Pictures::Shared(); Pictures.Begin(this);
+    QHash<qint64, QPixmap> PluginIcons;
+    const auto Finish = qScopeGuard([&] { Pictures.End(this); pluginIcons_ = std::move(PluginIcons); });
     const auto RefreshSettings = hc::refresh::Settings::FromJson(displaySettings_["refresh"].toObject());
     Icons.SetAutomaticRefresh(this, !RefreshSettings.Excludes(GetCurrentPathWithRoot())
         && (!RefreshSettings.pauseInBackground || qGuiApp->applicationState() == Qt::ApplicationActive));
@@ -3588,6 +3729,17 @@ void CFSModel::applyRequestedIcons()
             const auto Value = Icons.Read(Queries.base_, this, Explicit);
             if (!Value.pixmap_.isNull()) Pixmap = Value.pixmap_;
         }
+        if (Item->storageEntry_ && hc::wfx::IsWfx(Item->storageEntry_->locator_))
+            if (const auto Own = Pictures.Icon(Item->storageEntry_->locator_, iconPixels_ < 32, this); !Own.isNull()) {
+                // 같은 그림이면 같은 QPixmap을 써서 바뀌지 않은 행을 다시 그리지 않는다. 화면을 벗어난 그림은 버린다.
+                auto Shown = pluginIcons_.value(Own.cacheKey());
+                if (Shown.size() != Pixmap.size() || Shown.devicePixelRatio() != Pixmap.devicePixelRatio()) {
+                    Shown = QPixmap::fromImage(Own.scaled(Pixmap.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                    Shown.setDevicePixelRatio(Pixmap.devicePixelRatio());
+                }
+                Pixmap = Shown;
+                PluginIcons.insert(Own.cacheKey(), Shown);
+            }
         if (Queries.overlayEnabled_) Pixmap = Icons.Compose(Pixmap, Icons.Read(Queries.overlay_, this, Explicit));
         if (Item->Icon.cacheKey() != Pixmap.cacheKey()) { Item->Icon = Pixmap; Changed.append(Row); }
     }
@@ -4139,6 +4291,13 @@ QVector<hc::columns::FieldDefinition> CFSModel::AvailableColumns() const
     auto Fields = PluginFields::Instance().Fields(); Fields += ScriptFields(columnView_.profile_);
     if (SnapshotProvider()) for (const auto& Column : SnapshotProvider()->Columns())
         Fields.append({QString::fromStdString(Column.key_), tr("VFS / %1").arg(QString::fromStdString(Column.title_)), Column.flags_ & 112 ? FieldType::Real : FieldType::Text, ProviderKind::DOpus, EvaluationCost::Snapshot, true, Column.flags_ & 4 ? Qt::AlignCenter : Column.flags_ & 1 ? Qt::AlignRight : Qt::AlignLeft, "VFS"});
+    const auto Here = WorkspaceLocation();
+    const auto Mounted = hc::wfx::Mounts::Shared().Find(Here);
+    if (Mounted) Fields += Mounted->Info()->fields_;
+    if (Mounted || hc::remote::panel::IsRemote(Here))
+        Fields.append({"file.remote.permissions", tr("권한"), FieldType::Text, ProviderKind::BuiltIn, EvaluationCost::Snapshot, true, Qt::AlignLeft, tr("원격")});
+    if (!Mounted && hc::remote::panel::IsRemote(Here))
+        Fields.append({"file.remote.owner", tr("소유자"), FieldType::Text, ProviderKind::BuiltIn, EvaluationCost::Snapshot, true, Qt::AlignLeft, tr("원격")});
     return Fields;
 }
 
@@ -4186,9 +4345,52 @@ QString CFSModel::queryPath(const nsHC::TySpFileSource& Item) const
     return QDir::toNativeSeparators(QString::fromStdString(Location.root_));
 }
 
+QString CFSModel::fieldPath(const nsHC::TySpFileSource& Item) const
+{
+    if (Item->storageEntry_ && Item->Name_ != ".." && hc::wfx::IsWfx(Item->storageEntry_->locator_))
+        return QString::fromStdString(Item->storageEntry_->locator_.root_);
+    return queryPath(Item);
+}
+
+namespace {
+QString PermissionText(uint Mode, const hc::storage::EntrySnapshot& Entry)
+{
+    QString Bits = Entry.hints_.contains("linkTarget") || (Mode & 0170000) == 0120000 ? "l" : Entry.directory_ ? "d" : "-";
+    for (int I = 0; I < 9; ++I) Bits += QLatin1Char(Mode & (0400 >> I) ? "rwx"[I % 3] : '-');
+    if (Mode & 04000) Bits[3] = Mode & 0100 ? 's' : 'S';
+    if (Mode & 02000) Bits[6] = Mode & 0010 ? 's' : 'S';
+    if (Mode & 01000) Bits[9] = Mode & 0001 ? 't' : 'T';
+    return Bits;
+}
+}
+
 hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent, bool Collect) const
 {
     using namespace hc::columns;
+    if (Field == "file.remote.permissions" && Item->storageEntry_ && Item->Name_ != ".." && hc::wfx::IsWfx(Item->storageEntry_->locator_)) {
+        const auto It = Item->storageEntry_->hints_.find("unixMode");
+        bool Valid = false;
+        const auto Mode = It == Item->storageEntry_->hints_.end() ? 0 : QString::fromStdString(It->second).toUInt(&Valid);
+        return Valid ? CellValue::Ready(PermissionText(Mode, *Item->storageEntry_)) : CellValue::Missing(ValueState::Empty);
+    }
+    if ((Field == "file.remote.permissions" || Field == "file.remote.owner") && Item->Name_ == "..")
+        return CellValue::Missing(ValueState::Empty);
+    if (Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)) {
+        const auto& Hints = Item->storageEntry_->hints_;
+        const auto Hint = [&](const char* Key) {
+            const auto It = Hints.find(Key);
+            return It == Hints.end() ? QString{} : QString::fromStdString(It->second);
+        };
+        if (Field == "file.remote.owner") return CellValue::Ready(Hint("owner"));
+        if (Field == "file.remote.permissions") {
+            bool Valid = false;
+            const auto Mode = Hint("posix.mode").toUInt(&Valid);
+            if (!Valid) return CellValue::Missing(ValueState::Empty);
+            return CellValue::Ready(PermissionText(Mode, *Item->storageEntry_));
+        }
+        if (Field == "file.name" && !Collect && Hints.contains("linkTarget"))
+            return CellValue::Ready(Item->Name_ + QStringLiteral(" → ") + Hint("linkTarget"));
+    }
     if (Field.startsWith("lua.")) {
         if (Item->Name_ == "..") return CellValue::Missing(ValueState::Empty);
         const auto* Script = FindScript(columnView_.profile_, Field);
@@ -4220,7 +4422,9 @@ hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, con
         return CellValue::Missing(ValueState::Unsupported);
     }
     if (!QueryFamily(Field).isEmpty()) {
-        const auto Path = queryPath(Item);
+        if (IsWfxField(Field) && Item->Name_ != ".." && !(Item->storageEntry_ && hc::wfx::IsWfx(Item->storageEntry_->locator_)))
+            return CellValue::Missing(ValueState::Unsupported);
+        const auto Path = IsWfxField(Field) ? fieldPath(Item) : queryPath(Item);
         if (Path.isEmpty()) return CellValue::Missing(Item->Name_ == ".." ? ValueState::Empty : ValueState::Unsupported);
         if (KnownEmptyField(Item->Attributes_, Field, searchResults_)) return CellValue::Missing(ValueState::Empty);
         auto Value = columnQueries_->Read(Path, Field, Request, Urgent, Item->storageEntry_ && isNetworkLocation(Item->storageEntry_->locator_),
@@ -4269,7 +4473,8 @@ void CFSModel::indexQueryRow(int Row, const QString* Identity)
     if (Row != queryRows_.Count()) return;
     const auto& Item = vecNode_[Row];
     const auto* Entry = Item->storageEntry_ && Item->Name_ != ".." ? &*Item->storageEntry_ : nullptr;
-    const bool Queryable = Entry && (Entry->locator_.kind_ == hc::storage::LocatorKind::Local || Entry->locator_.kind_ == hc::storage::LocatorKind::Smb);
+    const bool Queryable = Entry && (Entry->locator_.kind_ == hc::storage::LocatorKind::Local || Entry->locator_.kind_ == hc::storage::LocatorKind::Smb
+        || hc::wfx::IsWfx(Entry->locator_));
     queryRows_.Append(Queryable ? std::string_view(Entry->locator_.root_) : std::string_view{});
     if (!columnView_.profile_.scripts_.isEmpty())
         scriptRows_[Identity ? *Identity : Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_].append(Row);
@@ -4311,7 +4516,7 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
             if (Path.startsWith('{')) continue;
             bool Found = false;
             const auto Utf8 = Path.toStdString();
-            queryRows_.ForEach(Utf8, [&](int Row) { if (Row < vecNode_.size() && queryPath(vecNode_[Row]) == Path) { Matched.insert(Row); Found = true; } });
+            queryRows_.ForEach(Utf8, [&](int Row) { if (Row < vecNode_.size() && fieldPath(vecNode_[Row]) == Path) { Matched.insert(Row); Found = true; } });
             Missing |= !Found;
         }
         return Missing;
@@ -4323,7 +4528,7 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
     if (Preparing) for (int Row : fileRuleVisibleRows_) {
         if (Row < collector_.Count() || Row >= vecNode_.size()) continue;
         const auto& Item = vecNode_[Row];
-        if (Paths.contains(queryPath(Item)) || (!ScriptItems.isEmpty() &&
+        if (Paths.contains(fieldPath(Item)) || (!ScriptItems.isEmpty() &&
             ScriptItems.contains(Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : Item->Name_)))
             Matched.insert(Row);
     }
@@ -4339,7 +4544,7 @@ void CFSModel::columnResultsReady(const QSet<QString>& Paths)
     const auto& RuleFields = fileColorRules_.RequiredFields(); QSet<int> RecolorRows;
     QList<int> ChangedRows(Matched.begin(), Matched.end()); std::sort(ChangedRows.begin(), ChangedRows.end());
     for (const int Row : ChangedRows) {
-        const auto Path = queryPath(vecNode_[Row]);
+        const auto Path = fieldPath(vecNode_[Row]);
         createBuiltFsValues(vecNode_[Row], -1);
         for (const auto& Field : RuleFields) {
             const auto Family = hc::columns::QueryFamily(Field); if (Family.isEmpty() || Path.isEmpty()) continue;
@@ -4415,7 +4620,7 @@ void CFSModel::ResumeColumnQueries()
     hc::startup::Span Trace("input.columns.resume");
     requestOnlyValues_ = false;
     clearRuleFields();
-    columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::columns::PluginFields::Instance().Loader(true), columnView_.profile_, QUuid::createUuid().toString()));
+    columnQueries_->SetLoader(hc::columns::WithLuaColumns(hc::wfx::WithFields(hc::columns::PluginFields::Instance().Loader(true), true), columnView_.profile_, QUuid::createUuid().toString()));
     QSet<QString> Families;
     QVector<int> QueryColumns;
     for (int Col = 0; Col < columnView_.VecColumns.size() && Col < columnCount(); ++Col) {
@@ -4429,7 +4634,7 @@ void CFSModel::ResumeColumnQueries()
     // order synchronously; keep both its rank cache and snapshot column values intact.
     if (!sortStopped_) {
         for (const auto& Item : vecNode_) {
-            const auto Path = queryPath(Item);
+            const auto Path = fieldPath(Item);
             for (const auto& Family : Families) columnQueries_->InvalidateFamily(Path, Family);
         }
     }

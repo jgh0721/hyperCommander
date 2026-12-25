@@ -292,7 +292,7 @@ void CheckProductRelative(std::string_view Relative) {
         const auto Full = Wide(Relative);
         for (const auto Directory : policy::ExcludedDirectories)
             if (Same(Full.substr(0, Directory.size()), Wide(Directory))) return false;
-        if (Relative.starts_with(std::string(layout::HyperTagPackage) + '/'))
+        if (Relative.starts_with(std::string(layout::HyperTagPackage) + '/') || Relative.starts_with(std::string(layout::HyperSshPackage) + '/'))
             return std::ranges::find(policy::CarriedRootFiles, Relative) != policy::CarriedRootFiles.end();
         if (Relative.find('/') != std::string_view::npos)
             return std::ranges::any_of(policy::OwnedDirectories, [&](std::string_view Directory) { return Relative.starts_with(Directory); });

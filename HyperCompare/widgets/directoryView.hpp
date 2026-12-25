@@ -107,6 +107,12 @@ namespace hc::compare
         QTableView* table_ = nullptr;
         QLabel* roots_ = nullptr;
         QLabel* summary_ = nullptr;
+        QLabel* remoteStats_ = nullptr;
+        QLabel* remoteDots_[3]{};
+        QLabel* remoteStates_[3]{};
+        QString remoteNotice_;
+        // File payload and successful remote digests only.
+        void updateRemoteStats(quint64 Hashes, quint64 Received);
         QString savedPath_;
         QStringList savedSelection_;
         QSet<QString> savedExpansion_;

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "directoryText.hpp"
+#include "compareStorage.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/document/documentTextCodec.hpp"
 
@@ -12,7 +13,7 @@ namespace hc::compare
         constexpr qsizetype limit = 16 * 1024 * 1024;
         QByteArray read(const storage::EntrySnapshot& Entry, const Budget& Limits)
         {
-            Limits.Check(); const auto provider = storage::MakeNativeReadProvider(Entry.locator_.kind_);
+            Limits.Check(); const auto provider = CompareReader(Entry.locator_);
             storage::OperationContext ctx; ctx.deadline_ = Limits.deadline_; ctx.workerRead_ = true; ctx.denyConcurrentMutation_ = true;
             const auto bound = require(provider->Resolve(Entry.locator_, ctx).get());
             if (bound.id_.revision_ != Entry.id_.revision_) throw Failure("DirectorySourceChanged");

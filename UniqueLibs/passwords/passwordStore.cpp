@@ -112,21 +112,40 @@ namespace hc::passwords
         if (Object["version"].toInt() != 1 || !Object["entries"].isArray() || !Object["automatic"].isBool()
             || Object["entries"].toArray().size() > MaxEntries) return fail(QObject::tr("비밀번호 저장소를 열 수 없습니다. Windows 계정 또는 파일을 확인하세요."));
         QVector<Entry> Entries; QSet<QString> Ids;
-        for (const auto& Item : Object["entries"].toArray()) {
+        const auto Archive = Object["entries"].toArray();
+        const auto Wfx = Object["wfx"].toArray();
+        if ((Object.contains("wfx") && !Object["wfx"].isArray()) || Archive.size() + Wfx.size() > MaxEntries)
+            return fail(QObject::tr("저장된 비밀번호 항목이 올바르지 않습니다."));
+        for (int Index = 0; Index < Archive.size() + Wfx.size(); ++Index) {
+            const auto Item = Index < Archive.size() ? Archive.at(Index) : Wfx.at(Index - Archive.size());
             const auto Row = Item.toObject();
             Entry Value{Row["id"].toString(), Row["name"].toString(), QByteArray::fromBase64(Row["value"].toString().toLatin1()), Row["automatic"].toBool()};
             if (Value.id_.isEmpty() || Ids.contains(Value.id_) || Value.name_.isEmpty() || Value.name_.size() > 100 || Value.protectedValue_.isEmpty())
                 return fail(QObject::tr("저장된 비밀번호 항목이 올바르지 않습니다."));
+            if (Index >= Archive.size()) {
+                Value.plugin_ = Row["plugin"].toString(); Value.connection_ = Row["connection"].toString();
+                Value.trusted_ = Row["trusted"].toBool(); Value.automatic_ = false;
+                if (Row["purpose"] != "wfx" || Value.plugin_.isEmpty() || Value.connection_.isEmpty()
+                    || Value.plugin_.size() > 512 || Value.connection_.size() > 4096 || !Row["trusted"].isBool())
+                    return fail(QObject::tr("저장된 비밀번호 항목이 올바르지 않습니다."));
+            }
             Ids.insert(Value.id_); Entries.push_back(std::move(Value));
         }
         entries_ = std::move(Entries); automatic_ = Object["automatic"].toBool(); error_.clear(); return true;
     }
     QByteArray Store::encode() const
     {
-        QJsonArray Items;
-        for (const auto& Entry : entries_) Items.append(QJsonObject{{"id", Entry.id_}, {"name", Entry.name_},
-            {"value", QString::fromLatin1(Entry.protectedValue_.toBase64())}, {"automatic", Entry.automatic_}});
-        return QJsonDocument(QJsonObject{{"version", 1}, {"automatic", automatic_}, {"entries", Items}}).toJson(QJsonDocument::Compact);
+        QJsonArray Items, Wfx;
+        for (const auto& Entry : entries_) {
+            QJsonObject Row{{"id", Entry.id_}, {"name", Entry.name_}, {"value", QString::fromLatin1(Entry.protectedValue_.toBase64())},
+                {"automatic", Entry.automatic_}, {"purpose", Entry.plugin_.isEmpty() ? "archive" : "wfx"}};
+            if (Entry.plugin_.isEmpty()) Items.append(Row);
+            else {
+                Row["plugin"] = Entry.plugin_; Row["connection"] = Entry.connection_; Row["trusted"] = Entry.trusted_;
+                Wfx.append(Row);
+            }
+        }
+        return QJsonDocument(QJsonObject{{"version", 1}, {"automatic", automatic_}, {"entries", Items}, {"wfx", Wfx}}).toJson(QJsonDocument::Compact);
     }
     bool Store::Unlock(const QString& Master)
     {
@@ -200,11 +219,37 @@ namespace hc::passwords
         if (locked_ || Row < 0 || Row >= entries_.size()) return fail(QObject::tr("비밀번호 항목을 선택하세요."));
         if (Name.trimmed().isEmpty() || Name.size() > 100 || Value.isEmpty() || Value.size() > 4096 || Value.contains(QChar::Null))
             return fail(QObject::tr("이름과 비밀번호를 입력하세요. 이름은 100자, 비밀번호는 4096자까지 사용할 수 있습니다."));
-        for (int Index = 0; Index < entries_.size(); ++Index) if (Index != Row && entries_[Index].name_.compare(Name.trimmed(), Qt::CaseInsensitive) == 0)
+        for (int Index = 0; Index < entries_.size(); ++Index) if (Index != Row && entries_[Index].plugin_.isEmpty() && entries_[Row].plugin_.isEmpty() && entries_[Index].name_.compare(Name.trimmed(), Qt::CaseInsensitive) == 0)
             return fail(QObject::tr("같은 이름의 항목이 있습니다. 다른 이름을 입력하세요."));
         auto Bytes = Value.toUtf8(); auto Clear = qScopeGuard([&] { erase(Bytes); });
         auto Protected = Protect(Bytes); if (Protected.isEmpty()) return fail(QObject::tr("비밀번호를 보호할 수 없습니다."));
-        auto& Entry = entries_[Row]; Entry.name_ = Name.trimmed(); Entry.protectedValue_ = Protected; Entry.automatic_ = Automatic; error_.clear(); return true;
+        auto& Entry = entries_[Row]; Entry.name_ = Name.trimmed(); Entry.protectedValue_ = Protected; Entry.automatic_ = Automatic && Entry.plugin_.isEmpty(); error_.clear(); return true;
+    }
+    int Store::FindWfx(const QString& Plugin, const QString& Connection) const
+    {
+        if (!Plugin.isEmpty() && !Connection.isEmpty()) for (int Row = 0; Row < entries_.size(); ++Row)
+            if (entries_[Row].plugin_ == Plugin && entries_[Row].connection_ == Connection) return Row;
+        return -1;
+    }
+    bool Store::TrustedWfx(const QString& Plugin) const
+    {
+        return !Plugin.isEmpty() && std::any_of(entries_.begin(), entries_.end(),
+            [&](const Entry& Row) { return Row.plugin_ == Plugin && Row.trusted_; });
+    }
+    bool Store::SaveWfx(const QString& Plugin, const QString& Connection, const QString& Value, bool Trust)
+    {
+        if (locked_ || Plugin.isEmpty() || Plugin.size() > 512 || Connection.isEmpty() || Connection.size() > 4096) return false;
+        int Index = FindWfx(Plugin, Connection);
+        const bool New = Index < 0;
+        if (New) {
+            if (entries_.size() >= MaxEntries) return false;
+            Index = int(entries_.size());
+            entries_.append({QUuid::createUuid().toString(QUuid::WithoutBraces), {}, {}, false, Plugin, Connection});
+        }
+        const auto Name = ("WFX · " + Plugin.section(':', 0, 0) + " · " + Connection).left(100);
+        if (!Edit(Index, Name, Value, false)) { if (New) entries_.removeLast(); return false; }
+        entries_[Index].trusted_ = Trust || TrustedWfx(Plugin);
+        return true;
     }
     bool Store::Remove(int Row)
     {

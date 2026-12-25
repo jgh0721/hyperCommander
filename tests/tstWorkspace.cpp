@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonArray>
 #include "UniqueLibs/qtWorkspaceState.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/qtDirectoryTracker.hpp"
 
 using namespace hc::workspace;
@@ -23,6 +24,55 @@ private:
         return Value;
     }
 private slots:
+    void remoteLocations()
+    {
+        namespace R = hc::remote::panel;
+        const auto A = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto B = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        const auto Root = "sftp://" + A + "/";
+        const auto First = R::ParsePath(Root + "srv");
+        const auto Other = R::ParsePath("sftp://" + B + "/srv");
+        const auto Nested = R::ParsePath(Root + "srv/a%21.zip!/b.zip!/%FA/dir");
+        QVERIFY(First && Other && Nested);
+        QCOMPARE(PluginPath(*First), Root + "srv");
+        QVERIFY(LocationKey(*First) != LocationKey(*Other));
+        auto State = example();
+        auto& Tab = State.left_.tabs_.first();
+        Tab.location_ = *Nested;
+        Tab.history_.clear();
+        RecordNavigation(Tab, *First);
+        RecordNavigation(Tab, *Other);
+        RecordNavigation(Tab, *Nested);
+        const auto Loaded = Decode(Encode(State));
+        QVERIFY(Loaded.writable_);
+        const auto& Saved = Loaded.state_.left_.tabs_.first();
+        QVERIFY(Saved.location_ == *Nested && Saved.history_ == Tab.history_);
+        auto At = RecoveryParentLocation(*Nested);
+        QCOMPARE(R::Path(At), Root + "srv/a%21.zip!/b.zip!/%FA");
+        At = RecoveryParentLocation(At);
+        QCOMPARE(R::Path(At), Root + "srv/a%21.zip!/b.zip!/");
+        At = RecoveryParentLocation(At);
+        QCOMPARE(R::Path(At), Root + "srv/a%21.zip!/");
+        QVERIFY(RecoveryParentLocation(At) == *First);
+        QJsonObject Profile{{"type","sftp"},{"id",A},{"name","before"}};
+        QCOMPARE(R::Label(*First, {{"items",QJsonArray{Profile}}}), QString("before › srv"));
+        Profile["name"] = "after";
+        QCOMPARE(R::Label(*First, {{"items",QJsonArray{Profile}}}, true), QString("after:/srv"));
+        QCOMPARE(R::Label(*First, {}), Root + "srv");
+        const QJsonObject Profiles{{"items", QJsonArray{Profile}}};
+        QVERIFY(R::Aliases("after:/docs", Profiles).contains(A));
+        for (auto Path : {"wfx:id:hash/C:/docs", "dopus:test/C:/docs", "shell:/docs", "not-found:/docs", "D:/docs"})
+            QVERIFY(R::Aliases(Path, Profiles).isEmpty());
+        auto Special = R::ParsePath(Root + "folder › part");
+        QVERIFY(Special);
+        QCOMPARE(R::LastSegment(*Special, Profiles), QString("folder › part"));
+        auto Invalid = EncodeLocation(*First);
+        Invalid["kind"] = int(hc::storage::LocatorKind::Local);
+        QVERIFY(!DecodeLocation(Invalid));
+        for (auto Path : {"a/%2e%2e", "a/%2F", "a!/%00", "a!/../b", "a//b"})
+            QVERIFY(!R::ParsePath(Root + Path));
+    }
+
     void recoveryParentLocations_data()
     {
         using hc::storage::LocatorKind;

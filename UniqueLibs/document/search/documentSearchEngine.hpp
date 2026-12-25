@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "documentSearchWorkerClient.hpp"
+#include "remoteSearch.hpp"
 #include <QObject>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -24,6 +25,8 @@ public:
     void Page(quint64 Generation, int First, int Count, QString ReplacementText, bool ReplaceMode, quint64 PreviewVersion);
     void Stop();
     void Shutdown();
+    // Request["remote"] 이면 폴더를 직접 읽지 않고 이 함수에 맡긴다. 열린 문서는 그대로 여기서 찾는다.
+    void SetRemote(RemoteSearch Search) { remote_ = std::move(Search); }
     void SetWriter(std::function<QString(const QString&, const QByteArray&, const QByteArray&)> Writer) { writer_ = std::move(Writer); }
     void SetJournalDirectory(QString Directory) { journalDirectory_ = std::move(Directory); }
     void Apply(quint64 Generation, QString Scope, QJsonArray Ids, QString ReplacementText);
@@ -38,6 +41,8 @@ signals:
 private:
     bool initialize();
     void next();
+    void startRemote();
+    void receiveRemote(const RemotePage& Page);
     void searchFile(QJsonObject Source);
     void append(const QVector<Match>& Hits);
     void finishFile();
@@ -50,6 +55,10 @@ private:
     void commitEdit(QJsonObject Source, QString Before, QString After, qint64 JournalId, bool Undo);
     void editFinished(const QString& Error);
     std::function<QString(const QString&, const QByteArray&, const QByteArray&)> writer_;
+    RemoteSearch remote_;
+    std::stop_source remoteStop_{std::nostopstate};
+    QString remoteFile_;
+    qint64 remoteFrom_ = 0;     // 원격 찾기를 시작하기 전에 찾은 열린 문서 수
     QSqlDatabase journal_;
     std::unique_ptr<QLockFile> journalLock_;
     QString journalPath_, journalDirectory_, applyScope_, replacementText_;

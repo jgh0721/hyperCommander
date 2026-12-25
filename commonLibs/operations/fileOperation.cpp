@@ -27,6 +27,7 @@ namespace hc::operations
         }
         bool ConnectionError(const Error& Failure)
         {
+            if (Failure.code_ == "peer.lost" || Failure.code_ == "link.failed" || Failure.code_ == "link.timeout" || Failure.code_ == "stream.stale") return true;
 #ifdef _WIN32
             return native::IsConnectionError(Failure.code_);
 #else
@@ -42,6 +43,21 @@ namespace hc::operations
             return !Name.empty() && Name != "." && Name != ".." && Name.find_first_of("/\\:") == std::string::npos
                 && Name.find('\0') == std::string::npos;
         }
+        bool SafeEntry(const EntrySnapshot& Entry)
+        {
+            const auto& Name = Entry.name_;
+            return SafeName(Name) || (Sftp(Entry.locator_) && !Name.empty() && Name != "." && Name != ".."
+                && Name.find('/') == Name.npos && Name.find('\0') == Name.npos);
+        }
+        const std::string& EntryLeaf(const EntrySnapshot& Entry, const Locator& Target)
+        {
+            if (Sftp(Target) && Sftp(Entry.locator_)) {
+                auto It = Entry.hints_.find("rawName");
+                if (It != Entry.hints_.end() && !It->second.empty() && It->second != "." && It->second != ".."
+                    && It->second.find('/') == It->second.npos && It->second.find('\0') == It->second.npos) return It->second;
+            }
+            return Entry.name_;
+        }
         void AddListedFileBytes(std::optional<std::uint64_t>& Total, const EntrySnapshot& Entry, const std::string& Pattern)
         {
             if (!Total) return;
@@ -54,6 +70,11 @@ namespace hc::operations
         Locator Child(Locator Parent, const std::string& Name)
         {
             auto& Path = EntryPath(Parent);
+            if (RemoteFile(Parent)) {
+                if (!Path.ends_with('/')) Path += '/';
+                Path += RemoteComponent(Name);
+                return Parent;
+            }
             if (!Path.ends_with('/') && !Path.ends_with('\\')) Path += Parent.kind_ == LocatorKind::Archive ? '/' : '\\';
             Path += Name;
             return Parent;
@@ -62,19 +83,24 @@ namespace hc::operations
         {
             auto& Path = EntryPath(At);
             const auto End = Path.find_last_of("/\\");
-            Path = Path.substr(0, End == 0 ? 1 : End);
+            const bool Root = RemoteFile(At) && Path.find('/', At.root_.starts_with("hc://") ? 5 : 7) == End;
+            Path = Path.substr(0, Root ? End + 1 : End == 0 ? 1 : End);
             if (Path.size() == 2 && Path[1] == ':') Path += '\\';
-            if (At.kind_ == LocatorKind::Plugin && Path.ends_with(':')) Path += '\\';
+            if (At.kind_ == LocatorKind::Plugin && !RemoteFile(At) && Path.ends_with(':')) Path += '\\';
             return At;
         }
         bool NativeFileKind(LocatorKind Kind) { return Kind == LocatorKind::Local || Kind == LocatorKind::Smb; }
+        bool Resumable(const Locator& At) { return NativeFileKind(At.kind_) || RemoteFile(At); }
+        bool RemoteTransfer(const Locator& A, const Locator& B)
+        { return (RemoteFile(A) || RemoteFile(B)) && Resumable(A) && Resumable(B); }
         bool RejectReparse(const EntrySnapshot& Entry, FileOperation Operation)
         {
             return (Entry.attributes_ & 0x400) && Operation != FileOperation::Delete
-                && (Operation != FileOperation::Rename || !NativeFileKind(Entry.locator_.kind_));
+                && (Operation != FileOperation::Rename || !Resumable(Entry.locator_));
         }
         std::string NativeKey(std::string Path)
         {
+            if (Path.starts_with("sftp://") || Path.starts_with("hc://")) return RemoteKey(std::move(Path));
             std::replace(Path.begin(), Path.end(), '/', '\\');
             if (Path.starts_with("\\\\?\\UNC\\")) Path = "\\\\" + Path.substr(8);
             else if (Path.starts_with("\\\\?\\")) Path.erase(0, 4);
@@ -123,6 +149,8 @@ namespace hc::operations
             bool readOnly_ = false, excluded_ = false, recursiveRemoval_ = false;
             // Returned by the bulk tree removal: list it through the provider.
             bool classicTraversal_ = false;
+            std::string replacementName_;
+            std::optional<Error> publicationWarning_;
             bool verifiedReadAhead_ = false, readAheadAttempted_ = false;
             std::size_t root_ = 0;
             std::shared_ptr<const Error> preparationError_;
@@ -396,7 +424,7 @@ namespace hc::operations
                 renameRoots_.resize(request_.sources_.size());
                 for (std::size_t Root = 0; auto& Source : request_.sources_) {
                     PlannedItem Item{Source, request_.operation_ == FileOperation::Rename ? request_.destination_ : Child(Source.relativeParent_.empty() ? request_.destination_ : Child(request_.destination_, Source.relativeParent_),
-                        request_.destinationName_.empty() ? Source.entry_.name_ : request_.destinationName_)};
+                        request_.destinationName_.empty() ? EntryLeaf(Source.entry_, request_.destination_) : request_.destinationName_)};
                     Item.root_ = Root++; pending_.push_back(std::move(Item));
                 }
                 if (incrementalDelete_ && request_.confirmDelete_) phase_ = Phase::Confirm;
@@ -449,6 +477,31 @@ namespace hc::operations
                         JobStep Step{JobState::Cancelled}; Step.error_ = Error{ErrorCategory::Cancelled, "transfer-cancelled"}; return Step;
                     }
                     phase_ = resumePhase_; networkQuestion_.reset();
+                    return progress();
+                }
+                if (phase_ == Phase::NamePrompt) {
+                    if (!Context.answer_) {
+                        auto Step = progress(); Step.next_ = JobState::WaitingForUser;
+                        Step.interaction_ = InteractionRequest{"", InteractionKind::Rename, lockError_.code_,
+                            {InteractionChoice::Rename, InteractionChoice::Skip, InteractionChoice::Cancel},
+                            preparationItem_.source_.entry_.id_, Serialize(preparationItem_.source_.entry_.locator_),
+                            Serialize(preparationItem_.destination_)};
+                        return Step;
+                    }
+                    if (Context.answer_->choice_ == InteractionChoice::Skip) return skipPreparation();
+                    if (Context.answer_->choice_ != InteractionChoice::Rename) return JobStep{JobState::Cancelled};
+                    if (!WindowsLeaf(Context.answer_->value_)) {
+                        lockError_.code_ = "windows-name-invalid"; return progress();
+                    }
+                    auto Target = Child(preparationParent_, Context.answer_->value_);
+                    if (Context.tryReserveWrite_ && !Context.tryReserveWrite_(LaneFor(Target))) {
+                        lockError_.code_ = "destination-reserved"; return progress();
+                    }
+                    preparationItem_.replacementName_ = Context.answer_->value_;
+                    preparationItem_.destination_ = std::move(Target);
+                    seen_.erase(Serialize(preparationItem_.source_.entry_.locator_));
+                    pending_.push_front(std::move(preparationItem_));
+                    phase_ = Phase::Preparing;
                     return progress();
                 }
                 if (phase_ == Phase::PreparationPrompt) return preparationQuestion(Context);
@@ -541,10 +594,18 @@ namespace hc::operations
                     ReadContext.workerRead_ = true;
                     ReadContext.expectedWriteBytes_ = current().source_.entry_.size_;
                     const auto& Source = current().source_.entry_;
-                    if (Source.size_ && Source.id_.revision_ && NativeFileKind(Source.locator_.kind_)
-                        && NativeFileKind(current().destination_.kind_))
+                    if (Source.size_ && Source.id_.revision_ && Resumable(Source.locator_) && Resumable(current().destination_))
                         ReadContext.copyResumeSource_ = CopyResumeSource{Source.locator_, *Source.id_.revision_};
-                    if (Context.operation_.directContent_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_
+                    providerMove_ = false;
+                    const bool Direct = Context.operation_.directContent_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_;
+                    ReadContext.providerMove_ = request_.operation_ == FileOperation::Move && current().source_.writer_;
+                    if (Direct && Source.locator_.kind_ == LocatorKind::Local && Source.id_.revision_
+                        && !Source.id_.revision_->token_.starts_with("rdp:") && !ReadContext.workload_.IsAutomatic()
+                        && request_.destinationWriter_->SupportsNativeUpload()) {
+                        producer_.emplace();
+                        producer_->nativeUpload_ = true;
+                        producer_->providerMove_ = ReadContext.providerMove_;
+                    } else if (Direct
                         && !currentNetworkTransfer()
                         && request_.destinationWriter_->CanProduceContent(Context.operation_)
                         && !request_.destinationWriter_->HasCopyResumeCandidate(current().destination_, ReadContext)) {
@@ -586,8 +647,12 @@ namespace hc::operations
                         requestServerCopy(ReadContext);
                     }
                     auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = current().source_.entry_.size_;
+                    if(restartedRemote_) WriteContext.remoteResume_.reset();
                     WriteContext.producingContent_ = producer_.has_value();
-                    WriteContext.copyToNewStage_ = producer_ && producer_->copyToNewFile_;
+                    WriteContext.copyToNewStage_ = producer_ && (producer_->copyToNewFile_ || producer_->remoteDownload_);
+                    WriteContext.nativeUpload_ = producer_ && producer_->nativeUpload_;
+                    WriteContext.providerMove_ = providerMove_ = producer_ && producer_->providerMove_;
+                    if (producer_) WriteContext.copyResumeSource_ = producer_->resume_;
                     WriteContext.serverCopyKey_ = serverKey_;
                     if (stream_ && stream_->CanSeek()) WriteContext.copyResumeSource_ = ReadContext.copyResumeSource_;
                     auto Created = request_.destinationWriter_->BeginCopy(current().destination_, expected_, effectiveCopyOptions_, WriteContext);
@@ -602,7 +667,7 @@ namespace hc::operations
                     auto ReadContext = Context.operation_;
                     ReadContext.workerRead_ = true;
                     auto Resumed = session_->AdvanceCopyResume(*stream_, ReadContext);
-                    if (!Resumed.HasValue()) return failed(Resumed.Failure());
+                    if (!Resumed.HasValue()) return resumeFailure(Resumed.Failure());
                     if (Resumed.Value().done_) {
                         itemBytes_ = Resumed.Value().matchedBytes_;
                         if (itemBytes_ > request_.maxBytes_ - bytesDone_)
@@ -621,7 +686,7 @@ namespace hc::operations
                     if (Size > request_.maxBytes_ - bytesDone_) return failed({ErrorCategory::BudgetExceeded, "copy-byte-budget"});
                     Result<Unit> Produced = Unit{};
                     const auto* Reader = current().source_.reader_.get();
-                    const bool Background = Size > 1024 * 1024 || (current().source_.entry_.locator_.kind_ == LocatorKind::Archive
+                    const bool Background = producer_->remoteDownload_ || producer_->nativeUpload_ || Size > 1024 * 1024 || (current().source_.entry_.locator_.kind_ == LocatorKind::Archive
                         && !producedReaders_.contains(Reader));
                     if (Background && !production_.valid()) {
                         productionProgress_ = std::make_shared<std::atomic<std::uint64_t>>(0);
@@ -629,6 +694,14 @@ namespace hc::operations
                         WorkContext.progress_ = [Progress = productionProgress_, Observer = WorkContext.progress_](std::uint64_t Bytes) {
                             Progress->store(Bytes); if (Observer) Observer(Bytes);
                         };
+                        if (producer_->remoteDownload_ || producer_->nativeUpload_) {
+                            silentTransfer_ = std::make_shared<std::atomic_bool>(false);
+                            WorkContext.progress_ = {};
+                            WorkContext.reportProgress_ = [Progress = productionProgress_, Silent = silentTransfer_](const OperationContext::Progress& Value) {
+                                Silent->store(Value.currentItem_ == "wfx-no-progress");
+                                if (!Silent->load()) Progress->store(Value.bytesDone_);
+                            };
+                        }
                         production_ = std::async(std::launch::async, [Session = session_.get(), Producer = *producer_, WorkContext]() mutable {
                             return Session->ProduceContent(std::move(Producer), WorkContext);
                         });
@@ -640,10 +713,11 @@ namespace hc::operations
                         // added to every file over 1 MiB.
                         if (production_.wait_for(std::chrono::milliseconds(20)) != std::future_status::ready) {
                             const auto Producing = std::min(Size, productionProgress_->load());
-                            auto Step = progress(); Step.progress_->bytesDone_ += Producing; Step.progress_->currentBytes_ += Producing;
+                            auto Step = progress(); Step.progress_->noTransferProgress_ = silentTransfer_ && silentTransfer_->load();
+                            Step.progress_->bytesDone_ += Producing; Step.progress_->currentBytes_ += Producing;
                             return Step;
                         }
-                        Produced = production_.get(); productionProgress_.reset();
+                        Produced = production_.get(); productionProgress_.reset(); silentTransfer_.reset();
                     } else Produced = session_->ProduceContent(*producer_, Context.operation_);
                     if (!Produced.HasValue()) return failed(Produced.Failure());
                     producedReaders_.insert(Reader);
@@ -659,6 +733,14 @@ namespace hc::operations
                     auto Opened = archiveReads_ && archiveReads_->Holds(Source.entry_.id_) ? archiveReads_->Open(Source.entry_.id_, ReadContext)
                         : Source.reader_->OpenRead(Source.entry_.id_, ReadContext).get();
                     if (!Opened.HasValue()) return failed(Opened.Failure());
+                    if (RemoteTransfer(Source.entry_.locator_, current().destination_)) {
+                        if (!Source.entry_.id_.revision_ || !Opened.Value()->CanSeek())
+                            return failed({ErrorCategory::StaleRevision, "copy-resume-source-unverified"});
+                        stream_ = std::move(Opened.Value());
+                        chunk_ = {}; matched_ = 0;
+                        phase_ = Phase::CheckPrefix;
+                        return progress();
+                    }
                     if (itemBytes_) {
                         if (!Source.entry_.id_.revision_ || !Opened.Value()->CanSeek())
                             return failed({ErrorCategory::StaleRevision, "copy-resume-source-unverified"});
@@ -670,6 +752,17 @@ namespace hc::operations
                     // only if it was copying when the connection failed.
                     if (serverCopyActive_) requestServerCopy(ReadContext);
                     phase_ = serverKey_ ? Phase::ServerCopy : Phase::Read;
+                    return progress();
+                }
+                if (phase_ == Phase::CheckPrefix) {
+                    auto Checked = session_->AdvanceReconnect(*stream_, matched_, itemBytes_, Context.operation_);
+                    if (!Checked.HasValue()) return resumeFailure(Checked.Failure());
+                    matched_ = Checked.Value().matchedBytes_;
+                    if (Checked.Value().done_) {
+                        if (matched_ != itemBytes_) return failed({ErrorCategory::StaleRevision, "copy-resume-mismatch"});
+                        serverCopyActive_ = false;
+                        phase_ = Phase::Read;
+                    }
                     return progress();
                 }
                 if (phase_ == Phase::ServerCopy) return serverCopy(Context.operation_);
@@ -743,12 +836,14 @@ namespace hc::operations
                     if (!chunk_.eof_) { phase_ = Phase::Read; return paced(ChunkBytes); }
                     if (itemBytes_ != current().source_.entry_.size_) return failed({ErrorCategory::StaleRevision, "source-size-changed"});
                     auto Verified = current().source_.reader_->Stat(current().source_.entry_.id_, Context.operation_).get();
-                    if (!Verified.HasValue()) return failed(Verified.Failure());
+                    if (!Verified.HasValue() && !(providerMove_ && Verified.Failure().category_ == ErrorCategory::NotFound))
+                        return failed(Verified.Failure());
                     if (request_.copyOptions_.metadata_) {
                         const auto& Source = current().source_.entry_;
                         FileMetadata Values{Source.modifiedUtcMs_, Source.attributes_};
                         if (const auto Time = Source.hints_.find("isoHasTime"); Time != Source.hints_.end() && Time->second == "0")
                             Values.modifiedUtcMs_.reset();
+                        if (Source.hints_.contains("wfxHasTime") || (Sftp(Source.locator_) && !Source.hints_.contains("timePrecision"))) Values.modifiedUtcMs_.reset();
                         auto Metadata = session_->SetMetadata(Values, Context.operation_);
                         if (!Metadata.HasValue()) return failed(Metadata.Failure());
                     }
@@ -864,10 +959,29 @@ namespace hc::operations
                 Context.stopToken_ = transferStop_.get_token();
                 return Context;
             }
+            bool restartedRemote_ = false;
+            JobStep resumeFailure(Error Failure)
+            {
+                if (Failure.code_ != "copy-resume-mismatch" || restartedRemote_
+                    || !RemoteTransfer(current().source_.entry_.locator_, current().destination_)) return failed(Failure);
+                auto Stopped = session_->Abort();
+                if (!Stopped.HasValue()) return failed(Stopped.Failure());
+                restartedRemote_ = true;
+                session_.reset(); stream_.reset(); chunk_ = {};
+                bytesDone_ -= itemBytes_; itemBytes_ = 0;
+                phase_ = Phase::OpenRead;
+                return progress();
+            }
             void requestServerCopy(const OperationContext& Context)
             {
                 serverKey_.reset();
                 const auto& Source = current().source_.entry_;
+                if (Sftp(Source.locator_) && Sftp(current().destination_) && stream_ && Source.id_.revision_
+                    && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_ && !itemBytes_) {
+                    serverKey_ = stream_->RequestServerCopyKey(current().destination_, Context);
+                    serverCopyActive_ = bool(serverKey_);
+                    return;
+                }
                 // A smaller file finishes with the same number of round trips. The
                 // source must stay pinned, and hashing or pacing needs its bytes here.
                 if (!Context.serverSideCopy_ || !stream_ || Source.size_ < 64 * 1024 || !Source.id_.revision_ || !stream_->CanSeek()
@@ -933,8 +1047,11 @@ namespace hc::operations
                 // transfer, and a readonly source needs its question first.
                 if (request_.operation_ == FileOperation::Move && (Item.renameMove_ || Item.canRename_ || Item.readOnly_ || !networkMove(Item))) return false;
                 if (Item.excluded_ || Item.preparationError_ || Item.source_.entry_.directory_ || Item.removeDirectory_
-                    || !NativeFileKind(Item.destination_.kind_) || (Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
+                    || !Resumable(Item.destination_) || (Item.source_.entry_.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
                     || !overlapsStreams(Item)) return false;
+                if (RemoteTransfer(Item.source_.entry_.locator_, Item.destination_))
+                    return request_.operation_ == FileOperation::Copy && Item.source_.reader_->SupportsParallelReads();
+                if (RemoteFile(Item.destination_)) return false;
                 if (Item.source_.entry_.locator_.kind_ == LocatorKind::Archive) return archiveCandidate(Item);
                 return NativeFileKind(Item.source_.entry_.locator_.kind_) && Item.source_.reader_->SupportsParallelReads()
                     && Item.source_.entry_.size_ <= WorkerFileLimit(Item.source_.entry_.locator_, Item.destination_);
@@ -982,8 +1099,10 @@ namespace hc::operations
                     || !request_.destinationWriter_->SupportsParallelCopies() || !copyCandidate(index_)) return false;
                 if (!copyWorkers_) {
                     // A short redirected or UNC selection can already spend seconds on round trips.
-                    const bool Remote = ServerLocation(current().source_.entry_.locator_) || ServerLocation(current().destination_);
-                    copyWorkers_ = std::min<std::size_t>(8, Context.fileCopyWorkers_ ? Context.fileCopyWorkers_
+                    const bool Ssh = RemoteTransfer(current().source_.entry_.locator_, current().destination_);
+                    const bool Remote = Ssh || ServerLocation(current().source_.entry_.locator_) || ServerLocation(current().destination_);
+                    copyWorkers_ = std::min<std::size_t>(Ssh ? 4 : 8, Context.fileCopyWorkers_ ? Context.fileCopyWorkers_
+                        : Ssh ? 4
                         : Remote || items_.size() >= 32 ? request_.destinationWriter_->PreferredCopyWorkers(current().source_.entry_.locator_, current().destination_) : 1);
                 }
                 if (copyWorkers_ <= 1 || (!copyCandidate(index_ + 1) && copies_.empty())) return false;
@@ -1221,7 +1340,7 @@ namespace hc::operations
                 // page before destroying the cursor captured by its provider.
                 Task<EntryPage> readAhead_;
             };
-            enum class Phase { Preparing, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ServerCopy, ResumeCopy, ResumeRead, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Published, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, RetryRename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
+            enum class Phase { Preparing, NamePrompt, PreparationPrompt, Confirm, ReadOnly, Begin, Conflict, AutomaticName, PreserveDestination, OpenRead, Produce, Read, ServerCopy, ResumeCopy, ResumeRead, CheckPrefix, Write, Extras, Verify, ReadyCommit, Commit, MakeDirectory, Published, Remove, RemoveBatch, RetryRemove, CheckMoveDestination, Rename, RetryRename, ElevationPrompt, ElevationRun, LockPrompt, NetworkPrompt };
             PlannedItem& current() { return items_[index_]; }
             std::string itemLocator()
             { return Serialize(current().source_.entry_.locator_.root_.empty() ? current().destination_ : current().source_.entry_.locator_); }
@@ -1262,7 +1381,7 @@ namespace hc::operations
                 Step.progress_->phase_ = phase_ == Phase::Preparing ? JobPhase::Preparing
                     : phase_ == Phase::Begin || phase_ == Phase::Conflict || phase_ == Phase::AutomaticName || phase_ == Phase::PreserveDestination ? JobPhase::Inspecting
                     : phase_ == Phase::Rename ? JobPhase::ApplyingNames : phase_ == Phase::MakeDirectory ? JobPhase::Creating
-                    : phase_ == Phase::Verify || phase_ == Phase::ResumeCopy ? JobPhase::Verifying
+                    : phase_ == Phase::Verify || phase_ == Phase::ResumeCopy || phase_ == Phase::CheckPrefix ? JobPhase::Verifying
                     : (phase_ == Phase::Remove || phase_ == Phase::RetryRemove) && request_.operation_ == FileOperation::Move ? JobPhase::RemovingSource
                     : request_.operation_ == FileOperation::Delete ? JobPhase::Deleting
                     : (phase_ == Phase::ReadyCommit || phase_ == Phase::Commit) ? JobPhase::Committing : JobPhase::Copying;
@@ -1290,7 +1409,8 @@ namespace hc::operations
                 if (!networkTransfer_) {
                     const auto& Source = current().source_.entry_.locator_;
                     const auto& Target = current().destination_;
-                    networkTransfer_ = NativeFileKind(Source.kind_) && NativeFileKind(Target.kind_) && (NetworkLocation(Source) || NetworkLocation(Target));
+                    networkTransfer_ = RemoteTransfer(Source, Target)
+                        || (NativeFileKind(Source.kind_) && NativeFileKind(Target.kind_) && (NetworkLocation(Source) || NetworkLocation(Target)));
                 }
                 return *networkTransfer_;
             }
@@ -1300,8 +1420,9 @@ namespace hc::operations
             {
                 return interactiveTransfer_ && ConnectionError(Failure)
                     && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move)
-                    && NativeFileKind(Item.source_.entry_.locator_.kind_) && NativeFileKind(Item.destination_.kind_)
-                    && (NetworkLocation(Item.source_.entry_.locator_) || NetworkLocation(Item.destination_));
+                    && (RemoteTransfer(Item.source_.entry_.locator_, Item.destination_)
+                        || (NativeFileKind(Item.source_.entry_.locator_.kind_) && NativeFileKind(Item.destination_.kind_)
+                            && (NetworkLocation(Item.source_.entry_.locator_) || NetworkLocation(Item.destination_))));
             }
             JobStep pauseForNetwork(const PlannedItem& Item, const Error& Failure)
             {
@@ -1327,10 +1448,15 @@ namespace hc::operations
                 }
                 switch (phase_) {
                 case Phase::Rename:
+                    if (RemoteFile(current().destination_)) return {}; // No automatic replay after an ambiguous mutation.
                     // The destination decision was already made for this file.
                     phase_ = replacesByRename() ? Phase::RetryRename : Phase::Begin; break;
                 case Phase::MakeDirectory: phase_ = Phase::Begin; break;
                 case Phase::RetryRename: break;
+                case Phase::Write:
+                    if (!RemoteTransfer(current().source_.entry_.locator_, current().destination_)) break;
+                    [[fallthrough]];
+                case Phase::CheckPrefix:
                 case Phase::Read: case Phase::ServerCopy: stream_.reset(); serverKey_.reset(); phase_ = Phase::ResumeRead; break;
                 case Phase::ResumeCopy: case Phase::OpenRead:
                     phase_ = Phase::OpenRead;
@@ -1348,7 +1474,7 @@ namespace hc::operations
                 case Phase::Extras: case Phase::Verify:
                     if (Failure.userAction_ != "retry-staged-transfer") return {};
                     break;
-                case Phase::Begin: case Phase::ResumeRead: case Phase::Write: break;
+                case Phase::Begin: case Phase::ResumeRead: break;
                 default: return {};
                 }
                 // Keep the stage and the acknowledged byte count. If the last
@@ -1357,7 +1483,10 @@ namespace hc::operations
                     if (interactiveTransfer_) return pauseForNetwork(current(), Failure);
                     return {};
                 }
-                auto Step = progress(); Step.deferFor_ = NetworkRetryDelay(transferRetries_++); return Step;
+                auto Step = progress();
+                const auto Delay = NetworkRetryDelay(transferRetries_++);
+                Step.deferFor_ = RemoteTransfer(current().source_.entry_.locator_, current().destination_) ? Delay * 4 : Delay;
+                return Step;
             }
             JobStep failed(Error Error)
             {
@@ -1477,10 +1606,10 @@ namespace hc::operations
                     skippedSources_.push_back(current().source_.entry_.locator_);
                 // Move directories produce one outcome when source removal runs.
                 if (!(request_.operation_ == FileOperation::Move && current().source_.entry_.directory_ && !current().removeDirectory_ && !current().renameMove_))
-                    Step.item_ = ItemOutcome{itemLocator(), Status, {}, Destination, Removed, current().source_.entry_};
+                    Step.item_ = ItemOutcome{itemLocator(), Status, current().publicationWarning_, Destination, Removed, current().source_.entry_};
                 if (Step.item_) { if (partialOutcome_) Step.replaceItem_ = partialOutcome_; else ++outcomeIndex_; }
                 partialOutcome_.reset(); publishedDestination_.reset();
-                session_.reset(); stream_.reset(); producer_.reset(); chunk_ = {}; itemBytes_ = 0; destinationCommitted_ = false;
+                session_.reset(); stream_.reset(); producer_.reset(); chunk_ = {}; itemBytes_ = 0; restartedRemote_ = false; destinationCommitted_ = false;
                 serverKey_.reset(); serverCopyActive_ = false;
                 ++index_; readOnlyAnswered_ = false; sourceRemoveRetries_ = transferRetries_ = 0;
                 networkTransfer_.reset();
@@ -1797,7 +1926,7 @@ namespace hc::operations
                 if (Frame.next_ < Frame.entries_.size()) {
                     auto Entry = std::move(Frame.entries_[Frame.next_++]);
                     PlannedItem Item{{std::move(Entry), Frame.parent_.source_.reader_, Frame.parent_.source_.writer_}, {}, Frame.parent_.depth_ + 1};
-                    Item.destination_ = Child(request_.preservePaths_ ? Frame.parent_.destination_ : request_.destination_, Item.source_.entry_.name_); Item.root_ = Frame.parent_.root_;
+                    Item.destination_ = Child(request_.preservePaths_ ? Frame.parent_.destination_ : request_.destination_, EntryLeaf(Item.source_.entry_, request_.destination_)); Item.root_ = Frame.parent_.root_;
                     Item.verifiedReadAhead_ = Frame.verifiedChildren_;
                     Item.freshMetadata_ = Frame.verifiedChildren_ || Item.source_.reader_->SupportsFreshEnumerationMetadata();
                     return prepareItem(std::move(Item), Context);
@@ -1816,8 +1945,8 @@ namespace hc::operations
                     std::erase_if(Page.Value().entries_, [&](const EntrySnapshot& Entry) { return seen_.contains(Serialize(Entry.locator_)); });
                 if (Page.Value().entries_.size() > request_.maxEntries_ - seen_.size()) return failed({ErrorCategory::BudgetExceeded, "operation-entry-budget"});
                 for (const auto& Entry : Page.Value().entries_) {
-                    if (!SafeName(Entry.name_)) return failed({ErrorCategory::InvalidRequest, "unsafe-entry-name"});
-                    const auto Expected = Child(Frame.parent_.source_.entry_.locator_, Entry.name_);
+                    if (!SafeEntry(Entry)) return failed({ErrorCategory::InvalidRequest, "unsafe-entry-name"});
+                    const auto Expected = Child(Frame.parent_.source_.entry_.locator_, EntryLeaf(Entry, Frame.parent_.source_.entry_.locator_));
                     if (Entry.locator_.kind_ != Expected.kind_ || Entry.locator_.nesting_ != Expected.nesting_ || NativeKey(Entry.locator_.root_) != NativeKey(Expected.root_))
                         return failed({ErrorCategory::InvalidRequest, "enumerated-child-outside-source"});
                 }
@@ -1941,9 +2070,28 @@ namespace hc::operations
                     auto Fresh = Item.source_.reader_->Stat(Item.source_.entry_.id_, Context).get();
                     if (!Fresh.HasValue()) return preparationFailure(std::move(Item), Fresh.Failure());
                     if (Fresh.Value().locator_ != Item.source_.entry_.locator_ || Fresh.Value().id_.providerId_ != Item.source_.reader_->Id()
-                        || Fresh.Value().id_.key_ != Item.source_.entry_.id_.key_ || !SafeName(Fresh.Value().name_))
+                        || Fresh.Value().id_.key_ != Item.source_.entry_.id_.key_ || !SafeEntry(Fresh.Value()))
                         return preparationFailure(std::move(Item), {ErrorCategory::Internal, "provider-returned-different-entry"});
                     Item.source_.entry_ = std::move(Fresh.Value());
+                }
+                if (RemoteFile(Item.source_.entry_.locator_) && NativeFileKind(Item.destination_.kind_)
+                    && (request_.operation_ == FileOperation::Copy || request_.operation_ == FileOperation::Move)) {
+                    const auto& Name = !Item.replacementName_.empty() ? Item.replacementName_
+                        : request_.destinationName_.empty() || Item.depth_ ? Item.source_.entry_.name_ : request_.destinationName_;
+                    auto Key = FileOperationPath(Item.destination_.root_);
+                    const bool Invalid = !WindowsLeaf(Name) || Key.empty() || (Item.replacementName_.empty() && (Item.depth_ || request_.destinationName_.empty())
+                        && Item.source_.entry_.hints_.contains("nameUnrepresentable"));
+                    if (Invalid || !windowsTargets_.insert(std::move(Key)).second) {
+                        lockError_ = {ErrorCategory::InvalidRequest, Invalid ? "windows-name-invalid" : "windows-name-collision"};
+                        if (!interactiveTransfer_ && !request_.fileLockInteractions_) return failed(lockError_);
+                        // Remove the exact suffix. A literal backslash in an SFTP
+                        // basename must never choose a different Windows parent.
+                        preparationParent_ = Item.destination_;
+                        preparationParent_.root_.resize(preparationParent_.root_.size() - Name.size());
+                        preparationItem_ = std::move(Item);
+                        phase_ = Phase::NamePrompt;
+                        return progress();
+                    }
                 }
                 if (RejectReparse(Item.source_.entry_, request_.operation_))
                     return preparationFailure(std::move(Item), {ErrorCategory::Unsupported, "reparse-entry-denied"});
@@ -1952,10 +2100,11 @@ namespace hc::operations
                 bool RenameOnVolume = false;
                 std::optional<EntrySnapshot> RenameTarget;
                 if (request_.operation_ == FileOperation::Move && Item.source_.writer_
-                    && NativeFileKind(Item.destination_.kind_) && NativeFileKind(Item.source_.entry_.locator_.kind_)
+                    && ((NativeFileKind(Item.destination_.kind_) && NativeFileKind(Item.source_.entry_.locator_.kind_))
+                        || (RemoteFile(Item.destination_) && RemoteFile(Item.source_.entry_.locator_)))
                     && (request_.includePattern_ == "*" || request_.includePattern_ == "*.*")
                     && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max()
-                    && request_.copyOptions_.metadata_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_) {
+                    && (RemoteFile(Item.destination_) || (request_.copyOptions_.metadata_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_))) {
                     // Descendants share their root's volumes: links and mount
                     // points are denied above, so query the volumes once per root.
                     // A mapped drive and the path of its share can be one volume.
@@ -2345,7 +2494,7 @@ namespace hc::operations
                     auto Fresh = current().source_.reader_->Stat(Resource, Context).get();
                     if (!Fresh.HasValue()) return failed(Fresh.Failure());
                     if (Fresh.Value().locator_ != current().source_.entry_.locator_ || Fresh.Value().id_.providerId_ != current().source_.reader_->Id()
-                        || Fresh.Value().id_.key_ != current().source_.entry_.id_.key_ || !SafeName(Fresh.Value().name_))
+                        || Fresh.Value().id_.key_ != current().source_.entry_.id_.key_ || !SafeEntry(Fresh.Value()))
                         return failed({ErrorCategory::Internal, "provider-returned-different-entry"});
                     if (RejectReparse(Fresh.Value(), request_.operation_))
                         return failed({ErrorCategory::Unsupported, "reparse-entry-denied"});
@@ -2491,7 +2640,8 @@ namespace hc::operations
                 }
                 if (Context.answer_->choice_ == InteractionChoice::Rename)
                 {
-                    if (!SafeName(Context.answer_->value_)) return failed({ErrorCategory::InvalidRequest, "unsafe-destination-name"});
+                    if (!SafeName(Context.answer_->value_) || (RemoteFile(current().source_.entry_.locator_)
+                        && NativeFileKind(current().destination_.kind_) && !WindowsLeaf(Context.answer_->value_))) return failed({ErrorCategory::InvalidRequest, "unsafe-destination-name"});
                     const auto Old = current().destination_;
                     const auto New = Child(Parent(Old), Context.answer_->value_);
                     if (Context.tryReserveWrite_ && !Context.tryReserveWrite_(LaneFor(New))) {
@@ -2646,10 +2796,18 @@ namespace hc::operations
                 auto Receipt = session_->Commit(Context);
                 if (!Receipt.HasValue()) return failed(Receipt.Failure());
                 destinationCommitted_ = true;
-                if (recordsPublication()) {
+                const bool RemoteMove = request_.operation_ == FileOperation::Move
+                    && RemoteTransfer(current().source_.entry_.locator_, current().destination_);
+                if (RemoteMove || recordsPublication()) {
                     auto Published = request_.destinationWriter_->Inspect(current().destination_, Context);
+                    if (RemoteMove && (!Published.HasValue() || !Published.Value() || Published.Value()->directory_
+                        || (Published.Value()->attributes_ & 0x400) || Published.Value()->size_ != itemBytes_))
+                        return failed({ErrorCategory::StaleRevision, "move-publication-unconfirmed"});
                     if (Published.HasValue() && Published.Value()) publishedDestination_ = *Published.Value();
                 }
+                // Cleanup errors fail the job. A committed file with a changed
+                // owner stays completed and carries the warning in its row.
+                if (!Receipt.Value().warnings_.empty()) current().publicationWarning_ = Receipt.Value().warnings_.front();
                 cleanup_.insert(cleanup_.end(), Receipt.Value().cleanupErrors_.begin(), Receipt.Value().cleanupErrors_.end());
                 if (!Receipt.Value().cleanupErrors_.empty()) return failed(Receipt.Value().cleanupErrors_.front());
                 if (request_.operation_ == FileOperation::Move)
@@ -2764,7 +2922,15 @@ namespace hc::operations
                 }
                 // Reuse the planned identity on every attempt. Native Remove
                 // verifies it and refuses directories that acquired new children.
+                if (providerMove_ && destinationCommitted_) {
+                    const auto Check = current().source_.reader_->Stat(current().source_.entry_.id_, Context).get();
+                    if (!Check.HasValue() && Check.Failure().category_ == ErrorCategory::NotFound)
+                        return done(ItemOutcome::Status::Completed, true, true);
+                    if (!Check.HasValue()) return failed(Check.Failure());
+                }
                 const auto Removed = current().source_.writer_->Remove(current().source_.entry_, Context);
+                if (providerMove_ && destinationCommitted_ && !Removed.HasValue() && Removed.Failure().category_ == ErrorCategory::NotFound)
+                    return done(ItemOutcome::Status::Completed, true, true);
                 if (!Removed.HasValue()) {
                     releasePreparedMutations();
                     const auto& Error = Removed.Failure();
@@ -2840,6 +3006,8 @@ namespace hc::operations
             bool readAheadSlot_ = false;
             std::stop_source transferStop_{std::nostopstate};
             std::unique_ptr<std::stop_callback<std::function<void()>>> transferCancellation_;
+            bool providerMove_ = false;
+            std::shared_ptr<std::atomic_bool> silentTransfer_;
             std::optional<ContentProducer> producer_;
             Task<Unit> production_;
             std::shared_ptr<std::atomic<std::uint64_t>> productionProgress_;
@@ -2856,12 +3024,15 @@ namespace hc::operations
             bool allowAllReadOnly_ = false, readOnlyAnswered_ = false;
             std::shared_ptr<const JobLanes> outputBase_;
             std::size_t claimedEnd_ = 0, metadataClaim_ = 0;
+            Locator preparationParent_;
+            std::set<std::string> windowsTargets_;
             bool nativeMove_ = false, streaming_ = false, planningFinished_ = false;
             bool incrementalDelete_ = false, deleteConfirmed_ = false;
             std::uint64_t verifiedItems_ = 0, discoveredFiles_ = 0, deletedFiles_ = 0;
             std::size_t index_ = 0;
             std::uint32_t sourceRemoveRetries_ = 0, transferRetries_ = 0;
             std::optional<bool> networkTransfer_;
+            std::uint64_t matched_ = 0;
             std::uint64_t bytesTotal_ = 0, bytesDone_ = 0, itemBytes_ = 0, extraBytes_ = 0;
             std::optional<std::uint64_t> listedBytes_;
             CopyOptions effectiveCopyOptions_;
@@ -2919,7 +3090,7 @@ namespace hc::operations
                 if (Page.Value().entries_.empty() || Page.Value().entries_.size() > request_.selection_->Count() - offset_)
                     return failed({ErrorCategory::Internal, "selection-no-progress"});
                 for (const auto& Entry : Page.Value().entries_) {
-                    if (Entry.id_.providerId_ != Reader->Id() || !SafeName(Entry.name_) || Child(request_.selectionRoot_, Entry.name_) != Entry.locator_)
+                    if (Entry.id_.providerId_ != Reader->Id() || !SafeEntry(Entry) || Child(request_.selectionRoot_, EntryLeaf(Entry, request_.selectionRoot_)) != Entry.locator_)
                         return failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
                     selectedSources_.push_back({Entry, Reader, request_.selectionWriter_});
                 }
@@ -2949,11 +3120,11 @@ namespace hc::operations
                     || Page.Value().entries_.size() > request_.selection_->Count() - summaryOffset_)
                     return failed({ErrorCategory::Internal, "selection-no-progress"});
                 for (const auto& Entry : Page.Value().entries_) {
-                    if (Entry.id_.providerId_ != request_.selection_->Provider()->Id() || !SafeName(Entry.name_)
-                        || Child(request_.selectionRoot_, Entry.name_) != Entry.locator_)
+                    if (Entry.id_.providerId_ != request_.selection_->Provider()->Id() || !SafeEntry(Entry)
+                        || Child(request_.selectionRoot_, EntryLeaf(Entry, request_.selectionRoot_)) != Entry.locator_)
                         return failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
                     AddListedFileBytes(listedBytes_, Entry, request_.includePattern_);
-                    auto& Sources = request_.operation_ == FileOperation::Copy && Entry.locator_.kind_ != LocatorKind::Plugin
+                    auto& Sources = request_.operation_ == FileOperation::Copy && (Entry.locator_.kind_ != LocatorKind::Plugin || RemoteFile(Entry.locator_))
                         ? selectionLanes_.reads_ : selectionLanes_.writes_;
                     Sources.push_back(LaneFor(Entry.locator_));
                     if (!NativeFileKind(request_.destination_.kind_) || (!request_.preservePaths_ && Entry.directory_))
@@ -3047,7 +3218,7 @@ namespace hc::operations
                 const auto Limit = WorkerFileLimit(request_.selectionRoot_, request_.destination_);
                 bool Regular = true;
                 for (const auto& Entry : Page.Value().entries_) {
-                    if (Entry.id_.providerId_ != SelectedReader->Id() || !SafeName(Entry.name_) || Child(request_.selectionRoot_, Entry.name_) != Entry.locator_)
+                    if (Entry.id_.providerId_ != SelectedReader->Id() || !SafeEntry(Entry) || Child(request_.selectionRoot_, EntryLeaf(Entry, request_.selectionRoot_)) != Entry.locator_)
                         return failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
                     Regular &= !Entry.directory_ && Entry.size_ <= Limit && !(Entry.attributes_ & (0x400 | 0x200 | 0x800 | 0x4000))
                         && Names.insert(NativeKey(Entry.locator_.root_)).second;
@@ -3069,8 +3240,8 @@ namespace hc::operations
             if (Page.Value().entries_.size() != 1) return failed({ErrorCategory::Internal, "selection-no-progress"});
             current_ = Page.Value().entries_[0]; ++offset_;
             auto Reader = request_.selection_->Provider();
-            if (current_.id_.providerId_ != Reader->Id() || !SafeName(current_.name_)
-                || Child(request_.selectionRoot_, current_.name_) != current_.locator_)
+            if (current_.id_.providerId_ != Reader->Id() || !SafeEntry(current_)
+                || Child(request_.selectionRoot_, EntryLeaf(current_, request_.selectionRoot_)) != current_.locator_)
                 return failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
             auto Request = request_; Request.selection_.reset(); Request.confirmDelete_ = false;
             Request.sources_ = {{current_, Reader, request_.selectionWriter_}};
@@ -3236,18 +3407,24 @@ namespace hc::operations
         const bool Masked = Request.includePattern_ != "*" && Request.includePattern_ != "*.*";
         const bool PhasedOutputs = Request.operation_ == FileOperation::Copy && NativeFileKind(Request.destination_.kind_)
             && (!Request.preservePaths_ || Masked) && std::ranges::any_of(Request.sources_, [](const auto& Source) { return Source.entry_.directory_; });
-        const bool FixedOutputs = Transfer && (Request.preservePaths_
+        const bool InteractiveDownload = NativeFileKind(Request.destination_.kind_)
+            && (Context.providerInteractions_ || Request.fileLockInteractions_)
+            && std::ranges::any_of(Request.sources_, [](const auto& S) { return RemoteFile(S.entry_.locator_); });
+        const bool FixedOutputs = Transfer && !InteractiveDownload && (Request.preservePaths_
             || std::ranges::none_of(Request.sources_, [](const auto& Source) { return Source.entry_.directory_; }))
-            && (Request.destination_.kind_ == LocatorKind::Local || Request.destination_.kind_ == LocatorKind::Smb);
+            && Resumable(Request.destination_);
         if (Request.operation_ != FileOperation::Delete && !FixedOutputs && !PhasedOutputs) Job.resourceLanes_.push_back(LaneFor(Request.destination_));
         for (const auto& Source : Request.sources_)
         {
-            if (!Source.reader_ || !SafeName(Source.entry_.name_) || ((Request.operation_ == FileOperation::Delete || Request.operation_ == FileOperation::Move || Request.operation_ == FileOperation::Rename) && !Source.writer_))
+            if (!Source.reader_ || !SafeEntry(Source.entry_) || ((Request.operation_ == FileOperation::Delete || Request.operation_ == FileOperation::Move || Request.operation_ == FileOperation::Rename) && !Source.writer_))
                 return Error{ErrorCategory::InvalidRequest, "invalid-operation-source"};
             if (Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move)
             {
+                if (!InteractiveDownload && RemoteFile(Source.entry_.locator_) && NativeFileKind(Request.destination_.kind_)
+                    && !WindowsLeaf(Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_))
+                    return Error{ErrorCategory::InvalidRequest, "windows-name-invalid"};
                 const auto Target = Child(Source.relativeParent_.empty() ? Request.destination_ : Child(Request.destination_, Source.relativeParent_),
-                    Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_);
+                    Request.destinationName_.empty() ? EntryLeaf(Source.entry_, Request.destination_) : Request.destinationName_);
                 if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
                 if (FixedOutputs && !PhasedOutputs && (Source.entry_.directory_ || Matches(Source.entry_.name_, Request.includePattern_)))
                     Job.resourceLanes_.push_back(LaneFor(Target));
@@ -3257,7 +3434,7 @@ namespace hc::operations
                 const auto Target = NativeFileKind(Request.destination_.kind_) ? Parent(Request.destination_) : Request.destination_;
                 if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
             }
-            auto& Sources = Request.operation_ == FileOperation::Copy && Source.entry_.locator_.kind_ != LocatorKind::Plugin
+            auto& Sources = Request.operation_ == FileOperation::Copy && (Source.entry_.locator_.kind_ != LocatorKind::Plugin || RemoteFile(Source.entry_.locator_))
                 ? Job.readLanes_ : Job.resourceLanes_;
             Sources.push_back(LaneFor(Source.entry_.locator_));
         }

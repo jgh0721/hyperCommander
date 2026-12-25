@@ -1,0 +1,8 @@
+include("${PROJECT_SOURCE_DIR}/cmake/TerminalEngine.cmake")
+qt_add_library(hc_vt STATIC terminal.cpp terminal.hpp)
+target_precompile_headers(hc_vt PRIVATE stdafx.h)
+target_include_directories(hc_vt PUBLIC "${PROJECT_SOURCE_DIR}")
+target_link_libraries(hc_vt PUBLIC Qt6::Core PRIVATE hc_terminal_vt)
+target_compile_options(hc_vt PRIVATE /utf-8)
+target_link_options(hc_vt INTERFACE /DELAYLOAD:ghostty-vt.dll)
+target_link_libraries(hc_vt PRIVATE delayimp)

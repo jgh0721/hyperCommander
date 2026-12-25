@@ -100,6 +100,7 @@ struct QPluginManagementPage::State {
     QLabel *heading_ = nullptr, *support_ = nullptr, *actions_ = nullptr, *status_ = nullptr, *ruleStatus_ = nullptr;
     QPlainTextEdit* info_ = nullptr;
     QCheckBox* followSelection_ = nullptr;
+    QCheckBox* backgroundTransfer_ = nullptr;
     QCheckBox* enabled_ = nullptr;
     QCheckBox *preferBuiltinView_ = nullptr, *preferBuiltinEdit_ = nullptr;
     QComboBox *mode_ = nullptr, *dialect_ = nullptr, *selection_ = nullptr, *processMode_ = nullptr, *testAction_ = nullptr;
@@ -194,6 +195,7 @@ struct QPluginManagementPage::State {
 
         addBuiltin("builtin.hyperviewer", "HyperViewer", 2, Documents, hc::plugins::BuiltinDocumentSupport(), QPluginManagementPage::tr("보기"), QString(hc::layout::HyperViewerPackage) + "/HyperViewer.dll");
         addBuiltin("builtin.hypereditor", "HyperEditor", 2, Documents, hc::plugins::BuiltinDocumentSupport(), QPluginManagementPage::tr("편집"), "HyperEditor.exe");
+        addBuiltin("hc.builtin.ssh", "HyperSsh", 3, {}, "SSH · SFTP", QPluginManagementPage::tr("탐색"), QString(hc::layout::HyperSshPackage) + "/HyperSsh.dll");
         addBuiltin("builtin.rhwp", QPluginManagementPage::tr("한글 문서"), 2, {"hwp", "hwpx"}, "hwp · hwpx", QPluginManagementPage::tr("보기 · 편집"), QDir::cleanPath(QDir(hc::layout::RhwpRuntime).filePath("runtime-inventory.json")));
         for (int Format = 0; Format < int(Formats.size()); ++Format) {
             const auto& Kind = Formats[Format]; const auto Items = plugins_.value(Kind.group_).toArray();
@@ -293,8 +295,9 @@ void QPluginManagementPage::State::loadItem() {
     for (const auto& Ext : strings(Rule.value("extensions"))) if (!Available.contains(Ext, Qt::CaseInsensitive)) Available.append(Ext);
     for (const auto& Ext : Available) { auto* Item = new QListWidgetItem(Ext, extensions_); Item->setFlags(Item->flags() | Qt::ItemIsUserCheckable); Item->setCheckState(Mode != "extensions" || strings(Rule.value("extensions")).contains(Ext, Qt::CaseInsensitive) ? Qt::Checked : Qt::Unchecked); }
     editable_->setVisible(!Value.builtin_); editable_->setEnabled(!Value.builtin_ && Parsed.HasValue());
-    enabled_->setEnabled(Parsed.HasValue());
-    builtinPanel_->setVisible(Value.builtin_); builtinPanel_->setEnabled(Parsed.HasValue());
+    const bool FixedConnection = Value.builtin_ && Value.role_ == 3;
+    enabled_->setEnabled(!FixedConnection && Parsed.HasValue());
+    builtinPanel_->setVisible(Value.builtin_ && !FixedConnection); builtinPanel_->setEnabled(!FixedConnection && Parsed.HasValue());
     builtinExtensions_->clear();
     QStringList Excluded = Parsed.HasValue() ? Parsed.Value().ExcludedExtensions() : QStringList{};
     if (Value.builtin_) {
@@ -312,9 +315,12 @@ void QPluginManagementPage::State::loadItem() {
     registered_->setVisible(!Value.builtin_); native_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     readDetection_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     nativeLabel_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
-    ruleStatus_->setText(!Parsed.HasValue() ? QPluginManagementPage::tr("지원하지 않는 조건입니다. 기존 값을 보존하며 실행 대상에서 제외합니다.") : Value.builtin_ ? QPluginManagementPage::tr("목록은 알려진 지원 형식입니다. 체크 해제한 확장자는 감지 전에 제외하고 다른 처리기 후보를 사용합니다. 그 외 확장자는 기존 동적 감지를 유지합니다.") : Value.role_ == 3 ? QPluginManagementPage::tr("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : QPluginManagementPage::tr("사용자 조건과 플러그인 고유 감지를 모두 통과해야 적용됩니다."));
+    ruleStatus_->setText(FixedConnection ? QPluginManagementPage::tr("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : !Parsed.HasValue() ? QPluginManagementPage::tr("지원하지 않는 조건입니다. 기존 값을 보존하며 실행 대상에서 제외합니다.") : Value.builtin_ ? QPluginManagementPage::tr("목록은 알려진 지원 형식입니다. 체크 해제한 확장자는 감지 전에 제외하고 다른 처리기 후보를 사용합니다. 그 외 확장자는 기존 동적 감지를 유지합니다.") : Value.role_ == 3 ? QPluginManagementPage::tr("파일 시스템은 연결 대상으로 선택합니다. 파일명 조건은 사용하지 않습니다.") : QPluginManagementPage::tr("사용자 조건과 플러그인 고유 감지를 모두 통과해야 적용됩니다."));
     followSelection_->setVisible(!Value.builtin_ && Value.group_ == "wlx");
     followSelection_->setChecked(Record.value("followSelection").toBool(hc::defaults::DefaultValue("pluginRecord/followSelection").toBool()));
+    backgroundTransfer_->setVisible(!Value.builtin_ && Value.group_ == "wfx");
+    // 아직 답하지 않은 플러그인은 가운데 상태로 두고 처음 연결할 때 묻는다.
+    backgroundTransfer_->setCheckState(!Record.value("backgroundTransfer").isBool() ? Qt::PartiallyChecked : Record.value("backgroundTransfer").toBool() ? Qt::Checked : Qt::Unchecked);
     hosted_->setChecked(Record.value("hostEnabled").toBool(hc::defaults::DefaultValue("pluginRecord/hostEnabled").toBool())); hosted_->setEnabled(!Value.builtin_);
     hostPages_->setCurrentIndex(Value.builtin_ ? 0 : Value.format_ + 1);
     if (!Value.builtin_) hosts_[Value.format_]->SelectPlugin(Value.index_);
@@ -346,6 +352,10 @@ void QPluginManagementPage::State::storeItem() {
         Exts.removeDuplicates(); Record["extensions"] = QJsonArray::fromStringList(Exts);
     }
     if (Value.group_ == "wlx") Record["followSelection"] = followSelection_->isChecked();
+    if (Value.group_ == "wfx") {
+        if (backgroundTransfer_->checkState() == Qt::PartiallyChecked) Record.remove("backgroundTransfer");
+        else Record["backgroundTransfer"] = backgroundTransfer_->isChecked();
+    }
     if (Value.group_ == "wlx" && native_->toPlainText() != Record["detect"].toString()) {
         Record["detect"] = native_->toPlainText(); Record["detectOverride"] = true;
     }
@@ -544,6 +554,11 @@ QPluginManagementPage::QPluginManagementPage(QWidget* Parent, QString ProductDir
     S.followSelection_->setObjectName("pluginFollowSelection");
     S.followSelection_->setToolTip(tr("WLX는 저장 여부를 알려주지 않습니다. 이 옵션을 켜면 Ctrl+Q에서 파일을 선택할 때마다 미리보기가 바뀌며 저장하지 않은 편집 내용이 사라질 수 있습니다."));
     ExecutionLayout->addWidget(S.followSelection_);
+    S.backgroundTransfer_ = new QCheckBox(tr("전송할 때 따로 연결하도록 허용"));
+    S.backgroundTransfer_->setObjectName("pluginBackgroundTransfer");
+    S.backgroundTransfer_->setTristate(true);
+    S.backgroundTransfer_->setToolTip(tr("켜면 전송하는 동안에도 폴더를 계속 볼 수 있습니다. 가운데 상태이면 플러그인이 물을 때 다시 묻습니다."));
+    ExecutionLayout->addWidget(S.backgroundTransfer_);
     auto* SelectionLabel = new QLabel(tr("빠른 보기의 문서 선택 방식")); ExecutionLayout->addWidget(SelectionLabel); S.selection_ = new QComboBox; S.selection_->setObjectName("pluginViewerSelection"); S.selection_->addItem(tr("내장 우선 · 미지원 형식은 플러그인으로"), "manual"); S.selection_->addItem(tr("자동 · 내장 이미지 우선"), "automatic"); S.selection_->addItem(tr("자동 · 플러그인 우선"), "force"); ExecutionLayout->addWidget(S.selection_); auto* Priority = new QLabel(tr("내장 우선은 형식을 지원하지 않을 때만 플러그인을 시도합니다. 자동은 내장 이미지에 MULTIMEDIA 플러그인만 먼저 적용합니다. 플러그인 우선은 FORCE를 적용합니다.\n위로·아래로 탐색 순서를 바꿉니다. 감지식이 비어 있으면 직접 열어 봅니다.")); Priority->setWordWrap(true); ExecutionLayout->addWidget(Priority); ExecutionLayout->addStretch(1);
     S.info_ = new QPlainTextEdit;
     S.info_->setReadOnly(true);

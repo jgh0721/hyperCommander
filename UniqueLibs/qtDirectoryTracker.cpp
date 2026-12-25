@@ -330,7 +330,7 @@ void QtDirectoryTracker::readCompleted()
 
 void QtDirectoryTracker::updateTimers() {
     const bool Enabled = !key_.isEmpty() && !excluded_ && !suspended_;
-    if (Enabled && settings_.fallbackEnabled && !NotificationsAvailable() && !opening_) {
+    if (Enabled && settings_.fallbackEnabled && !NotificationsAvailable() && !opening_ && !notified_) {
         if (!rescan_.isActive()) rescan_.start();
     } else rescan_.stop();
     // Remote providers can report an empty or partial notification just before
@@ -341,6 +341,7 @@ void QtDirectoryTracker::updateTimers() {
 }
 void QtDirectoryTracker::SetSuspended(bool Suspended) { suspended_ = Suspended; updateTimers(); }
 void QtDirectoryTracker::SetBusy(bool Busy) { busy_ = Busy; updateTimers(); }
+void QtDirectoryTracker::SetNotified(bool Notified) { notified_ = Notified; updateTimers(); }
 void QtDirectoryTracker::Invalidate() {
     if (key_.isEmpty() || excluded_) return;
     pendingNames_.clear(); pending_ = true; updateTimers();

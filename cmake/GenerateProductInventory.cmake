@@ -3,6 +3,7 @@ if(NOT IS_DIRECTORY "${SOURCE}" OR NOT CONFIG MATCHES "^(Debug|Release|RelWithDe
     message(FATAL_ERROR "Product runtime directory/configuration is required")
 endif()
 include("${CMAKE_CURRENT_LIST_DIR}/TagNotices.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/RemoteNotices.cmake")
 # A separate build tree gives our image plugins different linker identities.
 # Stage the approved runtime copies before signing and verifying the shared Qt set.
 if(HC_LOCAL_INSTALL AND RHWP_SOURCE)
@@ -90,6 +91,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/ProductLayout.cmake")
 # Every notice and source archive, including the archive plugins', lives under Licenses/<component>.
 file(GLOB_RECURSE INPUTS LIST_DIRECTORIES FALSE RELATIVE "${SOURCE}" "${SOURCE}/${HC_LAYOUT_Licenses}/*")
 list(APPEND FILES ${INPUTS})
+list(APPEND FILES "${HC_LAYOUT_SshLibrary}" "${HC_LAYOUT_TerminalLibrary}")
 list(APPEND FILES "${HC_LAYOUT_HeifLibraries}/libheif.dll" "${HC_LAYOUT_ChromaprintLibraries}/chromaprint.dll")
 list(APPEND FILES "${HC_LAYOUT_XmpLibraries}/hc-xmp.dll")
 # Include only the pinned, post-signing archive entries, including Perl modules.
@@ -157,6 +159,9 @@ foreach(GROUP IN ITEMS helpers dependencies)
         list(APPEND FILES "${NAME}")
     endforeach()
 endforeach()
+if(CONFIG STREQUAL "Release" AND NOT "Qt6Network.dll" IN_LIST FILES)
+    message(FATAL_ERROR "Missing Qt6Network.dll")
+endif()
 foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE Licenses/lz4/LICENSE
         Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
         Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt)

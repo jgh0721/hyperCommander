@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "compareExchange.hpp"
+#include "runtime/compareStorage.hpp"
 #include "compareWindow.hpp"
 #include "directoryView.hpp"
 #include "runtime/directoryPlan.hpp"
@@ -277,6 +278,7 @@ namespace hc::compare
         }
         bool localPath(QString Path)
         {
+            if (RemotePath(Path)) { const auto At = remote::Parse(Path); return At && remote::Uri(*At) == Path; }
             Path = QDir::fromNativeSeparators(Path);
             return Path.size() > 2 && Path[0].isLetter() && Path.mid(1, 2) == ":/" && !Path.mid(2).contains(':') && !Path.contains(QChar::Null);
         }
@@ -401,7 +403,7 @@ namespace hc::compare
             if (!File.isEmpty()) readOnlyView(this, tr("통합 diff · 읽기 전용"), QString::fromUtf8(readReviewFile(File)));
         });
         Menu->addSeparator();
-        auto* Save = Add("saveSession", tr("세션 저장 · 로컬 경로와 보기 설정…"), [this] {
+        auto* Save = Add("saveSession", tr("세션 저장 · 경로와 보기 설정…"), [this] {
             saveReview(this, "HyperCompare (*.hcsession)", QJsonDocument(ReviewSession()).toJson());
         });
         Add("openSession", tr("세션 다시 열기…"), [this] {

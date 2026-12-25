@@ -21,6 +21,8 @@ class QtViewerHost;
 class CQuickView;
 class QAction;
 class QJsonArray;
+class QVBoxLayout;
+namespace fm::ui { class FunctionKeyBar; }
 namespace hc::tag { class TagView; }
 namespace hc::document { class DocumentOpenController; }
 namespace hc::audio { class AudioSession; }
@@ -32,6 +34,7 @@ namespace hc::environment { class EnvironmentCommands; }
 namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
 namespace hc::comic { class ComicUi; }
+namespace hc::remote::panel { struct PeerWork; }
 namespace hc::recycle { class RecycleUi; }
 
 std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
@@ -69,17 +72,21 @@ public:
     void RefreshShortcutLabels();
     bool ReloadMenu();
     void RefreshFunctionBar();
+    // 터미널에 들어가거나 나올 때만 기능 키 막대를 바꾼다. 화면이 바뀌는 중에 불려도 막대를 다시 만들지 않는다.
+    void SyncTerminalKeys();
     void ApplyPackageVerification();
     bool CancelClipboard();
     // 평면 보기 열거 중이면 열거만 멈춘다(Esc). 결과는 남는다.
     bool CancelFlatListing();
     // 열 · 사용자 정의 열 설정을 연다. FlatProfile이 있으면 그 평면 폴더 세트를 고른 상태로 연다.
     void ShowColumnSettings(CGridView* View, const QUuid& FlatProfile = {});
-    void DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action);
+    // Internal remote drags carry source snapshots. Native drops are imported asynchronously.
+    void DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action,
+                   std::vector<hc::operations::OperationSource> RemoteSources = {});
+    bool HasFileClipboard() const { return clipboard_.has_value() || clipboardImporting_ || !clipboardRemote_.isEmpty(); }
     // 휴지통을 보고 있는 목록에 놓은 파일. 확인을 받고 항목이 있던 드라이브의 휴지통으로 보낸다.
     void DropToBin(const QStringList& Paths, CFSModel* Bin);
     hc::recycle::RecycleUi* Recycle() const { return recycle_; }
-    bool HasFileClipboard() const { return clipboard_.has_value() || clipboardImporting_; }
     FileJobUi* FileJobs() const { return fileJobs_; }
     hc::audio::AudioSession* Audio() const { return audio_; }
     // 패널 화면 순서로 같은 폴더의 오디오를 모아 Index 항목부터 재생한다. 엔진을 쓸 수 없거나
@@ -103,6 +110,7 @@ private:
     void refreshClipboardVisuals();
     bool ownsFileClipboard() const;
     void updateClipboard();
+    hc::storage::Result<hc::commands::CommandOutcome> pasteLocations(hc::operations::FileOperationRequest Target, const hc::commands::CommandInvocation& Invocation);
     bool clipboardExternal_ = false, clipboardImporting_ = false;
     quint64 clipboardGeneration_ = 0;
     std::stop_source clipboardImportStop_;
@@ -111,6 +119,7 @@ private:
     QSet<QString> cutKeys_;
     QString cutRoot_;
     std::vector<hc::storage::Locator> clipboardLocations_;
+    QStringList clipboardRemote_; // HyperSearch가 복사한 위치. 그 PC에는 붙여 넣을 때 묻는다.
     std::map<std::string, QByteArray> clipboardMoves_;
     hc::storage::Result<QStringList> compareArguments(const hc::storage::CommandContext& Context, CFSModel* Model);
     hc::ui::CommandState contextCommandState(const QString& Id, const QVariantMap& Parameters, const hc::filecontext::ContextTarget& Target,
@@ -147,6 +156,8 @@ private:
     void openIso(bool Inspect);
     void openArchive(std::string InitialFormat = {});
     void extractArchive();
+    void extractOnPeer(const hc::storage::CommandContext& Context, std::vector<hc::operations::OperationSource> Sources, const QStringList& Names);
+    void submitOnPeer(hc::remote::panel::PeerWork Work, const hc::storage::CommandContext& Context, const QString& Title, std::vector<hc::storage::Locator> Affected);
     void openSearch();
     CFSModel* findModel(const std::string& TabId) const;
     // 시스템 보기가 덮은 현재 탭에 온 탭 명령(hc.tab.*)인가
@@ -156,6 +167,9 @@ private:
     hc::storage::Result<hc::commands::CommandOutcome> executeFile(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
     hc::storage::Result<hc::commands::CommandOutcome> executeViewer(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
     hc::storage::Result<std::string> captureDocument(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
+    // 서버 파일의 권한 창과, 로컬 파일을 모아 보이는 플러그인의 보기 · 편집(commandPluginFiles.cpp).
+    bool promptPermissions(const hc::storage::Locator& Where, const std::vector<hc::storage::EntrySnapshot>& Entries);
+    bool openLinkedFiles(const QString& Id, const std::vector<hc::storage::EntrySnapshot>& Entries);
     hc::storage::Result<hc::commands::CommandOutcome> executeDocument(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
     void refreshPreview();
     std::function<void()> captureSelectionRemoval(const hc::storage::CommandContext& Context) const;
@@ -198,6 +212,8 @@ private:
     int recycleCaptions() const;
     int functionBarRecycle_ = 0;
     int functionBarKind_ = -2;              // 기능 키 막대가 보이는 보기 종류(-1 파일, 0 프로세스, 1 서비스)
+    bool terminalActive() const;
+    void showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible);
     QSet<QString> systemDisabled_;          // 시스템 보기 때문에 끈 명령. 파일 보기로 돌아오면 다시 켠다
     // Modal commands process watcher refreshes; resets must invalidate the
     // saved proxy index before action-state updates map it back to the source.

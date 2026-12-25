@@ -18,6 +18,7 @@
 /// 고유 라이브러리
 
 /// 공통 라이브러리
+#include "commonLibs/Qt/elidedLabel.hpp"
 
 /// 외부 라이브러리
 #include <fmstyle/StylePaint.h>
@@ -29,11 +30,14 @@
 #include <fmwidgets/DialogWidgets.h>
 #include <fmwidgets/FindBox.h>
 #include <fmwidgets/Menu.h>
+#include <fmwidgets/StatusBand.h>
+#include <fmwidgets/StatusDot.h>
 #include <fmwidgets/Tag.h>
 #include <fmwidgets/ToolTip.h>
 
 /// 선언 헤더파일들
 #include "core/ToolbarIcons.h"
+#include "remotePath.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QApplication>
@@ -79,6 +83,24 @@ namespace hc::document
             return !Root.isEmpty() && GetDriveTypeW(reinterpret_cast<LPCWSTR>(Root.utf16())) == DRIVE_FIXED;
         }
         QString WithKey(const QString& Label, const QString& Key) { return Key.isEmpty() ? Label : Label + QLatin1Char('\t') + Key; }
+        // 맨 위 단계의 자리: 드라이브 · 공유 루트, 또는 다른 PC.
+        QString TopOf(const QString& Path) { return RemotePath(Path) ? explorer::RemoteRootOf(Path) : explorer::DriveRootOf(Path); }
+
+        // 끊긴 PC 의 줄은 예전 내용이므로 흐리게 그린다.
+        class ExplorerTree final : public QTreeView
+        {
+        public:
+            using QTreeView::QTreeView;
+            std::function<bool(const QModelIndex&)> stale_;
+        protected:
+            void drawRow(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+            {
+                const bool Stale = stale_ && stale_(Index);
+                if (Stale) { Painter->save(); Painter->setOpacity(0.5); }
+                QTreeView::drawRow(Painter, Option, Index);
+                if (Stale) Painter->restore();
+            }
+        };
     }
 
     // 트리 한 줄: 아이콘 · 이름(필터 일치 강조) · 바깥 파일의 폴더(흐리게) · 오른쪽 끝 표시 칩 · 저장하지 않은 문서 점.
@@ -89,21 +111,29 @@ namespace hc::document
         QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
         {
             auto Size = QStyledItemDelegate::sizeHint(Option, Index);
-            Size.setHeight(qMax(Size.height(), 22));
+            Size.setHeight(qMax(Size.height(), 24));
+            if (panel_->failures_.isEmpty()) return Size;
+            // 실패한 이유는 폭에 맞춰 줄을 바꾼 높이만큼 자리를 준다.
+            if (auto* Box = panel_->tree_->indexWidget(Index)) {
+                int Left = panel_->tree_->indentation();
+                for (auto Above = Index.parent(); Above.isValid() && Above != panel_->tree_->rootIndex(); Above = Above.parent()) Left += panel_->tree_->indentation();
+                Size.setHeight(qMax(Size.height(), Box->heightForWidth(qMax(80, panel_->tree_->viewport()->width() - Left))));
+            }
             return Size;
         }
         void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
         {
             QStyleOptionViewItem Opt(Option); initStyleOption(&Opt, Index);
             const auto Info = panel_->rowInfo(Index);
-            const QString Text = Opt.text; Opt.text.clear();
+            const QString Text = Info.remote_ == explorer::RemoteModel::Kind::Failure ? QString() : Opt.text; Opt.text.clear();
             auto* Style = Opt.widget ? Opt.widget->style() : QApplication::style();
             Style->drawControl(QStyle::CE_ItemViewItem, &Opt, Painter, Opt.widget);
             const QRect TextRect = Style->subElementRect(QStyle::SE_ItemViewItemText, &Opt, Opt.widget);
             const auto& Tc = fm::style::themeColorsFor(Opt.widget);
             using T = fm::style::Token;
             const bool Selected = Opt.state.testFlag(QStyle::State_Selected);
-            const bool Active = Opt.state.testFlag(QStyle::State_Active) && Opt.widget && Opt.widget->hasFocus();
+            // 종이 테마의 트리는 고른 줄을 옅은 색으로만 칠하므로 글자색을 뒤집지 않는다.
+            const bool Active = !Tc.isPaperFluent() && Opt.state.testFlag(QStyle::State_Active) && Opt.widget && Opt.widget->hasFocus();
             const QColor TextColor = Selected && Active ? Opt.palette.color(QPalette::HighlightedText) : Opt.palette.color(QPalette::Text);
             Painter->save();
             Painter->setRenderHint(QPainter::Antialiasing);
@@ -129,9 +159,18 @@ namespace hc::document
                 }
             }
             QFont Font = Opt.font; if (Info.group_) Font.setWeight(QFont::DemiBold);
+            const bool Place = Info.remote_ == explorer::RemoteModel::Kind::Place;
+            if (!Info.status_.isEmpty()) {
+                Right -= 6;
+                const auto Small = fm::style::pixelFont(Font, 12);
+                const int Width = QFontMetrics(Small).horizontalAdvance(Info.status_);
+                Painter->setFont(Small); Painter->setPen(Selected && Active ? TextColor : Tc[T::Fg2]);
+                Painter->drawText(QRect(Right - Width, TextRect.top(), Width, TextRect.height()), Qt::AlignRight | Qt::AlignVCenter, Info.status_);
+                Right -= Width + 8;
+            }
             Painter->setFont(Font);
             const QFontMetrics Metrics(Font);
-            const int Available = qMax(0, Right - TextRect.left());
+            const int Available = qMax(0, Right - TextRect.left() - (Place ? 16 : 0));
             const QString Shown = Metrics.elidedText(Text, Qt::ElideRight, Available);
             int X = TextRect.left();
             const int Baseline = TextRect.top() + (TextRect.height() + Metrics.ascent() - Metrics.descent()) / 2;
@@ -147,7 +186,13 @@ namespace hc::document
                 Painter->setPen(Selected && Active ? TextColor : Tc[T::AccentFg]); Painter->drawText(X, Baseline, Hit); X += QFontMetrics(Bold).horizontalAdvance(Hit);
                 Painter->setFont(Font); Painter->setPen(TextColor); Painter->drawText(X, Baseline, After); X += Metrics.horizontalAdvance(After);
             } else {
-                Painter->setPen(TextColor); Painter->drawText(X, Baseline, Shown); X += Metrics.horizontalAdvance(Shown);
+                Painter->setPen(Info.remote_ == explorer::RemoteModel::Kind::Loading && !(Selected && Active) ? Tc[T::Fg3] : TextColor);
+                Painter->drawText(X, Baseline, Shown); X += Metrics.horizontalAdvance(Shown);
+            }
+            if (Place) {
+                using explorer::RemoteLink;
+                const auto Tone = Info.link_ == RemoteLink::Ready ? T::Ok : Info.link_ == RemoteLink::Failed ? T::Danger : Info.link_ == RemoteLink::Idle ? T::Fg3 : T::Warn;
+                fm::ui::paintStatusDot(*Painter, QPointF(X + 12, TextRect.top() + TextRect.height() / 2.0), fm::ui::statusColor(Opt.widget, Tone), Info.link_ == RemoteLink::Idle);
             }
             if (!Info.dim_.isEmpty() && X + 24 < Right) {
                 QFont Small = Font; Small.setPixelSize(qMax(9, QFontInfo(Font).pixelSize() - 1)); Small.setWeight(QFont::Normal);
@@ -178,7 +223,7 @@ namespace hc::document
         const auto Tool = [this, Head, HeadLayout](const QString& Icon, const QString& Tip, const char* Name) {
             auto* Button = new QToolButton(Head); Button->setObjectName(QString::fromLatin1(Name));
             Button->setAutoRaise(true); Button->setIconSize(QSize(16, 16)); Button->setFixedSize(22, 22);
-            Button->setIcon(ToolbarIcons::iconByName(Icon)); Button->setToolTip(Tip); Button->setAccessibleName(Tip);
+            Button->setIcon(ToolbarIcons::iconByName(Icon)); Button->setProperty("hc.icon", Icon); Button->setToolTip(Tip); Button->setAccessibleName(Tip);
             // 단추는 Tab 순서에 들지 않는다 — 키보드는 트리 · 필터에 둔다(MRE MainWindow.cpp:4773-4776).
             Button->setFocusPolicy(Qt::NoFocus);
             HeadLayout->addWidget(Button); return Button;
@@ -192,8 +237,8 @@ namespace hc::document
         // 경로 줄(20 px).
         auto* PathRow = new QWidget(this); PathRow->setObjectName("explorerPathRow"); PathRow->setFixedHeight(20);
         auto* PathLayout = new QHBoxLayout(PathRow); PathLayout->setContentsMargins(8, 0, 6, 0); PathLayout->setSpacing(6);
-        path_ = new QLabel(PathRow); path_->setObjectName("explorerPath"); path_->setTextFormat(Qt::PlainText);
-        path_->setMinimumWidth(10); path_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        auto* PathText = new hc::qt::ElidedLabel(PathRow); PathText->SetElideMode(Qt::ElideMiddle); PathText->setMinimumWidth(10);
+        path_ = PathText; path_->setObjectName("explorerPath"); path_->setFont(fm::style::pixelFont(path_->font(), 12));
         pathLink_ = new fm::ui::Button(tr("워크스페이스로 열기"), PathRow); pathLink_->setObjectName("explorerOpenAsWorkspace");
         pathLink_->setRole(fm::ui::Button::Link); pathLink_->setFocusPolicy(Qt::TabFocus); pathLink_->hide();
         PathLayout->addWidget(path_, 1); PathLayout->addWidget(pathLink_);
@@ -239,8 +284,10 @@ namespace hc::document
         });
         connect(PickLater, &QPushButton::clicked, this, [this] { HidePick(); emit PickDeferred(); });
         // 트리.
-        tree_ = new QTreeView(this); tree_->setObjectName("explorerTree");
-        tree_->setHeaderHidden(true); tree_->setUniformRowHeights(true); tree_->setAnimated(false); tree_->setIndentation(14);
+        auto* Tree = new ExplorerTree(this);
+        Tree->stale_ = [this](const QModelIndex& Index) { return outside_->IsRemote(Index) && remote_->IsStale(outside_->ToRemote(Index)); };
+        tree_ = Tree; tree_->setObjectName("explorerTree");
+        tree_->setHeaderHidden(true); tree_->setUniformRowHeights(true); tree_->setAnimated(false); tree_->setIndentation(16);
         tree_->setEditTriggers(QAbstractItemView::NoEditTriggers); tree_->setFrameShape(QFrame::NoFrame);
         tree_->setSelectionMode(QAbstractItemView::SingleSelection); tree_->setContextMenuPolicy(Qt::CustomContextMenu);
         tree_->setDragEnabled(true); tree_->setDragDropMode(QAbstractItemView::DragOnly);
@@ -252,7 +299,9 @@ namespace hc::document
         for (int Column = 1; Column < 4; ++Column) tree_->setColumnHidden(Column, true);
         delegate_ = new ExplorerDelegate(this); tree_->setItemDelegate(delegate_);
         tree_->installEventFilter(this); tree_->viewport()->installEventFilter(this);
-        Layout->addWidget(tree_, 1);
+        band_ = new fm::ui::StatusBand(this); band_->setObjectName("explorerRemoteBand"); band_->hide();
+        band_->layout()->setContentsMargins(8, 8, 8, 8); band_->layout()->setSpacing(8);
+        Layout->addWidget(band_);
         walker_ = new explorer::FilterWalker(tree_, model_,
             [this](const QModelIndex& Source) { return outside_->mapFromSource(filter_->mapFromSource(Source)); },
             [this](const QModelIndex& View) { return filter_->mapToSource(outside_->mapToSource(View)); }, this);
@@ -269,24 +318,35 @@ namespace hc::document
         EmptyLayout->addWidget(EmptyTitle); EmptyLayout->addWidget(EmptyText); EmptyLayout->addWidget(OpenFolder);
         EmptyLayout->addSpacing(6); EmptyLayout->addWidget(recentTitle_); EmptyLayout->addWidget(RecentHolder); EmptyLayout->addStretch(1);
         Layout->addWidget(empty_, 1);
+        // 열린 폴더가 없어도 등록한 PC 는 보인다.
+        placesHead_ = new QWidget(this); placesHead_->setObjectName("explorerPlacesHead");
+        auto* PlacesLayout = new QVBoxLayout(placesHead_); PlacesLayout->setContentsMargins(16, 6, 16, 8); PlacesLayout->setSpacing(12);
+        auto* PlacesLine = new QFrame(placesHead_); PlacesLine->setFrameShape(QFrame::HLine); PlacesLine->setFixedHeight(1);
+        placesTitle_ = new QLabel(tr("다른 PC"), placesHead_); placesTitle_->setObjectName("explorerPlacesTitle"); placesTitle_->setFont(fm::style::pixelFont(placesTitle_->font(), 12));
+        PlacesLayout->addWidget(PlacesLine); PlacesLayout->addWidget(placesTitle_); placesHead_->hide();
+        Layout->addWidget(placesHead_);
+        Layout->addWidget(tree_, 1);
+        setupRemote();
         connect(OpenFolder, &QPushButton::clicked, this, &ExplorerPanel::OpenFolderRequested);
         // 바닥줄: 필터 상태 · 보기 전용 안내.
         footer_ = new QLabel(this); footer_->setObjectName("explorerFooter"); footer_->setContentsMargins(8, 3, 8, 3); footer_->hide();
         Layout->addWidget(footer_);
         viewerFooter_ = new QWidget(this); viewerFooter_->setObjectName("explorerViewerFooter");
-        auto* ViewerLayout = new QVBoxLayout(viewerFooter_); ViewerLayout->setContentsMargins(8, 6, 8, 6); ViewerLayout->setSpacing(4);
-        auto* ViewerNote = new QLabel(tr("보기 전용 · 파일을 만들거나 바꾸지 않습니다"), viewerFooter_); ViewerNote->setWordWrap(true);
-        auto* ViewerOpen = new fm::ui::Button(tr("HyperEditor에서 폴더 열기"), viewerFooter_); ViewerOpen->setObjectName("explorerOpenFolderInEditor"); ViewerOpen->setCompact(true);
-        ViewerLayout->addWidget(ViewerNote); ViewerLayout->addWidget(ViewerOpen);
+        auto* ViewerRows = new QVBoxLayout(viewerFooter_); ViewerRows->setContentsMargins(0, 0, 0, 0); ViewerRows->setSpacing(0);
+        auto* ViewerLine = new QFrame(viewerFooter_); ViewerLine->setFrameShape(QFrame::HLine); ViewerLine->setFixedHeight(1); ViewerRows->addWidget(ViewerLine);
+        auto* ViewerLayout = new QVBoxLayout; ViewerLayout->setContentsMargins(8, 8, 8, 8); ViewerLayout->setSpacing(8); ViewerRows->addLayout(ViewerLayout);
+        viewerNote_ = new QLabel(tr("보기 전용 · 파일을 만들거나 바꾸지 않습니다"), viewerFooter_); viewerNote_->setWordWrap(true); viewerNote_->setFont(fm::style::pixelFont(viewerNote_->font(), 12));
+        viewerOpen_ = new fm::ui::Button(tr("HyperEditor에서 폴더 열기"), viewerFooter_); viewerOpen_->setObjectName("explorerOpenFolderInEditor"); viewerOpen_->setCompact(true); viewerOpen_->setFont(viewerNote_->font());
+        ViewerLayout->addWidget(viewerNote_); ViewerLayout->addWidget(viewerOpen_, 0, Qt::AlignLeft);
         Layout->addWidget(viewerFooter_);
-        viewerFooter_->setVisible(readOnly_);
-        connect(ViewerOpen, &QPushButton::clicked, this, [this] { const auto Folder = documentFolder_.isEmpty() ? workspaceRoot_ : documentFolder_; if (!Folder.isEmpty()) emit OpenFolderInEditorRequested(Folder); });
+        viewerFooter_->setVisible(readOnly_); viewerOpen_->setVisible(readOnly_);
+        connect(viewerOpen_, &QPushButton::clicked, this, [this] { const auto Folder = documentFolder_.isEmpty() ? workspaceRoot_ : documentFolder_; if (!Folder.isEmpty()) emit OpenFolderInEditorRequested(Folder); });
 
         filterDebounce_ = new QTimer(this); filterDebounce_->setSingleShot(true); filterDebounce_->setInterval(180);
         connect(filterBox_, &QLineEdit::textChanged, filterDebounce_, qOverload<>(&QTimer::start));
         connect(filterDebounce_, &QTimer::timeout, this, &ExplorerPanel::startFilter);
         connect(walker_, &explorer::FilterWalker::Progress, this, [this](int Checked) {
-            if (!filter_->IsFiltering()) return;
+            if (!filter_->IsFiltering() || RemotePath(remoteBase())) return;
             footer_->setText(tr("폴더 %1개 확인").arg(Checked));
         });
         connect(newFile_, &QToolButton::clicked, this, &ExplorerPanel::NewFile);
@@ -301,18 +361,24 @@ namespace hc::document
             if (Info.valid_ && !Info.folder_ && !Info.group_ && !Info.path_.isEmpty()) emit OpenRequested(Info.path_, false);
         });
         connect(tree_, &QTreeView::expanded, this, [this](const QModelIndex& Index) {
+            if (syncing_) return;
             const auto Path = pathOf(Index); if (Path.isEmpty()) return;
+            // 원격 폴더는 펼칠 때 읽는다. 연결하지 않은 PC 는 이때 처음 접속한다.
+            if (outside_->IsRemote(Index)) remote_->Open(outside_->ToRemote(Index));
             if (expanding_) autoExpanded_.insert(PathKey(Path)); else autoExpanded_.remove(PathKey(Path));
             if (mode_ == Mode::Document) scanMarkers(Path);
             emit StateChanged();
         });
-        connect(tree_, &QTreeView::collapsed, this, [this](const QModelIndex& Index) { autoExpanded_.remove(PathKey(pathOf(Index))); emit StateChanged(); });
+        connect(tree_, &QTreeView::collapsed, this, [this](const QModelIndex& Index) {
+            if (outside_->IsRemote(Index)) remote_->Close(outside_->ToRemote(Index));
+            autoExpanded_.remove(PathKey(pathOf(Index))); emit StateChanged();
+        });
         connect(tree_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { if (!expanding_) lastUserScroll_ = QDateTime::currentMSecsSinceEpoch(); });
         connect(model_, &QFileSystemModel::directoryLoaded, this, [this](const QString& Path) {
             if (mode_ == Mode::Document) scanMarkers(Path);
             if (!pendingReveal_.isEmpty()) retryReveal();
         });
-        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, [this] { refreshHeader(); tree_->viewport()->update(); });
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, [this] { remote_->ResetIcons(); refreshHeader(); tree_->viewport()->update(); });
         newFile_->setVisible(!readOnly_); newFolder_->setVisible(!readOnly_);
         settings_.excluded_ = explorer::FilterProxy::DefaultExcludedNames();
         applyMode();
@@ -330,24 +396,27 @@ namespace hc::document
         cancelEdit(); autoExpanded_.clear(); markerScanned_.clear();
         mode_ = !workspaceRoot_.isEmpty() ? Mode::Workspace : !documentFolder_.isEmpty() ? Mode::Document : Mode::Empty;
         applyMode();
+        // 보던 문서가 이 폴더 안이면 새 트리에서도 그 줄을 고른다.
+        if (RemotePath(activePath_) && settings_.autoReveal_ && (mode_ == Mode::Document || workspace::IsInside(activePath_, workspaceRoot_, false))) reveal(activePath_, true, true);
     }
 
     void ExplorerPanel::SetDocumentFolder(const QString& Folder)
     {
         const auto Normalized = Folder.isEmpty() ? QString() : NormalizePath(Folder);
         if (Normalized == documentFolder_) return;
-        const bool DriveChanged = explorer::DriveRootOf(Normalized).compare(explorer::DriveRootOf(documentFolder_), Qt::CaseInsensitive) != 0;
+        const bool DriveChanged = TopOf(Normalized).compare(TopOf(documentFolder_), Qt::CaseInsensitive) != 0;
         documentFolder_ = Normalized;
         if (!workspaceRoot_.isEmpty()) { refreshHeader(); return; }
         const auto Next = documentFolder_.isEmpty() ? Mode::Empty : Mode::Document;
         if (Next != mode_ || DriveChanged) { mode_ = Next; applyMode(); return; }
         filter_->SetScope(documentFolder_);
         refreshHeader(); refreshOutside();
+        if (RemotePath(documentFolder_) && filter_->IsFiltering()) startFilter();
     }
 
     void ExplorerPanel::ApplySettings(const Settings& Value)
     {
-        const bool DrivesChanged = Value.showAllDrives_ != settings_.showAllDrives_;
+        const bool DrivesChanged = Value.showAllDrives_ != settings_.showAllDrives_, ComputersChanged = Value.showComputers_ != settings_.showComputers_;
         settings_ = Value;
         model_->SetShowHidden(settings_.showHidden_);
         filter_->SetShowHidden(settings_.showHidden_);
@@ -358,8 +427,13 @@ namespace hc::document
             for (const auto& Each : explorer::FileSystemModel::TextFamilyNameFilters()) if (!Filters.contains(Each)) Filters.append(Each);
         }
         model_->SetExtensionFilter(Filters);
+        explorer::RemoteOptions Remote;
+        Remote.allFiles_ = settings_.showAllFiles_; Remote.hidden_ = settings_.showHidden_; Remote.excluded_ = settings_.excluded_;
+        for (const auto& Each : Filters) if (Each.startsWith(QLatin1String("*."))) Remote.suffixes_.insert(Each.mid(2).toLower());
+        remote_->SetOptions(Remote);
         if (settings_.font_ != QFont()) tree_->setFont(settings_.font_);
         if (DrivesChanged && mode_ == Mode::Document) applyRoot();
+        else if (ComputersChanged) applyPlaces();
     }
 
     void ExplorerPanel::SetSphinxRoots(const QStringList& Roots)
@@ -457,13 +531,14 @@ namespace hc::document
             const int Rows = outside_->rowCount(Parent);
             for (int Row = 0; Row < Rows; ++Row) {
                 const auto Child = outside_->index(Row, 0, Parent);
-                if (!tree_->isExpanded(Child)) continue;
+                if (outside_->IsRemote(Child) || !tree_->isExpanded(Child)) continue;
                 if (const auto Path = pathOf(Child); !Path.isEmpty()) Result.append(Path);
                 Walk(Child);
             }
         };
         Walk(tree_->rootIndex());
-        return Result;
+        // 아직 답을 기다리는 원격 폴더까지 모델이 기억한다.
+        return Result + remote_->Expanded();
     }
 
     QString ExplorerPanel::SelectedPath() const { return currentPath(); }
@@ -472,11 +547,14 @@ namespace hc::document
     void ExplorerPanel::RestoreExpansion(const QStringList& Expanded, const QString& Selected, const QString& Top)
     {
         const QScopedValueRollback Guard(expanding_, false);
+        QStringList Remote;
         for (const auto& Path : Expanded) {
+            if (RemotePath(Path)) { Remote.append(Path); continue; }
             expandChain(Path);
             if (const auto Index = viewIndex(Path); Index.isValid()) tree_->expand(Index);
         }
-        if (!Selected.isEmpty()) reveal(Selected, true, Top.isEmpty());
+        if (!Remote.isEmpty()) remote_->RestoreExpanded(Remote);
+        if (!Selected.isEmpty()) reveal(Selected, true, Top.isEmpty() || RemotePath(Selected));
         if (!Top.isEmpty()) if (const auto Index = viewIndex(Top); Index.isValid()) tree_->scrollTo(Index, QAbstractItemView::PositionAtTop);
     }
 
@@ -491,7 +569,7 @@ namespace hc::document
     void ExplorerPanel::OpenCurrent(bool Beside)
     {
         const auto Info = rowInfo(tree_->currentIndex());
-        if (!Info.valid_ || Info.group_) return;
+        if (!Info.valid_ || Info.group_ || Info.path_.isEmpty()) return;
         if (Info.folder_) { tree_->setExpanded(tree_->currentIndex(), !tree_->isExpanded(tree_->currentIndex())); return; }
         emit OpenRequested(Info.path_, Beside);
     }
@@ -501,14 +579,15 @@ namespace hc::document
         const auto Info = rowInfo(tree_->currentIndex());
         if (readOnly_ || !Info.valid_ || Info.group_ || Info.outside_ || Info.path_.isEmpty()) return;
         // 드라이브 · 워크스페이스 루트 자체는 바꾸지 않는다.
-        if (QFileInfo(Info.path_).isRoot() || workspace::SamePath(Info.path_, workspaceRoot_)) return;
-        startEdit(Info.path_, false, Info.folder_);
+        if (Info.remote_ ? isFixed(Info.path_) || !canChange(Info.path_) : QFileInfo(Info.path_).isRoot() || workspace::SamePath(Info.path_, workspaceRoot_)) return;
+        startEdit(tree_->currentIndex(), Info.path_, Info.remote_ ? tree_->currentIndex().data().toString() : QFileInfo(Info.path_).fileName(), false, Info.folder_);
     }
 
     void ExplorerPanel::DeleteCurrent(bool Permanent)
     {
         const auto Info = rowInfo(tree_->currentIndex());
         if (readOnly_ || !Info.valid_ || Info.group_ || Info.outside_ || Info.path_.isEmpty()) return;
+        if (Info.remote_) return deleteRemote(Info, Permanent);
         if (QFileInfo(Info.path_).isRoot() || workspace::SamePath(Info.path_, workspaceRoot_)) return;
         const auto Name = NameOf(Info.path_);
         // 열린 문서 수: 그 항목이거나 그 아래.
@@ -543,11 +622,13 @@ namespace hc::document
     void ExplorerPanel::CopyCurrentPath(bool Relative)
     {
         const auto Path = rowInfo(tree_->currentIndex()).path_; if (Path.isEmpty()) return;
-        QString Text = Native(Path);
+        // 원격 위치는 HyperCommander 의 경로 복사와 같은 주소로 복사한다. 다른 프로그램에 붙여 넣어도 다시 열 수 있다.
+        QString Text = RemotePath(Path) ? Path : Native(Path);
         if (Relative) {
             const auto Base = !workspaceRoot_.isEmpty() ? workspaceRoot_ : documentFolder_;
             const auto Rel = workspace::RelativeTo(Base, Path);
-            if (!Rel.isEmpty()) Text = Native(Rel);
+            if (RemotePath(Path) && !Rel.isEmpty() && Rel != QLatin1String(".")) Text = DisplayPath(Path).mid(DisplayPath(Base).size() + (DisplayPath(Base).endsWith(QLatin1Char('/')) ? 0 : 1));
+            else if (!Rel.isEmpty()) Text = Native(Rel);
         }
         QGuiApplication::clipboard()->setText(Text);
     }
@@ -571,6 +652,8 @@ namespace hc::document
         model_->setRootPath(QDir::tempPath()); model_->setRootPath(Root);
         applyRoot();
         RestoreExpansion(Expanded, Selected, {});
+        if (const auto Lost = remote_->Lost(remoteBase()); !Lost.isEmpty()) remote_->Retry(Lost);
+        remote_->ReloadAll();
     }
 
     void ExplorerPanel::FocusTree()
@@ -583,7 +666,7 @@ namespace hc::document
     void ExplorerPanel::FinishRename(const QString& OldPath, const QString& NewPath, const QString& Error)
     {
         if (!Error.isEmpty()) {
-            ShowNotice(QStringLiteral("renameFailed"), fm::ui::Banner::Warn, tr("이름을 바꿀 수 없습니다 — %1").arg(NameOf(OldPath)), Error);
+            ShowNotice(QStringLiteral("renameFailed"), fm::ui::Banner::Warn, tr("이름을 바꿀 수 없습니다 — %1").arg(RemotePath(OldPath) ? outside_->describe_(OldPath, true) : NameOf(OldPath)), Error);
             return;
         }
         // 펼침 상태를 새 경로로 옮긴다.
@@ -601,6 +684,10 @@ namespace hc::document
         if (!Index.isValid()) return {};
         if (outside_->IsOutsideFile(Index)) return outside_->FilePath(Index);
         if (outside_->IsGroup(Index)) return {};
+        if (outside_->IsRemote(Index)) {
+            const auto Kind = remote_->KindOf(outside_->ToRemote(Index));
+            return Kind == explorer::RemoteModel::Kind::Draft ? QString() : remote_->Uri(outside_->ToRemote(Index));
+        }
         const auto Source = filter_->mapToSource(outside_->mapToSource(Index));
         return Source.isValid() ? NormalizePath(filter_->SourcePath(Source)) : QString();
     }
@@ -609,6 +696,7 @@ namespace hc::document
     {
         if (Path.isEmpty()) return {};
         if (const auto Outside = outside_->IndexForFile(Path); Outside.isValid()) return Outside;
+        if (RemotePath(Path)) return outside_->FromRemote(remote_->Find(Path));
         const auto Source = model_->index(QDir::fromNativeSeparators(Path));
         return Source.isValid() ? outside_->mapFromSource(filter_->mapFromSource(Source)) : QModelIndex();
     }
@@ -621,9 +709,24 @@ namespace hc::document
         if (outside_->IsGroup(Index)) { Info.group_ = true; return Info; }
         if (outside_->IsOutsideFile(Index)) {
             Info.outside_ = true; Info.path_ = outside_->FilePath(Index);
-            Info.dim_ = Native(QFileInfo(Info.path_).absolutePath());
+            const auto Name = Index.data().toString();
+            const auto Where = DisplayPath(Info.path_);
+            Info.dim_ = Where.left(Where.size() - Name.size() - 1);
             Info.modified_ = openDocuments_.value(PathKey(Info.path_));
-            Info.match_ = filter_->IsFiltering() && filter_->Matcher().Matches(QFileInfo(Info.path_).fileName());
+            Info.match_ = filter_->IsFiltering() && filter_->Matcher().Matches(Name);
+            return Info;
+        }
+        if (outside_->IsRemote(Index)) {
+            using Kind = explorer::RemoteModel::Kind;
+            const auto Source = outside_->ToRemote(Index);
+            Info.remote_ = remote_->KindOf(Source); Info.path_ = pathOf(Index); Info.folder_ = remote_->IsFolder(Source);
+            Info.modified_ = Info.remote_ == Kind::File && openDocuments_.value(PathKey(Info.path_));
+            Info.match_ = remote_->IsMatch(Source);
+            if (Info.remote_ == Kind::Folder && sphinxRoots_.contains(PathKey(Info.path_))) Info.tag_ = QStringLiteral("Sphinx");
+            if (Info.remote_ != Kind::Place) return Info;
+            Info.link_ = remote_->LinkOf(Info.path_);
+            if (Info.link_ == explorer::RemoteLink::Idle) Info.status_ = tr("연결 안 됨");
+            else if (Info.link_ == explorer::RemoteLink::Failed) Info.status_ = tr("연결 실패");
             return Info;
         }
         const auto Source = filter_->mapToSource(outside_->mapToSource(Index));
@@ -649,8 +752,10 @@ namespace hc::document
     {
         // 고른 폴더, 아니면 고른 파일의 폴더, 아니면 루트(문서 모드는 문서 폴더) — MRE MainWindow.cpp:4966-4979.
         const auto Info = rowInfo(tree_->currentIndex());
-        if (Info.valid_ && !Info.group_ && !Info.outside_ && !Info.path_.isEmpty())
+        if (Info.valid_ && !Info.group_ && !Info.outside_ && !Info.path_.isEmpty()) {
+            if (Info.remote_ && !Info.folder_) return remote_->Uri(outside_->ToRemote(tree_->currentIndex()).parent()).isEmpty() ? workspaceRoot_ : remote_->Uri(outside_->ToRemote(tree_->currentIndex()).parent());
             return Info.folder_ ? Info.path_ : NormalizePath(QFileInfo(Info.path_).absolutePath());
+        }
         return !workspaceRoot_.isEmpty() ? workspaceRoot_ : documentFolder_;
     }
 
@@ -663,8 +768,8 @@ namespace hc::document
     void ExplorerPanel::applyMode()
     {
         const bool Empty = mode_ == Mode::Empty;
-        tree_->setVisible(!Empty); filterRow_->setVisible(!Empty); empty_->setVisible(Empty && !readOnly_);
-        if (Empty) { filterBox_->clear(); walker_->Stop(); footer_->hide(); }
+        filterRow_->setVisible(!Empty); empty_->setVisible(Empty && !readOnly_);
+        if (Empty) { filterBox_->clear(); walker_->Stop(); footer_->hide(); collapseAutoExpanded({}); }
         applyRoot();
         refreshHeader();
     }
@@ -672,27 +777,46 @@ namespace hc::document
     void ExplorerPanel::applyRoot()
     {
         const QScopedValueRollback Guard(expanding_, true);
-        if (mode_ == Mode::Workspace) {
+        const bool Far = RemotePath(remoteBase());
+        if (mode_ == Mode::Workspace && Far) {
+            // 로컬 모델에는 이 폴더가 없다. 맨 위 줄은 모두 원격 모델이 준다.
+            filter_->SetHidden(true);
+            model_->setRootPath(QString());
+            filter_->SetRootSourceIndex({});
+            filter_->SetScope(workspaceRoot_);
+            outside_->SetGroupLabel(tr("워크스페이스 밖")); outside_->SetGroupToolTip(tr("워크스페이스 밖에서 연 문서"));
+            outside_->SetRoot(workspaceRoot_, {});
+            tree_->setRootIndex({});
+            applyPlaces();
+            syncRemoteView();
+        } else if (mode_ == Mode::Workspace) {
             const auto Source = model_->setRootPath(workspaceRoot_);
             filter_->SetAllowedTopLevelRoots({});
             filter_->SetRootSourceIndex(Source);
             filter_->SetScope(workspaceRoot_);
+            filter_->SetHidden(false);
             outside_->SetGroupLabel(tr("워크스페이스 밖")); outside_->SetGroupToolTip(tr("워크스페이스 밖에서 연 문서"));
             outside_->SetRoot(workspaceRoot_, filter_->mapFromSource(Source));
             tree_->setRootIndex(outside_->mapFromSource(filter_->mapFromSource(Source)));
+            applyPlaces();
         } else {
             // 문서 모드: 원본 루트는 내 PC, 맨 위 단은 문서 폴더의 드라이브(모든 드라이브 표시면 전부) — 설계 5.3.
+            const bool Hide = mode_ == Mode::Empty || (Far && !settings_.showAllDrives_);
+            if (Hide) filter_->SetHidden(true);
             model_->setRootPath(QString());
             filter_->SetRootSourceIndex({});
             filter_->SetScope(documentFolder_);
-            const auto Drive = explorer::DriveRootOf(documentFolder_);
+            const auto Drive = Far ? QString() : explorer::DriveRootOf(documentFolder_);
             filter_->SetAllowedTopLevelRoots(settings_.showAllDrives_ || Drive.isEmpty() ? QStringList{} : QStringList{Drive});
+            if (!Hide) filter_->SetHidden(false);
             outside_->SetGroupLabel(tr("다른 드라이브")); outside_->SetGroupToolTip(tr("다른 드라이브에서 연 문서"));
             outside_->SetRoot({}, {});
             tree_->setRootIndex({});
+            applyPlaces();
+            syncRemoteView();
             if (mode_ == Mode::Document) {
                 // UNC 문서는 공유 루트를 맨 위 행으로 둔다(내 PC 아래에 없으므로 그 자리를 모델에 만든다).
-                if (explorer::IsUncPath(documentFolder_)) model_->index(Drive);
+                if (!Far && explorer::IsUncPath(documentFolder_)) model_->index(Drive);
                 expandChain(documentFolder_);
             }
         }
@@ -703,43 +827,72 @@ namespace hc::document
     void ExplorerPanel::refreshHeader()
     {
         const auto& Tc = fm::style::themeColorsFor(this);
-        headIcon_->setPixmap(fm::style::glyphIcon(fm::style::Glyph::Folder, Tc[fm::style::Token::Folder], 16).pixmap(16, 16));
-        QPalette Dim = path_->palette(); Dim.setColor(QPalette::WindowText, Tc[fm::style::Token::Fg3]); path_->setPalette(Dim); footer_->setPalette(Dim);
+        const auto Base = remoteBase();
+        const bool Far = RemotePath(Base);
+        if (Far && mode_ == Mode::Workspace) headIcon_->setPixmap(fm::style::themedGlyphIcon(remote_->IsPeer(Base) ? fm::style::Glyph::Computer : fm::style::Glyph::Server, this).pixmap(16, 16));
+        else headIcon_->setPixmap(fm::style::glyphIcon(fm::style::Glyph::Folder, Tc[fm::style::Token::Folder], 16).pixmap(16, 16));
+        QPalette Dim = path_->palette(); Dim.setColor(QPalette::WindowText, Tc[fm::style::Token::Fg3]); footer_->setPalette(Dim); placesTitle_->setPalette(Dim);
+        Dim.setColor(QPalette::WindowText, Tc[fm::style::Token::Fg2]); path_->setPalette(Dim); viewerNote_->setPalette(Dim);
+        for (auto* Reason : tree_->findChildren<QLabel*>("explorerRemoteReason")) Reason->setPalette(Dim);
         const bool Empty = mode_ == Mode::Empty;
-        newFile_->setVisible(!readOnly_ && !Empty); newFolder_->setVisible(!readOnly_ && !Empty);
+        // '보기만' 으로 등록한 PC 의 폴더에서는 바꾸는 단추를 빼고 까닭을 아래에 적는다.
+        const bool Fixed = readOnly_ || (!Empty && !canChange(Base));
+        newFile_->setVisible(!Fixed && !Empty); newFolder_->setVisible(!Fixed && !Empty);
+        viewerFooter_->setVisible(Fixed);
         locate_->setVisible(!Empty); collapse_->setVisible(!Empty);
         if (mode_ == Mode::Workspace) {
-            title_->setText(workspaceName_.isEmpty() ? NameOf(workspaceRoot_) : workspaceName_);
+            title_->setText(!workspaceName_.isEmpty() ? workspaceName_ : Far ? outside_->describe_(workspaceRoot_, true) : NameOf(workspaceRoot_));
             int Projects = 0; for (const auto& Key : std::as_const(sphinxRoots_)) if (workspace::IsInside(Key, workspaceRoot_, false)) ++Projects;
             chip_->setText(QStringLiteral("Sphinx %1").arg(Projects)); chip_->setVisible(Projects > 0);
-            path_->setText(Native(workspaceRoot_)); path_->setToolTip(Native(workspaceRoot_));
+            path_->setText(DisplayPath(workspaceRoot_)); path_->setToolTip(DisplayPath(workspaceRoot_));
             pathLink_->hide();
         } else if (mode_ == Mode::Document) {
-            title_->setText(NameOf(documentFolder_)); chip_->hide();
-            path_->setText(tr("문서 모드 · %1").arg(Native(documentFolder_))); path_->setToolTip(Native(documentFolder_));
+            title_->setText(Far ? outside_->describe_(documentFolder_, true) : NameOf(documentFolder_)); chip_->hide();
+            path_->setText(tr("문서 모드 · %1").arg(DisplayPath(documentFolder_))); path_->setToolTip(DisplayPath(documentFolder_));
             pathLink_->setVisible(!readOnly_);
         } else {
             title_->setText(tr("탐색기")); chip_->hide();
             path_->setText(tr("워크스페이스 없음")); path_->setToolTip({});
             pathLink_->hide();
         }
+        layoutPathRow();
+    }
+
+    void ExplorerPanel::RefreshIcons()
+    {
+        for (auto* Button : {newFile_, newFolder_, locate_, collapse_, more_}) Button->setIcon(ToolbarIcons::iconByName(Button->property("hc.icon").toString()));
+    }
+
+    void ExplorerPanel::layoutPathRow()
+    {
+        // 경로와 링크가 한 줄에 들어가지 않으면 링크를 다음 줄로 내린다. 긴 원격 경로가 가려지지 않게 한다.
+        auto* Row = path_->parentWidget();
+        auto* Line = static_cast<QBoxLayout*>(Row->layout());
+        const auto Margins = Line->contentsMargins();
+        const bool Below = !pathLink_->isHidden() && path_->fontMetrics().horizontalAdvance(path_->text()) + pathLink_->sizeHint().width() + Line->spacing() > width() - Margins.left() - Margins.right();
+        Line->setDirection(Below ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        Line->setAlignment(pathLink_, Below ? Qt::AlignLeft : Qt::Alignment());
+        Line->setSpacing(Below ? 0 : 6);
+        Row->setFixedHeight(Below ? 40 : 20);
     }
 
     void ExplorerPanel::refreshOutside()
     {
         const auto Paths = tree_->property("hc.openPaths").toStringList();
         if (mode_ == Mode::Workspace) { outside_->SetFiles(Paths); return; }
-        if (mode_ != Mode::Document || settings_.showAllDrives_) { outside_->SetFiles({}); return; }
-        // 문서 모드: 트리에 없는 드라이브의 열린 문서만 묶는다.
-        const auto Drive = explorer::DriveRootOf(documentFolder_);
+        if (mode_ != Mode::Document) { outside_->SetFiles({}); return; }
+        // 문서 모드: 트리에 없는 드라이브 · PC 의 열린 문서만 묶는다.
+        const auto Drive = TopOf(documentFolder_);
         QStringList Away;
-        for (const auto& Each : Paths) if (explorer::DriveRootOf(Each).compare(Drive, Qt::CaseInsensitive) != 0) Away.append(Each);
+        for (const auto& Each : Paths)
+            if (RemotePath(Each) ? !remote_->HasPlace(Each) : !settings_.showAllDrives_ && explorer::DriveRootOf(Each).compare(Drive, Qt::CaseInsensitive) != 0) Away.append(Each);
         outside_->SetFiles(Away);
     }
 
     void ExplorerPanel::expandChain(const QString& Path)
     {
         if (Path.isEmpty()) return;
+        if (RemotePath(Path)) return revealRemote(Path, false, false, true);
         const QScopedValueRollback Guard(expanding_, true);
         auto Chain = workspace::AncestorFolders(Path);
         std::reverse(Chain.begin(), Chain.end());
@@ -767,8 +920,9 @@ namespace hc::document
 
     void ExplorerPanel::reveal(const QString& Path, bool Select, bool Scroll)
     {
-        if (Path.isEmpty() || mode_ == Mode::Empty) return;
-        if (mode_ == Mode::Workspace && !workspace::IsInside(Path, workspaceRoot_, false)) {
+        const bool Far = RemotePath(Path);
+        if (Path.isEmpty() || (mode_ == Mode::Empty && !Far)) return;
+        if ((mode_ == Mode::Workspace && !workspace::IsInside(Path, workspaceRoot_, false)) || (Far && outside_->IndexForFile(Path).isValid())) {
             // 바깥 문서: 묶음을 펼치고 고른다.
             const auto Index = outside_->IndexForFile(Path);
             if (!Index.isValid()) return;
@@ -777,6 +931,9 @@ namespace hc::document
             if (Scroll && QDateTime::currentMSecsSinceEpoch() - lastUserScroll_ > 2000) { const QScopedValueRollback Guard(expanding_, true); tree_->scrollTo(Index); }
             return;
         }
+        if (Far) return revealRemote(Path, Select, Scroll, false);
+        // 로컬 문서로 옮겨 왔으면 앞서 찾던 원격 문서는 더 찾지 않는다.
+        remoteTarget_ = {}; remote_->StopReveal();
         expandChain(QFileInfo(Path).isDir() ? Path : NormalizePath(QFileInfo(Path).absolutePath()));
         const auto Index = viewIndex(Path);
         if (!Index.isValid()) {
@@ -843,14 +1000,18 @@ namespace hc::document
         if (!Was && !Text.trimmed().isEmpty()) savedExpansion_ = ExpandedPaths();
         walker_->Stop();
         filter_->SetFilterText(Text);
+        const auto Scope = remoteBase();
+        const bool Far = RemotePath(Scope);
         if (filter_->IsFiltering()) {
-            const auto Scope = mode_ == Mode::Workspace ? workspaceRoot_ : documentFolder_;
-            walker_->Start(model_->index(Scope));
             footer_->setText(tr("거르는 중…")); footer_->show();
+            // 다른 PC 의 폴더는 그 PC 가 찾고 맞는 경로만 받는다. 내 PC 의 폴더를 거르는 동안에는 다른 PC 를 감춘다.
+            remote_->SetFilter(Text, Far ? Scope : QString());
+            if (!Far) walker_->Start(model_->index(Scope));
             return;
         }
+        remote_->SetFilter({}, {});
         footer_->hide();
-        if (Was) {
+        if (Was && !Far) {
             tree_->setUpdatesEnabled(false);
             tree_->collapseAll();
             RestoreExpansion(savedExpansion_, activePath_, {});
@@ -863,9 +1024,11 @@ namespace hc::document
 
     void ExplorerPanel::createEntry(bool Folder)
     {
-        if (readOnly_ || mode_ == Mode::Empty) return;
+        if (readOnly_) return;
         const auto Parent = targetFolder();
         if (Parent.isEmpty()) return;
+        if (RemotePath(Parent)) return createRemote(Parent, Folder);
+        if (mode_ == Mode::Empty) return;
         // 먼저 기본 이름으로 만들고 그 자리에서 이름을 받는다. Esc 면 방금 만든 빈 항목을 지운다(시안 ‘새 파일’).
         const auto Name = Folder ? explorer::DefaultNewFolderName(Parent) : explorer::DefaultNewFileName(Parent, insideSphinx(Parent));
         QString NewPath;
@@ -882,31 +1045,51 @@ namespace hc::document
             Wait->stop(); Wait->deleteLater();
             if (!Index.isValid()) { emit Created(NewPath, Folder); return; }
             tree_->setCurrentIndex(Index); tree_->scrollTo(Index);
-            startEdit(NewPath, true, Folder);
+            startEdit(Index, NewPath, QFileInfo(NewPath).fileName(), true, Folder);
         });
         Wait->start();
     }
 
-    void ExplorerPanel::startEdit(const QString& Path, bool IsNew, bool Folder)
+    void ExplorerPanel::placeEditor()
     {
-        cancelEdit(false);
-        const auto Index = viewIndex(Path); if (!Index.isValid()) return;
-        editPath_ = Path; editCreated_ = IsNew; editFolder_ = Folder;
-        editor_ = new QLineEdit(tree_->viewport()); editor_->setObjectName("explorerNameEditor");
+        // 원격 목록은 이름을 적는 동안에도 온다. 줄이 밀리면 입력 칸도 따라간다.
+        if (!editor_ || !editIndex_.isValid()) return;
+        const QModelIndex Index = editIndex_;
         QStyleOptionViewItem Option; Option.initFrom(tree_); Option.rect = tree_->visualRect(Index); Option.features |= QStyleOptionViewItem::HasDecoration;
         Option.decorationSize = tree_->iconSize().isValid() ? tree_->iconSize() : QSize(16, 16);
         const auto TextRect = tree_->style()->subElementRect(QStyle::SE_ItemViewItemText, &Option, tree_);
         editor_->setGeometry(QRect(TextRect.left() - 2, Option.rect.top(), qMax(80, Option.rect.right() - TextRect.left()), Option.rect.height()));
-        const auto Name = QFileInfo(Path).fileName();
+    }
+
+    QString ExplorerPanel::nameProblem(const QString& Name) const
+    {
+        const auto Remote = !editParent_.isEmpty() ? editParent_ : RemotePath(editPath_) ? editPath_ : QString();
+        if (Remote.isEmpty()) return explorer::EntryNameProblem(QFileInfo(editPath_).absolutePath(), Name, editPath_);
+        const bool Peer = remote_->IsPeer(Remote);
+        QString Reason;
+        if (Peer && !explorer::IsSafeEntryName(Name, &Reason)) return Reason;
+        if (!Peer && (Name.isEmpty() || Name == QLatin1String(".") || Name == QLatin1String("..") || Name.contains(QLatin1Char('/')))) return tr("사용할 수 없는 이름입니다. 다른 이름을 입력하세요.");
+        const auto Folder = !editParent_.isEmpty() ? editParent_ : remote_->Uri(remote_->Find(editPath_).parent());
+        const auto Own = editIndex_.isValid() && editParent_.isEmpty() ? editIndex_.data().toString() : QString();
+        // 받는 쪽도 다시 확인한다. 여기서는 이미 읽은 목록만 본다.
+        const auto Case = Peer ? Qt::CaseInsensitive : Qt::CaseSensitive;
+        if (Name.compare(Own, Case) != 0 && remote_->Names(Folder.isEmpty() ? workspaceRoot_ : Folder).contains(Name, Case)) return tr("같은 이름의 항목이 이미 있습니다.");
+        return {};
+    }
+
+    void ExplorerPanel::startEdit(const QModelIndex& Index, const QString& Path, const QString& Name, bool IsNew, bool Folder)
+    {
+        cancelEdit(false);
+        if (!Index.isValid()) return;
+        editPath_ = Path; editCreated_ = IsNew; editFolder_ = Folder; editIndex_ = Index;
+        editor_ = new QLineEdit(tree_->viewport()); editor_->setObjectName("explorerNameEditor");
+        placeEditor();
         editor_->setText(Name);
         // 확장자를 뺀 부분을 고른 채로 시작한다(점으로 시작하는 이름 · 폴더는 전체).
         const auto Dot = Folder ? -1 : Name.lastIndexOf(QLatin1Char('.'));
         editor_->setSelection(0, Dot > 0 ? Dot : Name.size());
         editor_->installEventFilter(this);
-        connect(editor_, &QLineEdit::textChanged, this, [this](const QString& Text) {
-            const auto Problem = explorer::EntryNameProblem(QFileInfo(editPath_).absolutePath(), Text.trimmed(), editPath_);
-            showEditError(Problem);
-        });
+        connect(editor_, &QLineEdit::textChanged, this, [this](const QString& Text) { showEditError(nameProblem(Text.trimmed())); });
         editor_->show(); editor_->setFocus(Qt::OtherFocusReason);
         if (IsNew) { editTip_ = new fm::ui::ToolTip(editor_); editTip_->setPlacement(fm::ui::ToolTip::Below); editTip_->setDuration(4000);
             editTip_->setText(tr("Enter 만들기 · Esc 취소")); editTip_->showAt(editor_->mapToGlobal(QPoint(0, editor_->height()))); }
@@ -929,12 +1112,18 @@ namespace hc::document
         if (!editor_) return;
         const auto Name = editor_->text().trimmed();
         const auto Path = editPath_; const bool IsNew = editCreated_, Folder = editFolder_;
-        if (Name == QFileInfo(Path).fileName() || Name.isEmpty()) {
+        if (!editParent_.isEmpty()) {
+            if (Name.isEmpty()) cancelEdit();
+            else if (const auto Problem = nameProblem(Name); !Problem.isEmpty()) showEditError(Problem);
+            else commitRemote(Name);
+            return;
+        }
+        if (Name == (RemotePath(Path) ? editIndex_.data().toString() : QFileInfo(Path).fileName()) || Name.isEmpty()) {
             cancelEdit(false);
             if (IsNew) emit Created(Path, Folder);
             return;
         }
-        if (const auto Problem = explorer::EntryNameProblem(QFileInfo(Path).absolutePath(), Name, Path); !Problem.isEmpty()) { showEditError(Problem); return; }
+        if (const auto Problem = nameProblem(Name); !Problem.isEmpty()) { showEditError(Problem); return; }
         cancelEdit(false);
         if (IsNew) {
             // 방금 만든 빈 항목은 열린 탭이 없으니 여기서 바꾼다.
@@ -956,6 +1145,11 @@ namespace hc::document
         if (!editor_) return;
         auto* Editor = editor_; editor_ = nullptr;
         Editor->removeEventFilter(this); Editor->hide(); Editor->deleteLater();
+        if (!editParent_.isEmpty()) {
+            if (Discard) remote_->EndDraft();
+            editParent_.clear(); editCreated_ = false;
+        }
+        editIndex_ = {};
         // Esc: 방금 만든 항목이 아직 비어 있으면 지운다(사용자가 그새 무엇을 써 넣었으면 남긴다).
         if (Discard && editCreated_) {
             const QFileInfo Info(editPath_);
@@ -980,6 +1174,11 @@ namespace hc::document
             }
             return false;
         }
+        if (Watched == tree_->viewport() && Event->type() == QEvent::Resize) {
+            if (editor_) QTimer::singleShot(0, this, &ExplorerPanel::placeEditor);
+            // 실패한 이유의 줄 수는 폭에 따라 달라진다.
+            if (!failures_.isEmpty()) QTimer::singleShot(0, tree_, [Tree = tree_] { Tree->doItemsLayout(); });
+        }
         if (Watched == tree_ && Event->type() == QEvent::KeyPress) {
             const auto* Key = static_cast<QKeyEvent*>(Event);
             // Enter 는 열기, Ctrl+Enter 는 옆에 열기(MRE 는 두 번 클릭만 열었다). Enter 는 포커스 기본키라 단축키로 등록하지 않는다.
@@ -993,6 +1192,26 @@ namespace hc::document
     {
         QWidget::changeEvent(Event);
         if (Event->type() == QEvent::PaletteChange || Event->type() == QEvent::StyleChange) refreshHeader();
+        if (Event->type() == QEvent::ActivationChange) remote_->SetActive(isActiveWindow());
+    }
+
+    void ExplorerPanel::showEvent(QShowEvent* Event)
+    {
+        QWidget::showEvent(Event);
+        remote_->SetShown(true);
+    }
+
+    void ExplorerPanel::hideEvent(QHideEvent* Event)
+    {
+        QWidget::hideEvent(Event);
+        // 보이지 않는 탐색기는 다른 PC 를 감시하지 않는다.
+        remote_->SetShown(false);
+    }
+
+    void ExplorerPanel::resizeEvent(QResizeEvent* Event)
+    {
+        QWidget::resizeEvent(Event);
+        layoutPathRow();
     }
 
     // ---------------------------------------------------------------------------------------- 메뉴
@@ -1003,6 +1222,7 @@ namespace hc::document
         if (Index.isValid()) tree_->setCurrentIndex(Index);
         const auto Info = rowInfo(Index);
         if (Info.group_) return;
+        if (Info.valid_ && (Info.remote_ || RemotePath(Info.path_))) return showRemoteMenu(Position, Info);
         fm::ui::Menu Menu(this); Menu.setObjectName("explorerContextMenu");
         const auto Add = [&Menu](const QString& Label, const QString& Key, const char* Name, auto Slot, bool Enabled = true) {
             auto* Action = Menu.addAction(WithKey(Label, Key)); Action->setObjectName(QString::fromLatin1(Name)); Action->setEnabled(Enabled);
@@ -1074,6 +1294,9 @@ namespace hc::document
         Toggle(tr("숨김 항목 표시"), "explorerMoreShowHidden", settings_.showHidden_, QStringLiteral("showHidden"), [](Settings& S, bool On) { S.showHidden_ = On; });
         if (mode_ == Mode::Document)
             Toggle(tr("모든 드라이브 표시"), "explorerMoreShowDrives", settings_.showAllDrives_, QStringLiteral("showAllDrives"), [](Settings& S, bool On) { S.showAllDrives_ = On; });
+        // 워크스페이스에는 그 폴더만 보이므로 드라이브와 다른 PC 가 없다.
+        if (mode_ != Mode::Workspace)
+            Toggle(tr("다른 PC 표시"), "explorerMoreShowComputers", settings_.showComputers_, QStringLiteral("showComputers"), [](Settings& S, bool On) { S.showComputers_ = On; });
         Menu.addSeparator();
         auto* Reload = Menu.addAction(WithKey(tr("새로 고침"), key("explorer.refresh"))); Reload->setObjectName("explorerMoreRefresh");
         connect(Reload, &QAction::triggered, this, &ExplorerPanel::Refresh);

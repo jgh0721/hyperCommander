@@ -8,6 +8,7 @@
 #include "solTCPluginMgr.hpp"
 #include "commonLibs/storage/storage.hpp"
 #include "commonLibs/storage/writableStorage.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
 
 ////////////////////////////////////////////////////////////////////////////////
 ///
@@ -267,6 +268,18 @@ namespace nsHC
         std::shared_ptr<hc::storage::IWritableStorage> WriteProvider() override { return writer_; }
         hc::storage::Locator ReadLocation(const QString& Path) const override
         {
+            if (hc::remote::panel::IsRemote(root_)) {
+                // The model's relative separators are internal. Literal backslashes
+                // in server names travel as %5C and must never become separators.
+                auto Text = Path;
+                if (Text.startsWith(root_ + "/") || Text.startsWith(root_ + "\\")) Text.remove(0, root_.size());
+                if (hc::remote::panel::IsRemote(Text)) return {hc::storage::LocatorKind::Plugin, {}};
+                Text.replace('\\', '/');
+                // 다른 PC의 압축 파일은 그 PC가 연다. 여기서는 폴더처럼 이어서 들어간다.
+                const auto Parsed = hc::remote::panel::ParsePath(root_ + (Text.startsWith('/') ? Text : "/" + Text));
+                if (Parsed && (Parsed->kind_ == hc::storage::LocatorKind::Plugin || hc::remote::panel::IsPeer(*Parsed))) return *Parsed;
+                return {hc::storage::LocatorKind::Plugin, {}};
+            }
             auto Remote = QDir::toNativeSeparators(Path);
             if (!Remote.startsWith(root_)) Remote = root_ + (Remote.startsWith('\\') ? Remote : "\\" + Remote);
             return {hc::storage::LocatorKind::Plugin, Remote.toStdString()};

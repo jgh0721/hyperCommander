@@ -1,0 +1,6 @@
+{
+    "id": "hc.builtin.ssh",
+    "abi": 1,
+    "library": "HyperSsh.dll",
+    "features": ["session", "exec", "sftp"]
+}

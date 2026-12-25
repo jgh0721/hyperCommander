@@ -17,5 +17,6 @@ private slots:
     void resume();
     void watch();
     void lifecycle();
+    void receiver();
     void logon();
 };

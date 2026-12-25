@@ -9,6 +9,7 @@
 
 /// 고유 라이브러리
 #include "remoteDrive.hpp"
+#include "remoteModel.hpp"
 #include "../workspace/workspacePaths.hpp"
 
 /// 공통 라이브러리
@@ -132,9 +133,19 @@ namespace hc::document::explorer
 
     void FilterProxy::changeFilter( const std::function< void() >& Change )
     {
+        changeFilter( Change, hidden_ || ( IsFiltering() && !RemoteRootOf( scope_ ).isEmpty() ) );
+    }
+
+    void FilterProxy::changeFilter( const std::function< void() >& Change, bool None )
+    {
+        // 통과할 줄이 없는데 재귀를 켜 두면 로컬 폴더가 읽힐 때마다 전체를 다시 훑어 창이 멈춘다.
+        if( None )
+            setRecursiveFilteringEnabled( false );
         beginFilterChange();
         Change();
         endFilterChange( QSortFilterProxyModel::Direction::Rows );
+        if( !None )
+            setRecursiveFilteringEnabled( true );
     }
 
     void FilterProxy::SetFilterText( const QString& Text )
@@ -142,7 +153,7 @@ namespace hc::document::explorer
         NameMatcher Next = matcher_;
         if( !Next.SetText( Text ) )
             return;
-        changeFilter( [ this, &Next ] { matcher_ = Next; } );
+        changeFilter( [ this, &Next ] { matcher_ = Next; }, hidden_ || ( !Next.IsEmpty() && !RemoteRootOf( scope_ ).isEmpty() ) );
         emit FilterTextChanged( matcher_.Text() );
     }
 
@@ -170,7 +181,7 @@ namespace hc::document::explorer
             if( !scope_.isEmpty() )
                 for( const auto& Each : workspace::AncestorFolders( scope_ ) )
                     scopeChainKeys_.insert( KeyOf( Each ) );
-        } );
+        }, hidden_ || ( IsFiltering() && !RemoteRootOf( Normalized ).isEmpty() ) );
     }
 
     bool FilterProxy::IsInScope( const QString& Path ) const
@@ -224,6 +235,12 @@ namespace hc::document::explorer
         if( Keys == allowedKeys_ )
             return;
         changeFilter( [ this, &Roots, &Keys ] { allowedRoots_ = Roots; allowedKeys_ = Keys; } );
+    }
+
+    void FilterProxy::SetHidden( bool Hidden )
+    {
+        if( Hidden != hidden_ )
+            changeFilter( [ this, Hidden ] { hidden_ = Hidden; }, Hidden || ( IsFiltering() && !RemoteRootOf( scope_ ).isEmpty() ) );
     }
 
     bool FilterProxy::IsDirectory( const QModelIndex& SourceIndex ) const
@@ -325,6 +342,8 @@ namespace hc::document::explorer
 
     bool FilterProxy::filterAcceptsRow( int SourceRow, const QModelIndex& SourceParent ) const
     {
+        if( hidden_ )
+            return false;
         const QAbstractItemModel* Source = sourceModel();
         if( Source == nullptr )
             return true;
@@ -422,6 +441,8 @@ namespace hc::document::explorer
                     Updated << ( Group.isValid() ? Group.siblingAtColumn( Old.column() ) : QModelIndex{} );
                 else if( IsOutsideFile( Old ) )
                     Updated << ( Group.isValid() ? index( Old.row(), Old.column(), Group ) : QModelIndex{} );
+                else if( IsRemote( Old ) )
+                    Updated << FromRemote( ToRemote( Old ), Old.column() );
                 else
                     Updated << mapFromSource( layoutSources_.at( At ) );
             }
@@ -510,19 +531,67 @@ namespace hc::document::explorer
             return Files;
         QStringList Result;
         for( const auto& Each : Files )
-            if( matcher_.Matches( QFileInfo( Each ).fileName() ) )
+            if( matcher_.Matches( RemoteRootOf( Each ).isEmpty() ? QFileInfo( Each ).fileName() : describe_ ? describe_( Each, true ) : RemoteName( Each ) ) )
                 Result.append( Each );
         return Result;
     }
 
     bool OutsideProxy::groupAllowed() const
     {
-        return sourceModel() != nullptr && ( rootPath_.isEmpty() || root_.isValid() );
+        // 원격 워크스페이스에는 원본 모델의 루트가 없다.
+        return sourceModel() != nullptr && ( rootPath_.isEmpty() || root_.isValid() || !RemoteRootOf( rootPath_ ).isEmpty() );
+    }
+
+    int OutsideProxy::localRows() const
+    {
+        return sourceModel() ? sourceModel()->rowCount( root_ ) : 0;
+    }
+
+    int OutsideProxy::remoteRows() const
+    {
+        return remote_ && groupAllowed() ? remote_->rowCount() : 0;
     }
 
     int OutsideProxy::groupRow() const
     {
-        return sourceModel() ? sourceModel()->rowCount( root_ ) : 0;
+        return localRows() + remoteRows();
+    }
+
+    void OutsideProxy::SetRemote( RemoteModel* Remote )
+    {
+        remote_ = Remote;
+        const auto Above = [ this ]( const QModelIndex& Parent ) { return Parent.isValid() ? FromRemote( Parent ) : mapFromSource( root_ ); };
+        connect( Remote, &QAbstractItemModel::rowsAboutToBeInserted, this, [ this, Above ]( const QModelIndex& Parent, int First, int Last ) {
+            const int Shift = Parent.isValid() ? 0 : localRows();
+            beginInsertRows( Above( Parent ), First + Shift, Last + Shift );
+        } );
+        connect( Remote, &QAbstractItemModel::rowsInserted, this, [ this ] { endInsertRows(); } );
+        connect( Remote, &QAbstractItemModel::rowsAboutToBeRemoved, this, [ this, Above ]( const QModelIndex& Parent, int First, int Last ) {
+            const int Shift = Parent.isValid() ? 0 : localRows();
+            beginRemoveRows( Above( Parent ), First + Shift, Last + Shift );
+        } );
+        connect( Remote, &QAbstractItemModel::rowsRemoved, this, [ this ] { endRemoveRows(); } );
+        connect( Remote, &QAbstractItemModel::dataChanged, this, [ this ]( const QModelIndex& From, const QModelIndex& To, const QList< int >& Roles ) {
+            emit dataChanged( FromRemote( From ), FromRemote( To ), Roles );
+        } );
+    }
+
+    bool OutsideProxy::IsRemote( const QModelIndex& Index ) const
+    {
+        // 원격 줄의 id 는 노드 주소에 1 을 더한 값이다. 원본 인덱스의 id 는 언제나 짝수다.
+        return remote_ && Index.isValid() && Index.model() == this && !IsGroup( Index ) && !IsOutsideFile( Index ) && ( Index.internalId() & 1 );
+    }
+
+    QModelIndex OutsideProxy::ToRemote( const QModelIndex& Index ) const
+    {
+        return IsRemote( Index ) ? remote_->At( Index.internalId() & ~quintptr( 1 ) ) : QModelIndex{};
+    }
+
+    QModelIndex OutsideProxy::FromRemote( const QModelIndex& Index, int Column ) const
+    {
+        if( !Index.isValid() || Index.model() != remote_ || !groupAllowed() )
+            return {};
+        return createIndex( Index.row() + ( Index.parent().isValid() ? 0 : localRows() ), Column, quintptr( Index.internalId() ) | 1 );
     }
 
     void OutsideProxy::applyVisible( const QStringList& Wanted )
@@ -578,7 +647,7 @@ namespace hc::document::explorer
 
     bool OutsideProxy::atRoot( const QModelIndex& Parent ) const
     {
-        return groupAllowed() && !IsGroup( Parent ) && !IsOutsideFile( Parent ) && mapToSource( Parent ) == QModelIndex( root_ );
+        return groupAllowed() && !IsGroup( Parent ) && !IsOutsideFile( Parent ) && !IsRemote( Parent ) && mapToSource( Parent ) == QModelIndex( root_ );
     }
 
     QModelIndex OutsideProxy::GroupIndex() const
@@ -605,12 +674,14 @@ namespace hc::document::explorer
             return visible_.value( Index.row() );
         if( IsGroup( Index ) || !Index.isValid() )
             return {};
+        if( IsRemote( Index ) )
+            return remote_->Uri( ToRemote( Index ) );
         return Index.data( QFileSystemModel::FilePathRole ).toString();
     }
 
     QModelIndex OutsideProxy::mapToSource( const QModelIndex& Index ) const
     {
-        if( IsGroup( Index ) || IsOutsideFile( Index ) )
+        if( IsGroup( Index ) || IsOutsideFile( Index ) || IsRemote( Index ) )
             return {};
         return QIdentityProxyModel::mapToSource( Index );
     }
@@ -623,12 +694,12 @@ namespace hc::document::explorer
 
     QModelIndex OutsideProxy::buddy( const QModelIndex& Index ) const
     {
-        return IsGroup( Index ) || IsOutsideFile( Index ) ? Index : QIdentityProxyModel::buddy( Index );
+        return IsGroup( Index ) || IsOutsideFile( Index ) || IsRemote( Index ) ? Index : QIdentityProxyModel::buddy( Index );
     }
 
     QMap< int, QVariant > OutsideProxy::itemData( const QModelIndex& Index ) const
     {
-        return IsGroup( Index ) || IsOutsideFile( Index ) ? QAbstractItemModel::itemData( Index ) : QIdentityProxyModel::itemData( Index );
+        return IsGroup( Index ) || IsOutsideFile( Index ) || IsRemote( Index ) ? QAbstractItemModel::itemData( Index ) : QIdentityProxyModel::itemData( Index );
     }
 
     QModelIndex OutsideProxy::index( int Row, int Column, const QModelIndex& Parent ) const
@@ -637,8 +708,15 @@ namespace hc::document::explorer
             return {};
         if( IsGroup( Parent ) )
             return createIndex( Row, Column, const_cast< char* >( &fileTag_ ) );
-        if( atRoot( Parent ) && !visible_.isEmpty() && Row == groupRow() )
-            return createIndex( Row, Column, const_cast< char* >( &groupTag_ ) );
+        if( IsRemote( Parent ) )
+            return FromRemote( remote_->index( Row, 0, ToRemote( Parent ) ), Column );
+        if( atRoot( Parent ) ) {
+            const int Local = localRows(), Group = Local + remoteRows();
+            if( Row >= Local && Row < Group )
+                return FromRemote( remote_->index( Row - Local, 0 ), Column );
+            if( Row == Group && !visible_.isEmpty() )
+                return createIndex( Row, Column, const_cast< char* >( &groupTag_ ) );
+        }
         return QIdentityProxyModel::index( Row, Column, Parent );
     }
 
@@ -648,6 +726,10 @@ namespace hc::document::explorer
             return mapFromSource( root_ );
         if( IsOutsideFile( Index ) )
             return GroupIndex();
+        if( IsRemote( Index ) ) {
+            const auto Above = ToRemote( Index ).parent();
+            return Above.isValid() ? FromRemote( Above ) : mapFromSource( root_ );
+        }
         return QIdentityProxyModel::parent( Index );
     }
 
@@ -662,12 +744,14 @@ namespace hc::document::explorer
             return 0;
         if( IsGroup( Parent ) )
             return int( visible_.size() );
-        return QIdentityProxyModel::rowCount( Parent ) + ( atRoot( Parent ) && !visible_.isEmpty() ? 1 : 0 );
+        if( IsRemote( Parent ) )
+            return remote_->rowCount( ToRemote( Parent ) );
+        return QIdentityProxyModel::rowCount( Parent ) + ( atRoot( Parent ) ? remoteRows() + ( visible_.isEmpty() ? 0 : 1 ) : 0 );
     }
 
     int OutsideProxy::columnCount( const QModelIndex& Parent ) const
     {
-        if( IsGroup( Parent ) || IsOutsideFile( Parent ) )
+        if( IsGroup( Parent ) || IsOutsideFile( Parent ) || IsRemote( Parent ) )
             return sourceModel() ? sourceModel()->columnCount( root_ ) : 0;
         return QIdentityProxyModel::columnCount( Parent );
     }
@@ -676,27 +760,47 @@ namespace hc::document::explorer
     {
         if( IsOutsideFile( Parent ) || Parent.column() > 0 )
             return false;
-        return IsGroup( Parent ) || ( atRoot( Parent ) && !visible_.isEmpty() ) || QIdentityProxyModel::hasChildren( Parent );
+        if( IsRemote( Parent ) )
+            return remote_->hasChildren( ToRemote( Parent ) );
+        return IsGroup( Parent ) || ( atRoot( Parent ) && ( !visible_.isEmpty() || remoteRows() ) ) || QIdentityProxyModel::hasChildren( Parent );
     }
 
     bool OutsideProxy::canFetchMore( const QModelIndex& Parent ) const
     {
-        return !IsGroup( Parent ) && !IsOutsideFile( Parent ) && QIdentityProxyModel::canFetchMore( Parent );
+        return !IsGroup( Parent ) && !IsOutsideFile( Parent ) && !IsRemote( Parent ) && QIdentityProxyModel::canFetchMore( Parent );
     }
 
     void OutsideProxy::fetchMore( const QModelIndex& Parent )
     {
-        if( !IsGroup( Parent ) && !IsOutsideFile( Parent ) )
+        if( !IsGroup( Parent ) && !IsOutsideFile( Parent ) && !IsRemote( Parent ) )
             QIdentityProxyModel::fetchMore( Parent );
     }
 
     QVariant OutsideProxy::data( const QModelIndex& Index, int Role ) const
     {
+        if( IsRemote( Index ) )
+            return Index.column() ? QVariant{} : remote_->data( ToRemote( Index ), Role );
         if( !IsGroup( Index ) && !IsOutsideFile( Index ) )
             return QIdentityProxyModel::data( Index, Role );
         if( Index.column() != 0 )
             return {};
         const bool Group = IsGroup( Index );
+        if( const auto Path = Group ? QString{} : FilePath( Index ); !RemoteRootOf( Path ).isEmpty() ) {
+            const auto Name = describe_ ? describe_( Path, true ) : RemoteName( Path );
+            switch( Role ) {
+            case Qt::DisplayRole:
+            case QFileSystemModel::FileNameRole:
+                return Name;
+            case Qt::ToolTipRole:
+                return describe_ ? describe_( Path, false ) : Path;
+            case Qt::DecorationRole:
+                return remote_ ? remote_->IconFor( RemoteModel::Kind::File, QFileInfo( Name ).suffix().toLower(), remote_->IsPeer( Path ) ) : QIcon{};
+            case QFileSystemModel::FilePathRole:
+                return Path;
+            default:
+                return {};
+            }
+        }
         switch( Role ) {
         case Qt::DisplayRole:
             return Group ? groupLabel_ : QFileInfo( FilePath( Index ) ).fileName();
@@ -715,13 +819,15 @@ namespace hc::document::explorer
 
     bool OutsideProxy::setData( const QModelIndex& Index, const QVariant& Value, int Role )
     {
-        return !IsGroup( Index ) && !IsOutsideFile( Index ) && QIdentityProxyModel::setData( Index, Value, Role );
+        return !IsGroup( Index ) && !IsOutsideFile( Index ) && !IsRemote( Index ) && QIdentityProxyModel::setData( Index, Value, Role );
     }
 
     Qt::ItemFlags OutsideProxy::flags( const QModelIndex& Index ) const
     {
         if( IsGroup( Index ) || IsOutsideFile( Index ) )
             return Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+        if( IsRemote( Index ) )
+            return remote_->flags( ToRemote( Index ) );
         return QIdentityProxyModel::flags( Index );
     }
 }

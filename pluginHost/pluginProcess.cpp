@@ -91,18 +91,41 @@ namespace hc::plugins
         std::jthread heartbeat_;
         std::mutex sleepMutex_;
         std::condition_variable_any sleep_;
+        std::string wfxPlugin_;
+        // A second channel references the same Job and process. Its independent
+        // sequence, mutex and session handle control a single transfer worker.
+        std::unique_ptr<State> transfers_;
+        int wfxFlags_ = 0;
+        std::atomic_bool backgroundConsent_{false};
         bool tag_ = false, tagWrite_ = false;
         QString epoch_;
         std::atomic<ProviderSessionState> sessionState_{ProviderSessionState::Closed};
         ReadChunk streamReply_;
-        Result<std::unique_lock<std::timed_mutex>> acquire(OperationContext Context)
+        // 순서를 기다리는 보통 호출의 수, 지금 채널을 쓰는 보조 호출을 멈추는 손잡이.
+        std::atomic_int waiting_ = 0;
+        std::mutex auxiliaryMutex_;
+        std::optional<std::stop_source> auxiliary_;
+        bool preempt()
+        {
+            std::lock_guard Lock(auxiliaryMutex_);
+            if (!auxiliary_) return false;
+            auxiliary_->request_stop();
+            return true;
+        }
+        Result<std::unique_lock<std::timed_mutex>> acquire(const OperationContext& Caller, Turn Order = Turn::Request)
         {
             // A queued call must honour its own cancellation/deadline even while
             // another long archive call owns the pipe. A plain mutex ignores both.
-            if (!runtime_) Context = Bound(Context, limits_.requestMs_);
+            const bool Limited = !runtime_ && Order == Turn::Request;
+            auto Context = Limited ? Bound(Caller, limits_.requestMs_) : Caller;
+            if (Order != Turn::Auxiliary) ++waiting_;
+            const auto Leave = qScopeGuard([&] { if (Order != Turn::Auxiliary) --waiting_; });
             std::unique_lock Lock(mutex_, std::defer_lock);
             for (;;) {
+                // 화면을 꾸미는 호출 때문에 목록이나 전송이 '응답 없음'으로 끝나지 않게 한다.
+                if (Order != Turn::Auxiliary && preempt() && Limited) Context = Bound(Caller, limits_.requestMs_);
                 if (const auto Stop = Context.Check({"plugin-host"})) return *Stop;
+                if (Order == Turn::Auxiliary && waiting_ > 0) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; }
                 if (Lock.try_lock_for(std::chrono::milliseconds(20))) break;
             }
             if (const auto Stop = Context.Check({"plugin-host"})) return *Stop;
@@ -117,7 +140,7 @@ namespace hc::plugins
             if (job_.Valid() && (helpers_ || !process_.Valid() || WaitForSingleObject(process_.Get(), 100) == WAIT_TIMEOUT))
             { forcedTermination_ = true; TerminateJobObject(job_.Get(), 0xe0000001); }
         }
-        Result<QJsonObject> call(WireKind Kind, const QByteArray& Payload, OperationContext Context, const QByteArray& Binary = {})
+        Result<QJsonObject> call(WireKind Kind, const QByteArray& Payload, OperationContext Context, const QByteArray& Binary = {}, std::uint32_t CancelGraceMs = 0)
         {
             if (failure_) return *failure_;
             if (closed_) return HostError("host-closed");
@@ -136,8 +159,8 @@ namespace hc::plugins
             {
                 sessionState_ = ProviderSessionState::Busy;
                 Reply = CallSession(pipe_.Get(), process_.Get(), epoch_, Sequence, Kind, QJsonDocument::fromJson(Payload).object(), Binary, Context,
-                    limits_.requestMs_, limits_.noProgressMs_, limits_.cancelGraceMs_,
-                    [this](bool Waiting) { sessionState_ = Waiting ? ProviderSessionState::AwaitingInteraction : ProviderSessionState::Busy; });
+                    limits_.requestMs_, limits_.noProgressMs_, std::max(limits_.cancelGraceMs_, CancelGraceMs),
+                    [this](bool Waiting) { sessionState_ = Waiting ? ProviderSessionState::AwaitingInteraction : ProviderSessionState::Busy; }, wfxPlugin_);
                 sessionState_ = ProviderSessionState::Ready;
             }
             else
@@ -297,6 +320,15 @@ namespace hc::plugins
         const auto PipeName = "\\\\.\\pipe\\hyperCommander-" + QUuid::createUuid().toString(QUuid::Id128);
         auto Pipe = ServerPipe(PipeName); if (!Pipe.HasValue()) return Pipe.Failure();
         auto Owner = std::unique_ptr<PluginProcess>(new PluginProcess(std::make_unique<State>())); auto& S = *Owner->state_;
+        WinHandle TransferPipe;
+        if (Format == PluginFormat::Wfx) {
+            if (Limits.enableSessionV2_ && Limits.purpose_ == HostPurpose::General) {
+                auto Optional = ServerPipe(PipeName + "-wfx");
+                if (Optional.HasValue()) TransferPipe = std::move(Optional.Value());
+            }
+            S.wfxPlugin_ = Approval.reviewed_.id_ + ":" + Approval.reviewed_.sha256_;
+            Limits.cancelGraceMs_ = 10000;
+        }
         S.tag_ = Format == PluginFormat::Tag;
         S.tagWrite_ = S.tag_ && Limits.purpose_ == HostPurpose::General
             && Admission.Value().permissions_.contains(Permission::WriteContent);
@@ -546,6 +578,31 @@ namespace hc::plugins
             if (S.epoch_.size() != 32) return HostError("host-session-negotiation");
             S.sessionState_ = ProviderSessionState::Ready;
         }
+        if (!S.epoch_.isEmpty() && TransferPipe.Valid() && Ready.Value().contains("wfxEpoch")) {
+            const auto Flags = Ready.Value()["wfxFlags"].toInt();
+            const auto Epoch = Ready.Value()["wfxEpoch"].toString();
+            ULONG Peer = 0;
+            // The host opens this pipe before sending its hello reply.
+            if (Flags < 1 || Flags > 7 || !(Flags & 3) || Epoch.size() != 32 || Epoch == S.epoch_ ||
+                !GetNamedPipeClientProcessId(TransferPipe.Get(), &Peer) || Peer != S.pid_) return HostError("host-wfx-channel");
+            auto Lane = std::make_unique<State>();
+            const auto Duplicate = [](HANDLE Source, WinHandle& Target) {
+                HANDLE Copy = nullptr;
+                if (!DuplicateHandle(GetCurrentProcess(), Source, GetCurrentProcess(), &Copy, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                    return false;
+                Target.Reset(Copy);
+                return true;
+            };
+            if (!Duplicate(S.process_.Get(), Lane->process_) || !Duplicate(S.job_.Get(), Lane->job_))
+                return HostError("host-wfx-handles");
+            Lane->pipe_ = std::move(TransferPipe);
+            Lane->epoch_ = Epoch;
+            Lane->limits_ = S.limits_;
+            Lane->sessionState_ = ProviderSessionState::Ready;
+            Lane->wfxPlugin_ = S.wfxPlugin_;
+            S.wfxFlags_ = Flags;
+            S.transfers_ = std::move(Lane);
+        }
         if (S.tag_ && S.epoch_.isEmpty()) return HostError("tag-v2-required");
         Owner->Snapshot(); // Seed observations before monitoring can own the channel.
         if (!S.runtime_) S.heartbeat_ = std::jthread([State = &S](std::stop_token Stop) {
@@ -785,13 +842,42 @@ namespace hc::plugins
         if (crypto::Sha256::Hash(Data).toHex()!=Hash) return HostError("tag-art-hash");
         return Data;
     }
-    Result<QJsonObject> PluginProcess::DataCall(WireKind Kind, QJsonObject Request, OperationContext Context)
+    std::string PluginProcess::WfxIdentity() const { return state_->wfxPlugin_; }
+    void PluginProcess::SetWfxBackgroundConsent(bool Allowed) { state_->backgroundConsent_ = Allowed; }
+    int PluginProcess::WfxBackgroundFlags() const { return state_->wfxFlags_; }
+    Result<QJsonObject> PluginProcess::DataCall(WireKind Kind, QJsonObject Request, OperationContext Context, Turn Order)
     {
+        if (!state_->wfxPlugin_.empty() && wfxInteraction_) {
+            auto Job = Context.providerInteractions_ ? Context.interactionStart_ : InteractionStart{};
+            Context.interactionStart_ = [Job, Ui = wfxInteraction_](const ProviderInteractionRequest& Query, const OperationContext& Operation) {
+                return Job && Query.kind_ == ProviderInteractionKind::WfxRequest ? Job(Query, Operation) : Ui(Query, Operation);
+            };
+        }
         if (!IsDataCommand(Kind) || Kind == WireKind::MetadataWrite) return HostError("host-data-command");
         if (state_->tag_ && (Kind != WireKind::MetadataQuery || Request["op"] != "tag.hello"))
             return HostError("tag-use-read-handle");
         if (const auto Stop = Context.Check({"hosted-data"})) return *Stop;
-        auto Lock = state_->acquire(Context); if (!Lock.HasValue()) return Lock.Failure(); return state_->call(Kind, QJsonDocument(Request).toJson(QJsonDocument::Compact), Context);
+        const auto Bytes = QJsonDocument(Request).toJson(QJsonDocument::Compact);
+        const auto Direction = Kind == WireKind::StorageGet ? 1 :
+            Kind == WireKind::StorageMutate && Request["action"] == "put" ? 2 : 0;
+        std::unique_lock<std::timed_mutex> TransferLock;
+        if (auto Lane = state_->transfers_.get(); Lane && (Direction || Kind == WireKind::StorageMutate ||
+            (Kind == WireKind::MetadataQuery && Request["action"] == "disconnect"))) {
+            auto Lock = Lane->acquire(Context, Order);
+            if (!Lock.HasValue()) return Lock.Failure();
+            TransferLock = std::move(Lock.Value());
+            if ((Direction & state_->wfxFlags_) && (!(state_->wfxFlags_ & 4) || state_->backgroundConsent_))
+                return Lane->call(Kind, Bytes, Context);
+        }
+        auto Lock = state_->acquire(Context, Order); if (!Lock.HasValue()) return Lock.Failure();
+        if (Order != Turn::Auxiliary) return state_->call(Kind, Bytes, Context);
+        std::stop_source Stop;
+        const std::stop_callback Chain(Context.stopToken_, [&Stop] { Stop.request_stop(); });
+        Context.stopToken_ = Stop.get_token();
+        { std::lock_guard Guard(state_->auxiliaryMutex_); state_->auxiliary_ = Stop; }
+        const auto Release = qScopeGuard([&] { std::lock_guard Guard(state_->auxiliaryMutex_); state_->auxiliary_.reset(); });
+        // 멈추라는 말을 늦게 듣는 플러그인을 바로 끝내면 전송과 목록까지 끊긴다. 가장 오래 기다린다.
+        return state_->call(Kind, Bytes, Context, {}, 60000);
     }
     Result<QJsonObject> PluginProcess::Configure(std::uint64_t Owner, OperationContext Context)
     {
@@ -810,6 +896,14 @@ namespace hc::plugins
             auto Snapshot = state_->lastSnapshot_; Snapshot.busy_ = true; return Snapshot;
         }
         HostSnapshot Snapshot; Snapshot.processId_ = state_->pid_; Snapshot.failure_ = state_->failure_; Snapshot.forcedTermination_ = state_->forcedTermination_;
+        if (auto Lane = state_->transfers_.get()) {
+            std::unique_lock TransferLock(Lane->mutex_, std::try_to_lock);
+            if (!TransferLock.owns_lock()) Snapshot.busy_ = true;
+            else if (Lane->failure_) {
+                Snapshot.failure_ = Lane->failure_;
+                Snapshot.forcedTermination_ |= Lane->forcedTermination_;
+            }
+        }
         if (state_->process_.Valid()) { DWORD Exit = 0; if (GetExitCodeProcess(state_->process_.Get(), &Exit)) { Snapshot.running_ = WaitForSingleObject(state_->process_.Get(), 0) == WAIT_TIMEOUT; if (!Snapshot.running_) Snapshot.exitCode_ = Exit; } }
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION Accounting{};
         if (state_->job_.Valid() && QueryInformationJobObject(state_->job_.Get(), JobObjectBasicAccountingInformation, &Accounting, sizeof(Accounting), nullptr))
@@ -832,6 +926,14 @@ namespace hc::plugins
             S.viewerRoot_ = S.viewerParent_ = nullptr;
             S.closed_ = true; S.sessionState_ = ProviderSessionState::Closed; S.pipe_.Reset(); S.control_.Reset();
             return;
+        }
+        if (auto Lane = S.transfers_.get()) {
+            std::lock_guard TransferLock(Lane->mutex_);
+            Lane->closed_ = true;
+            Lane->sessionState_ = ProviderSessionState::Closed;
+            Lane->pipe_.Reset();
+            Lane->job_.Reset();
+            Lane->process_.Reset();
         }
         S.heartbeat_.request_stop(); if (S.heartbeat_.joinable()) S.heartbeat_.join();
         std::lock_guard Lock(S.mutex_); if (S.closed_) return;
@@ -865,7 +967,15 @@ namespace hc::plugins
         S.closed_ = true; S.sessionState_ = ProviderSessionState::Closed; S.pipe_.Reset(); S.job_.Reset();
     }
     ProviderSessionSnapshot PluginProcess::Session() const
-    { return {state_->epoch_.toStdString(), state_->sessionState_.load()}; }
+    {
+        auto Status = state_->sessionState_.load();
+        if (auto Lane = state_->transfers_.get()) {
+            const auto Other = Lane->sessionState_.load();
+            if (Status == ProviderSessionState::Ready || Other == ProviderSessionState::Faulted ||
+                (Other == ProviderSessionState::AwaitingInteraction && Status == ProviderSessionState::Busy)) Status = Other;
+        }
+        return {state_->epoch_.toStdString(), Status};
+    }
     Result<QJsonObject> PluginProcess::SessionCall(WireKind Kind, QJsonObject Request, OperationContext Context, QByteArray Binary)
     {
         if (Kind != WireKind::StreamOpen && Kind != WireKind::StreamSeek && Kind != WireKind::StreamClose && Kind != WireKind::ArchiveUpdateBinary)

@@ -200,22 +200,35 @@ namespace hc::storage
             WCHAR name_[1];
         };
         static_assert(offsetof(ArchiveDirectoryRow, name_) == 88);
+        // FILE_ID_INFO ABI. The product keeps the Windows 7 declarations.
+        struct NativeFileIdentity { ULONGLONG volume_; BYTE identifier_[16]; };
+        static_assert(sizeof(NativeFileIdentity) == 24);
+        constexpr auto FileIdentityInfo = static_cast<FILE_INFO_BY_HANDLE_CLASS>(18);
 
         class ArchiveDirectoryCursor final : public IEntryCursor {
         public:
             ArchiveDirectoryCursor(Locator At, ProviderId Provider, std::string Prefix)
                 : at_(std::move(At)), provider_(std::move(Provider)), prefix_(std::move(Prefix)) {}
             ~ArchiveDirectoryCursor() override { if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_); }
+            bool Attach(HANDLE Directory) {
+                if (!DuplicateHandle(GetCurrentProcess(), Directory, GetCurrentProcess(), &handle_,
+                    0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+                NativeFileIdentity Id{};
+                if (GetFileInformationByHandleEx(handle_, FileIdentityInfo, &Id, sizeof Id)) volume_ = Id.volume_;
+                else legacy_ = true;
+                attached_ = true;
+                return true;
+            }
             bool Open(const std::wstring& Path) {
                 handle_ = CreateFileW(Path.c_str(), FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
                 if (handle_ == INVALID_HANDLE_VALUE) return false;
-                struct { ULONGLONG volume_; BYTE identifier_[16]; } Identity{};
+                NativeFileIdentity Identity{};
                 wchar_t FileSystem[32]{};
                 if (!GetVolumeInformationByHandleW(handle_, nullptr, 0, nullptr, nullptr, nullptr, FileSystem, DWORD(std::size(FileSystem)))
                     || (_wcsicmp(FileSystem, L"NTFS") && _wcsicmp(FileSystem, L"ReFS"))
-                    || !GetFileInformationByHandleEx(handle_, static_cast<FILE_INFO_BY_HANDLE_CLASS>(18), &Identity, sizeof(Identity))) return false;
+                    || !GetFileInformationByHandleEx(handle_, FileIdentityInfo, &Identity, sizeof(Identity))) return false;
                 volume_ = Identity.volume_;
                 return refill() == ERROR_SUCCESS;
             }
@@ -232,9 +245,25 @@ namespace hc::storage
                             if (Code) return DirectoryError(Code, provider_, at_.root_, "archive-directory-page");
                             if (ended_) break;
                         }
-                        const auto& Row = *row_;
+                        ArchiveDirectoryRow Row{};
+                        const wchar_t* Text;
+                        if (legacy_) {
+                            const auto& Old = *reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(row_);
+                            Row.next_ = Old.NextEntryOffset;
+                            Row.created_ = Old.CreationTime;
+                            Row.accessed_ = Old.LastAccessTime;
+                            Row.written_ = Old.LastWriteTime;
+                            Row.changed_ = Old.ChangeTime;
+                            Row.size_ = Old.EndOfFile;
+                            Row.attributes_ = Old.FileAttributes;
+                            Row.nameBytes_ = Old.FileNameLength;
+                            Text = Old.FileName;
+                        } else {
+                            memcpy(&Row, row_, offsetof(ArchiveDirectoryRow, name_));
+                            Text = row_->name_;
+                        }
                         row_ = Row.next_ ? reinterpret_cast<const ArchiveDirectoryRow*>(reinterpret_cast<const BYTE*>(row_) + Row.next_) : nullptr;
-                        const auto Name = QString::fromWCharArray(Row.name_, int(Row.nameBytes_ / sizeof(WCHAR)));
+                        const auto Name = QString::fromWCharArray(Text, int(Row.nameBytes_ / sizeof(WCHAR)));
                         if (Name == "." || Name == "..") continue;
                         if (++count_ > Context.EnumerationLimit()) return Error{ErrorCategory::BudgetExceeded, "entry-limit", provider_};
                         const auto Time = [](LARGE_INTEGER Value) { return FILETIME{Value.LowPart, DWORD(Value.HighPart)}; };
@@ -248,6 +277,12 @@ namespace hc::storage
                             Item.id_.revision_ = ResourceRevision{(Item.directory_ ? "directory" : Item.id_.revision_->token_) + ":identity:" + Identity};
                         } else Item.id_.revision_.reset();
                         Item.hints_["archiveWriteTicks"] = std::to_string(Row.written_.QuadPart);
+                        if (attached_ && !legacy_) {
+                            NativeFileIdentity Id{volume_};
+                            memcpy(Id.identifier_, Row.identifier_, sizeof Row.identifier_);
+                            Item.hints_["handleRevision"] = std::string(reinterpret_cast<const char*>(&Id), sizeof Id)
+                                + (Item.directory_ ? std::string("directory") : std::to_string(Row.changed_.QuadPart) + "/" + std::to_string(Row.size_.QuadPart));
+                        }
                         if (Row.tag_) Item.hints_["reparseTag"] = std::to_string(Row.tag_);
                         Page.entries_.push_back(std::move(Item));
                     }
@@ -257,16 +292,21 @@ namespace hc::storage
         private:
             DWORD refill() {
                 constexpr auto ExtendedDirectory = static_cast<FILE_INFO_BY_HANDLE_CLASS>(19);
-                if (GetFileInformationByHandleEx(handle_, ExtendedDirectory, buffer_, DWORD(sizeof(buffer_)))) {
+                if (GetFileInformationByHandleEx(handle_, legacy_ ? FileIdBothDirectoryInfo : ExtendedDirectory, buffer_, DWORD(sizeof(buffer_)))) {
                     row_ = reinterpret_cast<const ArchiveDirectoryRow*>(buffer_); return ERROR_SUCCESS;
                 }
                 const auto Code = GetLastError();
+                if (attached_ && !count_ && !legacy_ && (Code == ERROR_INVALID_PARAMETER || Code == ERROR_NOT_SUPPORTED)) {
+                    legacy_ = true;
+                    return refill();
+                }
                 if (Code != ERROR_NO_MORE_FILES) return Code;
                 ended_ = true; return ERROR_SUCCESS;
             }
             Locator at_; ProviderId provider_; std::string prefix_;
             HANDLE handle_ = INVALID_HANDLE_VALUE;
             ULONGLONG volume_ = 0, buffer_[8192];
+            bool attached_ = false, legacy_ = false;
             const ArchiveDirectoryRow* row_ = nullptr;
             size_t count_ = 0;
             bool ended_ = false;
@@ -966,6 +1006,13 @@ namespace hc::storage
             }
             return Entries;
         }
+    }
+
+    std::unique_ptr<IEntryCursor> NativeDirectoryCursor(void* Directory, Locator At)
+    {
+        auto Cursor = std::make_unique<ArchiveDirectoryCursor>(std::move(At), ProviderId{"local"}, "");
+        if (!Cursor->Attach(Directory)) return {};
+        return Cursor;
     }
 
     std::shared_ptr<IStorageProvider> MakeNativeReadProvider(LocatorKind Kind)

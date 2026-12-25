@@ -39,6 +39,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTabWidget>
@@ -329,8 +330,8 @@ namespace hc::document
 
     // ── 프로젝트 빌드 ────────────────────────────────────────────────────
 
-    SphinxBuildDialog::SphinxBuildDialog( const QString& ProjectLabel, const QString& ProjectRoot, QWidget* Parent )
-        : QDialog( Parent ), projectRoot_( ProjectRoot )
+    SphinxBuildDialog::SphinxBuildDialog( const QString& ProjectLabel, const QString& ProjectRoot, QWidget* Parent, const QString& Computer )
+        : QDialog( Parent ), projectRoot_( ProjectRoot ), remote_( !Computer.isEmpty() )
     {
         setObjectName( "sphinxBuildDialog" );
         setWindowTitle( ProjectLabel.isEmpty() ? tr( "빌드" ) : tr( "빌드 — %1" ).arg( ProjectLabel ) );
@@ -341,10 +342,10 @@ namespace hc::document
         builder_->setCurrentText( Stored.value( QStringLiteral( "build/lastBuilder" ), QStringLiteral( "html" ) ).toString() );
         { auto* Caption = new QLabel( tr( "빌더(&B)" ), this ); Caption->setBuddy( builder_ ); Form->addRow( Caption, builder_ ); }
         output_ = new QLineEdit( this ); output_->setObjectName( "sphinxBuild.output" ); output_->setMinimumWidth( 360 );
-        auto* Browse = new QPushButton( tr( "찾아보기…" ), this );
+        auto* Browse = new QPushButton( tr( "찾아보기…" ), this ); Browse->setVisible( !remote_ );
         auto* Row = new QHBoxLayout; Row->setSpacing( 6 ); Row->addWidget( output_, 1 ); Row->addWidget( Browse );
         { auto* Caption = new QLabel( tr( "출력 위치(&O)" ), this ); Caption->setBuddy( output_ ); Form->addRow( Caption, Row ); }
-        open_ = new QCheckBox( tr( "빌드가 끝나면 그 폴더 열기" ), this ); open_->setObjectName( "sphinxBuild.open" );
+        open_ = new QCheckBox( remote_ ? tr( "빌드가 끝나면 HyperCommander에서 그 폴더 열기" ) : tr( "빌드가 끝나면 그 폴더 열기" ), this ); open_->setObjectName( "sphinxBuild.open" );
         open_->setChecked( Stored.value( QStringLiteral( "build/openWhenDone" ), true ).toBool() );
         Form->addRow( QString(), open_ );
         auto* Hint = new QLabel( tr( "목록에 없는 빌더는 직접 입력할 수 있습니다. 출력 위치가 없으면 만들어집니다. latexpdf · info는 make 목표라 산출물이 "
@@ -357,7 +358,9 @@ namespace hc::document
         Form->addRow( Buttons );
         connect( Buttons, &QDialogButtonBox::accepted, this, &SphinxBuildDialog::accept );
         connect( Buttons, &QDialogButtonBox::rejected, this, &SphinxBuildDialog::reject );
-        hc::ui::ApplyDialogFrame( this, Buttons, { {}, tr( "프로젝트의 conf.py로 Sphinx를 돌립니다. 출력은 빌드 로그에 나오고, 진행 중에는 상태 표시줄에서 취소할 수 있습니다." ), fm::ui::glyph::Refresh } );
+        hc::ui::ApplyDialogFrame( this, Buttons, { {}, remote_
+            ? tr( "%1에 있는 HyperEditor의 Python 환경으로 Sphinx를 돌립니다. 출력은 빌드 로그에 나오고, 진행 중에는 상태 표시줄에서 취소할 수 있습니다." ).arg( Computer )
+            : tr( "프로젝트의 conf.py로 Sphinx를 돌립니다. 출력은 빌드 로그에 나오고, 진행 중에는 상태 표시줄에서 취소할 수 있습니다." ), fm::ui::glyph::Refresh } );
 
         output_->setText( QDir::toNativeSeparators( defaultOutput() ) );
         connect( output_, &QLineEdit::textEdited, this, [ this ] { outputEdited_ = true; refresh(); } );
@@ -381,7 +384,10 @@ namespace hc::document
     void SphinxBuildDialog::refresh()
     {
         // 빌더 이름은 글자 · 숫자 · '-' · '_' 만 받는다( '-' 로 시작하는 옵션 주입을 막는다 ).
-        build_->setEnabled( hc::rst::isValidSphinxBuilderName( Builder() ) && !output_->text().trimmed().isEmpty() );
+        const QString Output = output_->text().trimmed();
+        // 다른 PC 에서는 이 PC 의 현재 폴더를 기준으로 삼을 수 없으므로 드라이브부터 적은 경로만 받는다.
+        static const QRegularExpression Rooted( QStringLiteral( R"(^[A-Za-z]:[\\/].)" ) );
+        build_->setEnabled( hc::rst::isValidSphinxBuilderName( Builder() ) && !Output.isEmpty() && ( !remote_ || Rooted.match( Output ).hasMatch() ) );
     }
 
     void SphinxBuildDialog::accept()

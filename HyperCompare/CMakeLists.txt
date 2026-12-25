@@ -16,7 +16,19 @@ target_link_libraries(hc_compare_core PRIVATE Qt6::Core)
 target_precompile_headers(hc_compare_core PRIVATE stdafx.h)
 target_link_libraries(hc_compare_semantic_worker PRIVATE hc_compare_core)
 
+if(HC_BUILD_HYPERCOMPARE_ONLY)
+    add_subdirectory("${PROJECT_SOURCE_DIR}/commonLibs/remote" remote)
+    qt_add_library(hc_remote_ui STATIC
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/remote/ui/questions.cpp"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/remote/ui/connections.cpp"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/remote/ui/connections.hpp")
+    target_compile_options(hc_remote_ui PRIVATE /utf-8)
+    target_compile_definitions(hc_remote_ui PRIVATE NOMINMAX)
+    target_link_libraries(hc_remote_ui PUBLIC hc_remote_wire Fm::widgets Fm::style Qt6::Widgets bcrypt)
+endif()
+
 qt_add_library(hc_compare_runtime STATIC
+    runtime/compareStorage.cpp runtime/compareStorage.hpp
     runtime/binarySession.cpp runtime/binarySession.hpp
     runtime/largeText.cpp runtime/largeText.hpp
     runtime/largeTextSession.cpp
@@ -49,6 +61,8 @@ qt_add_library(hc_compare_runtime STATIC
     "${PROJECT_SOURCE_DIR}/UniqueLibs/nativeWritableStorage.cpp"
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/documentTextCodec.cpp"
     "${PROJECT_SOURCE_DIR}/commonLibs/document/documentSaveCoordinator.cpp"
+    "${PROJECT_SOURCE_DIR}/commonLibs/operations/fileOperation.cpp"
+    "${PROJECT_SOURCE_DIR}/commonLibs/operations/jobScheduler.cpp"
 )
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     set(_asciiAvx2 "${PROJECT_SOURCE_DIR}/UniqueLibs/document/utf16AsciiPrefixAvx2.cpp")
@@ -57,7 +71,7 @@ if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
 endif()
 target_include_directories(hc_compare_runtime BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
 target_include_directories(hc_compare_runtime PUBLIC "${PROJECT_SOURCE_DIR}")
-target_link_libraries(hc_compare_runtime PUBLIC hc_compare_core Qt6::Core Qt6::Network PRIVATE Qt6::Gui advapi32 shell32 ole32 uuid netapi32 mpr shlwapi)
+target_link_libraries(hc_compare_runtime PUBLIC hc_compare_core hc_remote_client hc_pair Qt6::Core Qt6::Network PRIVATE Qt6::Gui advapi32 shell32 ole32 uuid netapi32 mpr shlwapi)
 target_link_libraries(hc_compare_runtime PRIVATE pcre2-8-static)
 target_precompile_headers(hc_compare_runtime PRIVATE runtime/stdafx.h)
 
@@ -85,7 +99,7 @@ qt_add_library(hc_compare_widgets STATIC widgets/directoryMergeDialog.cpp widget
     widgets/docxCompareView.cpp widgets/docxCompareView.hpp
     widgets/mergeController.cpp widgets/mergeController.hpp widgets/scrollSynchronizer.cpp widgets/scrollSynchronizer.hpp
     widgets/findBar.cpp widgets/findBar.hpp widgets/overviewBar.cpp widgets/overviewBar.hpp)
-target_link_libraries(hc_compare_widgets PUBLIC hc_compare_runtime Qt6::Widgets PRIVATE hc_scintilla hc_lexilla fmstyle Fm::widgets Qt6::Concurrent Qt6::PrintSupport)
+target_link_libraries(hc_compare_widgets PUBLIC hc_compare_runtime hc_remote_ui Qt6::Widgets PRIVATE hc_scintilla hc_lexilla fmstyle Fm::widgets Qt6::Concurrent Qt6::PrintSupport)
 target_precompile_headers(hc_compare_widgets PRIVATE stdafx.h)
 
 qt_add_executable(HyperCompare WIN32 main.cpp)

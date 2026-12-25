@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
 #include "solFavoriteDirMgr.hpp"
 #include "shellFolderToken.hpp"
+#include "remote/favorite.hpp"
+#include "remote/panelSessions.hpp"
+#include "UIs/dlgOpts.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
@@ -15,6 +18,8 @@
 #include "qtMessageDialog.hpp"
 
 DECLARE_CMNLIBSV2_NAMESPACE
+
+namespace RemotePanel = hc::remote::panel;
 
 ///////////////////////////////////////////////////////////////////////////////
 ///
@@ -103,8 +108,11 @@ bool CFavoriteDirMgr::ApplyConfiguration( QVector<TyFavoriteDir> Items, TyEnDriv
     return ApplyConfiguration(std::move(Items), DrivesOn, shellPathsOn_, shellPaths_);
 }
 
-bool CFavoriteDirMgr::ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrivesOn DrivesOn, TyEnDrivesOn ShellPathsOn, QStringList ShellPaths)
+bool CFavoriteDirMgr::ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrivesOn DrivesOn, TyEnDrivesOn ShellPathsOn, QStringList ShellPaths,
+                                          std::optional<TyEnDrivesOn> ConnectionsOn)
 {
+    const auto PreviousConnections = connectionsOn_;
+    connectionsOn_ = ConnectionsOn.value_or(connectionsOn_);
     const auto PreviousShellOn = shellPathsOn_;
     const auto PreviousShellPaths = shellPaths_;
     const auto PreviousSettings = hc::settings::AppSettings().Read( hc::settings::Section::Favorites );
@@ -120,6 +128,7 @@ bool CFavoriteDirMgr::ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrive
     hc::settings::AppSettings().Put( hc::settings::Section::Favorites, PreviousSettings );
     vecItems_ = PreviousItems;
     drivesOn_ = PreviousDrives;
+    connectionsOn_ = PreviousConnections;
     shellPathsOn_ = PreviousShellOn;
     shellPaths_ = PreviousShellPaths;
     return false;
@@ -134,13 +143,52 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     using fm::style::Token;
     // Header row (board Prop-Fav-Menu): title only, never the active item.
-    const auto Header = Menu->addAction( fm::style::glyphIcon( fm::style::Glyph::Folder, Colors[ Token::Fg3 ] ), QObject::tr( "폴더 즐겨찾기" ) );
+    const auto Header = Menu->addAction( fm::style::glyphIcon( fm::style::Glyph::Folder, Colors[ Token::Folder ] ), QObject::tr( "폴더 즐겨찾기" ) );
     Header->setEnabled( false );
+    Header->setProperty( "fm.menuCaption", true );
     Menu->addSeparator();
 
+    const auto Profiles = hc::settings::AppSettings().Read(hc::settings::Section::Connections).toObject();
+    const auto Connections = [&] {
+        const auto Items = Profiles["items"].toArray();
+        if (Items.isEmpty()) return;
+        auto* Servers = Menu->addMenu(fm::style::glyphIcon(fm::style::Glyph::Server, Colors[Token::Fg2]), tr("연결(&N)"));
+        Servers->setObjectName("hc.favorites.connections");
+        const auto AddGroup = [&](const QString& Folder, const QString& Title) {
+            bool First = true;
+            for (const auto& Value : Items) {
+                const auto Item = Value.toObject();
+                if (Item["type"] != "sftp" || Item["folder"].toString() != Folder) continue;
+                if (First && !Title.isEmpty()) {
+                    auto* Caption = Servers->addAction(QString(Title).replace('&', "&&"));
+                    Caption->setEnabled(false);
+                    Caption->setProperty("fm.menuCaption", true);
+                }
+                First = false;
+                RemotePanel::ConnectionAction(Servers, Item, [](const QString& Path) {
+                    TyStCommandMgr::GetInstance()->ProcessFavoriteDir("cd " + Path, Path);
+                });
+            }
+        };
+        AddGroup({}, {});
+        for (const auto& Value : Profiles["folders"].toArray()) {
+            const auto Folder = Value.toObject();
+            AddGroup(Folder["id"].toString(), Folder["name"].toString());
+        }
+        Servers->addSeparator();
+        auto* Window = Menu->parentWidget() ? Menu->parentWidget()->window() : Menu;
+        RemotePanel::AddConnection(Servers, Window);
+        auto* Manage = Servers->addAction(tr("연결 관리…"));
+        connect(Manage, &QAction::triggered, Window, [Window] {
+            QMainOpts Options(Window);
+            Options.ShowSearchPage("connections");
+            Options.exec();
+        });
+    };
     if( drivesOn_ == DRIVES_ON_TOP )
         createDrives( Menu );
     if( shellPathsOn_ == DRIVES_ON_TOP ) createShellPaths(Menu);
+    if (connectionsOn_ == DRIVES_ON_TOP) Connections();
 
     // Items 1~9 get their number as the menu mnemonic; the target path is the right-hand tail.
     const QFontMetrics Metrics( Menu->font() );
@@ -150,6 +198,45 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
         ++Number;
         auto Name = Dir.Name; Name.replace( '&', QStringLiteral( "&&" ) );
         const auto Caption = Number <= 9 ? QStringLiteral( "&%1  %2" ).arg( Number ).arg( Name ) : QStringLiteral( "    %1" ).arg( Name );
+        if (RemotePanel::IsRemote(Dir.Path)) {
+            const auto Key = Dir.Path.section('/', 2, 2);
+            const bool Peer = RemotePanel::IsPeer(Dir.Path), Missing = RemotePanel::FavoriteMissing(Dir.Path, Profiles);
+            const auto Display = RemotePanel::FavoriteLabel(Dir.Path, Profiles);
+            const auto Icon = fm::style::glyphIcon(Peer ? fm::style::Glyph::Computer : fm::style::Glyph::Server, Colors[Missing ? Token::Fg3 : Token::Fg2]);
+            const auto Id = QStringLiteral("hc.favorites.remote.%1").arg(Number);
+            if (Missing) {
+                auto* Repair = Menu->addMenu(Icon, Caption + '\t' + (Peer ? tr("등록되지 않은 PC") : tr("삭제된 연결")));
+                Repair->menuAction()->setObjectName(Id);
+                Repair->menuAction()->setProperty("fm.menuMuted", true);
+                Repair->addAction(Peer ? tr("이 PC의 등록이 삭제되었습니다. 위치 메뉴의 ‘PC 추가’로 다시 등록하세요.")
+                    : tr("연결이 삭제되었습니다. 다른 연결을 지정하세요."))->setEnabled(false);
+                for (const auto& Value : Peer ? QJsonArray{} : Profiles["items"].toArray()) {
+                    const auto Item = Value.toObject();
+                    auto* Replace = Repair->addAction(Item["name"].toString().replace('&', "&&") + '\t' + Item["host"].toString());
+                    Replace->setObjectName("hc.favorites.replace");
+                    connect(Replace, &QAction::triggered, this, [this, Dir, Key, Item] {
+                        auto Updated = Dir;
+                        const auto Old = "sftp://" + Key + '/';
+                        const auto New = "sftp://" + Item["id"].toString() + '/';
+                        Updated.Path.replace(0, Old.size(), New);
+                        if (Updated.Command.startsWith("cd " + Old, Qt::CaseInsensitive))
+                            Updated.Command.replace(3, Old.size(), New);
+                        SetItem(Updated);
+                    });
+                }
+                Repair->addSeparator();
+                connect(Repair->addAction(tr("항목 삭제")), &QAction::triggered, this, [this, Dir] { RemoveItem(Dir.Name); });
+            } else {
+                auto* Open = Menu->addAction(Icon, Caption + '\t' + Metrics.elidedText(Display, Qt::ElideMiddle, 220).replace('&', "&&"));
+                Open->setObjectName(Id);
+                Open->setToolTip(Display);
+                Open->setProperty("fm.afterLabelIcon", RemotePanel::StatusIcon(Menu, RemotePanel::Sessions::Shared().Status(Key)));
+                connect(Open, &QAction::triggered, this, [Dir] {
+                    TyStCommandMgr::GetInstance()->ProcessFavoriteDir(Dir.Command, Dir.Path);
+                });
+            }
+            continue;
+        }
         const auto Tail = Metrics.elidedText( QDir::toNativeSeparators( Dir.Path ), Qt::ElideMiddle, 220 );
         const bool Network = Dir.Path.startsWith( QStringLiteral( "\\\\" ) ) || Dir.Path.startsWith( QStringLiteral( "//" ) );
         const auto Ac = Menu->addAction( fm::style::glyphIcon( Network ? fm::style::Glyph::Drive : fm::style::Glyph::Folder, Network ? Colors[ Token::KExe ] : Colors[ Token::Folder ] ),
@@ -164,6 +251,7 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
         createDrives( Menu );
 
     if( shellPathsOn_ == DRIVES_ON_BOTTOM ) createShellPaths(Menu);
+    if (connectionsOn_ == DRIVES_ON_BOTTOM) Connections();
 
     // 즐겨찾기 목록의 마지막 묶음. 설정과 무관하게 늘 보인다.
     createSystemTools( Menu );
@@ -190,6 +278,8 @@ bool CFavoriteDirMgr::doRefresh()
     const auto Favorites = hc::settings::AppSettings().Read(hc::settings::Section::Favorites).toObject();
     const auto Position = Favorites["drivesOn"].toString(hc::defaults::DefaultValue("favorites/drivesOn").toString());
     drivesOn_ = Position == "top" ? DRIVES_ON_TOP : Position == "bottom" ? DRIVES_ON_BOTTOM : static_cast<TyEnDrivesOn>(0);
+    const auto ConnectionPosition = Favorites["connectionsOn"].toString();
+    connectionsOn_ = ConnectionPosition == "top" ? DRIVES_ON_TOP : ConnectionPosition == "none" ? DRIVES_ON_NONE : DRIVES_ON_BOTTOM;
     const auto ShellPosition = Favorites["shellPathsOn"].toString();
     shellPathsOn_ = ShellPosition == "top" ? DRIVES_ON_TOP : ShellPosition == "bottom" ? DRIVES_ON_BOTTOM : DRIVES_ON_NONE;
     shellPaths_.clear();
@@ -213,6 +303,7 @@ bool CFavoriteDirMgr::doSaveSettings()
     QJsonArray Items;
     for (const auto& Item : vecItems_) Items.append(QJsonObject{{"name",Item.Name},{"command",Item.Command},{"path",Item.Path}});
     return hc::settings::AppSettings().Put(hc::settings::Section::Favorites, QJsonObject{{"items",Items},
+        {"connectionsOn", connectionsOn_ == DRIVES_ON_TOP ? "top" : connectionsOn_ == DRIVES_ON_BOTTOM ? "bottom" : "none"},
         {"shellPathsOn", shellPathsOn_ == DRIVES_ON_TOP ? "top" : shellPathsOn_ == DRIVES_ON_BOTTOM ? "bottom" : "none"},
         {"shellPaths", QJsonArray::fromStringList(shellPaths_)},
         {"drivesOn",drivesOn_ == DRIVES_ON_TOP ? "top" : drivesOn_ == DRIVES_ON_BOTTOM ? "bottom" : "none"}});

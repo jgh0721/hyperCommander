@@ -16,6 +16,15 @@ namespace hc::document
     // Captured on the GUI owner; called only by a worker, without live widgets.
     using DocumentEncoder = std::function<storage::Result<QByteArray>(storage::OperationContext)>;
     struct ImageBook;
+    // Geometry of the current remote page. No original bytes enter the viewer process.
+    struct PeerSheet
+    {
+        QSize original_;
+        int pages_ = 0, page_ = 0;
+        QString text_;
+        QVector<QRectF> boxes_;
+        bool pdf_ = false;
+    };
     struct TextInput
     {
         QString path_, text_;
@@ -30,6 +39,7 @@ namespace hc::document
         // Only the beginning was read; the size of the whole file.
         qint64 prefixTotal_ = -1;
         QImage image_;
+        std::shared_ptr<PeerSheet> sheet_;
         bool partialImage_ = false;
         std::shared_ptr<QTemporaryFile> pdfBacking_;
         QSize deferredOriginalSize_;

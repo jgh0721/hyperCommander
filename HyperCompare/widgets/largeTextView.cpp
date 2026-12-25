@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
+#include "runtime/compareStorage.hpp"
 #include "largeTextView.hpp"
+#include "remoteCompareSave.hpp"
 #include <QDir>
 #include "comparePalette.hpp"
 #include "compareSyntax.hpp"
@@ -109,7 +111,7 @@ namespace hc::compare
         auto* panes = new QHBoxLayout(); panes_ = panes; box->addLayout(panes, 1);
         for (int side = 0; side < 2; ++side) {
             auto* paneWidget = new QWidget(this); paneWidgets_[side] = paneWidget; auto* pane = new QVBoxLayout(paneWidget); pane->setContentsMargins(0, 0, 0, 0); panes->addWidget(paneWidget, 1);
-            auto* label = new QLabel(QDir::toNativeSeparators(value_->documents_[side].original_.path_), this); titles_[side] = label; label->setTextFormat(Qt::PlainText); label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); pane->addWidget(label);
+            auto* label = new QLabel(CompareDisplay(value_->documents_[side].original_.path_), this); titles_[side] = label; label->setTextFormat(Qt::PlainText); label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); pane->addWidget(label);
             auto* row = new QHBoxLayout(); pane->addLayout(row); row->addWidget(new QLabel(tr("시작 줄"), this));
             lines_[side] = new QSpinBox(this); lines_[side]->setObjectName(side ? "largeLineRight" : "largeLineLeft"); row->addWidget(lines_[side]);
             auto* previous = new QPushButton(tr("이전"), this); auto* next = new QPushButton(tr("다음"), this); auto* go = new QPushButton(tr("이동"), this);
@@ -246,7 +248,7 @@ namespace hc::compare
         for (int side = 0; side < 2; ++side) {
             const bool source = merging() && value_->session_->pair_[side] != value_->session_->result_;
             lines_[side]->setRange(1, std::max(1, int(value_->lines_[side].size()))); lines_[side]->setEnabled(!Busy()); editors_[side]->send(SCI_SETREADONLY, Busy() || source || displayReadOnly_);
-            titles_[side]->setText((value_->session_ ? value_->session_->titles_[value_->session_->pair_[side]] + " — " : QString{}) + QDir::toNativeSeparators(value_->documents_[side].original_.path_) + "\n" + value_->documents_[side].original_.encoding_ + (value_->documents_[side].original_.bom_ ? tr(" · BOM 있음") : tr(" · BOM 없음")));
+            titles_[side]->setText((value_->session_ ? value_->session_->titles_[value_->session_->pair_[side]] + " — " : QString{}) + CompareDisplay(value_->documents_[side].original_.path_) + "\n" + value_->documents_[side].original_.encoding_ + (value_->documents_[side].original_.bom_ ? tr(" · BOM 있음") : tr(" · BOM 없음")));
             findChild<QPushButton*>(side ? "largeSaveRight" : "largeSaveLeft")->setEnabled(!Busy() && !source && !displayReadOnly_);
             findChild<QPushButton*>(side ? "largeMergeRight" : "largeMergeLeft")->setEnabled(!Busy() && !source && !displayReadOnly_);
         }
@@ -273,6 +275,32 @@ namespace hc::compare
             // A completed disk commit is not rolled back by a later page-load or
             // editor admission failure. Keep its new expected revision.
             if (Saved >= 0 && response.comparison_) { value_ = response.comparison_; saved_[Saved] = value_->documents_[Saved]; if (value_->session_) { const auto index = value_->session_->pair_[Saved]; savedAll_[index] = value_->documents_[Saved]; if (index == value_->session_->result_) resultNeverSaved_ = false; } }
+            if (!response.error_.isEmpty() && Saved >= 0 && !response.comparison_ && RemotePath(value_->documents_[Saved].original_.path_)) {
+                controls();
+                const auto Document = value_->documents_[Saved];
+                ReviewRemoteSave(this, status_, Document.original_, response.error_,
+                    [Document, Input = input_](Snapshot Target, const Budget &Limits) {
+                        auto Edited = Document;
+                        Edited.original_ = Target;
+                        return SaveLargeText(Input, Edited, Limits).snapshot_;
+                    }, [this, Saved, Current = value_](const Snapshot &Updated) {
+                        if (value_ != Current || Busy() || pageDirty_[Saved]) return;
+                        auto Next = std::make_shared<LargeTextComparison>(*value_);
+                        Next->documents_[Saved].original_ = Updated;
+                        saved_[Saved] = Next->documents_[Saved];
+                        if (Next->session_) {
+                            auto Session = std::make_shared<LargeTextSession>(*Next->session_);
+                            const auto Index = Session->pair_[Saved];
+                            Session->documents_[Index] = savedAll_[Index] = saved_[Saved];
+                            Next->session_ = Session;
+                        }
+                        value_ = Next;
+                        controls();
+                        if (stateChanged_) stateChanged_();
+                    });
+                if (stateChanged_) stateChanged_();
+                return;
+            }
             if (!response.error_.isEmpty()) { controls(); status_->setText(response.error_ + (response.recovery_.isEmpty() ? QString{} : tr(" · 복구 기록: ") + response.recovery_.first().toString())); if (stateChanged_) stateChanged_(); return; }
             if (response.match_ && !response.match_->found_) { lastMatch_ = {}; controls(); status_->setText(tr("전체 파일에서 일치하는 텍스트가 없습니다.")); if (stateChanged_) stateChanged_(); return; }
             std::vector<std::shared_ptr<void>> admissions;
@@ -312,6 +340,10 @@ namespace hc::compare
                 if (position) { const auto size = editor->send(SCI_GETLENGTH); editor->send(SCI_SETSEL, std::min((*position)[side].anchor_, size), std::min((*position)[side].current_, size)); editor->send(SCI_SETFIRSTVISIBLELINE, (*position)[side].first_); }
             }
             loading_ = false; SetTextFont(textFont_); controls(); status_->setText(tr("전체 파일 비교: %1개 차이 · 최대 400줄/1 MiB씩 표시 · 앞 페이지 구문 문맥 유지 · 저장 전 원본 보존").arg(value_->changes_.size()));
+            quint64 Received = 0;
+            for (const auto &Document : value_->documents_)
+                if (RemotePath(Document.original_.path_)) Received += Document.original_.entry_.size_;
+            if (Received) status_->setText(status_->text() + tr(" · 받은 양 %1").arg(QLocale().formattedDataSize(Received, 1, QLocale::DataSizeSIFormat)));
             if (merging()) status_->setText(tr("미해결 충돌: %1 · %2 · ").arg(LargeTextUnresolved(*value_)).arg(value_->session_->reviewRequired_ ? tr("RESULT 전체 수동 검토 필요") : tr("충돌 선택 가능")) + status_->text());
             if (merging()) status_->setText(status_->text() + (CanSave() ? tr(" · 저장 가능 ") : tr(" · 저장 차단 ")) + input_.output_);
             if (!value_->saveWarnings_.isEmpty() || !value_->saveRecovery_.isEmpty()) status_->setText(status_->text() + tr(" · 저장 확인: ") + QString::fromUtf8(QJsonDocument(QJsonObject{{"warnings", value_->saveWarnings_}, {"recovery", value_->saveRecovery_}}).toJson(QJsonDocument::Compact)));

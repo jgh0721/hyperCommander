@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "../commonLibs/Qt/sha256.hpp"
+#include "UniqueLibs/document/remotePath.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -26,7 +27,7 @@ public:
         if(!Lock.tryLock(5000))return Failed;
         QLocalSocket Peer;Peer.connectToServer(Name);
         if(Peer.waitForConnected(300)){
-            QJsonArray Paths;for(const auto& File:Files)Paths.append(File.isEmpty()?QString{}:QFileInfo(File).absoluteFilePath());
+            QJsonArray Paths;for(const auto& File:Files)Paths.append(File.isEmpty() || hc::document::RemotePath(File) || !hc::document::RemoteFolder(File).isEmpty() ? File : QFileInfo(File).absoluteFilePath());
             const auto Message=QJsonDocument(Paths).toJson(QJsonDocument::Compact)+'\n';
             if(Message.size()>1024*1024)return Failed;
             Peer.write(Message);if(!Peer.waitForBytesWritten(5000))return Failed;
@@ -50,7 +51,7 @@ public:
                     for(const auto& Value:Document.array()){
                         if(!Value.isString()){Peer->abort();return;}
                         const auto Path=Value.toString();
-                        if(Path.contains(QChar::Null)||(!Path.isEmpty()&&!QFileInfo(Path).isAbsolute())){Peer->abort();return;}
+                        if(Path.contains(QChar::Null)||(!Path.isEmpty()&&!hc::document::RemotePath(Path)&&hc::document::RemoteFolder(Path).isEmpty()&&!QFileInfo(Path).isAbsolute())){Peer->abort();return;}
                         Files.append(Path);
                     }
                     if(!open_){Peer->abort();return;}

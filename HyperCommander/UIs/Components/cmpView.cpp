@@ -8,6 +8,7 @@
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
+#include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/inputGate.hpp"
 #include "commonLibs/view/listIconSize.hpp"
 #include <QtConcurrent/QtConcurrentRun>
@@ -24,6 +25,8 @@
 #include "cmnHCUtils.hpp"
 #include "commandMgr.hpp"
 #include "commandUiBridge.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
+#include <QScopedValueRollback>
 #include "audio/audioSession.hpp"
 #include "qtitanColumnAdapter.hpp"
 #include "qtitanColumnAlignment.hpp"
@@ -68,6 +71,15 @@
 namespace {
 using namespace fm::filelist;
 using namespace fm::filelist::detail;
+// OLE can replace QMimeData in the same process. Only export an opaque token,
+// and keep the immutable provider snapshots alive for the nested drag loop.
+struct RemoteDrag
+{
+    QByteArray token_;
+    QStringList paths_;
+    std::vector<hc::operations::OperationSource> sources_;
+};
+thread_local RemoteDrag* activeRemoteDrag = nullptr;
 QString FilePanelDragToken(QWidget* View)
 {
     QObject* Owner = View;
@@ -3148,6 +3160,17 @@ QStringList CGridView::DragPaths(const QModelIndex& Index) const
     const auto Item = model_->GetFileInfo(Source);
     // Shell menus may fall back to the current directory; drags must never do so.
     if (!Item || Item->Name_ == "..") return {};
+    if (Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)) {
+        const auto* Native = qobject_cast<CFSModel*>(model_);
+        if (!Native || !Native->CanUseSnapshot() || Native->WorkspaceLocation().kind_ != hc::storage::LocatorKind::Plugin) return {};
+        QStringList Paths;
+        for (const auto& At : IsSourceSelected(Source) ? SelectedSourceIndexes() : QModelIndexList{Source}) {
+            auto Selected = model_->GetFileInfo(At);
+            if (!Selected || Selected->Name_ == ".." || !Selected->storageEntry_) return {};
+            Paths.append(hc::remote::panel::Path(Selected->storageEntry_->locator_));
+        }
+        return Paths;
+    }
     return ShellMenuPaths(Source, IsSourceSelected(Source));
 }
 
@@ -3156,12 +3179,21 @@ QString CGridView::FileDropDirectory(const QModelIndex& Index, bool SameView) co
     const auto* Native = qobject_cast<CFSModel*>(model_);
     if (!Native || !Native->CanUseSnapshot() || IsEditing()) return {};
     const auto Kind = Native->WorkspaceLocation().kind_;
-    if (!Native->IsSearchResults() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
+    const bool Remote = Kind == hc::storage::LocatorKind::Plugin && hc::remote::panel::IsRemote(Native->WorkspaceLocation())
+        && Native->GetRoot() && Native->GetRoot()->WriteProvider();
+    if (!Remote && !Native->IsSearchResults() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
     auto Source = Index;
     while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model())) Source = Proxy->mapToSource(Source);
     if (Source.isValid()) {
         if (Source.model() != model_) return {};
         const auto Item = model_->GetFileInfo(Source);
+        if (Remote && Item && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
+            if (Item->Name_ == "..") {
+                const auto Parent = hc::remote::panel::Up(Native->WorkspaceLocation());
+                return Parent ? hc::remote::panel::Path(*Parent) : QString{};
+            }
+            return Item->storageEntry_ ? hc::remote::panel::Path(Item->storageEntry_->locator_) : QString{};
+        }
         if (Item && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY))
             return QDir::cleanPath(QDir::fromNativeSeparators(Native->GetFileFullPath(Source)));
         // 평면 보기: 파일 위에 놓으면 그 파일이 있는 폴더다.
@@ -3172,6 +3204,7 @@ QString CGridView::FileDropDirectory(const QModelIndex& Index, bool SameView) co
     if (!SameView && Native->IsFlatListing()) return QDir::cleanPath(QDir::fromNativeSeparators(Native->FlatBase()));
     // Search results have no background destination; same-view drops require a folder.
     if (SameView || Native->IsSearchResults()) return {};
+    if (Remote) return hc::remote::panel::Path(Native->WorkspaceLocation());
     return QDir::cleanPath(QDir::fromNativeSeparators(Native->GetCurrentPathWithRoot()));
 }
 
@@ -3182,7 +3215,7 @@ Qt::DropAction CGridView::ChooseFileDropAction(int Count, const QString& Destina
     auto* Layout = new QVBoxLayout(Header); Layout->setContentsMargins(28, 8, 16, 8); Layout->setSpacing(4);
     auto* CountLabel = new QLabel(tr("%1개 항목").arg(Count), Header);
     auto* TargetLabel = new QLabel(Header); TargetLabel->setObjectName("hc.fileDropDestination");
-    const auto Target = QDir::toNativeSeparators(Destination);
+    const auto Target = hc::remote::panel::IsRemote(Destination) ? Destination : QDir::toNativeSeparators(Destination);
     // Bound long UNC paths without hiding their full value from hover/assistive tools.
     const auto Available = screen() ? screen()->availableGeometry().width() : 800;
     TargetLabel->setText(TargetLabel->fontMetrics().elidedText(tr("대상  %1").arg(Target), Qt::ElideMiddle, qMin(440, Available - 100)));
@@ -3585,11 +3618,36 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                     Button, Qt::NoButton, Mouse->modifiers());
                 QCoreApplication::sendEvent(Watched, &Release);
                 resetRenameClicks();
-                auto* Mime = new hc::ui::FileDragMime(Paths);
+                RemoteDrag Data;
+                const bool Remote = hc::remote::panel::IsRemote(Paths.front());
+                if (Remote) {
+                    auto* Native = qobject_cast<CFSModel*>(model_);
+                    if (!Native || !Native->CanUseSnapshot() || !Native->GetRoot()) return true;
+                    QSet<QString> Wanted(Paths.begin(), Paths.end());
+                    for (int Row = 0; Row < Native->rowCount() && !Wanted.isEmpty(); ++Row) {
+                        const auto File = Native->GetFileInfo(Native->index(Row, 0));
+                        if (!File || File->Name_ == ".." || !File->storageEntry_) continue;
+                        const auto& Entry = *File->storageEntry_;
+                        if (!Wanted.remove(hc::remote::panel::Path(Entry.locator_))) continue;
+                        Data.sources_.push_back({Entry, Native->ProviderFor(Entry), Native->GetRoot()->WriteProvider()});
+                    }
+                    if (!Wanted.isEmpty() || Data.sources_.size() != size_t(Paths.size())) return true;
+                    Data.paths_ = Paths;
+                    Data.token_ = QUuid::createUuid().toByteArray();
+                }
+                QScopedValueRollback<RemoteDrag*> Active(activeRemoteDrag, Remote ? &Data : nullptr);
+                QMimeData* Mime = nullptr;
                 // 휴지통에서 끌면 원래 이름으로 꺼낸다. 이때만 이동도 허용한다.
                 const auto* Listing = qobject_cast<CFSModel*>(model_);
-                const bool FromBin = Listing && Listing->IsRecycleView();
-                if (FromBin) Mime->SetNameMap(hc::recycle::FileNameMap(Paths));
+                const bool FromBin = !Remote && Listing && Listing->IsRecycleView();
+                if (Remote) {
+                    Mime = new QMimeData;
+                    Mime->setData("application/x-hypercommander-remote", Data.token_);
+                } else {
+                    auto* Files = new hc::ui::FileDragMime(Paths);
+                    if (FromBin) Files->SetNameMap(hc::recycle::FileNameMap(Paths));
+                    Mime = Files;
+                }
                 auto* Drag = new QDrag(this); Drag->setMimeData(Mime);
                 Mime->setData("application/x-hypercommander-drag-button", Button == Qt::RightButton ? "right" : "left");
                 Mime->setData("application/x-hypercommander-source-panel", FilePanelDragToken(this).toUtf8());
@@ -3730,6 +3788,8 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
             Paths.append(QDir::cleanPath(QDir::fromNativeSeparators(Url.toLocalFile())));
         }
         Paths.removeDuplicates();
+        const bool Internal = activeRemoteDrag && Drop->mimeData()->data("application/x-hypercommander-remote") == activeRemoteDrag->token_;
+        if (Internal) Paths = activeRemoteDrag->paths_;
         auto Allowed = Drop->possibleActions() & (Qt::CopyAction | Qt::MoveAction | Qt::LinkAction);
         const auto Offered = Allowed;
         const bool FromBin = !Paths.isEmpty() && std::all_of(Paths.begin(), Paths.end(), [](const auto& Path) { return hc::recycle::Locate(Path).kind_ == hc::recycle::Place::Kind::Item; });
@@ -3779,9 +3839,8 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
             Drop->accept(); return true;
         }
         const auto Destination = FileDropDirectory(Index, SamePanel);
-        const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) {
-            return Destination.compare(Path, Qt::CaseInsensitive) == 0 || Destination.startsWith(Path + '/', Qt::CaseInsensitive);
-        });
+        if (Internal || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
+        const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) { return hc::remote::panel::Holds(Path, Destination); });
         if (Paths.isEmpty() || Destination.isEmpty() || Recursive || !Allowed) { Reject(); return true; }
         auto Action = Allowed.testFlag(Qt::CopyAction) ? Qt::CopyAction : Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::LinkAction;
         if (Event->type() == QEvent::Drop) {
@@ -3791,7 +3850,7 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
             if (!Alive || Action == Qt::IgnoreAction) { Drop->ignore(); return true; }
             auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
             if (!Bridge) { Drop->ignore(); return true; }
-            Bridge->DropFiles(Paths, Destination, Action);
+            Bridge->DropFiles(Paths, Destination, Action, Internal ? activeRemoteDrag->sources_ : std::vector<hc::operations::OperationSource>{});
             // HC owns source removal in its asynchronous move job. The source
             // application must not delete it again when the OLE loop returns.
             if (Action == Qt::MoveAction) Action = Qt::TargetMoveAction;
@@ -4527,6 +4586,7 @@ void CGridView::connectAutomaticColumns(CFSModel* Model)
     connect(Model, &CFSModel::PrepareDirectoryColumns, this,
         [this, Model](const QString& Path, CFSModel::DirectoryColumnSelector& Select) {
             if (model_ != Model || !canSelectAutomaticColumns() || Model->IsSearchResults() || Model->HasPlaceholder()) return;
+            if (Path.startsWith("sftp://") || Path.startsWith("wfx:")) return;
             hc::startup::Span Trace("listing.columns.plan");
             const auto Query = automaticColumnQuery(*Model, Path, true);
             if (!Query) return;
@@ -4585,6 +4645,72 @@ void CGridView::requestAutomaticColumns()
     auto* Model = qobject_cast<CFSModel*>(model_);
     if (!Model || Model->IsLoading() || Model->HasPlaceholder() || Model->IsSearchResults() || !canSelectAutomaticColumns()) return;
     const auto Path = Model->ColumnPolicyPath();
+    if (const auto Mounted = hc::wfx::Mounts::Shared().Find(Model->WorkspaceLocation())) {
+        // 플러그인이 정한 기본 보기. 다 읽기 전에는 바꾸지 않고, 없으면 보던 열을 그대로 쓴다.
+        const auto Info = Mounted->Info();
+        if (!Info->ready_ || !Info->view_ || ColumnProfile().id_ == Info->view_->id_) return;
+        automaticColumnsStop_.request_stop();
+        ++automaticColumnsGeneration_;
+        if (!automaticColumnsBase_) automaticColumnsBase_ = ColumnProfile();
+        automaticColumnsSignature_.clear();
+        automaticColumnRule_ = -1;
+        const QScopedValueRollback Guard(applyingAutoColumns_, true);
+        if (ApplyColumnProfile(*Info->view_)) emit sigAutomaticColumnsChanged(true);
+        return;
+    }
+    if (Path.startsWith("sftp://") && Model->WorkspaceLocation().kind_ == hc::storage::LocatorKind::Plugin) {
+        const QUuid RemoteId("17df1442-93bc-4bff-97fb-bc457af997be");
+        if (ColumnProfile().id_ == RemoteId) return;
+        automaticColumnsStop_.request_stop();
+        ++automaticColumnsGeneration_;
+        if (!automaticColumnsBase_) automaticColumnsBase_ = ColumnProfile();
+        automaticColumnsSignature_.clear();
+        automaticColumnRule_ = -1;
+        auto Profile = hc::columns::DefaultProfile();
+        Profile.id_ = RemoteId;
+        Profile.title_ = tr("원격");
+        Profile.columns_.resize(5);
+        auto &Permissions = Profile.columns_[2], &Owner = Profile.columns_[3];
+        Permissions.id_ = QUuid("ac36a8bd-2f4a-49eb-8141-1f1918b9c529");
+        Permissions.fieldId_ = "file.remote.permissions"; Permissions.title_ = tr("권한");
+        Owner.id_ = QUuid("7284d36e-7ea1-41b3-bc81-3cfa07666926");
+        Owner.fieldId_ = "file.remote.owner"; Owner.title_ = tr("소유자");
+        Permissions.alignment_ = Owner.alignment_ = Qt::AlignLeft;
+        Profile.columns_[4].title_ = tr("수정한 날짜");
+        // 열이 다섯이라 이름이 좁아진다. 날짜의 초와 크기의 소수 둘째 자리는 이름에 자리를 내준다.
+        Profile.columns_[1].format_.precision_ = 1;
+        Profile.columns_[4].format_.datePattern_ = "yyyy-MM-dd HH:mm";
+        // 보던 정렬을 이어 간다. 이 열 세트에 없는 열이면 이름 순이다.
+        const auto Before = ColumnProfile();
+        QVector<hc::columns::SortDefinition> Sorts;
+        for (const auto& Sort : Before.sorts_)
+            for (const auto& Old : Before.columns_)
+                if (Old.id_ == Sort.columnId_)
+                    for (const auto& New : Profile.columns_)
+                        if (New.fieldId_ == Old.fieldId_) Sorts.append({New.id_, Sort.order_});
+        if (!Sorts.isEmpty()) Profile.sorts_ = Sorts;
+        const double Widths[] = {32, 13, 18, 11, 26};
+        // 이름을 뺀 열은 내용이 들어갈 만큼만 차지하고 나머지는 이름이 쓴다.
+        const char* const Samples[] = {"", "1023.9 MiB", "drwxr-xr-x", "ubuntu", "2026-12-24 11:02"};
+        // 이름이 아닌 열은 자기 글꼴과 크기로 그린다.
+        auto Font = grid_->font();
+        if (!otherColumnFamily_.isEmpty()) Font.setFamily(otherColumnFamily_);
+        const QFontMetrics Metrics(fm::style::pixelFontExact(Font, otherColumnPx_, Font.weight()), grid_);
+        const QFontMetrics Titles(view_->options().columnFont(), grid_);
+        for (int Index = 0; Index < 5; ++Index) {
+            auto& Width = Profile.columns_[Index].widths_;
+            Width[0] = {hc::view::WidthUnit::Percent, hc::view::WidthMode::Flexible, 100};
+            Width[1] = Width[2] = Width[0];
+            Width[1].value_ = Width[2].value_ = Index == 0 ? 100 : Widths[Index] * 100 / 68;
+            if (Index > 0) {
+                const double Pixels = std::max(Metrics.horizontalAdvance(Samples[Index]) + 16, Titles.horizontalAdvance(Profile.columns_[Index].title_) + 26);
+                Width[0] = {hc::view::WidthUnit::Pixels, hc::view::WidthMode::Flexible, Pixels, Index == 2 || Index == 3 ? std::optional(Pixels) : std::nullopt};
+            }
+        }
+        const QScopedValueRollback Guard(applyingAutoColumns_, true);
+        if (ApplyColumnProfile(Profile)) emit sigAutomaticColumnsChanged(true);
+        return;
+    }
     auto Query = automaticColumnQuery(*Model, Path, false);
     if (Query->signature_ == automaticColumnsSignature_) return;
     automaticColumnsSignature_ = std::move(Query->signature_);

@@ -142,7 +142,7 @@ namespace hc::columns
                     IsPluginField(Field) || Family.startsWith("lua.") || Family == "tag" || Family == "image" || Family == "version";
                 {
                     std::lock_guard Lock(shared_->lock_);
-                    auto& Queue = shared_->queues_[Slow ? 1 : 0];
+                    auto& Queue = shared_->queues_[IsWfxField(Family) ? 2 : Slow ? 1 : 0];
                     const Job Next{Path, Family, Key, shared_->epoch_, started_, cache_.Begin(Key, Revision), !CacheFile && Family.startsWith("lua."), Field};
                     if (Urgent) Queue.prepend(Next); else Queue.append(Next);
                 }
@@ -164,28 +164,30 @@ namespace hc::columns
         struct Shared
         {
             std::mutex lock_;
-            QList<Job> queues_[2];            // metadata, slow providers
+            QList<Job> queues_[3];            // metadata, slow providers, mounted plugins
             QList<Done> done_;
             Loader loader_;
             TagLoader tags_;
             std::stop_source stop_;
             quint64 epoch_ = 0;
-            int loops_[2]{0, 0}, starting_[2]{0, 0}, limit_ = 2;
-            void clearQueues() { queues_[0].clear(); queues_[1].clear(); }
+            int loops_[3]{0, 0, 0}, starting_[3]{0, 0, 0}, limit_ = 2;
+            void clearQueues() { for (auto& Queue : queues_) Queue.clear(); }
         };
-        static QThreadPool* pool(bool Slow)
+        static QThreadPool* pool(int Lane)
         {
             // Process-lifetime pools isolate metadata from slow providers and the colour evaluator.
             // No tab destructor waits for an uninterruptible OS call; workers capture no model.
             static auto* Metadata = new QThreadPool;
             static auto* Providers = new QThreadPool;
+            static auto* Mounted = new QThreadPool;
             static const bool Initialized = [] {
                 Metadata->setMaxThreadCount(qMax(2, QThread::idealThreadCount()));
                 Providers->setMaxThreadCount(qMax(2, QThread::idealThreadCount()));
+                Mounted->setMaxThreadCount(16);
                 return true;
             }();
             (void)Initialized;
-            return Slow ? Providers : Metadata;
+            return Lane == 2 ? Mounted : Lane == 1 ? Providers : Metadata;
         }
         // Starts a loop for each queued job not yet claimed, within the model budget. Slow providers
         // always leave one slot for metadata, including metadata that arrives later.
@@ -194,11 +196,13 @@ namespace hc::columns
             std::lock_guard Lock(State->lock_);
             const auto Start = [&](int Lane) {
                 ++State->loops_[Lane]; ++State->starting_[Lane];
-                pool(Lane == 1)->start([State, Lane] { run(State, Lane); });
+                pool(Lane)->start([State, Lane] { run(State, Lane); });
             };
             while (State->queues_[0].size() > State->starting_[0] && State->loops_[0] + State->loops_[1] < State->limit_) Start(0);
             while (State->queues_[1].size() > State->starting_[1] && State->loops_[1] < State->limit_ - 1
                 && State->loops_[0] + State->loops_[1] < State->limit_) Start(1);
+            // 파일 시스템 플러그인은 한 번에 하나만 답한다. 멈춰도 다른 열의 자리를 쓰지 않는다.
+            if (State->queues_[2].size() > State->starting_[2] && State->loops_[2] == 0) Start(2);
         }
         static void run(const std::shared_ptr<Shared>& State, int Lane)
         {
@@ -270,7 +274,7 @@ namespace hc::columns
                 const auto Count = qMin(qsizetype(collecting_ ? 256 : MaxApplyItems), shared_->done_.size());
                 Finished.reserve(Count);
                 for (qsizetype At = 0; At < Count; ++At) Finished.append(shared_->done_.takeFirst());
-                Epoch = shared_->epoch_; Loops = shared_->loops_[0] + shared_->loops_[1];
+                Epoch = shared_->epoch_; Loops = shared_->loops_[0] + shared_->loops_[1] + shared_->loops_[2];
             }
             for (auto& Item : Finished) {
                 if (Item.job_.epoch_ != Epoch || pending_.value(Item.job_.key_).number_ != Item.job_.request_) continue;

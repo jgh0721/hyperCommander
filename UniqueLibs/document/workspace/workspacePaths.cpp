@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "workspacePaths.hpp"
+#include "../remotePath.hpp"
 
 /// 모듈
 
@@ -34,7 +35,7 @@ namespace hc::document::workspace
         QString caseKey( const QString& Normalized )
         {
 #ifdef Q_OS_WIN
-            return Normalized.toLower();
+            return RemotePath(Normalized) ? Normalized : Normalized.toLower();
 #else
             return Normalized;
 #endif
@@ -61,6 +62,7 @@ namespace hc::document::workspace
 
     QString NormalizePath( const QString& Path )
     {
+        if (Path.startsWith("sftp://") || Path.startsWith("hc://")) return RemotePath(Path) ? Path : QString{};
         if( Path.trimmed().isEmpty() )
             return {};
 
@@ -108,7 +110,7 @@ namespace hc::document::workspace
     {
         if( keyInside( PathKey( Path ), PathKey( Root ) ) )
             return true;
-        if( !AllowDiskAccess || Path.isEmpty() || Root.isEmpty() )
+        if( !AllowDiskAccess || RemotePath(Path) || RemotePath(Root) || Path.isEmpty() || Root.isEmpty() )
             return false;
         return keyInside( diskKey( Path ), diskKey( Root ) );
     }
@@ -145,6 +147,7 @@ namespace hc::document::workspace
         if( Text.isEmpty() )
             return {};
 
+        if (Text.startsWith("sftp://") || Text.startsWith("hc://")) return NormalizePath(Text);
         const bool Absolute = Text.startsWith( QLatin1Char( '/' ) )
                               || ( Text.size() >= 2 && Text.at( 0 ).isLetter() && Text.at( 1 ) == QLatin1Char( ':' ) );
         if( Absolute )
@@ -156,6 +159,8 @@ namespace hc::document::workspace
             return {};
         if( Text == QLatin1String( "." ) )
             return NormalizedRoot;
+        if (RemotePath(NormalizedRoot))
+            return NormalizePath(NormalizedRoot + (NormalizedRoot.endsWith('/') ? "" : "/") + Text);
         return NormalizePath( NormalizedRoot + QLatin1Char( '/' ) + Text );
     }
 

@@ -1,8 +1,11 @@
 ﻿#include "stdafx.h"
 #include "searchInstance.hpp"
 
+/// 고유 라이브러리
+#include "UniqueLibs/settings/openRequest.hpp"
+
 /// 공통 라이브러리
-#include "commonLibs/Qt/sha256.hpp"
+#include "commonLibs/remote/ipc/identity.hpp"
 #include "commonLibs/system/processInfo.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
@@ -15,25 +18,23 @@ namespace hc::search
     namespace
     {
         constexpr int MaxMessage = 256 * 1024;
-        QString canonical(const QString& Path)
-        {
-            const QFileInfo Info(Path);
-            const auto Resolved = Info.canonicalFilePath();
-            return QDir::cleanPath(Resolved.isEmpty() ? Info.absoluteFilePath() : Resolved).toCaseFolded();
-        }
-
-        QString digest(const QJsonArray& Scope)
-        {
-            const auto Bytes = QJsonDocument(Scope).toJson(QJsonDocument::Compact);
-            return QString::fromLatin1(crypto::Sha256::Hash(Bytes).toHex());
-        }
-
         QByteArray encode(const Launch& Request)
         {
             QJsonObject Object{{"v", 1}, {"action", int(Request.action_)}};
             if (Request.query_) Object["query"] = *Request.query_;
             if (Request.scope_) Object["scope"] = *Request.scope_;
             return QJsonDocument(Object).toJson(QJsonDocument::Compact) + '\n';
+        }
+
+        // 다른 PC의 볼륨 전체(hc://<id>/)와 폴더. 형식이 다른 hc 주소를 로컬 경로로 읽지 않는다.
+        std::optional<QString> readScope(const QString& Value)
+        {
+            if (Value.startsWith("hc:",Qt::CaseInsensitive)) {
+                if (!settings::PeerFolder(Value)) return {};
+                return Value;
+            }
+            if (!Value.isEmpty() && !QDir::isAbsolutePath(Value)) return {};
+            return Value;
         }
 
         std::optional<Launch> decode(const QByteArray& Bytes)
@@ -48,8 +49,8 @@ namespace hc::search
                 if (!Object[Key].isString() || Value.contains(QChar::Null) || Request.action_ != Launch::Action::Show)
                     return {};
                 if (QStringView(u"scope") == QLatin1StringView(Key)) {
-                    if (!Value.isEmpty() && !QDir::isAbsolutePath(Value)) return {};
-                    Request.scope_ = Value;
+                    Request.scope_ = readScope(Value);
+                    if (!Request.scope_) return {};
                 } else Request.query_ = Value;
             }
             return Request;
@@ -106,7 +107,11 @@ namespace hc::search
             if (Arg == "--scope=") { Request.scope_ = QString{}; continue; }
             if (Value.contains(QChar::Null) || (Key != "--query" && Value.trimmed().isEmpty())) return {};
             if (Key == "--query") Request.query_ = Value;
-            if (Key == "--scope") Request.scope_ = QDir::cleanPath(QFileInfo(Value).absoluteFilePath());
+            if (Key == "--scope") {
+                const bool Peer = Value.startsWith("hc:",Qt::CaseInsensitive);
+                Request.scope_ = Peer ? readScope(Value) : QDir::cleanPath(QFileInfo(Value).absoluteFilePath());
+                if (!Request.scope_) return {};
+            }
         }
         if (Request.action_ != Action::Show && (Request.query_ || Request.scope_)) return {};
         return Request;
@@ -123,12 +128,12 @@ namespace hc::search
 
     QString InstanceScope::Name() const
     {
-        return "HyperSearch-" + digest({canonical(root_), canonical(config_), user_, qint64(session_)});
+        return "HyperSearch-" + ipc::Digest({ipc::Canonical(root_), ipc::Canonical(config_), user_, qint64(session_)});
     }
 
     QString InstanceScope::ShutdownEvent() const
     {
-        return "Local\\HyperSearch-Quit-" + digest({canonical(root_), user_, qint64(session_)});
+        return "Local\\HyperSearch-Quit-" + ipc::Digest({ipc::Canonical(root_), user_, qint64(session_)});
     }
 
     bool InstanceScope::RequestRootShutdown() const
@@ -189,15 +194,13 @@ namespace hc::search
             while (auto* Peer = update_.nextPendingConnection()) {
                 connect(Peer, &QLocalSocket::disconnected, Peer, &QObject::deleteLater);
                 Peer->write(QJsonDocument(QJsonArray{Folder}).toJson(QJsonDocument::Compact) + '\n');
-                Peer->disconnectFromServer();
+                // 이쪽에서 먼저 끊으면 상대가 아직 읽지 않은 답이 버려진다(DisconnectNamedPipe). 읽은 쪽이 닫는다.
+                QTimer::singleShot(10000, Peer, [Peer] { Peer->abort(); });
             }
         });
         if (!update_.listen(Scope.UpdatePipe(GetCurrentProcessId()))) return false;
         // 종료 대상 조사 중 뒤늦게 도착한 실행은 새 상주 인스턴스를 만들지 않는다.
-        const auto Gate = OpenEventW(SYNCHRONIZE, FALSE, (Scope.ShutdownEvent() + "-update").toStdWString().c_str());
-        if (!Gate) return GetLastError() == ERROR_FILE_NOT_FOUND;
-        CloseHandle(Gate);
-        return false;
+        return ipc::GateOpen(Scope.ShutdownEvent() + "-update");
     }
 
     void SearchInstance::accept()
@@ -211,8 +214,9 @@ namespace hc::search
                 if (!Peer->canReadLine()) return;
                 const auto Request = decode(Peer->readLine());
                 if (!Request || !receive_ || Peer->bytesAvailable()) { Peer->abort(); return; }
+                // 답을 읽은 쪽이 닫는다. 닫지 않으면 위의 타이머가 끊는다.
+                Peer->disconnect(this);
                 Peer->write("ok\n");
-                Peer->disconnectFromServer();
                 QTimer::singleShot(0, this, [this, Request] { if (receive_) receive_(*Request); });
             };
             connect(Peer, &QLocalSocket::readyRead, this, Read);

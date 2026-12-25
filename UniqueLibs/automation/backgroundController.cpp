@@ -3,6 +3,8 @@
 
 /// 모듈
 #include "ruleWatch.hpp"
+#include "UniqueLibs/remote/peer/ui/tray.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "ruleScope.hpp"
 #include "planPreview.hpp"
 #include "UniqueLibs/qtAutomation.hpp"
@@ -33,10 +35,21 @@ namespace hc::rules
 
     BackgroundController* BackgroundController::Instance() { return controller; }
 
-    BackgroundController::BackgroundController(settings::Repository& Settings,std::shared_ptr<operations::FileJobService> Jobs,QObject* Parent)
-        : QObject(Parent),settings_(Settings),config_(QFileInfo(Settings.FileName()).absolutePath()),jobs_(std::move(Jobs)),scheduler_(config_)
+    BackgroundController::BackgroundController(settings::Repository& Settings,std::shared_ptr<operations::FileJobService> Jobs,QObject* Parent,remote::peer::Model* Receiver)
+        : QObject(Parent),settings_(Settings),config_(QFileInfo(Settings.FileName()).absolutePath()),jobs_(std::move(Jobs)),scheduler_(config_),receiver_(Receiver)
     {
         controller=this;
+        if (Receiver && Receiver->Owner()) {
+            Receiver->notify_ = [Self = QPointer<BackgroundController>(this)](QString Title, QString Message) {
+                if (!Self || Self->stopped_) return;
+                Self->tray();
+                Self->updateTray();
+                Self->tray_->showMessage(Title, Message);
+            };
+            connect(Receiver, &remote::peer::Model::Changed, this, [this] {
+                if (!stopped_) { Refresh(); updateTray(); }
+            });
+        }
         qApp->installNativeEventFilter(this);
         connect(&timer_,&QTimer::timeout,this,&BackgroundController::tick);
         connect(&watcher_,&QFutureWatcherBase::finished,this,&BackgroundController::completed);
@@ -75,7 +88,9 @@ namespace hc::rules
         pauseAction_=menu_->addAction(tr("자동화 일시 중지"));
         pauseAction_->setCheckable(true);
         connect(pauseAction_,&QAction::toggled,this,[this](bool On){paused_=On;});
+        peers_ = remote::peer::ui::AddTrayMenu(menu_, receiver_);
         menu_->addAction(tr("완전히 끝내기"),this,[this] {
+            if (state_==WindowState::Closed && !ConfirmExit(nullptr)) return;
             if (state_!=WindowState::Closed && close_ && !close_()) return;
             Stop();
             qApp->quit();
@@ -117,8 +132,10 @@ namespace hc::rules
         const auto Tags=Config["general"].toObject()["tags"].toObject();
         const auto Auto=Tags["auto"].toObject();
         background_=Auto["background"].toBool();
-        const bool LogonEnabled=Auto["runAtLogon"].toBool();
-        if (!QStandardPaths::isTestModeEnabled() && (!registered_ || last_["logon"]!=LogonEnabled)) {
+        const bool LogonEnabled = StartAtLogin(Auto["runAtLogon"].toBool());
+        if (serving()) tray();
+        if (!QStandardPaths::isTestModeEnabled() && (!receiver_ || receiver_->Owner()) && (!registered_ || logon_ != LogonEnabled)) {
+            logon_ = LogonEnabled;
             QSettings Key(RunKey,QSettings::NativeFormat);
             const auto Existing=Key.value("HyperCommander").toString();
             if (LogonEnabled || (Existing.contains("--background") && Existing.contains(QDir::toNativeSeparators(config_),Qt::CaseInsensitive)))
@@ -128,7 +145,7 @@ namespace hc::rules
         maximum_=qBound(100,Auto["maximum"].toInt(5000),5000);
         retention_=Auto["retention"].toInt(30);
         const auto Companions=Config["options"].toObject()["companions"].toObject();
-        QJsonObject Revision{{"companions",Companions},{"logon",LogonEnabled},{"enabled",meta::TagsEnabled(Tags)},{"automation",Config["automation"]}};
+        QJsonObject Revision{{"companions",Companions},{"logon",Auto["runAtLogon"].toBool()},{"enabled",meta::TagsEnabled(Tags)},{"automation",Config["automation"]}};
         if (Revision==last_) return;
         if (running_) { stop_.request_stop(); return; }
         clear();
@@ -167,10 +184,30 @@ namespace hc::rules
         tray();
     }
 
+    bool BackgroundController::serving() const
+    {
+        return receiver_ && receiver_->Owner()
+            && (receiver_->state_.settings_.enabled_ || !receiver_->state_.tasks_.isEmpty());
+    }
+
+    bool BackgroundController::StartAtLogin(bool Automation) const
+    {
+        return Automation || (receiver_ && receiver_->Owner() && receiver_->state_.settings_.enabled_
+            && receiver_->state_.settings_.login_);
+    }
+
+    bool BackgroundController::ConfirmExit(QWidget* Parent) const
+    {
+        if (!receiver_ || receiver_->state_.tasks_.isEmpty()) return true;
+        return hc::ui::MessageDialog::question(Parent, tr("완전히 끝내기"),
+            tr("다른 PC에서 맡긴 작업이 진행 중입니다. 작업을 중지하고 완전히 끝낼까요?"),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+    }
+
     bool BackgroundController::KeepAlive()
     {
         Refresh();
-        return !stopped_ && background_ && scheduler_.Owner() && !tasks_.isEmpty();
+        return !stopped_ && (serving() || (background_ && scheduler_.Owner() && !tasks_.isEmpty()));
     }
 
     bool BackgroundController::HideToTray()
@@ -191,9 +228,10 @@ namespace hc::rules
         if (!tray_) return;
         const bool Automation=!tasks_.isEmpty();
         pauseAction_->setVisible(Automation);
+        if (peers_) peers_->menuAction()->setVisible(serving());
         const auto Title=Automation ? tr("HyperCommander · 자동 정리") : QStringLiteral("HyperCommander");
         if (tray_->toolTip()!=Title) tray_->setToolTip(Title);
-        tray_->setVisible(!stopped_ && (state_==WindowState::Tray || Automation));
+        tray_->setVisible(!stopped_ && (state_==WindowState::Tray || Automation || serving()));
     }
 
     void BackgroundController::Window(bool Open)
@@ -223,7 +261,7 @@ namespace hc::rules
     {
         if (stopped_) return;
         Refresh();
-        if (state_==WindowState::Closed && (!background_ || tasks_.isEmpty() || !scheduler_.Owner())) { qApp->quit(); return; }
+        if (state_==WindowState::Closed && !serving() && (!background_ || tasks_.isEmpty() || !scheduler_.Owner())) { qApp->quit(); return; }
         updateTray();
         if ((state_==WindowState::Tray && !background_) || paused_ || running_ || tasks_.isEmpty()) return;
         const auto Now=clock_();

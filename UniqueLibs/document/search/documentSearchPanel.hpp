@@ -17,6 +17,8 @@ public:
     void Open(bool Replace, QString DefaultRoot, bool Book, QJsonArray Buffers);
     // 찾을 폴더를 바꾼다(탐색기 ‘이 폴더에서 찾기’). 책 검색 중이면 무시한다.
     void SetRoot(const QString& Folder);
+    // 다른 PC 의 폴더를 찾는 방법과, 그 위치를 사람이 읽는 글자로 바꾸는 방법.
+    void SetRemote(RemoteSearch Search, std::function<QString(const QString&)> Display);
     void SetSources(std::function<QJsonArray()> Provider) { sources_ = std::move(Provider); }
     void SetBookSources(std::function<std::function<QJsonArray()>()> Provider) { bookSources_ = std::move(Provider); }
     bool Busy() const { return applying_; }
@@ -43,6 +45,9 @@ signals:
 private:
     void schedule();
     void start();
+    // 칸에는 읽기 쉬운 위치를 보이고 실제 위치는 따로 기억한다.
+    void showRoot(const QString& Folder);
+    QString rootPath() const;
     void invalidatePreview();
     void replace(const QString& Scope);
     void showResultMenu(const QPoint& Position);
@@ -65,7 +70,8 @@ private:
     Engine* engine_;
     QTimer debounce_;
     QJsonArray buffers_;
-    QString defaultRoot_;
+    QString defaultRoot_, remoteRoot_, remoteText_;
+    std::function<QString(const QString&)> display_;
     std::function<QJsonArray()> sources_;
     std::function<std::function<QJsonArray()>()> bookSources_;
     quint64 generation_ = 0, previewVersion_ = 0;

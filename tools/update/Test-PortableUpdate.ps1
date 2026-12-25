@@ -18,10 +18,16 @@ Import-Module (Join-Path $PSScriptRoot 'ProductSigning.psm1') -Force -DisableNam
     }
 }
 $Floor=Get-UpdateFloor
-foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx'){
+foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','Addons/WDX/HyperTag/extra.wdx','Addons/WFX/HyperSsh/extra.dll','Addons/WFX/Other/plugin.wfx64'){
     if(Test-UpdateOwnedPath $Name (Get-UpdateOwnership)){throw "Invalid ownership: $Name"}
 }
-$TagEngines=@('Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','Libs/ExifTool/exiftool.exe',
+$SshFiles=@('Addons/WFX/HyperSsh/HyperSsh.dll','Addons/WFX/HyperSsh/HyperSsh.json','Addons/WFX/HyperSsh/source-lock.json')
+foreach($Name in $SshFiles){
+    if($Floor.carried -cnotcontains $Name -or (Test-UpdateOwnedPath $Name $Floor.ownership) -or -not (Test-UpdateOwnedPath $Name (Get-UpdateOwnership))){
+        throw "Invalid HyperSsh ownership: $Name"
+    }
+}
+$TagEngines=@('Libs/ssh.dll','Libs/ghostty-vt.dll','Libs/Chromaprint/chromaprint.dll','Libs/XMPToolkit/hc-xmp.dll','Libs/ExifTool/exiftool.exe',
     'Libs/ExifTool/exiftool_files/perl532.dll','Libs/ExifTool/exiftool_files/exiftool.pl')
 foreach($Name in $TagEngines){
     if(-not (Test-UpdateOwnedPath $Name (Get-UpdateOwnership)) -or -not (Test-UpdateOwnedPath $Name $Floor.ownership)){
@@ -91,12 +97,14 @@ function Start-Child([string]$Image,[string]$Arguments){
     $Process=[Diagnostics.Process]::new();$Process.StartInfo=$Info;[void]$Process.Start();return $Process
 }
 Proof 'ownership' 'Updater floor, carried names, excluded files and version bounds'
+$null=Invoke-Probe @('ssh-carriers',$Run,$BuildRoot)
+Proof 'ssh-carriers' 'Complete, partial, extra, user collision, failed placement, recovery and retry'
 if($PreservationOnly){
     $Root=New-Installation 'preserve'
     $Tx=New-Transaction $Root
     $Hashes=Original-Hashes $Root
     $User=@{}
-    foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','config/settings.json'){
+    foreach($Name in 'meta/meta.db','Addons/WDX/User/custom.wdx64','Addons/WFX/Other/plugin.wfx64','config/settings.json'){
         $Path=Join-Path $Root $Name
         [IO.Directory]::CreateDirectory((Split-Path $Path -Parent))|Out-Null
         [IO.File]::WriteAllText($Path,[Guid]::NewGuid().ToString())
@@ -120,6 +128,12 @@ if($PreservationOnly){
     $null=Invoke-Probe @('retire',$Root)
     Assert-Original $Root $User
     Assert-TagEngines $Root
+    $Inventory=Get-Content -LiteralPath (Join-Path $Root 'product-inventory.json') -Raw -Encoding UTF8|ConvertFrom-Json
+    foreach($Name in $SshFiles){
+        $Rows=@($Inventory.files | Where-Object path -CEQ ($Floor.carrier+$Name))
+        if($Rows.Count -ne 1 -or (Get-FileHash -LiteralPath (Join-Path $Root $Name)).Hash -ne $Rows[0].sha256 -or
+            (Test-Path -LiteralPath (Join-Path $Root ($Floor.carrier+$Name)))){throw "HyperSsh promotion failed: $Name"}
+    }
     Proof 'preservation-rollback-repeat' $User
     return
 }

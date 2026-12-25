@@ -117,7 +117,8 @@ namespace hc::document
         Q_OBJECT
 
     public:
-        SphinxBuildDialog( const QString& ProjectLabel, const QString& ProjectRoot, QWidget* Parent );
+        /// Computer 가 있으면 그 PC 의 프로젝트다. 폴더는 그 PC 의 경로이고 찾아보기는 없다.
+        SphinxBuildDialog( const QString& ProjectLabel, const QString& ProjectRoot, QWidget* Parent, const QString& Computer = {} );
         [[nodiscard]] QString Builder() const;
         [[nodiscard]] QString OutputDirectory() const;
 
@@ -129,6 +130,7 @@ namespace hc::document
         [[nodiscard]] QString defaultOutput() const;
 
         QString      projectRoot_;
+        bool         remote_ = false;
         QComboBox*   builder_ = nullptr;
         QLineEdit*   output_ = nullptr;
         QCheckBox*   open_ = nullptr;

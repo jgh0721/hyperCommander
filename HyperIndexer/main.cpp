@@ -3,6 +3,7 @@
 #include "compat/sdk2.hpp"
 #include "content/extract.hpp"
 #include "content/extractWorker.hpp"
+#include "UniqueLibs/remote/peer/view/render.hpp"
 #ifdef HC_TAG_METRICS
 #include "content/tagMetrics.hpp"
 #endif
@@ -24,6 +25,11 @@ int main(int argc, char** argv)
 {
     QCoreApplication App(argc, argv);
     QCoreApplication::setApplicationName("hc-indexd");
+    if (argc == 4 && App.arguments().at(1) == "--view-render") {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        return hc::remote::peer::view::Render(reinterpret_cast<HANDLE>(App.arguments().at(2).toULongLong()),
+            reinterpret_cast<HANDLE>(App.arguments().at(3).toULongLong()));
+    }
     QCommandLineParser Parser;
     Parser.addHelpOption();
     Parser.addPositionalArgument("command", "user | service | install | uninstall | service-check | evbridge | stop | stats | ping | query | bench");

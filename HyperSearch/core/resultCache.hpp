@@ -45,6 +45,23 @@ namespace hc::search
             if (!projection_) projection_.emplace();
             projection_->append(Rows);
         }
+        // 여러 PC의 결과를 합쳐 둔 목록. 자기 커서는 없고 더 올 것이 있는지만 안다.
+        void Merge(const QList<index::SearchRow>& Rows, bool Reset, quint64 Total, bool Approximate, bool Complete)
+        {
+            if (Reset) {
+                ++generation_;
+                ++view_;
+                rows_.clear();
+                projection_.reset();
+                visible_ = {};
+                stale_ = false;
+            }
+            rows_.append(Rows);
+            offset_ = quint32(rows_.size());
+            total_ = Total;
+            approximate_ = Approximate;
+            state_ = Complete ? State::Complete : State::Receiving;
+        }
         quint64 View() const { return view_; }
         // 숨김/태그 필터 앞의 후보 수는 공개하지 않는다.
         quint64 Total() const { return visible_ || projection_ ? quint64(Rows().size()) : total_; }

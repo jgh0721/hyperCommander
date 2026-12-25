@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "requestFile.hpp"
+#include "compareStorage.hpp"
 #include "decisionPlan.hpp"
 #include "directoryPlan.hpp"
 #include "UniqueLibs/storageProviders.hpp"
@@ -30,7 +31,7 @@ namespace hc::compare
             const auto json = ReadCompareJson(snapshot.raw_, Limits); keys(json, {"schemaVersion", "requestId", "mode", "inputs", "output", "policy", "limits", "options", "archive"});
             if (json["schemaVersion"] != QJsonValue(1)) throw Failure("UnsupportedRequestSchema");
             const QDir parent(QFileInfo(path).absolutePath());
-            const auto absolute = [&](const QJsonValue& Value) { return QDir::cleanPath(parent.absoluteFilePath(string(Value))); };
+            const auto absolute = [&](const QJsonValue& Value) { return ComparePath(string(Value), parent.path()); };
             QStringList args{"HyperCompare"};
             if (json.contains("mode")) args << "-mode" << string(json["mode"]);
             if (json["mode"] == "batch") throw Failure("NestedBatchUnsupported");
@@ -98,10 +99,10 @@ namespace hc::compare
     {
         if (Input.protectedInputs_.isEmpty()) return;
         const auto identity = [&](const QString& Path) {
-            if (!QFileInfo::exists(Path)) return QString{};
+            if (RemotePath(Path) || !QFileInfo::exists(Path)) return QString{};
             storage::OperationContext ctx; ctx.deadline_ = Limits.deadline_; ctx.workerRead_ = true;
-            const storage::Locator locator{Path.startsWith("//") || Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toUtf8().toStdString()};
-            const auto entry = storage::MakeNativeReadProvider(locator.kind_)->Resolve(locator, ctx).get(); if (!entry.HasValue()) throw Failure(entry.Failure().code_);
+            const auto locator = CompareLocation(Path);
+            const auto entry = CompareReader(locator)->Resolve(locator, ctx).get(); if (!entry.HasValue()) throw Failure(entry.Failure().code_);
             const auto revision = entry.Value().id_.revision_; const auto token = revision ? QString::fromStdString(revision->token_) : QString{}; const auto at = token.indexOf(":identity:"); return at < 0 ? QString{} : token.mid(at);
         };
         for (const auto& protectedPath : Input.protectedInputs_)

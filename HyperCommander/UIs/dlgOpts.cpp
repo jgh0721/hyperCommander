@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "dlgOpts.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
+#include "UniqueLibs/qtWorkspaceRestore.hpp"
 #include "UniqueLibs/tag/tagSettingsPage.hpp"
 #include "UniqueLibs/comic/comicSettingsPage.hpp"
 #include "UniqueLibs/tag/tagFont.hpp"
@@ -29,6 +30,8 @@
 #include "settingsSearch.hpp"
 #include "dlgRecycle.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
+#include "UniqueLibs/remote/ui/connections.hpp"
+#include "UniqueLibs/remote/peer/ui/accept.hpp"
 #include <QDir>
 #include <QJsonDocument>
 #include <QStyleHints>
@@ -507,6 +510,7 @@ void QMainOpts::LoadSettings()
     RefreshPluginList();
     TyStCommandMgr::GetInstance()->Refresh();
     if (keyboardSettings_) keyboardSettings_->Load();
+    connections_->Load(hc::settings::AppSettings().Read(hc::settings::Section::Connections).toObject());
     if (passwordSettings_) passwordSettings_->Load();
     themeModeEdited_ = false;
 }
@@ -568,6 +572,7 @@ void QMainOpts::ShowComicSettings()
 void QMainOpts::ShowSearchPage(const QString& Page)
 {
     if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
+    else if (Page == "connections") search_->SelectPage(connections_);
     else if (Page == "theme") search_->SelectPage(themeSettings_);
 }
 
@@ -586,6 +591,16 @@ void QMainOpts::ShowPluginSettingsPage(const QString& Binary, bool Review)
 bool QMainOpts::SaveSettings()
 {
     if (pluginManagement_ && !pluginManagement_->Validate()) return false;
+    auto& ProfileStore = hc::settings::AppSettings();
+    if (connections_->isEnabled() && !connections_->Draft().isEmpty()
+        && connections_->Draft() != ProfileStore.Read(hc::settings::Section::Connections).toObject()) {
+        const auto Problem = connections_->FocusInvalid();
+        if (!Problem.isEmpty() || !ProfileStore.Put(hc::settings::Section::Connections, connections_->Draft())) {
+            search_->SelectPage(connections_);
+            hc::ui::MessageDialog::warning(this, tr("연결 관리"), Problem.isEmpty() ? tr("연결 묶음 설정을 확인하세요.") : Problem);
+            return false;
+        }
+    }
     if (indexOptions_) {
         const auto* Engine = findChild<QComboBox*>("hc.settings.fileIndex.engine");
         const auto Search = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["search"].toObject();
@@ -841,6 +856,7 @@ bool QMainOpts::SaveSettings()
         Bridge->ApplyPackageVerification();
         Bridge->ReloadMenu(); Bridge->RefreshShortcutLabels(); Bridge->RefreshFunctionBar();
     }
+    CmpPanel::ApplyPluginConsent();
     if (FlatChanged && parentWidget()) for (auto* Panel : parentWidget()->window()->findChildren<CmpPanel*>()) Panel->RefreshFlatProfiles();
     if (ColumnsRequested || FlatChanged) columnEditor_->MarkSaved();
     if (resetListModeDraft_ && listView_) { listView_->SetListMode("inherit"); resetListModeDraft_ = false; }
@@ -891,6 +907,12 @@ bool QMainOpts::SaveSettings()
     emit NotifyColorSchemeChanged(Scheme);
     if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->FileJobs()->ApplyDefaults();
     if (auto* Owner = parentWidget()) for (auto* Model : Owner->findChildren<CFSModel*>()) {
+        if (PreviousSettings["connections"] != connections_->Draft() && hc::remote::panel::IsRemote(Model->WorkspaceLocation())) {
+            hc::workspace::TabState Tab; Tab.location_ = Model->WorkspaceLocation();
+            if (!hc::remote::panel::IsPeer(Tab.location_)
+                && (Model->HasPlaceholder() || hc::remote::panel::Profile(connections_->Draft(), hc::remote::panel::Id(Tab.location_)).isEmpty()))
+                RestoreWorkspaceLocation(Model, Tab);
+        }
         Model->ApplyDirectorySizeSettings(); Model->ApplyRefreshSettings();
         Model->SetEverythingDisplayInterval(hc::quickfind::Settings::FromJson(
             hc::settings::AppSettings().CommittedObject()["general"].toObject()["quickFind"].toObject()).everythingDisplayIntervalMs_);
@@ -915,6 +937,8 @@ bool QMainOpts::SaveSettings()
         Theme->setCurrentIndex(Index);
         if (auto* Card = findChild<fm::ui::ThemeModeCard*>("hc.settings.themeCard" + QString::number(Index))) Card->setChecked(true);
     }
+    connections_->Committed();
+    if (auto* Page = findChild<hc::remote::peer::ui::Accept*>()) Page->Commit();
     themeModeEdited_ = false;
     // 다른 설정은 이 시점에 이미 확정됐다. 별칭 변경 실패로 되돌리지 않는다.
     if (auto* Failure = aliases_->Apply()) {
@@ -1921,6 +1945,12 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         indexOptions_->Refresh();
     });
     auto* Permissions=hc::ui::PermissionSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(Permissions);
+    connections_ = new hc::remote::ui::Connections(hc::settings::Paths().directory_, ui.stkOpts);
+    ui.stkOpts->addWidget(connections_);
+    auto* AcceptPage = new hc::remote::peer::ui::Accept(hc::remote::peer::Current(), ui.stkOpts);
+    ui.stkOpts->addWidget(AcceptPage);
+    connect(AcceptPage, &hc::remote::peer::ui::Accept::Changed, this, [this] { ui.btnApply->setEnabled(true); });
+    connect(connections_, &hc::remote::ui::Connections::Changed, this, [this] { ui.btnApply->setEnabled(true); });
     passwordSettings_ = new hc::passwords::SettingsPage(ui.stkOpts); ui.stkOpts->addWidget(passwordSettings_);
     connect(passwordSettings_, &hc::passwords::SettingsPage::Changed, this, [this] { ui.btnApply->setEnabled(true); });
     const QSignalBlocker Block(ui.lstOptCate); ui.lstOptCate->clear();
@@ -1934,7 +1964,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
-        {tr("도구"), nullptr}, {tr("태그 관리"), TagPage},
+        {tr("도구"), nullptr}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
         {tr("오디오 미리 듣기"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
@@ -1949,10 +1979,10 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
             Item->setData(Qt::UserRole, Page);
             // The page for tags got the page for comics later: "new" the first time, "changed" for those who know it.
             const bool KnownTags = committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains("tags-1");
-            const QString Key = Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
+            const QString Key = Widget == AcceptPage ? "peer-1" : Widget == connections_ ? "connections-1" : Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
                 : Widget == ui.pgCustomColumns ? "columns-tags-1" : "";
             if (!Key.isEmpty() && !committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains(Key)) {
-                const auto Badge = Key == "tags-1" ? tr("새") : tr("바뀜");
+                const auto Badge = (Key == "peer-1" || Key == "tags-1" || Key == "connections-1") ? tr("새") : tr("바뀜");
                 Item->setData(hc::ui::SettingsSearch::NoticeRole, Badge);
                 Item->setData(D::Count, Badge);
                 connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, Item, Page, Key](int Index) {

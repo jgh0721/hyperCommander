@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "directoryView.hpp"
+#include "runtime/compareStorage.hpp"
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QPointer>
@@ -31,6 +32,7 @@
 #include <QScopedValueRollback>
 #include <QHeaderView>
 #include <QLabel>
+#include "commonLibs/Qt/elidedLabel.hpp"
 #include <QLineEdit>
 #include <QComboBox>
 #include <QPushButton>
@@ -137,7 +139,7 @@ namespace hc::compare
         };
         QString statusName(const QString& Status)
         {
-            static const QMap<QString, QString> labels{{"Equivalent", QObject::tr("내용 동일 · 인코딩/BOM 차이")}, {"Pending", QObject::tr("비교 대기")}, {"Error", QObject::tr("비교 불가")}, {"Equal", QObject::tr("동일")}, {"Different", QObject::tr("다름")},
+            static const QMap<QString, QString> labels{{"Equivalent", QObject::tr("내용 동일 · 인코딩/BOM 또는 줄 끝 차이")}, {"Pending", QObject::tr("비교 대기")}, {"Error", QObject::tr("비교 불가")}, {"Equal", QObject::tr("동일")}, {"Different", QObject::tr("다름")},
                 {"LeftOnly", QObject::tr("왼쪽만 존재")}, {"RightOnly", QObject::tr("오른쪽만 존재")},
                 {"TypeConflict", QObject::tr("파일/폴더 충돌")}, {"NameDifferent", QObject::tr("이름 다름")},
                 {"LeftChanged", QObject::tr("왼쪽 수정")}, {"RightChanged", QObject::tr("오른쪽 수정")},
@@ -344,9 +346,21 @@ namespace hc::compare
         for (int side = 0; side < 3; ++side)
         {
             auto* pane = new QWidget(treeBox_); auto* column = new QVBoxLayout(pane); column->setContentsMargins(0, 0, 0, 0);
-            auto* label = new QLabel(pane); treeRoots_[side] = label; label->setTextFormat(Qt::PlainText);
+            auto* label = new hc::qt::ElidedLabel(pane); label->SetElideMode(Qt::ElideMiddle); treeRoots_[side] = label; label->setTextFormat(Qt::PlainText);
             label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-            label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed); column->addWidget(label);
+            label->setMinimumWidth(0); label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+            auto *Heading = new QHBoxLayout;
+            auto *Dot = remoteDots_[side] = new QLabel(pane);
+            Dot->setObjectName("compareConnectionDot");
+            Dot->hide();
+            Heading->addWidget(label, 1);
+            Heading->addWidget(Dot);
+            auto *State = remoteStates_[side] = new QLabel(pane);
+            State->hide();
+            Heading->addWidget(State);
+            Heading->setSpacing(8);
+            Heading->setContentsMargins(0, 0, 0, 0);
+            column->addLayout(Heading);
             auto* tree = new DirectoryPaneTree(pane); trees_[side] = tree;
             tree->pick_ = [this, side](const QModelIndex& Index) { pickFile(side, Index); };
             tree->reset_ = [this, tree] {
@@ -442,7 +456,17 @@ namespace hc::compare
             request_.directoryProgress_->SetVisible(std::move(Paths));
         });
         connect(viewMode_, &QComboBox::currentIndexChanged, this, [this](int Index) { switchView(Index == 0); });
-        box->addWidget(treeBox_, 1); summary_ = new QLabel(this); summary_->setTextFormat(Qt::PlainText); box->addWidget(summary_);
+        box->addWidget(treeBox_, 1); summary_ = new hc::qt::ElidedLabel(this); summary_->setTextFormat(Qt::PlainText);
+        auto *Status = new QHBoxLayout;
+        Status->setSpacing(16);
+        summary_->setMinimumWidth(0);
+        summary_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        Status->addWidget(summary_, 1);
+        remoteStats_ = new QLabel(this);
+        remoteStats_->setObjectName("compareRemoteStats");
+        remoteStats_->hide();
+        Status->addWidget(remoteStats_);
+        box->addLayout(Status);
         const auto change = [this, query, status] {
             const bool Filtering = !query->text().isEmpty() || status->currentIndex();
             if (Filtering && !filtering_ && treeMode_ && !picking_) {
@@ -623,7 +647,7 @@ namespace hc::compare
             Paths.append(Path);
             DisplayPaths.append(QDir::toNativeSeparators(Item[sideKeys[Side]].toObject()["path"].toString(Path)));
         }
-        const auto Root = QDir::toNativeSeparators(rootPath(request_, Side));
+        const auto Root = CompareDisplay(rootPath(request_, Side));
         hc::ui::MessageDialog Confirm(QMessageBox::Warning, tr("선택 항목 삭제"),
             tr("%1에서 선택한 %2개 항목을 삭제합니다. 선택한 폴더는 비교 필터와 관계없이 모든 하위 항목을 포함합니다.\n\n영구 삭제한 항목은 휴지통에 남지 않습니다.").arg(Root).arg(Items.size()),
             QMessageBox::Cancel, this);
@@ -664,10 +688,46 @@ namespace hc::compare
         }));
         if (activityChanged_) activityChanged_();
     }
+    static QString remoteNotice(const Request &Input, const DirectoryEntries &Entries)
+    {
+        QStringList Notes;
+        auto Count = std::count_if(Entries.cbegin(), Entries.cend(), [](const auto &Row) { return Row.lineEndingsOnly_; });
+        if (Count) Notes << DirectoryView::tr("줄 끝만 다른 파일 %1개는 같은 것으로 셉니다").arg(Count);
+        const bool Left = Input.file1_.startsWith("sftp:"), Right = Input.file2_.startsWith("sftp:");
+        if (Left || Right) {
+            QMap<QString, QString> First;
+            QString Example;
+            int Pairs = 0;
+            for (const auto &Row : Entries) {
+                const auto Key = Row.path_.toCaseFolded();
+                auto It = First.constFind(Key);
+                if (It == First.cend()) First.insert(Key, Row.path_);
+                else if (*It != Row.path_) {
+                    if (!Pairs++) Example = DirectoryView::tr("%1과 %2").arg(*It, Row.path_);
+                }
+            }
+            if (Pairs) {
+                if (Pairs > 1) Example += DirectoryView::tr(" 외 %1쌍").arg(Pairs - 1);
+                const auto Side = Left && Right ? DirectoryView::tr("양쪽은") : Left ? DirectoryView::tr("왼쪽은") : DirectoryView::tr("오른쪽은");
+                Notes << DirectoryView::tr("%1 대소문자를 구분하는 서버라서 %2을 따로 비교합니다").arg(Side, Example);
+            }
+        }
+        return Notes.join(" · ");
+    }
+    void DirectoryView::updateRemoteStats(quint64 Hashes, quint64 Received)
+    {
+        const auto &Level = request_.directory_.level_;
+        auto Basis = Level == "text" ? tr("텍스트 내용") : Level == "bytes" ? tr("파일 내용") : tr("크기와 수정 시각");
+        const auto Peer = request_.file1_.startsWith("hc:", Qt::CaseInsensitive) || request_.file2_.startsWith("hc:", Qt::CaseInsensitive);
+        const auto Format = Peer ? tr("기준: %1 · 다른 PC에서 해시 계산 %2개 · 받은 양 %3")
+            : tr("기준: %1 · 서버에서 해시 계산 %2개 · 받은 양 %3");
+        remoteStats_->setText(Format
+            .arg(Basis).arg(Hashes).arg(QLocale().formattedDataSize(Received, 1, QLocale::DataSizeSIFormat)));
+    }
     void DirectoryView::BeginComparison(const Request& Input)
     {
         Result pending; pending.directoryComplete_ = false; pending.directoryLevel_ = Input.directory_.level_;
-        SetComparison(Input, pending); streaming_ = true; findChild<QComboBox*>("directoryComparisonLevel")->setEnabled(false); viewMode_->setCurrentIndex(0); viewMode_->setEnabled(false);
+        SetComparison(Input, pending); streaming_ = true; updatePicks(); findChild<QComboBox*>("directoryComparisonLevel")->setEnabled(false); viewMode_->setCurrentIndex(0); viewMode_->setEnabled(false);
         validatedStream_ = false;
         priority_->show(); priority_->setEnabled(false);
         roots_->setText(tr("폴더를 찾는 대로 표시합니다. 비교 대기 항목은 존재 여부와 내용을 확인 중입니다."));
@@ -676,6 +736,7 @@ namespace hc::compare
     {
         if (!streaming_) return;
         if (Progress.phase_ == "validate") validatedStream_ = true;
+        if (!remoteStats_->isHidden()) updateRemoteStats(Progress.serverHashes_, Progress.receivedBytes_);
         if (!Progress.rows_.isEmpty()) treeModel_->ApplyProgress(Progress);
         if (!Progress.currentPath_.isEmpty()) {
             roots_->setText(tr("파일 비교 중 · %1% (%2 / %3) · %4")
@@ -688,6 +749,10 @@ namespace hc::compare
             tr("%1 — 발견 %2개 · 표시 %3개").arg(phase).arg(Progress.processed_).arg(treeModel_->VisibleEntries()));
         summary_->setText(summary_->text() + tr(" · 차이 %1 · 오류 %2 · 미확인 %3")
             .arg(treeModel_->Differences()).arg(treeModel_->Errors()).arg(treeModel_->Pending()));
+        if (!remoteStats_->isHidden() && Progress.phase_ == "compare" && treeModel_->Entries().size() <= 1024) {
+            auto Notice = remoteNotice(request_, treeModel_->Entries());
+            if (!Notice.isEmpty()) summary_->setText(Notice);
+        }
         if (picking_) updatePicks(); else openButton_->setEnabled(openable(currentEntry()));
     }
     void DirectoryView::EndProgress(bool PreserveRows)
@@ -717,6 +782,38 @@ namespace hc::compare
         const auto expanded = expandedPaths_; if (!reuse) expandedPaths_.clear();
         if (Input.file1_ != request_.file1_ || Input.file2_ != request_.file2_ || Input.file3_ != request_.file3_) mutationNotice_.clear();
         EndProgress(false); request_ = Input; comparison_ = Value;
+        const QStringList Roots{Input.file1_, Input.file2_, Input.file3_, Input.base_};
+        treeModel_->setProperty("remoteDirectory", std::any_of(Roots.cbegin(), Roots.cend(), RemotePath));
+        treeModel_->SetCaseSensitive(std::any_of(Roots.cbegin(), Roots.cend(), [](const auto &Root) { return Root.startsWith("sftp:", Qt::CaseInsensitive); }));
+        remoteStats_->setVisible(std::any_of(Roots.cbegin(), Roots.cend(), RemotePath));
+        remoteNotice_.clear();
+        const auto Caption = [&](QLabel *Label, bool Secondary) {
+            auto Font = font();
+            auto Palette = palette();
+            if (!remoteStats_->isHidden()) {
+                Font.setPixelSize(12);
+                if (Secondary) Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(this)[fm::style::Token::Fg2]);
+            }
+            Label->setFont(Font);
+            Label->setPalette(Palette);
+        };
+        Caption(remoteStats_, true);
+        Caption(summary_, true);
+        summary_->setContentsMargins(remoteStats_->isHidden() ? QMargins{} : QMargins{8, 4, 8, 4});
+        for (int Side = 0; Side < 3; ++Side) {
+            Caption(treeRoots_[Side], false);
+            Caption(remoteStates_[Side], true);
+            treeRoots_[Side]->setContentsMargins(remoteStats_->isHidden() ? QMargins{} : QMargins{16, 8, 0, 8});
+            remoteStates_[Side]->setContentsMargins(0, 0, 24, 0);
+            if (trees_[Side]->alternatingRowColors() == remoteStats_->isHidden()) continue;
+            trees_[Side]->setAlternatingRowColors(remoteStats_->isHidden());
+            trees_[Side]->setColumnWidth(Side * 3 + 1, remoteStats_->isHidden() ? 140 : 176);
+            trees_[Side]->setColumnWidth(Side * 3 + 2, remoteStats_->isHidden() ? 100 : 112);
+        }
+        if (!remoteStats_->isHidden()) {
+            updateRemoteStats(Value.serverHashes_, Value.receivedBytes_);
+            remoteNotice_ = remoteNotice(Input, Value.entries_);
+        }
         auto* level = findChild<QComboBox*>("directoryComparisonLevel");
         { const QSignalBlocker blocker(level); level->setCurrentIndex(level->findData(Input.directory_.level_)); }
         const bool independent = !Input.file3_.isEmpty(); pair_->setVisible(independent);
@@ -786,9 +883,9 @@ namespace hc::compare
     void DirectoryView::updateRoots()
     {
         QStringList lines;
-        if (!treeMode_) lines << tr("LEFT  %1").arg(QDir::toNativeSeparators(request_.file1_)) << tr("RIGHT  %1").arg(QDir::toNativeSeparators(request_.file2_));
-        if (!request_.base_.isEmpty()) lines << tr("BASE  %1").arg(QDir::toNativeSeparators(request_.base_));
-        if (!treeMode_ && !request_.file3_.isEmpty()) lines << tr("FILE 3  %1").arg(QDir::toNativeSeparators(request_.file3_));
+        if (!treeMode_) lines << tr("LEFT  %1").arg(CompareDisplay(request_.file1_)) << tr("RIGHT  %1").arg(CompareDisplay(request_.file2_));
+        if (!request_.base_.isEmpty()) lines << tr("BASE  %1").arg(CompareDisplay(request_.base_));
+        if (!treeMode_ && !request_.file3_.isEmpty()) lines << tr("FILE 3  %1").arg(CompareDisplay(request_.file3_));
         if (!request_.file3_.isEmpty()) lines << tr("독립 3폴더 비교 · 세 번째 폴더를 BASE로 해석하지 않음 · 선택한 비교 쌍으로 병합");
         lines << tr("링크·정션은 링크 자체만 비교하며 대상을 탐색하지 않습니다. 병합 전에 링크를 제외 필터로 제거하십시오.");
         lines << ((comparison_.directoryLevel_ == "metadata" ? tr("메타데이터 비교 — 크기·수정 시각만 검사, 내용 동일을 보장하지 않음") : comparison_.directoryLevel_ == "text" ? tr("텍스트 내용 비교 · 인코딩/BOM 차이 구분 · 바이너리/16 MiB 초과는 바이트 비교") : tr("바이트 비교")) +
@@ -798,7 +895,7 @@ namespace hc::compare
         for (const auto& warning : comparison_.warnings_)
         {
             const auto item = warning.toObject();
-            if (issues.size() < 32 && item.contains("root")) issues << QDir::toNativeSeparators(QDir(item["root"].toString()).filePath(item["path"].toString())) + " — " + item["error"].toString();
+            if (issues.size() < 32 && item.contains("root")) issues << CompareDisplay(item["root"].toString()) + "/" + item["path"].toString() + " — " + item["error"].toString();
         }
         roots_->setToolTip(issues.join('\n'));
         roots_->setText(lines.join('\n'));
@@ -904,18 +1001,37 @@ namespace hc::compare
             const auto Path = pickedPath(Side, picks_[Side]);
             if (Active && Path.isEmpty()) Ready = false;
             const auto Title = activeSides() == 3 ? QString("FILE %1  ").arg(Side + 1) : Side ? tr("RIGHT  ") : tr("LEFT  ");
-            QString Text = QDir::toNativeSeparators(Root);
+            QString Text = CompareDisplay(Root);
+            auto *Dot = remoteDots_[Side];
+            Dot->setVisible(RemotePath(Root));
+            remoteStates_[Side]->setVisible(RemotePath(Root));
+            if (RemotePath(Root)) {
+                const auto Name = CompareConnectionName(Root);
+                if (Text.startsWith(Name + ':') || Text.startsWith(Name + ' ')) Text.replace(Name.size(), 1, " › ");
+                remoteStates_[Side]->setText(comparison_.directoryComplete_ || streaming_ ? tr("연결됨") : tr("확인 필요"));
+                const auto Scale = Dot->devicePixelRatioF();
+                QPixmap Icon(qRound(10 * Scale), qRound(10 * Scale));
+                Icon.setDevicePixelRatio(Scale);
+                Icon.fill(Qt::transparent);
+                QPainter Paint(&Icon);
+                Paint.setRenderHint(QPainter::Antialiasing);
+                Paint.setPen(Qt::NoPen);
+                Paint.setBrush(fm::style::themeColorsFor(Dot)[comparison_.directoryComplete_ || streaming_ ? fm::style::Token::Ok : fm::style::Token::Warn]);
+                Paint.drawEllipse(QRectF(1, 1, 8, 8));
+                Paint.end();
+                Dot->setPixmap(Icon);
+            }
             if (picking_) {
                 if (!Active) Text = tr("비교 대상에서 제외");
                 else if (Path.isEmpty()) Text = tr("Ctrl+클릭으로 파일 선택");
                 else {
                     const QFontMetrics Metrics(Label->font());
-                    Text = Metrics.elidedText(QDir::toNativeSeparators(QDir(Root).filePath(Path)), Qt::ElideLeft,
+                    Text = Metrics.elidedText(CompareDisplay(CompareChild(Root, Path)), Qt::ElideLeft,
                         std::max(80, Label->width() - Metrics.horizontalAdvance(Title)));
                 }
             }
             Label->setText(Title + Text);
-            Label->setToolTip(QDir::toNativeSeparators(Path.isEmpty() ? Root : QDir(Root).filePath(Path)));
+            Label->setToolTip(CompareDisplay(Path.isEmpty() ? Root : CompareChild(Root, Path)));
         }
         openButton_->setText(picking_ ? tr("선택 파일 비교") : tr("파일 비교 열기"));
         if (!picking_) return;
@@ -933,7 +1049,7 @@ namespace hc::compare
             const auto source = independent ? request_.directoryPair_[side] : side, target = independent ? request_.directoryPair_[1 - side] : 1 - side;
             button->setEnabled(request_.base_.isEmpty() && (Mutable & (1 << source)));
             button->setText(independent ? QString("FILE %1 → FILE %2").arg(source + 1).arg(target + 1) : side == 0 ? tr("선택 →") : tr("← 선택"));
-            button->setToolTip(tr("선택한 항목을 복사하는 계획 검토: %1 → %2").arg(QDir::toNativeSeparators(rootPath(request_, source)), QDir::toNativeSeparators(rootPath(request_, target))));
+            button->setToolTip(tr("선택한 항목을 복사하는 계획 검토: %1 → %2").arg(CompareDisplay(rootPath(request_, source)), CompareDisplay(rootPath(request_, target))));
         }
         for (int side = 0; side < 3; ++side)
         {
@@ -959,6 +1075,10 @@ namespace hc::compare
         if (comparison_.directories_) for (const auto& Root : *comparison_.directories_) Excluded += Root.excluded_;
         Counts.prepend(tr("범위 제외 %1 (패널 합계) · 결과 숨김 %2 · ").arg(Excluded)
             .arg(treeModel_->Entries().size() - (treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount())));
+        summary_->setToolTip(mutationNotice_.isEmpty() ? Counts : mutationNotice_ + " · " + Counts);
+        if (!remoteStats_->isHidden()) Counts = remoteNotice_.isEmpty()
+            ? tr("표시 %1 / 전체 %2개").arg(treeMode_ ? treeModel_->VisibleEntries() : filter_->rowCount()).arg(treeModel_->Entries().size())
+            : remoteNotice_;
         summary_->setText(mutationNotice_.isEmpty() ? Counts : mutationNotice_ + " · " + Counts);
     }
     void DirectoryView::OpenCurrent()
@@ -977,8 +1097,8 @@ namespace hc::compare
             // navigation callback, even when its parent has three inputs.
             Request Pair;
             Pair.mode_ = "compare"; Pair.theme_ = request_.theme_;
-            Pair.file1_ = QDir(rootPath(request_, First)).filePath(Left);
-            Pair.file2_ = QDir(rootPath(request_, Second)).filePath(Right);
+            Pair.file1_ = CompareChild(rootPath(request_, First), Left);
+            Pair.file2_ = CompareChild(rootPath(request_, Second), Right);
             Pair.encoding_ = request_.encoding_;
             Pair.inputEncodings_ = {request_.inputEncodings_[First], request_.inputEncodings_[Second], QString{}};
             Pair.readOnlyInputs_ = request_.readOnlyInputs_; Pair.resourceLifetime_ = request_.resourceLifetime_;
@@ -993,18 +1113,18 @@ namespace hc::compare
         next.readOnlyInputs_ = request_.readOnlyInputs_; next.resourceLifetime_ = request_.resourceLifetime_;
         next.nextDifferenceFile_ = [View = QPointer<DirectoryView>(this)](int Direction) { if (View && !View->Busy() && View->NavigateDifference(Direction, true)) View->OpenCurrent(); };
         if (!request_.file3_.isEmpty()) {
-            const auto path = [&](int Side) { return QDir(rootPath(request_, Side)).filePath(item[sideKeys[Side]].toObject()["path"].toString(item["path"].toString())); };
+            const auto path = [&](int Side) { return CompareChild(rootPath(request_, Side), item[sideKeys[Side]].toObject()["path"].toString(item["path"].toString())); };
             if (file(item["left"].toObject()) && file(item["right"].toObject()) && file(item["base"].toObject())) { next.file1_ = path(0); next.file2_ = path(1); next.file3_ = path(2); next.inputEncodings_ = request_.inputEncodings_; }
             else { auto pair = request_.directoryPair_; if (!file(item[sideKeys[pair[0]]].toObject()) && !file(item[sideKeys[pair[1]]].toObject())) pair = {0, 2};
                 next.file1_ = path(pair[0]); next.file2_ = path(pair[1]); next.allowMissingInputs_ = {!file(item[sideKeys[pair[0]]].toObject()), !file(item[sideKeys[pair[1]]].toObject())}; next.inputEncodings_ = {request_.inputEncodings_[pair[0]], request_.inputEncodings_[pair[1]], QString{}}; }
             open_(std::move(next)); return;
         }
         next.allowMissingInputs_ = {!file(item["left"].toObject()), !file(item["right"].toObject())};
-        next.file1_ = QDir(request_.file1_).filePath(item["left"].toObject()["path"].toString(item["path"].toString()));
-        next.file2_ = QDir(request_.file2_).filePath(item["right"].toObject()["path"].toString(item["path"].toString()));
+        next.file1_ = CompareChild(request_.file1_, item["left"].toObject()["path"].toString(item["path"].toString()));
+        next.file2_ = CompareChild(request_.file2_, item["right"].toObject()["path"].toString(item["path"].toString()));
         next.inputEncodings_ = request_.inputEncodings_;
         if (!request_.base_.isEmpty() && (file(item["base"].toObject()) || item["status"] == "Pending"))
-            next.base_ = QDir(request_.base_).filePath(item["base"].toObject()["path"].toString(item["path"].toString()));
+            next.base_ = CompareChild(request_.base_, item["base"].toObject()["path"].toString(item["path"].toString()));
         open_(std::move(next));
     }
     bool DirectoryView::NavigateDifference(int Direction, bool FilesOnly)

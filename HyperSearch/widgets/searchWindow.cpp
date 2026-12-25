@@ -186,7 +186,7 @@ namespace hc::search
             content_ = Last["lastContent"].toBool();
             scope_ = Last["lastScope"].toString();
         }
-        session_ = new IndexSession(services_.open_, this);
+        session_ = new SearchSession(services_.open_,services_.peers_,this);
         buildMenus(Layout);
         buildBar(Layout);
         edit_->setFont(face(this,16));
@@ -194,10 +194,12 @@ namespace hc::search
         edit_->installEventFilter(this);
         buildCompletion();
         bindKeys();
+        chooseScope(scope_);
+        updateBar();
         auto* Escape = new QShortcut(QKeySequence(Qt::Key_Escape),this);
         Escape->setAutoRepeat(false);
         connect(Escape,&QShortcut::activated,this,&SearchWindow::escape);
-        connect(session_, &IndexSession::changed, this, [this] {
+        connect(session_, &SearchSession::changed, this, [this] {
             const auto Stats = session_->Stats();
             if (Stats["volumes"].isArray()) services_.volumes_ = Stats["volumes"].toArray();
             if (const auto& Caps = session_->Capabilities())
@@ -216,8 +218,16 @@ namespace hc::search
                 pendingSearch_ = true;
             }
             if (session_->Status() == IndexSession::State::Results) {
+                // 다른 PC의 드라이브는 그 PC가 답한 뒤에 안다. 필터만 다시 만들고 선택은 남긴다.
+                bool Rebuild = pendingSearch_ || layout_ != session_->Layout();
+                layout_ = session_->Layout();
+                if (pendingSearch_) setGroups();
+                else if (session_->Many()) {
+                    results_->Remember();
+                    if (setGroups()) Rebuild = true;
+                    if (!Rebuild) results_->Forget();
+                }
                 if (pendingSearch_) {
-                    setGroups();
                     if (!remote_ && !session_->Cache().Complete() && !session_->Everything()
                         && refine_->Stack().Plan({},false).action_ == RefinePlan::Action::Requery) {
                         stepCounts_ = {session_->Cache().ReceivedRows().size()};
@@ -225,7 +235,7 @@ namespace hc::search
                         return;
                     }
                 }
-                filterRows(pendingSearch_);
+                filterRows(Rebuild,!pendingSearch_);
                 pendingSearch_ = false;
             }
             updateBar();
@@ -265,11 +275,11 @@ namespace hc::search
     void SearchWindow::Present(const Launch& Request, bool AllVolumes)
     {
         if (Request.query_) query_ = *Request.query_;
-        if (AllVolumes) scope_.clear();
+        if (AllVolumes) chooseScope({});
         else if (Request.scope_) {
             hcScope_ = *Request.scope_;
-            scope_ = hcScope_;
-        }
+            chooseScope(hcScope_);
+        } else reloadPeers();
         edit_->setText(query_);
         search(true);
         if (isMinimized()) setWindowState(windowState() & ~Qt::WindowMinimized);

@@ -89,6 +89,8 @@ namespace hc::compare
         qint64 top_ = 0, cursor_ = 0, anchor_ = 0, pendingTop_ = -1;
         int active_ = 0;
         qint64 unlockedMiB_ = -1;
+        // Only an explicit save may open a remote conflict dialog.
+        int savingSide_ = -1;
         bool rebuilding_ = false, locked_ = false, working_ = false, showAddresses_ = true;
         QString sessionPath_;
         int bytesPerRow() const;

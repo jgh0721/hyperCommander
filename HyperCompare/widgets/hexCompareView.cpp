@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
+#include "runtime/compareStorage.hpp"
 #include "hexCompareView.hpp"
+#include "remoteCompareSave.hpp"
 /// 모듈
 #include "comparePalette.hpp"
 #include "compareSettings.hpp"
@@ -214,7 +216,7 @@ namespace hc::compare
         bindAction(File,tr("왼쪽 열기…"),{},[this]{open(0);});bindAction(File,tr("오른쪽 열기…"),{},[this]{open(1);});bindAction(File,tr("클립보드 열기"),{},[this]{open(active_,true);});
         bindAction(File,tr("저장"),{},[this]{save(false);});bindAction(File,tr("다른 이름으로 저장…"),"Ctrl+Shift+S",[this]{save(true);});bindAction(File,tr("파일 새로 읽기"),{},[this]{reload();});
         bindAction(File,tr("외부 프로그램으로 열기"),{},[this]{QDesktopServices::openUrl(QUrl::fromLocalFile(comparison_->documents_[active_].original_.path_));});
-        bindAction(File,tr("부모 폴더 비교"),{},[this]{if(!openComparison_||Busy())return;Request Input;Input.mode_="directory";Input.file1_=QFileInfo(comparison_->documents_[0].original_.path_).absolutePath();Input.file2_=QFileInfo(comparison_->documents_[1].original_.path_).absolutePath();openComparison_(Input);});
+        bindAction(File,tr("부모 폴더 비교"),{},[this]{if(!openComparison_||Busy())return;Request Input;Input.mode_="directory";Input.file1_=CompareParent(comparison_->documents_[0].original_.path_);Input.file2_=CompareParent(comparison_->documents_[1].original_.path_);openComparison_(Input);});
         bindAction(File,tr("자동 형식으로 비교"),{},[this]{if(!openComparison_||Busy()||Dirty())return;Request Input;Input.file1_=comparison_->documents_[0].original_.path_;Input.file2_=comparison_->documents_[1].original_.path_;Input.readOnlyInputs_=request_.readOnlyInputs_;Input.resourceLifetime_=request_.resourceLifetime_;openComparison_(Input);});
         if(request_.nextDifferenceFile_){
             bindAction(File,tr("다음 차이 파일"),{},[this]{if(!Busy()&&!Dirty())request_.nextDifferenceFile_(1);});
@@ -286,7 +288,26 @@ namespace hc::compare
         connect(&watcher_,&QFutureWatcher<HexWork>::finished,this,[this]{
             progressTimer_.stop();
             const bool WasPreview = comparison_->pending_.has_value();
-            working_=false;auto Result=watcher_.result();if(!Result.error_.isEmpty()&&!Result.saved_)status_->setText(Result.error_);else{
+            working_ = false;
+            auto Result = watcher_.result();
+            const int Saving = std::exchange(savingSide_, -1);
+            if (!Result.error_.isEmpty() && !Result.saved_) {
+                if (Saving >= 0 && RemotePath(comparison_->documents_[Saving].original_.path_)) {
+                    const auto Document = comparison_->documents_[Saving];
+                    ReviewRemoteSave(this, status_, Document.original_, Result.error_,
+                        [Document, Input = request_](Snapshot Target, const Budget &Limits) {
+                            auto Edited = Document;
+                            Edited.original_ = Target;
+                            return SaveBinary(Input, Edited, Target.path_, {Target.exists_, Target.entry_.id_.revision_}, Limits).original_;
+                        }, [this, Saving, Current = comparison_](const Snapshot &Saved) {
+                            if (comparison_ != Current || Busy()) return;
+                            comparison_->documents_[Saving].original_ = Saved;
+                            saved_[Saving] = comparison_->documents_[Saving];
+                            refresh();
+                            if (stateChanged_) stateChanged_();
+                        });
+                } else status_->setText(Result.error_);
+            } else {
                 if(Result.history_==1){undo_.push_back(comparison_->documents_);redo_.clear();if(undo_.size()>64)undo_.erase(undo_.begin());}
                 else if(Result.history_==2){redo_.push_back(comparison_->documents_);undo_.pop_back();}
                 else if(Result.history_==3){undo_.push_back(comparison_->documents_);redo_.pop_back();}
@@ -354,11 +375,15 @@ namespace hc::compare
     void HexCompareView::refresh()
     {
         rebuilding_=true;scroll_->setValue(int(HexScale(top_,std::max(qint64(1),comparison_->length_),1000000)));alignment_->setCurrentText(comparison_->mode_);rebuilding_=false;
-        for(int S=0;S<2;++S){const auto& D=comparison_->documents_[S];paths_[S]->setText(tr("%1 · %2%3 · %4 bytes").arg(S+1).arg(D.original_.path_.isEmpty()?tr("클립보드"):D.original_.path_+" ["+(D.format_.startsWith("external:")?QString("external"):D.format_)+"]",sameDocument(D,saved_[S])?"":" *").arg(D.size_));paths_[S]->setToolTip(paths_[S]->text());panes_[S]->viewport()->update();}
+        for(int S=0;S<2;++S){const auto& D=comparison_->documents_[S];paths_[S]->setText(tr("%1 · %2%3 · %4 bytes").arg(S+1).arg(D.original_.path_.isEmpty()?tr("클립보드"):CompareDisplay(D.original_.path_)+" ["+(D.format_.startsWith("external:")?QString("external"):D.format_)+"]",sameDocument(D,saved_[S])?"":" *").arg(D.size_));paths_[S]->setToolTip(paths_[S]->text());panes_[S]->viewport()->update();}
         differenceList_->clear();for(size_t I=0;I<changes_.size();++I){const auto& R=changes_[I];auto* Item=new QListWidgetItem(tr("#%1 · %2 / %3 bytes\nL %4  R %5").arg(changeFirst_+qint64(I)+1).arg(R.size_[0]).arg(R.size_[1]).arg(address(R.begin_[0]),address(R.begin_[1])),differenceList_);Item->setData(Qt::UserRole,R.position_);}
         QString Values;for(const auto& C:cells_)if(C.position_==cursor_){for(int S=0;S<2;++S){Values+=tr("  %1: %2").arg(S+1).arg(C.offsets_[S]<0?tr("gap"):"0x"+address(C.offsets_[S]));if(C.bytes_[S]>=0)Values+=QString(" UInt8=%1").arg(C.bytes_[S]);}break;}
         quint64 LE=0,BE=0;int N=0;qint64 NextOffset=-1;for(const auto& C:cells_)if(C.position_>=cursor_){if(N==8||C.position_-cursor_!=N||C.bytes_[active_]<0||(NextOffset>=0&&C.offsets_[active_]!=NextOffset))break;LE|=quint64(C.bytes_[active_])<<(N*8);BE=(BE<<8)|quint32(C.bytes_[active_]);NextOffset=C.offsets_[active_]+1;++N;}
         status_->setText(tr("차이 %1구간 · %2 bytes · %3 · 선택 %4 bytes%5   UInt%6 LE=%7 / BE=%8").arg(comparison_->changeCount_).arg(comparison_->different_).arg(comparison_->mode_).arg(std::abs(cursor_-anchor_)+1).arg(Values).arg(N*8).arg(LE).arg(BE));
+        quint64 Received = 0;
+        for (const auto &Document : comparison_->documents_)
+            if (RemotePath(Document.original_.path_)) Received += Document.original_.entry_.size_;
+        if (Received) status_->setText(status_->text() + tr(" · 받은 양 %1").arg(QLocale().formattedDataSize(Received, 1, QLocale::DataSizeSIFormat)));
         QString Detail=tr("선택 바이트 해석\nUInt8: %1 / Int8: %2\nUInt16 LE: %3 / UInt32 LE: %4\nUInt64 LE: %5 / BE: %6").arg(LE&255).arg(qint8(LE&255)).arg(LE&65535).arg(LE&0xffffffff).arg(LE).arg(BE);
         if(N>=4){quint32 Bits=quint32(LE);float Value;std::memcpy(&Value,&Bits,sizeof(Value));Detail+=QString("\nFloat32 LE: %1").arg(double(Value));}
         if(N==8){double Value;std::memcpy(&Value,&LE,sizeof(Value));Detail+=QString("\nFloat64 LE: %1").arg(Value);}
@@ -424,6 +449,7 @@ namespace hc::compare
         if(D[Side].format_!="raw")As=true;
         if(As||Path.isEmpty()){Path=QFileDialog::getSaveFileName(this,tr("바이너리 저장"),Path);if(Path.isEmpty())return;try{Expected=InspectBinaryTarget(Path,{});}catch(const std::exception& E){status_->setText(E.what());return;}}
         auto Input=request_;auto C=comparison_;auto Top=top_;
+        if (!As && RemotePath(Path)) savingSide_ = Side;
         work([D,Side,Path,Expected,Input,C,Top](const Budget& B)mutable{for(auto& Doc:D)if(Doc.lock_)Doc.lock_->Release();D[Side]=SaveBinary(Input,D[Side],Path,Expected,B);HexWork W;W.comparison_=std::make_shared<BinaryComparison>(*C);W.comparison_->documents_=D;W.saved_=true;W.savedSide_=Side;W.top_=Top;return W;});
     }
     void HexCompareView::open(int Side,bool Clipboard)

@@ -37,7 +37,7 @@ public:
 
     /// Call before the dialog is first shown, or from setVisible/showEvent once the frameless flag is set.
     /// A dialog whose native frame already exists keeps it.
-    static DialogCaption* Attach( QDialog* Dialog, QWidget* Band )
+    static DialogCaption* Attach( QDialog* Dialog, QWidget* Band, bool Minimize = true )
     {
         if( !Dialog || !Band ) return nullptr;
         DialogMnemonics::Install(Dialog);
@@ -47,7 +47,7 @@ public:
             if( Dialog->testAttribute( Qt::WA_WState_Created ) ) return nullptr;
             Dialog->setWindowFlag( Qt::FramelessWindowHint );
         }
-        return new DialogCaption( Dialog, Band );
+        return new DialogCaption( Dialog, Band, Minimize );
     }
     ~DialogCaption() override { if( qApp ) qApp->removeNativeEventFilter( this ); }
 
@@ -88,7 +88,7 @@ protected:
     }
 
 private:
-    DialogCaption( QDialog* Dialog, QWidget* Band ) : QObject( Dialog ), dialog_( Dialog ), band_( Band )
+    DialogCaption( QDialog* Dialog, QWidget* Band, bool Minimize ) : QObject( Dialog ), dialog_( Dialog ), band_( Band ), allowMinimize_( Minimize )
     {
         setObjectName( QStringLiteral( "hc.dialog.caption" ) );
         const auto Add = [ Dialog ]( const char* Name, const QString& Text ) {
@@ -119,7 +119,7 @@ private:
         const int Right = dialog_->contentsRect().right() + 1;
         minimize_->move( Right - kButtonsWidth, Top ); close_->move( Right - kButtonWidth, Top );
         // Buttons added while the dialog is already showing (message · input windows) are not shown implicitly.
-        minimize_->raise(); close_->raise(); minimize_->show(); close_->show();
+        minimize_->raise(); close_->raise(); minimize_->setVisible( allowMinimize_ ); close_->show();
     }
 
     static QIcon captionIcon( bool Close, const QColor& Color, const QColor& Hover )
@@ -192,6 +192,7 @@ private:
 
     QPointer< QDialog > dialog_;
     QPointer< QWidget > band_;
+    const bool          allowMinimize_;
     QToolButton*        minimize_ = nullptr;
     QToolButton*        close_ = nullptr;
 };

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "runtime/session.hpp"
+#include "runtime/compareStorage.hpp"
 #include "runtime/requestFile.hpp"
 #include "runtime/compareLanguage.hpp"
 #include <QCommandLineParser>
@@ -236,18 +237,25 @@ namespace hc::compare
         }
         else if (!request.output_.isEmpty() || !request.takeAll_.isEmpty() || request.overwrite_ || request.dryRun_) return fail("Output/write options require -mode merge.");
         for (auto* path : {&request.file1_, &request.file2_, &request.file3_, &request.base_, &request.output_, &request.planOut_, &request.decisions_})
-        { if (!path->isEmpty()) *path = QDir::cleanPath(QFileInfo(*path).absoluteFilePath()); }
-        if (!request.report_.isEmpty() && request.report_ != "-") request.report_ = QFileInfo(request.report_).absoluteFilePath();
+        {
+            if (path->isEmpty()) continue;
+            if (RemotePath(*path) && !remote::Parse(*path)) return fail(CompareRemoteError("name.invalid"));
+            *path = ComparePath(*path);
+        }
+        if (!request.report_.isEmpty() && request.report_ != "-") {
+            if (RemotePath(request.report_) && !remote::Parse(request.report_)) return fail(CompareRemoteError("name.invalid"));
+            request.report_ = ComparePath(request.report_);
+        }
         if (request.output_ == "-" || QFileInfo(request.output_).fileName() == "-") return fail("Merge output must be a file path.");
         if (!request.report_.isEmpty() && request.report_ != "-")
             for (const auto& path : {request.file1_, request.file2_, request.file3_, request.base_, request.output_, request.planOut_, request.decisions_})
-                if (!path.isEmpty() && request.report_.compare(path, Qt::CaseInsensitive) == 0) return fail("Report path aliases an input/output.");
+                if (!path.isEmpty() && CompareKey(request.report_) == CompareKey(path)) return fail("Report path aliases an input/output.");
         for (const auto& artifact : {request.planOut_, request.decisions_})
         {
             if (artifact.isEmpty()) continue;
             if (QFileInfo(artifact).fileName() == "-") return fail("Decision plan requires a file path.");
             for (const auto& path : {request.file1_, request.file2_, request.file3_, request.base_, request.output_})
-                if (!path.isEmpty() && artifact.compare(path, Qt::CaseInsensitive) == 0) return fail("Decision plan aliases an input/output.");
+                if (!path.isEmpty() && CompareKey(artifact) == CompareKey(path)) return fail("Decision plan aliases an input/output.");
         }
         return result;
     }

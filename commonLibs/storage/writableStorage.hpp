@@ -29,6 +29,8 @@ namespace hc::storage
     {
         std::optional<std::int64_t> modifiedUtcMs_;
         std::optional<std::uint32_t> attributes_;
+        // Optional exact FILETIME when replacing a native file in place.
+        std::optional<std::int64_t> creationTicks_;
     };
     struct MetadataPatch
     {
@@ -46,6 +48,7 @@ namespace hc::storage
         std::string transaction_, destinationIdentity_;
         bool destinationCommitted_ = true;
         std::shared_ptr<void> destinationLease_;
+        std::vector<Error> warnings_;
     };
     struct RenameReplacement
     {
@@ -69,6 +72,24 @@ namespace hc::storage
         // Reads these parts of the stage back from its volume and compares them.
         virtual Result<bool> CheckWritten(const std::vector<WrittenBytes>&, OperationContext)
         { return Error{ErrorCategory::Unsupported, "stage-read-unavailable"}; }
+        // Reopened sources start at zero. Compare the entire acknowledged
+        // prefix in bounded steps before allowing a single subsequent write.
+        virtual Result<CopyResumeProgress> AdvanceReconnect(IReadStream& Source, std::uint64_t At,
+            std::uint64_t End, OperationContext Context)
+        {
+            if (At > End) return Error{ErrorCategory::InvalidRequest, "copy-resume-offset"};
+            if (At == End) return CopyResumeProgress{true, End};
+            auto Part = Source.Read(std::size_t(std::min<std::uint64_t>(End - At, 1024 * 1024)), Context).get();
+            if (!Part.HasValue()) return Part.Failure();
+            auto Count = Part.Value().bytes_.size();
+            if (!Count || Count > End - At) return Error{ErrorCategory::StaleRevision, "copy-resume-size"};
+            std::vector<WrittenBytes> Bytes;
+            Bytes.push_back({At, std::move(Part.Value().bytes_)});
+            auto Same = CheckWritten(Bytes, Context);
+            if (!Same.HasValue()) return Same.Failure();
+            if (!Same.Value()) return Error{ErrorCategory::StaleRevision, "copy-resume-mismatch"};
+            return CopyResumeProgress{At + Count == End, At + Count};
+        }
         virtual bool CanProduceContent(OperationContext) const { return false; }
         // Exclusive producer worker; the coordinator joins before any other call.
         virtual Result<Unit> ProduceContent(ContentProducer, OperationContext)
@@ -223,6 +244,7 @@ namespace hc::storage
         virtual Result<std::unique_ptr<ITreeTransfer>> BeginTreeTransfer(EntrySnapshot, Locator, TreeTransferOptions, OperationContext)
         { return Error{ErrorCategory::Unsupported, "tree-transfer-unavailable", Id()}; }
         virtual bool CanProduceContent(OperationContext) const { return false; }
+        virtual bool SupportsNativeUpload() const { return false; }
         virtual bool HasCopyResumeCandidate(const Locator&, const OperationContext&) const { return false; }
         virtual Result<std::unique_ptr<IWriteSession>> BeginCopy(Locator At, DestinationExpectation Expected, CopyOptions Options, OperationContext Context)
         {

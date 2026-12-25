@@ -7,7 +7,9 @@ namespace hc::archive {
 class CreationDialog final : public QDialog {
 public:
     CreationDialog(settings::Repository& Settings, storage::Locator SourceRoot, QString Directory, uint64_t SelectionCount,
-        QWidget* Parent = nullptr, const std::string& InitialFormat = {}, std::vector<storage::EntrySnapshot> SelectionEntries = {});
+        QWidget* Parent = nullptr, const std::string& InitialFormat = {}, std::vector<storage::EntrySnapshot> SelectionEntries = {},
+        // 다른 PC의 파일을 그 PC에서 압축할 때 그 PC의 이름. Directory는 그 PC의 'D:\폴더'다.
+        QString Computer = {});
     ~CreationDialog() override;
     plugins::ArchiveCreateRequest Request() const;
     CreatorRuntime Creator() const;
@@ -38,7 +40,7 @@ private:
     void refreshPreview();
     settings::Repository& settingsRepository_;
     storage::Locator sourceRoot_;
-    QString directory_, combinedPath_, folderPath_;
+    QString directory_, combinedPath_, folderPath_, computer_;
     std::vector<CreatorRuntime> catalog_;
     std::vector<bool> checked_;
     QJsonObject preferences_;

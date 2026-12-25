@@ -13,9 +13,10 @@ namespace hc::search
     {
         QList<QPair<QString,QString>> Items;
         QStringList Drives;
-        const auto Add = [&Items](QString Root) {
+        const auto Computers = services_.peers_.Computers();
+        const auto Add = [&](QString Root) {
             if (Root.isEmpty()) return;
-            const auto Pair = qMakePair(Root,QDir::toNativeSeparators(Root));
+            const auto Pair = qMakePair(Root,ScopeText(Root,Computers));
             if (!Items.contains(Pair)) Items << Pair;
         };
         for (const auto& V : services_.volumes_) {
@@ -24,6 +25,7 @@ namespace hc::search
             if (Root.size()>=2 && Root[1]==':') Root.truncate(2);
             if (!Root.isEmpty() && !Drives.contains(Root)) Drives << Root;
         }
+        for (const auto& Pc : Computers) Add("hc://"+Pc.id_);
         for (const auto& Root : services_.folders_) Add(Root);
         Add(page("search")["scope"].toString());
         Items.prepend({{},Drives.isEmpty() ? tr("모든 볼륨") : tr("모든 볼륨 (%1)").arg(Drives.join(' '))});

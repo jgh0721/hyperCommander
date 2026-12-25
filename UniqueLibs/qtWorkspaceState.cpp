@@ -1,4 +1,5 @@
 ﻿#include "qtWorkspaceState.hpp"
+#include "remote/panelLocation.hpp"
 #include "quickFindSettings.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include <QDir>
@@ -43,6 +44,9 @@ void RecordNavigation(TabState& Tab, const storage::Locator& Location, int Reque
     Tab.historyIndex_ = int(Tab.history_.size()) - 1;
 }
 QJsonObject EncodeLocation(const storage::Locator& Location) {
+    // Store the escaped URI, including nested member bytes that are not UTF-8.
+    if (remote::panel::IsRemote(Location))
+        return {{"kind", int(Location.kind_)}, {"root", remote::panel::Path(Location)}, {"nesting", QJsonArray{}}};
     QJsonArray Hops;
     for (const auto& Hop : Location.nesting_) Hops.append(QJsonObject{{"provider", QString::fromStdString(Hop.provider_)}, {"entry", QString::fromStdString(Hop.entry_)}});
     return {{"kind", int(Location.kind_)}, {"root", QString::fromStdString(Location.root_)}, {"nesting", Hops}};
@@ -52,6 +56,11 @@ std::optional<storage::Locator> DecodeLocation(const QJsonObject& Object) {
     if (!Kind.isDouble() || Kind.toDouble() != Kind.toInt(-1) || Kind.toInt() < 0 || Kind.toInt() > int(storage::LocatorKind::Plugin) || !Text(Object.value("root"))) return {};
     storage::Locator Result{storage::LocatorKind(Kind.toInt()), Object.value("root").toString().toStdString()};
     if (!Object.value("nesting").isArray() || Object.value("nesting").toArray().size() > 32) return {};
+    if (remote::panel::IsRemote(Result)) {
+        const auto Parsed = remote::panel::ParsePath(Object["root"].toString());
+        if (!Parsed || Parsed->kind_ != Result.kind_ || !Object["nesting"].toArray().isEmpty()) return {};
+        return Parsed;
+    }
     for (const auto& Value : Object.value("nesting").toArray()) {
         if (!Value.isObject()) return {};
         const auto Hop = Value.toObject();
@@ -65,6 +74,7 @@ QString LocationKey(const storage::Locator& Location) {
 }
 QString PluginPath(const storage::Locator& Location) {
     auto Path = QString::fromStdString(Location.root_);
+    if (remote::panel::IsRemote(Location)) return remote::panel::Path(Location);
     const auto Scheme = Path.indexOf("://");
     if (Scheme >= 0) { const auto Slash = Path.indexOf('/', Scheme + 3); Path = Slash < 0 ? "/" : Path.mid(Slash); }
     else if (Path.startsWith("wfx:") || Path.startsWith("dopus:")) {
@@ -80,6 +90,7 @@ storage::Locator RecoveryParentLocation(const storage::Locator& Location)
 {
     using storage::LocatorKind;
     const storage::Locator Drives{LocatorKind::Shell, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"};
+    if (remote::panel::IsRemote(Location)) return remote::panel::Up(Location).value_or(Drives);
     if (Location.kind_ == LocatorKind::Shell && Location.root_ == Drives.root_)
         return {LocatorKind::Shell, "::{00021400-0000-0000-C000-000000000046}"};
     if (Location.kind_ != LocatorKind::Local && Location.kind_ != LocatorKind::Smb && Location.kind_ != LocatorKind::Archive)
@@ -101,6 +112,7 @@ storage::Locator RecoveryParentLocation(const storage::Locator& Location)
 }
 
 QString SelectionKey(const storage::EntrySnapshot& Entry) {
+    if (remote::panel::IsRemote(Entry.locator_)) return LocationKey(Entry.locator_);
     if (Entry.locator_.kind_ == storage::LocatorKind::Plugin) {
         auto Location = Entry.locator_; Location.root_ = PluginPath(Location).toStdString();
         return LocationKey(Location);
@@ -277,6 +289,7 @@ Loaded Decode(const QByteArray& Bytes) {
             if (Legacy) {
                 if (!Text(TabObject.value("path"))) return Fail("workspace-invalid-location");
                 const auto Path = TabObject.value("path").toString();
+                if (remote::panel::IsRemote(Path)) return Fail("workspace-invalid-location");
                 Tab.location_ = {Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toStdString()};
                 Tab.id_ = NewId();
             } else {

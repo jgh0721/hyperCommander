@@ -1,4 +1,6 @@
 ﻿#include "pipeChannel.hpp"
+#include "remote/broker.hpp"
+#include "peer/peer.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/backend/heifModule.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/backend/tagHostService.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/builtin/builtinTag.hpp"
@@ -30,6 +32,65 @@ namespace
 {
     using namespace hc::plugins;
     using namespace hc::storage;
+    // Session v2, with an independent epoch and sequence on each channel.
+    bool LateControl(WireFrame &Frame, std::uint64_t Last)
+    {
+        const auto &Header = Frame.header_;
+        if (!Last || Header.version_ != ProtocolVersion{2, 0} || Header.sequence_ != Last)
+            return false;
+        if (Header.kind_ != WireKind::InteractionReply &&
+            !(Header.kind_ == WireKind::SessionCancel && Frame.payload_.isEmpty()) &&
+            !(Header.kind_ == WireKind::SessionPause && Frame.payload_.size() == 1 &&
+              (Frame.payload_[0] == '\0' || Frame.payload_[0] == '\1')))
+            return false;
+        Frame.payload_.fill(0);
+        return true;
+    }
+    // Optional second pipe. A legacy caller creates only the primary pipe.
+    std::jthread Background(const QString &Name, HANDLE Parent, DWORD ParentId, TcDataHostService &Data, QJsonObject &Reply)
+    {
+        const auto Flags = Data.BackgroundFlags();
+        if (!(Flags & 3))
+            return {};
+        WinHandle Pipe(CreateFileW((Name + "-wfx").toStdWString().c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                   OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr));
+        ULONG Server = 0;
+        if (!Pipe.Valid() || !GetNamedPipeServerProcessId(Pipe.Get(), &Server) || Server != ParentId)
+            return {};
+        auto Session =
+            std::make_unique<HostSession>([&Data, Flags](WireKind Kind, const QJsonObject &Request, const QByteArray &Binary,
+                                                         OperationContext Context) -> Result<QByteArray> {
+                const bool Download = Kind == WireKind::StorageGet && (Flags & 1);
+                const bool Upload = Kind == WireKind::StorageMutate && Request["action"] == "put" && (Flags & 2);
+                if (!Binary.isEmpty() || (!Download && !Upload))
+                    return HostError("host-wfx-background-command");
+                auto Value = Data.Handle(Kind, Request, Context, true);
+                if (!Value.HasValue())
+                    return Value.Failure();
+                return QJsonDocument(Value.Value()).toJson(QJsonDocument::Compact);
+            });
+        Reply["wfxFlags"] = Flags;
+        Reply["wfxEpoch"] = Session->Epoch();
+        return std::jthread([Pipe = std::move(Pipe), Session = std::move(Session), Parent](std::stop_token Stop) {
+            OperationContext Read;
+            Read.stopToken_ = Stop;
+            std::uint64_t Last = 0;
+            while (!Stop.stop_requested())
+            {
+                auto Frame = ReadFrame(Pipe.Get(), Parent, Read);
+                if (!Frame.HasValue())
+                    break;
+                if (LateControl(Frame.Value(), Last))
+                    continue;
+                const auto &Header = Frame.Value().header_;
+                if (Header.version_ != ProtocolVersion{2, 0} || Header.kind_ != WireKind::SessionInvoke ||
+                    Header.sequence_ != ++Last)
+                    break;
+                if (!Session->Run(Frame.Value(), Pipe.Get(), Parent).HasValue())
+                    break;
+            }
+        });
+    }
     OperationContext Deadline(unsigned Milliseconds)
     { OperationContext Context; Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(Milliseconds); return Context; }
     QJsonObject Restrictions()
@@ -305,7 +366,7 @@ namespace
             if (Kind == WireKind::ArchiveUpdateBinary && archives_) return Json(archives_->AppendBinary(Request, Binary, Context));
             if (!Binary.isEmpty()) return HostError("session-unexpected-binary");
             if (IsArchiveCommand(Kind) && archives_) return Json(archives_->Handle(Kind, Request, {}, Context));
-            if (IsDataCommand(Kind) && (data_ || dopusVfs_)) return Json(dopusVfs_ ? dopusVfs_->Handle(Kind, Request, Context) : data_->Handle(Kind, Request));
+            if (IsDataCommand(Kind) && (data_ || dopusVfs_)) return Json(dopusVfs_ ? dopusVfs_->Handle(Kind, Request, Context) : data_->Handle(Kind, Request, Context));
             if (Kind==WireKind::StreamRead && Request.contains("archiveStream") && archives_) {
                 auto Chunk=archives_->ReadStream(Request,Context); if (!Chunk.HasValue()) return Chunk.Failure();
                 if (Chunk.Value().bytes_.size()>WirePayloadLimit-1 || (Chunk.Value().bytes_.empty() && !Chunk.Value().eof_)) return HostError("host-archive-stream-size");
@@ -348,6 +409,14 @@ int main(int Argc, char** Argv)
     using namespace hc::storage;
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)) return 2;
+    if (Argc == 3 && std::string_view(Argv[1]) == "--remote-peer") {
+        QCoreApplication Peer(Argc, Argv);
+        return hc::remote::peer::ListenPeer(Peer.arguments().value(2));
+    }
+    if (Argc == 3 && std::string_view(Argv[1]) == "--remote-broker") {
+        QCoreApplication Broker(Argc, Argv);
+        return hc::remote::RunBroker(Broker.arguments().value(2));
+    }
     // Web views and PDF pages own a native window. Without this every sibling in the viewer
     // (toolbars, status bar, tabs) also got one, and creating and moving them took longer than the document.
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
@@ -383,7 +452,9 @@ int main(int Argc, char** Argv)
     };
     // SDK thread-local settings and native handles share one lifetime for both
     // wire versions. Windowed viewers retain their main-thread message loop.
+    std::jthread Transfers;
     const auto Cleanup = qScopeGuard([&] {
+        if (Transfers.joinable()) { Transfers.request_stop(); Transfers.join(); }
         if (Session) Session->Invoke([&]() -> Result<QByteArray> { Plugin.Close(); return QByteArray{}; });
     });
     for (;;)
@@ -427,11 +498,7 @@ int main(int Argc, char** Argv)
         // Completion can cross an already-sent cancel/prompt reply on the
         // duplex pipe. Retire that control for the completed invocation; it
         // must neither cancel the next invocation nor poison its sequence.
-        if (LastWasSession && Header.version_ == ProtocolVersion{2, 0} && Header.sequence_ == LastSequence
-            && (Header.kind_ == WireKind::InteractionReply || (Header.kind_ == WireKind::SessionCancel && Frame.Value().payload_.isEmpty())
-                || (Header.kind_ == WireKind::SessionPause && Frame.Value().payload_.size() == 1
-                    && (Frame.Value().payload_[0] == '\0' || Frame.Value().payload_[0] == '\1'))))
-        { Frame.Value().payload_.fill(0); continue; }
+        if (LastWasSession && LateControl(Frame.Value(), LastSequence)) continue;
         if (Header.sequence_ != LastSequence + 1) return 7; LastSequence = Header.sequence_;
         LastWasSession = false;
         if (Header.version_ == ProtocolVersion{2, 0})
@@ -460,6 +527,7 @@ int main(int Argc, char** Argv)
                 Reply["archiveOptionsVersion"] = 3;
                 if (!Plugin.viewer_ && Session) {
                     Reply["sessionProtocol"] = 2; Reply["sessionEpoch"] = Session->Epoch();
+                    if (Plugin.data_) Transfers = Background(PipeName, Parent.Get(), ParentId, *Plugin.data_, Reply);
                 }
                 Result = Reply;
             } else Result = Opened.Failure();

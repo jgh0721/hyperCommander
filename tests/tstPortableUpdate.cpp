@@ -197,6 +197,84 @@ void SearchCarrier(const QString& Directory, const hc::update::Path& Source)
     std::cout << "Search carrier: promotion, hash, repeat, retirement passed\n";
 }
 
+// The unsigned contract test starts with a current DLL. Package tests publish a signed DLL too.
+void SshCarriers(const QString& Directory, const QString& SignedRoot = {})
+{
+    using namespace hc::update;
+    QTemporaryDir Fixture(QDir(Directory).absoluteFilePath("ssh-promotion-XXXXXX"));
+    if (!Fixture.isValid()) throw std::runtime_error("ssh-fixture");
+    const auto Root = std::filesystem::weakly_canonical(Path(Fixture.path().toStdWString()));
+    const auto Package = Path(L"Addons/WFX/HyperSsh");
+    const auto Final = Root / Package, Carrier = Root / L"Libs/RootFiles" / Package;
+    const auto Active = Root / L".update/active.json", User = Root / L"Addons/WFX/Other/plugin.wfx64";
+    std::filesystem::create_directories(Carrier);
+    std::filesystem::create_directories(User.parent_path());
+    std::filesystem::create_directories(Active.parent_path());
+    std::ofstream(User) << "user";
+    std::string Listed;
+    const auto Inventory = [&](const std::string& Rows) {
+        std::ofstream(Root / L"product-inventory.json", std::ios::binary) << "{\"files\":[" << Rows << "]}";
+    };
+    const auto Reject = [&](const std::string& Rows) {
+        Inventory(Rows);
+        if (PromoteRootFiles(Root).status_ != PromotionStatus::Failed || RetireCarriers(Root).retired_)
+            throw std::runtime_error("ssh-inventory-accepted");
+    };
+    for (const auto Leaf : {"HyperSsh.json", "source-lock.json", "HyperSsh.dll"}) {
+        const auto File = Carrier / Leaf;
+        if (!SignedRoot.isEmpty() && File.extension() == L".dll")
+            std::filesystem::copy_file(Path(SignedRoot.toStdWString()) / L"HyperCommanderUpdater.exe", File);
+        else std::ofstream(File, std::ios::binary) << Leaf;
+        if (!Listed.empty()) Listed += ',';
+        Listed += std::string("{\"path\":\"Libs/RootFiles/Addons/WFX/HyperSsh/") + Leaf + "\",\"sha256\":\"" + HashFile(File)
+            + "\",\"size\":" + std::to_string(std::filesystem::file_size(File)) + '}';
+        if (File.extension() == L".json") Reject(Listed);
+    }
+    Reject("{\"path\":\"Libs/ssh.dll\"}");
+    Reject(Listed + ",{\"path\":\"Addons/WFX/HyperSsh/HyperSsh.json\"}");
+    Reject(Listed + ',' + Listed);
+    Reject(Listed + ",{\"path\":\"Libs/RootFiles/Addons/WFX/HyperSsh/extra\"}");
+    Reject(std::string(Listed).replace(Listed.find("HyperSsh"), 8, "hyperssh"));
+    Inventory(Listed);
+    const auto Activate = [&] { std::ofstream(Active) << "{\"transaction\":\"00000000-0000-4000-8000-0000000000a3\"}"; };
+    Activate();
+    if (PromoteRootFiles(Root).status_ != PromotionStatus::Done || RetireCarriers(Root).retired_ || std::filesystem::exists(Final))
+        throw std::runtime_error("ssh-before-health");
+    std::filesystem::remove(Active);
+    std::filesystem::create_directories(Final);
+    const auto Dll = Final / "HyperSsh.dll", Manifest = Final / "HyperSsh.json";
+    std::ofstream(Dll) << "user";
+    if (PromoteRootFiles(Root).status_ != PromotionStatus::Foreign || HashFile(Dll) != HashBytes("user"))
+        throw std::runtime_error("ssh-foreign");
+    std::filesystem::remove(Dll);
+    if (SignedRoot.isEmpty()) std::filesystem::copy_file(Carrier / Dll.filename(), Dll);
+    const auto Blocker = Final / "HyperSsh.json.hc-promote";
+    std::filesystem::create_directory(Blocker);
+    if (PromoteRootFiles(Root).status_ != PromotionStatus::Failed || std::filesystem::exists(Final / "source-lock.json")
+        || std::filesystem::exists(Dll) != SignedRoot.isEmpty() || RetireCarriers(Root).retired_)
+        throw std::runtime_error("ssh-placement-rollback");
+    std::filesystem::remove(Blocker);
+    const auto Result = PromoteRootFiles(Root);
+    if (Result.promoted_.size() != (SignedRoot.isEmpty() ? 2 : 3) || !PromoteRootFiles(Root).promoted_.empty())
+        throw std::runtime_error("ssh-retry: " + Result.error_);
+    const auto Tx = Root / L".update/00000000-0000-4000-8000-0000000000a3";
+    std::filesystem::create_directories(Tx / "backup");
+    std::filesystem::rename(Manifest, Tx / "backup/0");
+    std::ofstream(Manifest) << "new";
+    const auto Index = Root / "product-inventory.json";
+    std::ofstream(Tx / "journal.json") << "{\"schema\":1,\"state\":\"installed\",\"files\":["
+        << "{\"path\":\"Addons/WFX/HyperSsh/HyperSsh.json\",\"existed\":true,\"original\":\"" << HashFile(Tx / "backup/0")
+        << "\",\"replacement\":\"" << HashBytes("new") << "\",\"size\":3},"
+        << "{\"path\":\"product-inventory.json\",\"existed\":true,\"original\":\"" << HashFile(Index)
+        << "\",\"replacement\":\"" << HashFile(Index) << "\",\"size\":" << std::filesystem::file_size(Index) << "}]}";
+    Activate();
+    RecoverTransaction(Root);
+    std::ofstream(Carrier / "source-lock.json") << "modified";
+    if (HashFile(Manifest) != HashBytes("HyperSsh.json") || !RetireCarriers(Root).retired_
+        || HashFile(Carrier / "source-lock.json") != HashBytes("modified") || HashFile(User) != HashBytes("user")
+        || std::filesystem::exists(Carrier / "HyperSsh.dll")) throw std::runtime_error("ssh-recovery");
+}
+
 // Use an existing product-signed x64 image for the transport test. Real plugin
 // admission and the embedded manifest are exercised by the separate tag smoke test.
 void TagCarriers(const QString& Directory, const QString& SignedRoot)
@@ -429,6 +507,7 @@ int main(int Count, char** Arguments) {
             std::cout << "ready\n" << std::flush;
             return App.exec();
         } else if (Args.size() == 3 && Args[1] == "process-policy") ProcessPolicy(Args[2]);
+        else if (Args.size() == 4 && Args[1] == "ssh-carriers") SshCarriers(Args[2], Args[3]);
         else if (Args.size() == 4 && Args[1] == "tag-carriers") TagCarriers(Args[2], Args[3]);
         else if (Args.size() == 4 && Args[1] == "search-carrier") SearchCarrier(Args[2], Native(Args[3]));
         else if (Args.size() == 3 && Args[1] == "transactions") Transactions(Args[2]);
@@ -440,6 +519,7 @@ int main(int Count, char** Arguments) {
                 Reject([&] { CheckProductRelative(Path); });
             QTemporaryDir HashDir;
             if (!HashDir.isValid()) throw std::runtime_error("hash-fixture");
+            SshCarriers(HashDir.path());
             const auto HashPath = Native(HashDir.filePath("abc.bin"));
             std::ofstream(HashPath, std::ios::binary) << "abc";
             const std::string ExpectedSha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -453,8 +533,9 @@ int main(int Count, char** Arguments) {
             Reject([&] { Value.At("missing", Json::Kind::String); });
             for (const auto Text : {"../a", "C:/a", "a\\b", "a/file:stream", "a/NUL.txt", "a/CONIN$", "a/COM1", "a/file.", "a//b", "a/"}) Reject([&] { CheckRelative(Text); });
             for (const auto Text : {"meta/meta.db",
-                    "Addons/WDX/Other/plugin.wdx64", "Addons/WDX/HyperTag/user.wdx64", "HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
-            for (const auto Text : {"Addons/WDX/HyperTag/hc_tag_core.dll", "Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json",
+                    "Addons/WFX/HyperSsh/extra.dll", "Addons/WFX/Other/plugin.wfx64", "Addons/WDX/Other/plugin.wdx64", "Addons/WDX/HyperTag/user.wdx64", "HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
+            for (const auto Text : {"Addons/WFX/HyperSsh/HyperSsh.dll", "Addons/WFX/HyperSsh/HyperSsh.json", "Addons/WFX/HyperSsh/source-lock.json",
+                    "Addons/WDX/HyperTag/hc_tag_core.dll", "Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json",
                     "Libs/ExifTool/exiftool.exe", "Libs/ExifTool/exiftool_files/perl532.dll", "Libs/ExifTool/exiftool_files/exiftool.pl", "Libs/XMPToolkit/hc-xmp.dll",
                     "Libs/RootFiles/Addons/WDX/HyperTag/hc_tag_core.dll", "Libs/libheif/libheif.dll", "Libs/Chromaprint/chromaprint.dll", "hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
             for (const auto Text : {"Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });

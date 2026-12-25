@@ -100,8 +100,11 @@ int main(int argc, char** argv)
     Services.viewerConfig_ = Dir;
     for (const auto& Item : Product["favorites"].toObject()["items"].toArray()) {
         const auto Path = QDir::fromNativeSeparators(Item.toObject()["path"].toString());
-        if (QDir::isAbsolutePath(Path) && !Services.folders_.contains(Path)) Services.folders_.append(Path);
+        // 다른 PC의 폴더는 hc 주소 그대로 넣는다.
+        if ((QDir::isAbsolutePath(Path) || hc::settings::PeerFolder(Path)) && !Services.folders_.contains(Path)) Services.folders_.append(Path);
     }
+    Services.peers_ = MakePeerAccess(Dir,Product["general"].toObject()["tags"].toObject());
+    Services.openPeer_ = [Dir](const QString& Uri) { return OpenPeerDocument(Dir,Uri); };
     Controller->ConfigureWindow(std::move(Services));
     Controller->Start(*Request);
     return App.exec();

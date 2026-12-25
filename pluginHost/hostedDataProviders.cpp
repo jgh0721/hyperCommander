@@ -1,5 +1,11 @@
 ﻿#include "hostedDataProviders.hpp"
+#include "pipeChannel.hpp"
 #include <QFile>
+#include <QDateTime>
+#include "commonLibs/Qt/sha256.hpp"
+#include <QLocale>
+#include <QScopeGuard>
+#include "UniqueLibs/nativeStorageRevision.hpp"
 #include <QFileInfo>
 #include <QTemporaryDir>
 #include <QDir>
@@ -37,7 +43,13 @@ namespace hc::plugins
             const auto Modified = Object["modified"].toString().toULongLong(&Parsed); if (!Parsed) return Invalid("hosted-storage-entry-time");
             const auto Created = Object["created"].toString().toULongLong(&Parsed); if (!Parsed) return Invalid("hosted-storage-entry-time");
             Entry.attributes_ = std::uint32_t(Object["attributes"].toInteger()); Entry.directory_ = (Entry.attributes_ & 16) != 0;
-            Entry.modifiedUtcMs_ = std::int64_t(Modified / 10000) - 11644473600000LL;
+            if (Modified == 0xfffffffffffffffeULL) Entry.hints_["wfxHasTime"] = "0";
+            else Entry.modifiedUtcMs_ = std::int64_t(Modified / 10000) - 11644473600000LL;
+            if (Object.contains("unixMode")) {
+                auto Mode = Object["unixMode"].toInteger(-1);
+                if (Mode < 0 || Mode > UINT32_MAX) return Invalid("hosted-storage-unix-mode");
+                Entry.hints_["unixMode"] = std::to_string(Mode);
+            }
             Entry.createdUtcMs_ = std::int64_t(Created / 10000) - 11644473600000LL;
             Entry.id_.revision_ = ResourceRevision{std::to_string(Modified) + ":" + std::to_string(Entry.size_) + ":" + std::to_string(Entry.attributes_)};
             if (Object.contains("columns")) {
@@ -106,7 +118,7 @@ namespace hc::plugins
             std::shared_ptr<IMaterializedFileLease> lease_;
             std::uint64_t offset_ = 0;
         };
-        enum class StorageFeature { ReadFile, WriteFile, CreateDirectory, DeleteFile, RemoveDirectory, Rename, Attributes, Modified };
+        enum class StorageFeature { Copy, ReadFile, WriteFile, CreateDirectory, DeleteFile, RemoveDirectory, Rename, Attributes, Modified };
         class RemoteStream final : public IReadStream
         {
         public:
@@ -133,6 +145,17 @@ namespace hc::plugins
         private:
             std::shared_ptr<PluginProcess> process_; QString token_; std::uint64_t size_, offset_ = 0;
             std::function<Result<Unit>(OperationContext)> verify_; std::optional<Error> failed_;
+        };
+        class HostedStorageProvider;
+        // A typed callable preserves the mount identity without changing the
+        // storage contract. The captured function owns the provider.
+        struct WfxDownload
+        {
+            const HostedStorageProvider* owner_;
+            bool move_;
+            std::function<Result<Unit>(const std::string&, OperationContext, bool)> download_;
+            Result<Unit> operator()(const std::string& Path, OperationContext Context) const
+            { return download_(Path, Context, move_); }
         };
         class HostedStorageProvider final : public IStorageProvider, public IWritableStorage, public std::enable_shared_from_this<HostedStorageProvider>
         {
@@ -192,6 +215,80 @@ namespace hc::plugins
                 if (Resource.revision_ && Resource.revision_ != Fresh.Value().id_.revision_) return Ready<EntrySnapshot>(Error{ErrorCategory::StaleRevision, "hosted-storage-resource-changed", id_, Resource});
                 return Ready<EntrySnapshot>(std::move(Fresh.Value()));
             }
+            CopyCapabilities CopySupport() const override
+            { return {true, SupportsNativeUpload() && features_.contains(StorageFeature::ReadFile)}; }
+            bool CanProduceContent(OperationContext Context) const override
+            { return SupportsNativeUpload() && features_.contains(StorageFeature::Copy) && !Context.workload_.IsAutomatic(); }
+            bool SupportsNativeUpload() const override
+            { return scheme_ == "wfx" && writable_ && features_.contains(StorageFeature::WriteFile); }
+            Task<std::optional<ContentProducer>> PrepareContent(ResourceId Resource, OperationContext Context) override
+            {
+                using Prepared = std::optional<ContentProducer>;
+                if (scheme_ != "wfx" || !features_.contains(StorageFeature::ReadFile) || !Resource.revision_
+                    || Context.workload_.IsAutomatic()) return Ready<Prepared>(Prepared{});
+                auto Entry = Stat(Resource, Context).get();
+                if (!Entry.HasValue()) return Ready<Prepared>(Entry.Failure());
+                auto RemotePath = Remote(Entry.Value().locator_, id_, scheme_);
+                if (!RemotePath.HasValue()) return Ready<Prepared>(RemotePath.Failure());
+                const auto& Item = Entry.Value();
+                ContentProducer Producer;
+                Producer.remoteDownload_ = true;
+                Producer.providerMove_ = Context.providerMove_ && writable_;
+                if (!Item.hints_.contains("wfxHasTime") && Item.modifiedUtcMs_ && Item.size_) {
+                    Locator Stable{LocatorKind::Plugin, "wfx:" + process_->WfxIdentity() + RemotePath.Value().toStdString()};
+                    Producer.resume_ = CopyResumeSource{std::move(Stable), *Resource.revision_};
+                }
+                Producer.produce_ = WfxDownload{this, Producer.providerMove_,
+                    [Owner = shared_from_this(), Item, Path = RemotePath.Value(),
+                    Resumable = bool(Producer.resume_)](const std::string& Local, OperationContext Operation, bool Move) -> Result<Unit> {
+                    auto Fresh = Owner->Stat(Item.id_, Operation).get();
+                    if (!Fresh.HasValue()) return Fresh.Failure();
+                    const auto Process = Owner->process_;
+                    const auto Name = S(Local);
+                    QJsonObject Info{{"size", QString::number(Item.size_)}, {"attributes", qint64(Item.attributes_)},
+                        {"modified", S(Item.id_.revision_->token_.substr(0, Item.id_.revision_->token_.find(':')))}};
+                    const auto Get = [&](int Flags) {
+                        return Process->DataCall(WireKind::StorageGet, {{"path", Path}, {"local", Name}, {"info", Info},
+                            {"flags", Flags | (Move ? 4 : 0)}}, Operation);
+                    };
+                    const QFileInfo Partial(Name);
+                    const auto Bytes = Partial.size();
+                    const auto Time = Partial.lastModified();
+                    auto Reply = Get(0);
+                    if (Reply.HasValue()) return Unit{};
+                    const bool Allowed = Reply.Failure().code_ == "host-wfx-resume-allowed";
+                    if (!Resumable || !Bytes || quint64(Bytes) >= Item.size_ || (!Allowed && Reply.Failure().code_ != "host-wfx-exists"))
+                        return Reply.Failure();
+                    int Flags = 1;
+                    if (Allowed) {
+                        ProviderInteractionRequest Query{ProviderInteractionKind::WfxResume};
+                        Query.plugin_ = Process->WfxIdentity(); Query.subject_ = Item.name_;
+                        if (Path.count('\\') > 1) Query.title_ = Path.section('\\', 1, 1).toStdString();
+                        Query.text_ = QStringLiteral("%1 / %2").arg(QLocale().formattedDataSize(Bytes),
+                            QLocale().formattedDataSize(qint64(Item.size_))).toStdString();
+                        Query.initial_ = Time.toString("yyyy-MM-dd HH:mm").toStdString();
+                        auto Start = Operation.interactionStart_ ? Operation.interactionStart_ : Process->WfxInteraction();
+                        Result<ProviderInteractionReply> Answer = Error{ErrorCategory::AccessDenied, "wfx-interaction-required"};
+                        if (Start) {
+                            auto Future = Start(Query, Operation);
+                            while (Future.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready)
+                                if (auto Stop = Operation.Check(Owner->Id())) return *Stop;
+                            Answer = Future.get();
+                        } else if (Operation.interactionPrompt_) Answer = Operation.interactionPrompt_(Query, Operation);
+                        if (!Answer.HasValue()) return Answer.Failure();
+                        if (!Answer.Value().accepted_) return Error{ErrorCategory::Cancelled, "host-wfx-cancelled"};
+                        if (Answer.Value().value_.Value() != "restart") Flags = 2;
+                    }
+                    Fresh = Owner->Stat(Item.id_, Operation).get();
+                    if (!Fresh.HasValue()) return Fresh.Failure();
+                    if (QFileInfo(Name).size() != Bytes || QFileInfo(Name).lastModified() != Time)
+                        return Error{ErrorCategory::StaleRevision, "wfx-stage-changed"};
+                    Reply = Get(Flags);
+                    if (!Reply.HasValue()) return Reply.Failure();
+                    return Unit{};
+                }};
+                return Ready<Prepared>(Prepared{std::move(Producer)});
+            }
             Task<std::shared_ptr<IReadStream>> OpenRead(ResourceId Resource, OperationContext Context) override
             {
                 if (!features_.contains(StorageFeature::ReadFile)) return Ready<std::shared_ptr<IReadStream>>(Unsupported("hosted-storage-get-unavailable"));
@@ -217,7 +314,7 @@ namespace hc::plugins
                 auto Lease = store_->Produce(Entry.Value(), {}, {}, Context, [&](const std::string& Local, OperationContext Operation) -> Result<Unit>
                 {
                     const auto& Item = Entry.Value(); QJsonObject Info{{"size", QString::number(Item.size_)}, {"attributes", qint64(Item.attributes_)},
-                        {"modified", QString::number((Item.modifiedUtcMs_ + 11644473600000LL) * 10000)}};
+                        {"modified", Item.hints_.contains("wfxHasTime") ? QStringLiteral("18446744073709551614") : QString::number((Item.modifiedUtcMs_ + 11644473600000LL) * 10000)}};
                     auto Reply = process_->DataCall(WireKind::StorageGet, {{"path", Path.Value()}, {"local", S(Local)}, {"info", Info}}, Operation);
                     if (!Reply.HasValue()) return Reply.Failure();
                     auto Fresh = Stat(Item.id_, Operation).get(); if (!Fresh.HasValue()) return Fresh.Failure(); return Unit{};
@@ -240,6 +337,12 @@ namespace hc::plugins
                 if (Value.Failure().category_ == ErrorCategory::NotFound) return std::optional<EntrySnapshot>{}; return Value.Failure();
             }
             Result<std::unique_ptr<IWriteSession>> BeginWrite(Locator At, DestinationExpectation Expected, OperationContext Context) override;
+            Result<std::unique_ptr<IWriteSession>> BeginCopy(Locator At, DestinationExpectation Expected, CopyOptions Options, OperationContext Context) override
+            {
+                if (Options.verify_ && CopySupport().verify_)
+                    Options.verify_ = false; // VerifyContent reads back the uploaded data before allowing source removal.
+                return IWritableStorage::BeginCopy(std::move(At), std::move(Expected), Options, Context);
+            }
             Result<Unit> MakeDirectory(Locator At, OperationContext Context) override
             { return Mutate(At, {{"action", "mkdir"}}, Context); }
             Result<Unit> Remove(EntrySnapshot Entry, OperationContext Context) override
@@ -260,7 +363,7 @@ namespace hc::plugins
                 const auto Action = Request["action"].toString();
                 const auto Feature = Action == "put" ? StorageFeature::WriteFile : Action == "mkdir" ? StorageFeature::CreateDirectory
                     : Action == "rmdir" ? StorageFeature::RemoveDirectory : Action == "delete" ? StorageFeature::DeleteFile
-                    : Action == "rename" ? StorageFeature::Rename : Action == "attributes" ? StorageFeature::Attributes : StorageFeature::Modified;
+                    : Action == "copy" ? StorageFeature::Copy : Action == "rename" ? StorageFeature::Rename : Action == "attributes" ? StorageFeature::Attributes : StorageFeature::Modified;
                 if (!features_.contains(Feature)) return Unsupported("hosted-storage-operation-unavailable");
                 Request.insert("path", Path.Value()); auto Reply = process_->DataCall(WireKind::StorageMutate, Request, Context);
                 if (!Reply.HasValue()) return Reply.Failure(); return Unit{};
@@ -275,10 +378,48 @@ namespace hc::plugins
         public:
             WriteSession(std::shared_ptr<HostedStorageProvider> Provider, Locator At, DestinationExpectation Expected)
                 : provider_(std::move(Provider)), at_(std::move(At)), expected_(std::move(Expected)) {}
+            Result<Unit> ConfigureCopy(EntrySnapshot Source, CopyOptions Options, OperationContext Context) override
+            {
+                auto Check = IWriteSession::ConfigureCopy(Source, Options, Context);
+                if (!Check.HasValue()) return Check;
+                if (Context.producingContent_ || Context.nativeUpload_) source_ = std::move(Source);
+                if (Options.verify_) hash_.emplace();
+                return Unit{};
+            }
+            Result<Unit> ProduceContent(ContentProducer Producer, OperationContext Context) override
+            {
+                if (!Producer.nativeUpload_ && source_ && !done_ && !uploaded_ && provider_->CanProduceContent(Context))
+                    return produce(std::move(Producer), Context);
+                if (!Producer.nativeUpload_ || !source_ || !source_->id_.revision_ || source_->locator_.kind_ != LocatorKind::Local
+                    || !provider_->SupportsNativeUpload() || done_ || uploaded_) return Invalid("hosted-upload-state");
+                const auto Name = QDir::toNativeSeparators(S(source_->locator_.root_));
+                const auto Path = Name.toStdWString();
+                const auto File = CreateFileW(Path.c_str(), GENERIC_READ, FILE_SHARE_READ | (Producer.providerMove_ ? FILE_SHARE_DELETE : 0),
+                    nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+                if (File == INVALID_HANDLE_VALUE) return Error{ErrorCategory::Unavailable, "host-wfx-read-error"};
+                auto Close = qScopeGuard([&] { CloseHandle(File); });
+                auto Current = [&] {
+                    BY_HANDLE_FILE_INFORMATION Info{};
+                    return GetFileInformationByHandle(File, &Info) && !(Info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+                        && ((quint64(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow) == source_->size_
+                        && native::MatchesRevision(*source_->id_.revision_, Info, File, Path);
+                };
+                auto Existing = provider_->Inspect(at_, Context); if (!Existing.HasValue()) return Existing.Failure();
+                if (bool(Existing.Value()) != expected_.exists_ || (expected_.exists_ && Existing.Value()->id_.revision_ != expected_.revision_))
+                    return Error{ErrorCategory::StaleRevision, "hosted-storage-destination-changed"};
+                if (!Current()) return Error{ErrorCategory::StaleRevision, "hosted-storage-source-changed"};
+                auto Written = provider_->Mutate(at_, {{"action", "put"}, {"local", Name}, {"replace", expected_.exists_},
+                    {"flags", (expected_.exists_ ? 1 : 0) | (Producer.providerMove_ ? 4 : 0)}}, Context);
+                if (!Written.HasValue()) { auto Error = Written.Failure(); Error.retryable_ = false; Error.userAction_ = "inspect-remote-destination"; return Error; }
+                if (!Current()) return Error{ErrorCategory::StaleRevision, "hosted-storage-source-changed"};
+                uploaded_ = true;
+                return Unit{};
+            }
             Result<Unit> Open()
             {
-                if (!directory_.isValid()) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-create"};
-                file_.setFileName(directory_.filePath("upload"));
+                directory_.emplace();
+                if (!directory_->isValid()) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-create"};
+                file_.setFileName(directory_->filePath("upload"));
                 if (!file_.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-create"}; return Unit{};
             }
             Result<Unit> Append(std::span<const std::byte> Bytes, OperationContext Context) override
@@ -296,18 +437,156 @@ namespace hc::plugins
                 if (Metadata.modifiedUtcMs_ && (*Metadata.modifiedUtcMs_ < -11644473600000LL || *Metadata.modifiedUtcMs_ > 900000000000000LL)) return Invalid("hosted-storage-metadata-time");
                 metadata_ = Metadata; return Unit{};
             }
+            Result<Unit> RecordSourceBytes(std::span<const std::byte> Bytes, OperationContext) override
+            {
+                if (!hash_) return Unsupported("copy-verification-unavailable");
+                hash_->AddData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())));
+                return Unit{};
+            }
+            Result<std::string> RecordedSourceSha256() const override
+            {
+                if (!hash_) return Unsupported("copy-verification-unavailable");
+                return hash_->Result().toHex().toStdString();
+            }
+            Result<bool> VerifyContent(OperationContext Context) override
+            {
+                if (!hash_) return Unsupported("copy-verification-unavailable");
+                if (!verification_) {
+                    auto Written = upload(Context); if (!Written.HasValue()) return Written.Failure();
+                    auto Item = provider_->Resolve(at_, Context).get(); if (!Item.HasValue()) return Item.Failure();
+                    auto Read = provider_->OpenRead(Item.Value().id_, Context).get(); if (!Read.HasValue()) return Read.Failure();
+                    verification_ = std::move(Read.Value());
+                    remoteHash_.emplace();
+                }
+                auto Chunk = verification_->Read(std::min<std::size_t>(Context.maxReadBytes_, 1024 * 1024), Context).get();
+                if (!Chunk.HasValue()) return Chunk.Failure();
+                const auto& Bytes = Chunk.Value().bytes_;
+                remoteHash_->AddData(QByteArrayView(reinterpret_cast<const char*>(Bytes.data()), qsizetype(Bytes.size())));
+                if (!Chunk.Value().eof_) return false;
+                verification_.reset();
+                if (remoteHash_->Result() != hash_->Result()) return Error{ErrorCategory::StaleRevision, "copy-verification-mismatch"};
+                verified_ = true;
+                return true;
+            }
+        private:
+            // Only two locators in the same mount and connection may use the
+            // server's copy operation. FS_FILE_NOTSUPPORTED is safe to retry.
+            Result<bool> copyWithinServer(const WfxDownload& Download, OperationContext Context)
+            {
+                if (Download.owner_ != provider_.get()) return false;
+                auto From = Remote(source_->locator_, provider_->Id());
+                auto To = Remote(at_, provider_->Id());
+                if (!From.HasValue() || !To.HasValue()) return false;
+                const auto RootName = [](const QString& Path) {
+                    return Path.count('\\') > 1 ? Path.section('\\', 1, 1) : QString{};
+                };
+                if (RootName(From.Value()) != RootName(To.Value())) return false;
+                if (From.Value() == To.Value()) return Invalid("host-wfx-copy-self");
+                auto Fresh = provider_->Stat(source_->id_, Context).get();
+                if (!Fresh.HasValue()) return Fresh.Failure();
+                auto Check = checkDestination(Context);
+                if (!Check.HasValue()) return Check.Failure();
+                const auto& Token = Fresh.Value().id_.revision_->token_;
+                QJsonObject Info{{"size", QString::number(source_->size_)}, {"attributes", qint64(source_->attributes_)},
+                    {"modified", S(Token.substr(0, Token.find(':')))}};
+                auto Copied = provider_->Mutate(source_->locator_, {{"action", "copy"}, {"to", To.Value()},
+                    {"replace", expected_.exists_}, {"info", Info}}, Context);
+                if (!Copied.HasValue()) {
+                    if (Copied.Failure().code_ == "host-wfx-unsupported") return false;
+                    auto Error = Copied.Failure();
+                    Error.retryable_ = false;
+                    Error.userAction_ = "inspect-remote-destination";
+                    return Error;
+                }
+                return true;
+            }
+            Result<Unit> checkDestination(OperationContext Context)
+            {
+                auto Existing = provider_->Inspect(at_, Context);
+                if (!Existing.HasValue()) return Existing.Failure();
+                if (bool(Existing.Value()) != expected_.exists_ || (expected_.exists_ &&
+                    (!expected_.revision_ || Existing.Value()->id_.revision_ != expected_.revision_)))
+                    return Error{ErrorCategory::StaleRevision, "hosted-storage-destination-changed", provider_->Id()};
+                return Unit{};
+            }
+            // The job engine can supply other producers (including archives)
+            // once a writer accepts direct content. Retain their lease or pin
+            // the private output until the SDK has finished reading it.
+            Result<Unit> produce(ContentProducer Producer, OperationContext Context)
+            {
+                if (auto Download = Producer.produce_.target<WfxDownload>()) {
+                    auto Copied = copyWithinServer(*Download, Context);
+                    if (!Copied.HasValue()) return Copied.Failure();
+                    if (Copied.Value()) { uploaded_ = true; return Unit{}; }
+                    // Never let the SDK delete the source while staging an upload.
+                    Download->move_ = false;
+                }
+                QTemporaryDir Temp;
+                if (!Temp.isValid()) return HostError("hosted-storage-stage-create");
+                WinHandle Pin(CreateFileW(QDir::toNativeSeparators(Temp.path()).toStdWString().c_str(), FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                BY_HANDLE_FILE_INFORMATION Info{};
+                if (!Pin.Valid() || !GetFileInformationByHandle(Pin.Get(), &Info) ||
+                    !(Info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || Info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                    return HostError("hosted-storage-stage-pin");
+                auto Path = Temp.filePath("upload").toStdString();
+                std::shared_ptr<void> Lease;
+                if (Producer.take_) {
+                    auto Taken = Producer.take_(Temp.path().toStdString(), Context);
+                    if (!Taken.HasValue()) return Taken.Failure();
+                    Path = Taken.Value().path_;
+                    Lease = std::move(Taken.Value().lifetime_);
+                    if (Path.empty() || !Lease) return Invalid("hosted-storage-content-lease");
+                } else {
+                    std::string Identity;
+                    if (!Producer.copyToNewFile_ && !Producer.produce_) return Invalid("hosted-storage-producer");
+                    auto Produced = Producer.copyToNewFile_ ? Producer.copyToNewFile_(Path, Context, Identity) :
+                        Producer.produce_(Path, Context);
+                    if (!Produced.HasValue()) return Produced;
+                }
+                if (auto Stop = Context.Check(provider_->Id())) return *Stop;
+                const auto Local = QDir::toNativeSeparators(S(Path));
+                WinHandle File(CreateFileW(Local.toStdWString().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                    OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+                if (!File.Valid() || !GetFileInformationByHandle(File.Get(), &Info) ||
+                    (Info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+                    ((quint64(Info.nFileSizeHigh) << 32) | Info.nFileSizeLow) != source_->size_)
+                    return Invalid("hosted-storage-produced-file");
+                auto Check = checkDestination(Context);
+                if (!Check.HasValue()) return Check;
+                auto Written = provider_->Mutate(at_, {{"action", "put"}, {"local", Local}, {"replace", expected_.exists_}}, Context);
+                if (!Written.HasValue()) {
+                    auto Error = Written.Failure(); Error.retryable_ = false;
+                    Error.userAction_ = "inspect-remote-destination";
+                    return Error;
+                }
+                uploaded_ = true;
+                return Unit{};
+            }
+            Result<Unit> upload(OperationContext Context)
+            {
+                if (!uploaded_) {
+                    if (done_ || !file_.isOpen()) return Invalid("hosted-storage-write-closed");
+                    auto Existing = provider_->Inspect(at_, Context); if (!Existing.HasValue()) return Existing.Failure();
+                    if (bool(Existing.Value()) != expected_.exists_ || (expected_.exists_ && (!expected_.revision_ || Existing.Value()->id_.revision_ != expected_.revision_)))
+                        return Error{ErrorCategory::StaleRevision, "hosted-storage-destination-changed", provider_->Id()};
+                    if (!file_.flush()) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-flush"}; file_.close();
+                    // The SDK owns the remote commit. Failure may mean a partial
+                    // remote write; never retry or delete the destination blindly.
+                    done_ = true;
+                    auto Written = provider_->Mutate(at_, {{"action", "put"}, {"local", file_.fileName()}, {"replace", expected_.exists_}}, Context);
+                    if (!Written.HasValue()) { auto Error = Written.Failure(); Error.retryable_ = false; Error.userAction_ = "inspect-remote-destination"; return Error; }
+                    uploaded_ = true;
+                    done_ = false;
+                }
+                return Unit{};
+            }
+        public:
             Result<WriteReceipt> Commit(OperationContext Context) override
             {
-                if (done_ || !file_.isOpen()) return Invalid("hosted-storage-write-closed");
-                auto Existing = provider_->Inspect(at_, Context); if (!Existing.HasValue()) return Existing.Failure();
-                if (bool(Existing.Value()) != expected_.exists_ || (expected_.exists_ && (!expected_.revision_ || Existing.Value()->id_.revision_ != expected_.revision_)))
-                    return Error{ErrorCategory::StaleRevision, "hosted-storage-destination-changed", provider_->Id()};
-                if (!file_.flush()) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-flush"}; file_.close();
-                // The SDK owns the remote commit. Failure may mean a partial
-                // remote write; never retry or delete the destination blindly.
+                if (done_ || (hash_ && !verified_)) return Invalid("hosted-storage-write-closed");
+                auto Written = upload(Context); if (!Written.HasValue()) return Written.Failure();
                 done_ = true;
-                auto Written = provider_->Mutate(at_, {{"action", "put"}, {"local", file_.fileName()}, {"replace", expected_.exists_}}, Context);
-                if (!Written.HasValue()) { auto Error = Written.Failure(); Error.retryable_ = false; Error.userAction_ = "inspect-remote-destination"; return Error; }
                 WriteReceipt Receipt{at_};
                 if (metadata_.modifiedUtcMs_)
                 {
@@ -323,13 +602,20 @@ namespace hc::plugins
             }
             Result<Unit> Abort() override { done_ = true; file_.close(); if (!file_.fileName().isEmpty() && QFile::exists(file_.fileName()) && !file_.remove()) return Error{ErrorCategory::Unavailable, "hosted-storage-stage-cleanup"}; return Unit{}; }
         private:
-            std::shared_ptr<HostedStorageProvider> provider_; Locator at_; DestinationExpectation expected_; QTemporaryDir directory_; QFile file_; FileMetadata metadata_; bool done_ = false;
+            std::shared_ptr<HostedStorageProvider> provider_; Locator at_; DestinationExpectation expected_; std::optional<QTemporaryDir> directory_;
+            std::optional<hc::crypto::Sha256> hash_, remoteHash_;
+            std::shared_ptr<IReadStream> verification_;
+            bool verified_ = false;
+            std::optional<EntrySnapshot> source_; bool uploaded_ = false; QFile file_; FileMetadata metadata_; bool done_ = false;
         };
+
         Result<std::unique_ptr<IWriteSession>> HostedStorageProvider::BeginWrite(Locator At, DestinationExpectation Expected, OperationContext Context)
         {
             auto Support = Supports(Mutation::CreateContent, At, Context); if (!Support.HasValue()) return Support.Failure();
             if (Support.Value().availability_ == Availability::Unsupported) return Unsupported("hosted-storage-write-unavailable");
-            auto Session = std::make_unique<WriteSession>(shared_from_this(), std::move(At), std::move(Expected)); auto Opened = Session->Open(); if (!Opened.HasValue()) return Opened.Failure();
+            auto Session = std::make_unique<WriteSession>(shared_from_this(), std::move(At), std::move(Expected));
+            if ((Context.nativeUpload_ && SupportsNativeUpload()) || (Context.producingContent_ && CanProduceContent(Context))) return std::unique_ptr<IWriteSession>(std::move(Session));
+            auto Opened = Session->Open(); if (!Opened.HasValue()) return Opened.Failure();
             return std::unique_ptr<IWriteSession>(std::move(Session));
         }
         MetadataType Type(int Sdk)
@@ -347,14 +633,7 @@ namespace hc::plugins
                 if (!Reply.HasValue()) return Ready<std::vector<MetadataField>>(Reply.Failure());
                 if (!Reply.Value()["fields"].isArray()) return Ready<std::vector<MetadataField>>(Invalid("hosted-metadata-fields-envelope"));
                 std::vector<MetadataField> Fields;
-                for (const auto& Item : Reply.Value()["fields"].toArray())
-                {
-                    const auto Object = Item.toObject(); MetadataField Field; Field.index_ = Object["index"].toInt(); Field.name_ = Object["name"].toString().toStdString();
-                    Field.type_ = Type(Object["type"].toInt()); Field.descending_ = Object["descending"].toBool();
-                    for (const auto& Unit : Object["units"].toString().split('|'))
-                        (Object["type"].toInt() == 7 ? Field.choices_ : Field.units_).push_back(Unit.toStdString());
-                    Fields.push_back(std::move(Field));
-                }
+                for (const auto& Item : Reply.Value()["fields"].toArray()) Fields.push_back(DecodeMetadataField(Item.toObject()));
                 return Ready<std::vector<MetadataField>>(std::move(Fields));
             }
             Task<MetadataValue> Query(std::shared_ptr<IContentSource> Source, MetadataRequest Request, OperationContext Context) override
@@ -377,20 +656,32 @@ namespace hc::plugins
                 // Keep the lease until the host reply or watchdog teardown.
                 if (!Reply.HasValue()) return Ready<MetadataValue>(Reply.Failure());
                 Verified = Source->Verify(Context).get(); if (!Verified.HasValue()) return Ready<MetadataValue>(Verified.Failure());
-                const int Sdk = Reply.Value()["type"].toInt(-99); MetadataValue Out; Out.display_ = Reply.Value()["display"].toString().toStdString();
-                if (Sdk == -3 || Sdk == -4 || Sdk == 0) { Out.status_ = Sdk == -3 ? MetadataStatus::Empty : Sdk == -4 ? MetadataStatus::OnDemand : MetadataStatus::Delayed; return Ready<MetadataValue>(Out); }
-                if (Sdk < 1 || Sdk > 12) return Ready<MetadataValue>(Invalid("hosted-metadata-value-envelope"));
-                Out.status_ = MetadataStatus::Value; Out.type_ = Type(Sdk); const auto Value = Reply.Value()["value"];
-                if (Out.type_ == MetadataType::Integer || Out.type_ == MetadataType::Timestamp)
-                { bool Parsed; Out.value_ = std::int64_t(Value.toString().toLongLong(&Parsed)); if (!Parsed) return Ready<MetadataValue>(Invalid("hosted-metadata-integer-envelope")); }
-                else if (Out.type_ == MetadataType::Real) { if (!Value.isDouble() || !std::isfinite(Value.toDouble())) return Ready<MetadataValue>(Invalid("hosted-metadata-real-envelope")); Out.value_ = Value.toDouble(); }
-                else if (Out.type_ == MetadataType::Boolean) Out.value_ = Value.toBool();
-                else Out.value_ = Value.toString().toStdString();
-                return Ready<MetadataValue>(std::move(Out));
+                return Ready<MetadataValue>(DecodeMetadataValue(Reply.Value()));
             }
         private:
             std::shared_ptr<PluginProcess> process_; std::shared_ptr<IMaterializer> materializer_;
         };
+    }
+    MetadataField DecodeMetadataField(const QJsonObject& Item)
+    {
+        MetadataField Field; Field.index_ = Item["index"].toInt(); Field.name_ = Item["name"].toString().toStdString();
+        Field.type_ = Type(Item["type"].toInt()); Field.descending_ = Item["descending"].toBool();
+        for (const auto& Unit : Item["units"].toString().split('|'))
+            (Item["type"].toInt() == 7 ? Field.choices_ : Field.units_).push_back(Unit.toStdString());
+        return Field;
+    }
+    Result<MetadataValue> DecodeMetadataValue(const QJsonObject& Reply)
+    {
+        const int Sdk = Reply["type"].toInt(-99); MetadataValue Out; Out.display_ = Reply["display"].toString().toStdString();
+        if (Sdk == -3 || Sdk == -4 || Sdk == 0) { Out.status_ = Sdk == -3 ? MetadataStatus::Empty : Sdk == -4 ? MetadataStatus::OnDemand : MetadataStatus::Delayed; return Out; }
+        if (Sdk < 1 || Sdk > 12) return Invalid("hosted-metadata-value-envelope");
+        Out.status_ = MetadataStatus::Value; Out.type_ = Type(Sdk); const auto Value = Reply["value"];
+        if (Out.type_ == MetadataType::Integer || Out.type_ == MetadataType::Timestamp)
+        { bool Parsed; Out.value_ = std::int64_t(Value.toString().toLongLong(&Parsed)); if (!Parsed) return Invalid("hosted-metadata-integer-envelope"); }
+        else if (Out.type_ == MetadataType::Real) { if (!Value.isDouble() || !std::isfinite(Value.toDouble())) return Invalid("hosted-metadata-real-envelope"); Out.value_ = Value.toDouble(); }
+        else if (Out.type_ == MetadataType::Boolean) Out.value_ = Value.toBool();
+        else Out.value_ = Value.toString().toStdString();
+        return Out;
     }
     Result<HostedStorage> MakeHostedWfxProvider(std::shared_ptr<PluginProcess> Process, ProviderId Id, std::shared_ptr<INativeContentStore> Store, bool Writable)
     {
@@ -403,7 +694,9 @@ namespace hc::plugins
             {"FsMkDirW", StorageFeature::CreateDirectory}, {"FsDeleteFileW", StorageFeature::DeleteFile},
             {"FsRemoveDirW", StorageFeature::RemoveDirectory}, {"FsRenMovFileW", StorageFeature::Rename},
             {"FsSetAttrW", StorageFeature::Attributes}, {"FsSetTimeW", StorageFeature::Modified}})
-            if (Exports.contains(Name)) Features.insert(Feature);
+            if (Exports.contains(Name) || Exports.contains(QString::fromLatin1(Name).chopped(1))) Features.insert(Feature);
+        if (Features.contains(StorageFeature::Rename) && Probe.Value()["serverCopy"].toBool())
+            Features.insert(StorageFeature::Copy);
         auto Provider = std::make_shared<HostedStorageProvider>(std::move(Process), Id, std::move(Store), std::move(Features), Writable);
         return HostedStorage{Provider, Provider, {LocatorKind::Plugin, Root(Id) + "\\"}};
     }
