@@ -134,6 +134,9 @@ struct FileOperationDialogRequest
     // (선택 요약 줄에 그대로 그린다). 없으면 종류 그림. 위치 순 초기화를 쓰는 곳이 있어 맨 뒤에 둔다.
     QList<QIcon> icons_;
     QList<bool> directories_;
+    // 휴지통에서 꺼낼 때: names_ 는 꺼낸 뒤의 이름이고, 디스크의 실제 경로와 보여 줄 위치 · 안내는 따로 준다.
+    QStringList paths_;
+    QString sourceText_, note_;
 };
 class FileOperationDialog final : public DialogShell
 {

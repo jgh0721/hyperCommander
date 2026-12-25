@@ -35,6 +35,9 @@
 #include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
 #include "UniqueLibs/comic/comicDetailView.hpp"
+#include "UniqueLibs/recycle/recycleProvider.hpp"
+#include "UniqueLibs/recycle/recycleView.hpp"
+#include "UIs/recycleBar.hpp"
 #include "Components/cmpEnvironmentDetailView.hpp"
 #include "Components/cmpRegistryDetailView.hpp"
 #include "UniqueLibs/registry/registryFavorites.hpp"
@@ -294,6 +297,9 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         updateWorkspaceStatus();
     };
     connect(View, &CGridView::sigThumbnailSelectionChanged, this, UpdateSelectionSizes);
+    connect(View, &CGridView::sigPreviewSelectionChanged, this, [this, View] {
+        if (retrieveFocusState() && retrieveFocusState()->View == View) syncRecycle();
+    });
     connect(Model, &CFSModel::DirectorySizesChanged, this, UpdateSelectionSizes);
     connect(Model, &QAbstractItemModel::dataChanged, this, [this, Model] {
         if (const auto Current = retrieveFocusState(); Current && Current->Model == Model) updateNavigationProgress();
@@ -434,6 +440,8 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         if (const auto Current = retrieveFocusState(); Current && Current->Model == Model) {
             refreshChromeTimer_.start(0);
             processVolumeStatusText(Model->GetRoot());
+            // 목록은 이 신호를 받은 뒤에 커서를 되돌린다. 커서로 정하는 '복원' 단추는 그다음에 맞춘다.
+            if (RecycleView()) QTimer::singleShot(0, this, &CmpPanel::syncRecycle);
         }
     });
 }
@@ -1710,6 +1718,14 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
     const auto ModelIndex = State->ConvertToSrcIndex( SrcIndex );
     const auto EntryInfo = State->Model->GetFileInfo( ModelIndex );
     if (!EntryInfo) return;
+    // 휴지통의 파일은 연결 프로그램으로 열지 않는다. 지운 파일을 고쳐 저장하면 어디에 남는지 알기 어렵다.
+    if (EntryInfo->Name_ != ".." && !(EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
+        const auto Bin = hc::recycle::ViewOf(static_cast<CFSModel*>(State->Model));
+        if (Bin && Bin.kind_ != hc::recycle::PanelView::Kind::Raw) {
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand("hc.viewer.open", SrcIndex);
+            return;
+        }
+    }
     if (!(EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && QFileInfo(EntryInfo->Name_).suffix().compare("reg", Qt::CaseInsensitive) == 0) {
         if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->OpenRegistryImport(static_cast<CFSModel*>(State->Model), ModelIndex);
         return; // Even a failed preview must never fall through to regedit/ShellExecute.
@@ -1955,6 +1971,7 @@ void CmpPanel::updateActiveAppearance()
 {
     if (tabs_) tabs_->setPaneActive(activePanel_);
     if (path_) path_->SetPaneActive(activePanel_);
+    syncRecycle();
 }
 
 void CmpPanel::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
@@ -2114,6 +2131,7 @@ bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
     if (Object == path_ && (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) updateNavigationProgress();
     if (Object == ui.tabWidget && Event->type() == QEvent::Resize && workspaceError_ && workspaceError_->parentWidget() == ui.tabWidget)
         workspaceError_->setGeometry(ui.tabWidget->rect());
+    if (Object == ui.tabWidget && Event->type() == QEvent::Resize && recyclePage_) recyclePage_->setGeometry(ui.tabWidget->rect());
     // 오류 단추에 포커스가 있으면 목록의 키 처리기를 거치지 않는다. 뒤에 있는 파일을 대상으로 하는 명령은 넘기지 않는다.
     if ((Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)
         && workspaceError_ && Object->isWidgetType() && workspaceError_->isAncestorOf(static_cast<QWidget*>(Object))) {
@@ -2242,6 +2260,7 @@ void CmpPanel::initializeUIs()
                 return Ok ? qMakePair(quint64(Available.QuadPart), quint64(Total.QuadPart)) : qMakePair(quint64(0), quint64(0));
             }));
         }
+        if (!RegistryView()) addRecycleLocations(Drives);
         // 시스템 보기도 위치로 고른다. 드라이브를 고르면 보기를 걷고 그 루트로 간다.
         Drives->addSeparator();
         Header(tr("시스템"));
@@ -2361,7 +2380,10 @@ void CmpPanel::initializeUIs()
     connect(search_, &QLineEdit::textChanged, this, [this](const QString& Text) { SetSearch(Text); });
     connect(path_, &fm::ui::BreadcrumbBar::pathEntered, this, [this](const QString& Path) {
         emit sig_NotifyPanelActivated();
-        if (auto* Registry = RegistryView()) Registry->Navigate(Path); else ChangeCurrentPath(Path, {});
+        // 다른 사용자의 휴지통도 실제 경로는 같다. 앞 조각을 누르면 내 휴지통으로 돌아간다.
+        if (const auto View = RecycleView(); path_->HasNamedPath() && View.kind_ == hc::recycle::PanelView::Kind::Others && Path == CurrentPath())
+            emit sigRecycleCommandRequested("hc.recycle.open");
+        else if (auto* Registry = RegistryView()) Registry->Navigate(Path); else ChangeCurrentPath(Path, {});
         SetFocusView(CurrentTabIndex());
     });
     connect(tabs_, &fm::ui::PanelTabStrip::newTabRequested, this, [this] { emit sig_NotifyPanelActivated(); AddTab(); SetFocusView(CurrentTabIndex()); });
@@ -2390,6 +2412,7 @@ void CmpPanel::initializeUIs()
     // 알림 띠의 닫기 = 이 폴더에 머물며 오류를 접는다(대화상자 취소와 같다).
     connect(workspaceError_, &fm::ui::ErrorPanel::closeRequested, this, [this] { workspaceErrorAction("back"); });
     ui.tabWidget->installEventFilter(this);
+    initializeRecycle();
     status_ = new fm::ui::PanelStatusBar(this); status_->setObjectName("hc.panelStatus"); ui.verticalLayout->addWidget(status_);
     applyChromeMetrics();
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &CmpPanel::applyChromeMetrics);
@@ -2944,6 +2967,8 @@ void CmpPanel::syncPanelChrome()
             return fm::style::Glyph::Search;
         const auto& Location = State.workspace_.location_;
         const auto Root = QString::fromStdString(Location.root_);
+        if (hc::recycle::IsShellBin(Location) || (Location.kind_ == hc::storage::LocatorKind::Local && hc::recycle::Locate(Root).kind_ != hc::recycle::Place::Kind::None))
+            return fm::style::Glyph::Trash;
         const bool Unc = Root.startsWith(QStringLiteral("\\\\?\\UNC\\"), Qt::CaseInsensitive)
             || ((Root.startsWith(QStringLiteral("\\\\")) || Root.startsWith(QStringLiteral("//"))) && !Root.startsWith(QStringLiteral("\\\\?\\")));
         if (Location.kind_ == hc::storage::LocatorKind::Smb || Unc) return fm::style::Glyph::Network;
@@ -2953,6 +2978,7 @@ void CmpPanel::syncPanelChrome()
         return fm::style::Glyph::Folder;
     };
     while (Bar->count() > vecTabStates.size()) Bar->removeTab(Bar->count() - 1);
+    applyRecycleTitles();
     for (int Index = 0; Index < vecTabStates.size(); ++Index) {
         if (Index >= Bar->count()) Bar->addTab(ui.tabWidget->tabText(Index));
         // 이동 실패(빈 상태)인 탭은 실패한 폴더 이름(시안 er-01 탭 '없는 폴더') — 표시만, 저장 · 작업 공간 이름은 그대로.
@@ -2967,6 +2993,7 @@ void CmpPanel::syncPanelChrome()
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());
     const auto State = retrieveFocusState();
     const bool DetailShown = State && State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
+    syncRecycle();
     tabs_->setVisible(!TagDetail());
     ui.frmHDR->setVisible(!TagDetail() && !IsToolTab());
     path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && (DetailShown || (!RegistryView() && !EnvironmentView())));
@@ -3024,7 +3051,11 @@ void CmpPanel::syncPanelChrome()
         // Show every container boundary so even its root has a visible path.
         DisplayPath = ArchiveDisplayPath(SearchModel->WorkspaceLocation());
     }
-    path_->setFullPath(Everything ? tr("색인 검색 · %1").arg(SearchModel->EverythingQuery()) : DisplayPath, !Everything);
+    if (const auto Bin = Everything ? hc::recycle::PanelView{} : RecycleView(); !Bin.crumbs_.empty()) {
+        QList<QPair<QString, QString>> Names;
+        for (const auto& Crumb : Bin.crumbs_) Names.append({Crumb.label_, Crumb.path_});
+        path_->SetBreadcrumbsEnabled(true); path_->SetNamedPath(DisplayPath, Names);
+    } else path_->setFullPath(Everything ? tr("색인 검색 · %1").arg(SearchModel->EverythingQuery()) : DisplayPath, !Everything);
     // 이동 실패 표시(경로 막대 실패 꼬리 · 실패한 경로)는 평소 경로 위에 덮는다.
     if (const auto Failure = navigationFailure(ui.tabWidget->currentIndex()); Failure.page_) {
         if (!Failure.fallback_) path_->setFullPath(Failure.path_);
@@ -3320,6 +3351,7 @@ void CmpPanel::processPanelStatusText()
 {
     if (ui.tabWidget->currentIndex() < 0 || ui.tabWidget->currentIndex() >= vecTabStates.size()) return;
     const auto& State = retrieveFocusState();
+    syncRecycle();
     if (const auto* Comic = State ? qobject_cast<hc::comic::ComicDetailView*>(State->QuickView) : nullptr) {
         ui.lblStatus->setText(Comic->StatusLeft());
         if (status_) { status_->setLeftText(Comic->StatusLeft()); status_->setRightText(Comic->StatusRight()); status_->setToolTip({}); }
@@ -3389,6 +3421,13 @@ void CmpPanel::processPanelStatusText()
     ui.lblStatus->setText(ui.lblStatus->text() + "\n" + ColumnSource);
     if (status_) {
         const auto* SearchModel = static_cast<CFSModel*>(State->Model);
+        if (SearchModel->RecycleOthers() && SearchModel->IsRecycleView()) {
+            const auto Summary = hc::recycle::LastSummary(SearchModel->WorkspaceLocation(), true);
+            if (!Summary.items_ && Summary.unreadable_) {
+                status_->setLeftText(tr("접근 거부")); status_->setRightText(tr("사용자 폴더 %1개").arg(Summary.unreadable_)); status_->setToolTip({});
+                return;
+            }
+        }
         if (SearchModel->IsFlatListing()) {
             status_->setLeftText(tr("파일 %1 / %2개 선택 · %3 / %4").arg(State->SelectedFileCount).arg(State->footerFileCount_)
                 .arg(GetFormattedSizeText(State->SelectedSize, SizeStyle), GetFormattedSizeText(State->footerTotalSize_, SizeStyle)));

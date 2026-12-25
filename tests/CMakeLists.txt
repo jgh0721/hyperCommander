@@ -33,6 +33,10 @@ hc_add_tag_test(hc_companion_tests tstCompanion companion)
 target_sources(hc_companion_tests PRIVATE ../UniqueLibs/meta/companionPlanner.cpp ../UniqueLibs/meta/companionJob.cpp
     ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
 target_link_libraries(hc_companion_tests PRIVATE hc_viewer_qt Qt6::Concurrent Advapi32 Shell32 Ole32)
+hc_add_tag_test(hc_recycle_tests tstRecycleBin recycle_bin)
+target_sources(hc_recycle_tests PRIVATE ../UniqueLibs/recycle/recycleBin.cpp ../UniqueLibs/recycle/recycleProvider.cpp ../UniqueLibs/nativeFileElevation.cpp
+    ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)
+target_link_libraries(hc_recycle_tests PRIVATE hc_viewer_qt Qt6::Concurrent Advapi32 Shell32 Ole32)
 hc_add_tag_test(hc_file_job_service_tests tstFileJobService file_job_service PLUGINS)
 target_sources(hc_file_job_service_tests PRIVATE ../UniqueLibs/jobs/fileJobService.cpp
     ../UniqueLibs/nativeWritableStorage.cpp ../UniqueLibs/storageProviders.cpp ../commonLibs/operations/fileOperation.cpp)

@@ -341,6 +341,23 @@ private slots:
         Columns = Saved; auto Removed = Columns[AutoSelectionKey].toObject(); Removed["rules"] = QJsonArray{}; Columns[AutoSelectionKey] = Removed;
         QVERIFY(!MigrateDownloadsColumnSet(Columns, "D:/Downloads")); QVERIFY(Columns[AutoSelectionKey].toObject()["rules"].toArray().isEmpty());
     }
+    void recycleColumnSetMigration()
+    {
+        using namespace hc::columns;
+        const auto Id = IdText(RecycleProfileId);
+        // 새로 설치하면 다운로드 세트를 먼저 이관하면서 기본 제공 세트를 모두 저장한다. 그래도 휴지통 조건이 들어가야 한다.
+        QJsonObject Columns; QVERIFY(MigrateDownloadsColumnSet(Columns, "D:/Downloads")); QVERIFY(MigrateRecycleColumnSet(Columns));
+        auto Rules = Columns[AutoSelectionKey].toObject()["rules"].toArray(); QCOMPARE(Rules.size(), 2); QCOMPARE(Rules[0].toObject()["profile"].toString(), Id);
+        QVERIFY(MatchFolderCondition(Rules[0].toObject()["path"].toString(), "C:\\$Recycle.Bin")); QVERIFY(!MatchFolderCondition(Rules[0].toObject()["path"].toString(), "C:\\$Recycle.Bin\\."));
+        const auto Saved = Columns; QVERIFY(!MigrateRecycleColumnSet(Columns)); QCOMPARE(Columns, Saved);
+        // 사용자가 지운 조건은 다시 넣지 않고, 이미 만든 조건은 그대로 둔다.
+        auto Policy = Columns[AutoSelectionKey].toObject(); Policy["rules"] = QJsonArray{}; Columns[AutoSelectionKey] = Policy; QVERIFY(!MigrateRecycleColumnSet(Columns)); QVERIFY(Columns[AutoSelectionKey].toObject()["rules"].toArray().isEmpty());
+        Policy = EmptyAutoSelection(); const QJsonObject User{{"enabled", false}, {"profile", Id}, {"path", "C:/$Recycle.Bin"}, {"group", ""}, {"percent", 50}}; Policy["rules"] = QJsonArray{User};
+        Columns = {{AutoSelectionKey, Policy}}; QVERIFY(MigrateRecycleColumnSet(Columns)); QCOMPARE(Columns[AutoSelectionKey].toObject()["rules"].toArray(), QJsonArray{User});
+        for (const auto& Empty : {QJsonObject{}, QJsonObject{{AutoSelectionKey, QJsonValue::Null}}, QJsonObject{{AutoSelectionKey, QJsonObject{}}}}) {
+        Columns = Empty; QVERIFY(MigrateRecycleColumnSet(Columns)); QVERIFY(Columns[AutoSelectionKey].toObject()["enabled"].toBool()); QCOMPARE(Columns[AutoSelectionKey].toObject()["rules"].toArray().size(), 1);
+        }
+    }
     void folderConditionMatching()
     {
         using namespace hc::columns;

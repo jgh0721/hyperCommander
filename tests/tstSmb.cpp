@@ -130,6 +130,12 @@
 #include "UniqueLibs/comic/comicSettingsPage.hpp"
 #include "UniqueLibs/comic/comicTabs.hpp"
 #include "UniqueLibs/comic/comicUi.hpp"
+#include "UniqueLibs/recycle/recycleProvider.hpp"
+#include "UniqueLibs/recycle/recycleUi.hpp"
+#include "UIs/dlgRecycle.hpp"
+#include "UIs/recycleBar.hpp"
+#include <shlobj_core.h>
+#include <wrl/client.h>
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/tag/quickTagPopup.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
@@ -589,6 +595,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("comic")
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("recycle")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchCursorUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -1918,12 +1925,12 @@ private slots:
             QVERIFY(With != Without); QCOMPARE(Strip(), With);
             View->TogglePause(); QTRY_VERIFY(!View->Paused());
         }
-        // 위치 메뉴: 드라이브·시스템 묶음 이름, 드라이브 용량, 안내 줄
+        // 위치 메뉴: 드라이브·휴지통·시스템 묶음 이름, 드라이브 용량, 안내 줄
         {
             auto* Drive = Left->findChild<QPushButton*>("hc.panelDrive"); QVERIFY(Drive && Drive->menu());
             auto* Menu = Drive->menu(); emit Menu->aboutToShow();
             QStringList Headers; for (auto* Item : Menu->actions()) if (Item->objectName() == "hc.location.header") Headers << Item->text();
-            QCOMPARE(Headers, QStringList({QStringLiteral("드라이브"), QStringLiteral("시스템")}));
+            QCOMPARE(Headers, QStringList({QStringLiteral("드라이브"), QStringLiteral("휴지통"), QStringLiteral("시스템")}));
             // actions()는 값을 돌려주므로 한 목록에서 반복자를 얻는다.
             const auto Has = [Menu](const auto& Test) { const auto Items = Menu->actions(); return std::any_of(Items.begin(), Items.end(), Test); };
             QVERIFY(Has([](QAction* A) { return A->objectName() == "hc.location.hint" && !A->isEnabled(); }));
@@ -24911,7 +24918,379 @@ private:
     }
     void setComicSettings(const hc::comic::ComicSettings& Value) { Value.Save(); }
 
+    // 임시 폴더를 드라이브처럼 꾸민 휴지통. 이 PC 의 실제 휴지통은 읽지도 쓰지도 않는다.
+    struct BinFiles
+    {
+        QTemporaryDir dir_; QString folder_;
+        BinFiles() { folder_ = hc::recycle::OwnFolder(Root()); QDir().mkpath(folder_); QDir().mkpath(Path("normal")); }
+        QString Root() const { return QDir::toNativeSeparators(dir_.path()) + '\\'; }
+        QString Path(const QString& Name) const { return Root() + QDir::toNativeSeparators(Name); }
+        QString Location() const { return QDir::fromNativeSeparators(hc::recycle::ParentFolder(folder_)); }
+        QString Stored(const QString& Tag) const { return folder_ + "\\$R" + Tag; }
+        QString Record(const QString& Tag) const { return folder_ + "\\$I" + Tag; }
+        static bool Put(const QString& Path, const QByteArray& Bytes) { QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size(); }
+        static QByteArray Get(const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray("<none>"); }
+        bool Drop(const QString& Tag, const QString& Original, const QByteArray& Bytes, int Minutes) const
+        {
+            hc::recycle::InfoRecord Info; Info.size_ = quint64(Bytes.size()); Info.deletedUtcMs_ = 1798160400000 + qint64(Minutes) * 60000; Info.originalPath_ = Path(Original);
+            return Put(Record(Tag), hc::recycle::EncodeInfo(Info)) && Put(Stored(Tag), Bytes);
+        }
+        bool DropFolder(const QString& Tag, const QString& Original, int Minutes) const
+        {
+            hc::recycle::InfoRecord Info; Info.size_ = 5; Info.deletedUtcMs_ = 1798160400000 + qint64(Minutes) * 60000; Info.originalPath_ = Path(Original);
+            return Put(Record(Tag), hc::recycle::EncodeInfo(Info)) && QDir().mkpath(Stored(Tag)) && Put(Stored(Tag) + "\\inner.txt", "inner");
+        }
+    };
+    ComicPanel openIn(const char* PanelName, const QString& Folder)
+    {
+        if (main_->width() < 1300) { main_->showNormal(); main_->resize(1360, 850); }   // 좁으면 단추가 '더 보기' 로 옮겨 간다
+        ComicPanel Out; hc::workspace::TabState Tab; Tab.id_ = QString(PanelName) + "-recycle"; Tab.location_ = {hc::storage::LocatorKind::Local, Folder.toStdString()};
+        hc::workspace::PaneState Pane; Pane.tabs_ = {Tab};
+        Out.panel_ = main_->findChild<CmpPanel*>(PanelName); Out.panel_->RestoreWorkspace(Pane);
+        Out.model_ = qobject_cast<CFSModel*>(model(Out.panel_)); Out.view_ = qobject_cast<CGridView*>(Out.panel_->GetFocusView(0));
+        return Out;
+    }
+    static QStringList namesOf(const ComicPanel& Panel)
+    {
+        QStringList Names; for (int Row = 0; Row < Panel.model_->rowCount(); ++Row) if (const auto Name = Panel.model_->GetName(Panel.model_->index(Row, 0)); Name != "..") Names << Name;
+        Names.sort(); return Names;
+    }
+    // 화면에 보이는 휴지통 줄의 버튼과 안내 버튼.
+    static QAbstractButton* recycleButton(CmpPanel* Panel, const QString& Id)
+    {
+        const auto Tail = Id.section('.', -1);
+        for (const auto* Prefix : {"hc.recycle.button.", "hc.recycle.action."})
+            for (auto* Button : Panel->findChildren<QAbstractButton*>(Prefix + Tail)) if (Button->isVisibleTo(Panel)) return Button;
+        return nullptr;
+    }
+    // 탐색기가 보여 주는 휴지통. 셸에 물어 $R 경로마다 이름|원래 위치|지운 시각( 셸은 초 단위로 준다 )|크기를 모은다.
+    static void compareShellBin(QMap<QString, QString>& Out)
+    {
+        Microsoft::WRL::ComPtr<IShellItem> Folder; Microsoft::WRL::ComPtr<IEnumShellItems> Items;
+        if (FAILED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&Folder))) || FAILED(Folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&Items)))) return;
+        const PROPERTYKEY From{{0x9B174B33, 0x40FF, 0x11D2, {0xA2, 0x7E, 0x00, 0xC0, 0x4F, 0xC3, 0x08, 0x71}}, 2}, When{From.fmtid, 3};
+        const PROPERTYKEY Name{{0x41CF5AE0, 0xF75A, 0x4806, {0xBD, 0x87, 0x59, 0xC7, 0xD9, 0x24, 0x8E, 0xB9}}, 100}, Bytes{{0xB725F130, 0x47EF, 0x101A, {0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC}}, 12};
+        for (Microsoft::WRL::ComPtr<IShellItem> Item; Items->Next(1, Item.ReleaseAndGetAddressOf(), nullptr) == S_OK;) {
+            Microsoft::WRL::ComPtr<IShellItem2> Detail; if (FAILED(Item.As(&Detail))) continue;
+            const auto Text = [&](const PROPERTYKEY& Key) { wchar_t* Value = nullptr; QString Result; if (SUCCEEDED(Detail->GetString(Key, &Value))) Result = QString::fromWCharArray(Value); CoTaskMemFree(Value); return Result; };
+            wchar_t* Path = nullptr; if (FAILED(Item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &Path))) continue;
+            const auto Key = QString::fromWCharArray(Path).toCaseFolded(); CoTaskMemFree(Path);
+            FILETIME Time{}; ULONGLONG Size = 0; Detail->GetFileTime(When, &Time); Detail->GetUInt64(Bytes, &Size);
+            Out.insert(Key, QStringList{Text(Name), Text(From), QString::number(qint64(((quint64(Time.dwHighDateTime) << 32) | Time.dwLowDateTime) / 10000000) - 11644473600), QString::number(Size)}.join('|'));
+        }
+    }
+    static bool shellPaste(const QString& Folder)
+    {
+        Microsoft::WRL::ComPtr<IShellItem> Item; Microsoft::WRL::ComPtr<IShellFolder> Shell; Microsoft::WRL::ComPtr<IContextMenu> Menu;
+        if (FAILED(SHCreateItemFromParsingName(reinterpret_cast<const wchar_t*>(Folder.utf16()), nullptr, IID_PPV_ARGS(&Item))) || FAILED(Item->BindToHandler(nullptr, BHID_SFObject, IID_PPV_ARGS(&Shell)))
+            || FAILED(Shell->CreateViewObject(nullptr, IID_PPV_ARGS(&Menu)))) return false;
+        const auto Popup = CreatePopupMenu(); const auto Clean = qScopeGuard([&] { DestroyMenu(Popup); });
+        if (FAILED(Menu->QueryContextMenu(Popup, 0, 1, 0x7fff, CMF_NORMAL))) return false;
+        CMINVOKECOMMANDINFO Info{}; Info.cbSize = sizeof(Info); Info.lpVerb = "paste"; Info.nShow = SW_SHOWNORMAL;
+        return SUCCEEDED(Menu->InvokeCommand(&Info));
+    }
+    static void captureRecycle(QWidget* Widget, const QString& Name)
+    {
+        const auto Folder = qEnvironmentVariable("HC_RECYCLE_CAPTURE"); if (Folder.isEmpty()) return;
+        QDir().mkpath(Folder); QTest::qWait(250); Widget->grab().save(QDir(Folder).filePath(Name + ".png"));
+    }
+    static void acceptShell(const QString& Name, bool Accept = true, std::function<void(hc::ui::DialogShell*)> Look = {})
+    {
+        auto* Timer = new QTimer(qApp); auto* Age = new QElapsedTimer; Age->start();
+        QObject::connect(Timer, &QTimer::timeout, Timer, [=] {
+            for (auto* Widget : QApplication::topLevelWidgets())
+                if (auto* Dialog = dynamic_cast<hc::ui::DialogShell*>(Widget); Dialog && Dialog->isVisible() && (Name.isEmpty() || Dialog->objectName() == Name)) {
+                    if (Accept && !Dialog->AcceptButton()->isEnabled() && Age->elapsed() < 10000) return;   // 대상 확인이 끝날 때까지 기다린다
+                    Timer->stop(); Timer->deleteLater(); delete Age;
+                    if (Look) Look(Dialog);
+                    if (Accept) Dialog->AcceptButton()->click(); else Dialog->reject();
+                    return;
+                }
+            if (Age->elapsed() > 15000) { Timer->stop(); Timer->deleteLater(); delete Age; if (auto* Modal = QApplication::activeModalWidget()) Modal->close(); }
+        });
+        Timer->start(50);
+    }
+
+    // 기다리던 화면이 나오지 않았을 때 까닭을 알 수 있도록 창과 작업의 상태를 남긴다.
+    static QByteArray uiState()
+    {
+        QStringList Text; const auto Name = [](const QWidget* Widget) { return Widget ? QString("%1(%2)").arg(Widget->objectName(), Widget->windowTitle()) : QString("-"); };
+        Text << QString("state=%1 active=%2 modal=%3 popup=%4").arg(QGuiApplication::applicationState()).arg(Name(QApplication::activeWindow()), Name(QApplication::activeModalWidget()), Name(QApplication::activePopupWidget()));
+        for (const auto* Widget : QApplication::topLevelWidgets()) if (Widget->isVisible()) Text << Name(Widget);
+        for (const auto& Job : TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler().Snapshots())
+            Text << QString("job=%1 error=%2 ask=%3 done=%4 failed=%5").arg(int(Job.state_)).arg(Job.error_ ? QString::fromStdString(Job.error_->code_) : QString(), Job.interaction_ ? QString::fromStdString(Job.interaction_->reason_) : QString()).arg(Job.completedItems_).arg(Job.failedItems_);
+        return Text.join(" | ").toUtf8();
+    }
+    // 앞 작업의 진행 창이 닫히면 제품이 목록으로 포커스를 돌려준다. 그 뒤에 다음 명령을 보낸다.
+    bool quiet()
+    {
+        const auto Idle = [this] {
+            for (const auto* Widget : QApplication::topLevelWidgets()) if (Widget != main_ && Widget->isVisible() && Widget->isWindow() && dynamic_cast<const hc::ui::DialogShell*>(Widget)) return false;
+            for (const auto& Job : TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler().Snapshots()) if (!hc::operations::IsTerminal(Job.state_)) return false;
+            return !QApplication::activeModalWidget() && !QApplication::activePopupWidget();
+        };
+        if (!QTest::qWaitFor(Idle, 15000)) return false;
+        QTest::qWait(300); main_->activateWindow(); SetForegroundWindow(reinterpret_cast<HWND>(main_->winId()));
+        return QTest::qWaitFor([&] { return Idle() && QApplication::activeWindow() == main_; }, 10000);
+    }
+
 private slots:
+    void recycleViewUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Before = hc::settings::AppSettings().Object();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); hc::settings::AppSettings().Replace(Before); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\report.txt", "report", 10)); QVERIFY(Bin.Drop("BBBBBB.png", "docs\\image.png", "image", 30)); QVERIFY(Bin.DropFolder("CCCCCC", "docs\\old", 20));
+        QVERIFY(BinFiles::Put(Bin.Stored("DDDDDD.bin"), "lost")); QVERIFY(BinFiles::Put(Bin.Record("EEEEEE.txt"), "short")); QVERIFY(BinFiles::Put(Bin.folder_ + "\\desktop.ini", "x"));
+        // 시험은 설정을 비우고 시작한다. 제품이 시작할 때 한 번 넣는 휴지통 열 세트와 규칙을 같은 방법으로 넣는다.
+        { QJsonObject Columns; QVERIFY(hc::columns::MigrateDownloadsColumnSet(Columns, "D:/Downloads")); QVERIFY(hc::columns::MigrateRecycleColumnSet(Columns)); QVERIFY(!hc::columns::MigrateRecycleColumnSet(Columns));
+          const auto Rules = Columns[hc::columns::AutoSelectionKey].toObject()["rules"].toArray(); QCOMPARE(Rules.size(), 2); QCOMPARE(Rules[0].toObject()["profile"].toString(), hc::columns::IdText(hc::columns::RecycleProfileId));
+          QVERIFY(hc::settings::AppSettings().Put(hc::settings::Section::Columns, Columns)); QVERIFY(hc::settings::AppSettings().Commit()); }
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", Bin.Location()); QVERIFY(Panel.view_);
+        const QStringList Names{"$RDDDDDD.bin", "image.png", "old", "report.txt"};
+        QVERIFY(Panel.Settled(Names)); QCOMPARE(namesOf(Panel), Names); QVERIFY(Panel.model_->IsRecycleView());
+        const auto View = Panel.panel_->RecycleView(); QCOMPARE(View.kind_, hc::recycle::PanelView::Kind::Drive);
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Panel.Select({}, "report.txt");
+        // 새로 지운 것부터 보인다. 원래 위치 · 삭제한 날짜 열이 있다.
+        QTRY_COMPARE_WITH_TIMEOUT(Panel.view_->ColumnProfile().id_, hc::columns::RecycleProfileId, 10000);
+        QStringList Fields; for (const auto& Column : Panel.view_->ColumnProfile().columns_) Fields << Column.fieldId_; QCOMPARE(Fields.mid(0, 4), QStringList({"file.name", "file.recycle.folder", "file.recycle.deleted", "file.size"}));
+        const auto Shown = [&] { QStringList Rows; for (const auto& At : Panel.view_->VisibleSourceRows()) if (const auto Name = Panel.model_->GetName(At); Name != "..") Rows << Name; return Rows; };
+        QTRY_COMPARE_WITH_TIMEOUT(Shown().filter(QRegularExpression("^(image|old|report)")), QStringList({"old", "image.png", "report.txt"}), 10000);   // 폴더 먼저, 그 안에서 새로 지운 순서
+        QStringList Titles; for (auto* Tabs : Panel.panel_->findChildren<QTabBar*>()) for (int Index = 0; Index < Tabs->count(); ++Index) Titles << Tabs->tabText(Index);
+        QVERIFY2(Titles.contains(View.title_) && View.title_.startsWith("휴지통"), qPrintable(Titles.join(',') + " / " + View.title_));
+        for (const auto* Id : {"hc.recycle.restore", "hc.recycle.restoreAll", "hc.recycle.empty"}) QTRY_VERIFY2(recycleButton(Panel.panel_, Id) && recycleButton(Panel.panel_, Id)->isEnabled(), Id);
+        QTRY_VERIFY(recycleButton(Panel.panel_, "hc.recycle.restoreUnknown"));
+        // 바꾸는 명령은 막고 삭제는 영구 삭제로 보인다.
+        for (const auto* Id : {"hc.file.rename", "hc.file.batchRename", "hc.file.edit", "hc.file.mkdir", "hc.file.new", "hc.clipboard.paste", "hc.archive.create"}) QTRY_VERIFY2(!Bridge->Action(Id)->isEnabled(), Id);
+        for (const auto* Id : {"hc.file.copy", "hc.file.move", "hc.file.delete", "hc.clipboard.copy", "hc.viewer.open", "hc.recycle.restore"}) QTRY_VERIFY2(Bridge->Action(Id)->isEnabled(), Id);
+        captureRecycle(main_, "view-list");
+        // 이름 변경 키를 눌러도 편집이 시작되지 않는다.
+        QVERIFY(Bridge->ExecuteCommand("hc.file.rename", Panel.view_->ViewIndex(Panel.Index("report.txt")))); QTest::qWait(150); QVERIFY(!Panel.view_->IsEditing());
+        // 지운 폴더 안: 원래 이름의 탭과 경로, 폴더 전체 복원.
+        Panel.Select({}, "old"); Panel.panel_->ReturnOnCurrentTab(Panel.view_->ViewIndex(Panel.Index("old"))); QVERIFY(Panel.Settled({"inner.txt"}));
+        QTRY_COMPARE(Panel.panel_->RecycleView().kind_, hc::recycle::PanelView::Kind::Inside); QCOMPARE(Panel.panel_->RecycleView().title_, QString("old"));
+        QTRY_VERIFY(recycleButton(Panel.panel_, "hc.recycle.restoreFolder")); captureRecycle(main_, "view-inside");
+        Panel.panel_->ChangeCurrentPath("..", {}); QVERIFY(Panel.Settled(Names)); QVERIFY(Panel.model_->IsRecycleView());
+        // 실제 파일 구조와 원래 이름을 오간다.
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.raw")); QTRY_VERIFY_WITH_TIMEOUT(!Panel.model_->IsLoading() && !Panel.model_->IsRecycleView(), 10000);
+        QTRY_VERIFY(recycleButton(Panel.panel_, "hc.recycle.open")); captureRecycle(main_, "view-raw");
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.open")); QVERIFY(Panel.Settled(Names)); QVERIFY(Panel.model_->IsRecycleView());
+        // 설정을 끄면 디스크 이름 그대로다.
+        auto Object = hc::settings::AppSettings().Object(); auto Options = Object["options"].toObject(); Options["recycleView"] = false; Object["options"] = Options; hc::settings::AppSettings().Replace(Object); hc::settings::AppSettings().Commit();
+        const auto Plain = openIn("cmpLeftPanel", QDir::fromNativeSeparators(Bin.folder_)); QVERIFY(Plain.Settled({"$RAAAAAA.txt"})); QVERIFY(!Plain.model_->IsRecycleView());
+        hc::settings::AppSettings().Replace(Before); hc::settings::AppSettings().Commit();
+    }
+
+    void recycleRestoreUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\report.txt", "report", 10)); QVERIFY(Bin.Drop("BBBBBB.png", "docs\\image.png", "image", 30)); QVERIFY(Bin.DropFolder("CCCCCC", "docs\\old", 20)); QVERIFY(Bin.Drop("DDDDDD.txt", "docs\\last.txt", "last", 40));
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", Bin.Location()); QVERIFY(Panel.Settled({"report.txt", "image.png", "old", "last.txt"})); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        // Ctrl+R: 없는 폴더를 만들고 원래 자리에 놓는다. 짝 기록도 없어진다.
+        Panel.Select({}, "report.txt"); auto* Grid = Panel.view_->findChild<Qtitan::Grid*>(); QVERIFY(Grid);
+        QTest::keyClick(Grid, Qt::Key_R, Qt::ControlModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Bin.Path("docs\\report.txt")), QByteArray("report"), 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(Bin.Record("AAAAAA.txt")) && !QFile::exists(Bin.Stored("AAAAAA.txt")), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(namesOf(Panel), QStringList({"image.png", "last.txt", "old"}), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(recycleButton(Panel.panel_, "hc.recycle.openRestored"), 10000); captureRecycle(main_, "restore-done");
+        // 같은 이름이 있으면 묻는다. 둘 다 남기기가 기본이다.
+        QVERIFY2(quiet(), uiState());
+        // 복원한 뒤 커서가 옮겨 간 항목도 바로 복원할 수 있다.
+        QTRY_VERIFY_WITH_TIMEOUT(recycleButton(Panel.panel_, "hc.recycle.restore") && recycleButton(Panel.panel_, "hc.recycle.restore")->isEnabled(), 5000);
+        QVERIFY(BinFiles::Put(Bin.Path("docs\\image.png"), "newer")); Panel.Select({}, "image.png"); QVERIFY(Bridge->ExecuteCommand("hc.recycle.restore", Panel.view_->ViewIndex(Panel.Index("image.png"))));
+        const auto Prompt = [&]() -> QDialog* { for (auto* Dialog : main_->findChildren<QDialog*>("hc.jobs.interaction")) if (Dialog->isVisible()) return Dialog; return nullptr; };
+        QVERIFY2(QTest::qWaitFor([&] { return Prompt() != nullptr; }, 15000), uiState()); auto* Keep = Prompt()->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(hc::operations::InteractionChoice::RenameIncoming)));
+        QVERIFY(Keep && Keep->isDefault()); QCOMPARE(Prompt()->findChild<QLabel*>("hc.jobs.interaction.heading")->text(), QStringLiteral("원래 위치에 같은 이름의 항목이 있습니다."));
+        captureRecycle(Prompt(), "restore-conflict"); Keep->click();
+        QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Bin.Path("docs\\image (2).png")), QByteArray("image"), 15000); QCOMPARE(BinFiles::Get(Bin.Path("docs\\image.png")), QByteArray("newer"));
+        // 모두 복원.
+        QTRY_COMPARE_WITH_TIMEOUT(namesOf(Panel), QStringList({"last.txt", "old"}), 10000); QVERIFY2(quiet(), uiState());
+        acceptShell("hc.dialog.recycleRestoreAll", true, [](hc::ui::DialogShell* Dialog) { captureRecycle(Dialog, "restore-all"); });
+        Panel.panel_->sig_NotifyPanelActivated(); QVERIFY(Bridge->ExecuteCommand("hc.recycle.restoreAll"));
+        QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Bin.Path("docs\\old\\inner.txt")), QByteArray("inner"), 20000); QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Bin.Path("docs\\last.txt")), QByteArray("last"), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(namesOf(Panel).isEmpty() && !Panel.model_->IsLoading(), 10000); captureRecycle(main_, "view-empty");
+    }
+
+    void recycleTransferUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\same.txt", "one", 10)); QVERIFY(Bin.Drop("BBBBBB.txt", "other\\same.txt", "two", 30)); QVERIFY(Bin.Drop("CCCCCC.txt", "docs\\move.txt", "move", 20)); QVERIFY(BinFiles::Put(Bin.Path("normal\\plain.txt"), "plain"));
+        main_->show(); const auto Left = openIn("cmpLeftPanel", Bin.Location()), Right = openIn("cmpRightPanel", QDir::fromNativeSeparators(Bin.Path("normal")));
+        QVERIFY(Left.Settled({"same.txt", "move.txt"})); QVERIFY(Right.Settled({"plain.txt"})); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Caption = [&](const QString& Id) { Bridge->RefreshFunctionBar(); auto* Bar = main_->findChild<fm::ui::FunctionKeyBar*>("hc.functionBar"); if (Bar) for (auto* Button : Bar->buttons()) if (Button->property("hc.commandId").toString() == Id) return Button->accessibleName() + '|' + Button->text(); return QString("<none>"); };
+        // 휴지통 → 일반: 원래 이름으로 복사한다. 이름이 같은 두 항목이 모두 나온다.
+        QStringList Keys; for (int Row = 0; Row < Left.model_->rowCount(); ++Row) if (const auto At = Left.model_->index(Row, 0); Left.model_->GetName(At) == "same.txt") Keys << hc::workspace::SelectionKey(*Left.model_->GetFileInfo(At)->storageEntry_);
+        QCOMPARE(Keys.size(), 2); Left.view_->RestoreSelection(Keys, Keys.front()); Left.panel_->sig_NotifyPanelActivated(); Left.view_->EnsureKeyboardFocusOnView(); QCoreApplication::processEvents();
+        qInfo() << "휴지통에서" << Caption("hc.file.delete") << Caption("hc.file.move");
+        acceptShell({}, true, [](hc::ui::DialogShell* Dialog) { captureRecycle(Dialog, "copy-out"); }); QVERIFY(Bridge->ExecuteCommand("hc.file.copy", Left.view_->CursorIndexForMenu()));
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(Bin.Path("normal\\same.txt")) && QFile::exists(Bin.Path("normal\\same (2).txt")), 20000);
+        QStringList Contents{QString::fromUtf8(BinFiles::Get(Bin.Path("normal\\same.txt"))), QString::fromUtf8(BinFiles::Get(Bin.Path("normal\\same (2).txt")))}; Contents.sort(); QCOMPARE(Contents, QStringList({"one", "two"}));
+        QVERIFY(QFile::exists(Bin.Stored("AAAAAA.txt")) && QFile::exists(Bin.Record("AAAAAA.txt")));
+        // 이동하면 휴지통에서 빠지고 기록도 지운다.
+        QVERIFY2(quiet(), uiState()); QVERIFY(Left.Settled({"move.txt"})); Left.Select({}, "move.txt"); acceptShell({}); QVERIFY(Bridge->ExecuteCommand("hc.file.move", Left.view_->ViewIndex(Left.Index("move.txt"))));
+        QVERIFY2(QTest::qWaitFor([&] { return BinFiles::Get(Bin.Path("normal\\move.txt")) == "move"; }, 15000), uiState()); QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(Bin.Record("CCCCCC.txt")) && !QFile::exists(Bin.Stored("CCCCCC.txt")), 10000);
+        // 일반 → 휴지통: 복사는 막고 까닭을 보인다. 이동은 '휴지통으로' 가 된다.
+        QVERIFY2(quiet(), uiState()); QVERIFY(Right.Settled({"plain.txt"})); Right.Select({}, "plain.txt"); QTRY_VERIFY(!Bridge->Action("hc.file.copy")->isEnabled()); QTRY_VERIFY(Bridge->Action("hc.file.move")->isEnabled());
+        QTRY_VERIFY2(Caption("hc.file.move").contains(QStringLiteral("휴지통으로")), qPrintable(Caption("hc.file.move")));
+        QVERIFY(Bridge->ExecuteCommand("hc.file.copy", Right.view_->ViewIndex(Right.Index("plain.txt")))); QTRY_VERIFY(recycleButton(Right.panel_, "hc.recycle.moveToBin") || recycleButton(Left.panel_, "hc.recycle.moveToBin")); captureRecycle(main_, "copy-in-refused");
+        bool Asked = false; acceptShell("hc.dialog.recycleSend", false, [&](hc::ui::DialogShell* Dialog) { Asked = true; captureRecycle(Dialog, "send"); });
+        QVERIFY(Bridge->ExecuteCommand("hc.file.move", Right.view_->ViewIndex(Right.Index("plain.txt")))); QVERIFY2(QTest::qWaitFor([&] { return Asked; }, 15000), uiState()); QTest::qWait(200); QCOMPARE(BinFiles::Get(Bin.Path("normal\\plain.txt")), QByteArray("plain"));
+    }
+
+    // 보고 있던 드라이브가 사라져도 화면이 멈추지 않고, 다른 곳으로 갈 수 있다.
+    void recycleRemovedDriveUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\report.txt", "report", 10));
+        QString Drive; for (char Letter = 'Y'; Letter > 'G' && Drive.isEmpty(); --Letter) if (!(GetLogicalDrives() & (1u << (Letter - 'A')))) Drive = QString(QChar(Letter)) + ':';
+        QVERIFY(!Drive.isEmpty()); const auto Folder = QDir::toNativeSeparators(Bin.dir_.path());
+        QVERIFY(DefineDosDeviceW(0, reinterpret_cast<const wchar_t*>(Drive.utf16()), reinterpret_cast<const wchar_t*>(Folder.utf16())));
+        const auto Detach = [&] { return DefineDosDeviceW(DDD_REMOVE_DEFINITION | DDD_EXACT_MATCH_ON_REMOVE | DDD_RAW_TARGET_PATH, reinterpret_cast<const wchar_t*>(Drive.utf16()), reinterpret_cast<const wchar_t*>(("\\??\\" + Folder).utf16())); };
+        auto Guard = qScopeGuard([&] { Detach(); });
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", Drive + "/$Recycle.Bin"); QVERIFY(Panel.Settled({"report.txt"})); QCOMPARE(Panel.panel_->RecycleView().kind_, hc::recycle::PanelView::Kind::Drive);
+        QVERIFY(Detach()); Guard.dismiss(); QVERIFY(!QFileInfo::exists(Drive + "/"));
+        // 이벤트 루프가 돌고 있는지 짧은 타이머로 잰다.
+        qint64 Longest = 0; QElapsedTimer Beat; Beat.start(); QTimer Pulse; connect(&Pulse, &QTimer::timeout, &Pulse, [&] { Longest = std::max(Longest, Beat.restart()); }); Pulse.start(20);
+        Panel.model_->Refresh(); QTest::qWait(300); QTRY_VERIFY_WITH_TIMEOUT(!Panel.model_->IsLoading(), 10000); QVERIFY(Panel.model_->LastNavigationError()); QTest::qWait(300);
+        qInfo() << "가장 긴 멈춤" << Longest << "ms"; QVERIFY(Longest < 1500);
+        for (auto* Box : main_->findChildren<QMessageBox*>()) if (Box->isVisible()) Box->reject();
+        Panel.panel_->ChangeCurrentPath(QDir::fromNativeSeparators(Folder), {}); QTRY_VERIFY_WITH_TIMEOUT(!Panel.model_->IsLoading() && !Panel.panel_->RecycleView(), 10000);
+    }
+
+    void recycleContextMenuUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\report.txt", "report", 10)); QVERIFY(Bin.DropFolder("CCCCCC", "docs\\old", 20));
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", Bin.Location()); QVERIFY(Panel.Settled({"report.txt", "old"})); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        const auto Open = [&](const QString& Name, ContextMenuProbe& Probe) { Panel.Select({}, Name); QTRY_VERIFY(Bridge->Action("hc.file.contextMenu")->isEnabled()); QVERIFY(Bridge->ExecuteCommand("hc.file.contextMenu", Panel.view_->ViewIndex(Panel.Index(Name)))); QTRY_VERIFY_WITH_TIMEOUT(Probe.opened_ == 1, 8000); };
+        const auto Id = [](const char* Command) { return QString("hc.fileContext.") + Command; };
+        { ContextMenuProbe Probe([](QMenu* Menu) { captureRecycle(Menu, "menu-file"); return nullptr; }); Open("report.txt", Probe);
+          for (const auto* Command : {"hc.recycle.restore", "hc.recycle.restoreTo", "hc.recycle.openOriginal", "hc.viewer.open", "hc.clipboard.copy", "hc.file.copy", "hc.file.move", "hc.file.delete", "hc.file.attributes"}) QVERIFY2(Probe.names_.contains(Id(Command)) && Probe.enabled_.value(Id(Command)), Command);
+          QVERIFY(Probe.text_.value(Id("hc.recycle.restore")).contains("Ctrl+R"));
+          for (const auto* Command : {"hc.file.rename", "hc.clipboard.paste", "hc.archive.create", "hc.clipboard.cut", "hc.file.edit", "hc.file.shellMenu"}) QVERIFY2(!Probe.names_.contains(Id(Command)), Command); }
+        { ContextMenuProbe Probe; Open("old", Probe); QVERIFY(Probe.names_.contains(Id("hc.navigate.open"))); QVERIFY(Probe.names_.contains(Id("hc.recycle.restore"))); }
+        // 원래 경로를 복사한다.
+        QApplication::clipboard()->clear(); Panel.Select({}, "report.txt"); hc::commands::CommandInvocation Copy; (void)Copy;
+        { ContextMenuProbe Probe([&](QMenu* Menu) { return ContextMenuProbe::Find(Menu, "hc.fileContext.hc.clipboard.copyPath.full"); }); Open("report.txt", Probe); }
+        QTRY_COMPARE(QApplication::clipboard()->text(), Bin.Path("docs\\report.txt"));
+    }
+
+    void recyclePurgeUi()
+    {
+        BinFiles Bin; QVERIFY(Bin.dir_.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        QVERIFY(Bin.Drop("AAAAAA.txt", "docs\\report.txt", "report", 10)); QVERIFY(Bin.Drop("BBBBBB.txt", "docs\\keep.txt", "keep", 20));
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", Bin.Location()); QVERIFY(Panel.Settled({"report.txt", "keep.txt"})); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        // 취소하면 그대로다.
+        bool Asked = false; Panel.Select({}, "report.txt"); acceptShell("hc.dialog.recyclePurge", false, [&](hc::ui::DialogShell* Dialog) { Asked = true; captureRecycle(Dialog, "purge"); });
+        QVERIFY(Bridge->ExecuteCommand("hc.file.delete", Panel.view_->ViewIndex(Panel.Index("report.txt")))); QTRY_VERIFY_WITH_TIMEOUT(Asked, 10000); QTest::qWait(200); QVERIFY(QFile::exists(Bin.Stored("AAAAAA.txt")));
+        acceptShell("hc.dialog.recyclePurge"); QVERIFY(Bridge->ExecuteCommand("hc.file.delete", Panel.view_->ViewIndex(Panel.Index("report.txt"))));
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(Bin.Stored("AAAAAA.txt")) && !QFile::exists(Bin.Record("AAAAAA.txt")), 15000); QVERIFY(QFile::exists(Bin.Stored("BBBBBB.txt")) && QFile::exists(Bin.Record("BBBBBB.txt")));
+        QTRY_COMPARE_WITH_TIMEOUT(namesOf(Panel), QStringList{"keep.txt"}, 10000);
+    }
+
+    void recycleSettingsUi()
+    {
+        auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object(); const auto Restore = qScopeGuard([&] { Settings.Replace(Before); Settings.Commit(); });
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100); QVERIFY(selectSettingsPage(Dialog, "파일 작업"));
+        auto* View = Dialog.findChild<QCheckBox*>("hc.settings.recycleView"); auto* Menu = Dialog.findChild<QCheckBox*>("hc.settings.recycleLocationMenu"); auto* Favorite = Dialog.findChild<QComboBox*>("hc.settings.recycleFavorite"); auto* Conflict = Dialog.findChild<QComboBox*>("hc.settings.recycleConflict");
+        QVERIFY(View && Menu && Favorite && Conflict); QVERIFY(View->isChecked() && Menu->isChecked()); QCOMPARE(Favorite->currentData().toString(), QString("all")); QCOMPARE(Conflict->currentData().toString(), QString("ask"));
+        for (QWidget* Up = View; Up; Up = Up->parentWidget()) if (auto* Tabs = qobject_cast<QTabWidget*>(Up)) for (int Index = 0; Index < Tabs->count(); ++Index) if (Tabs->widget(Index)->isAncestorOf(View)) Tabs->setCurrentIndex(Index);
+        captureRecycle(&Dialog, "settings");
+        View->setChecked(false); Menu->setChecked(false); Favorite->setCurrentIndex(Favorite->findData("drive")); Conflict->setCurrentIndex(Conflict->findData("keepBoth")); QVERIFY(Dialog.SaveSettings());
+        const auto Options = Settings.CommittedObject()["options"].toObject(); QCOMPARE(Options["recycleView"].toBool(true), false); QCOMPARE(Options["recycleLocationMenu"].toBool(true), false); QCOMPARE(Options["recycleFavorite"].toString(), QString("drive")); QCOMPARE(Options["recycleConflict"].toString(), QString("keepBoth"));
+        QCOMPARE(hc::recycle::ConflictOf("keepBoth"), hc::operations::ConflictPolicy::KeepBoth); Dialog.reject();
+    }
+
+    // 실제 휴지통. 이름표가 HCTEST 인 임시 볼륨만 쓴다. 비우기가 다른 볼륨에 닿지 않게 먼저 확인한다.
+    void recycleRealUi()
+    {
+        const auto Volume = QDir::toNativeSeparators(qEnvironmentVariable("HC_RECYCLE_REAL"));
+        if (Volume.isEmpty()) QSKIP("HC_RECYCLE_REAL: 이름표가 HCTEST 인 임시 볼륨의 루트");
+        wchar_t Label[MAX_PATH + 1]{}; QVERIFY(GetVolumeInformationW(reinterpret_cast<const wchar_t*>(Volume.utf16()), Label, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0));
+        QCOMPARE(QString::fromWCharArray(Label), QString("HCTEST"));
+        const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        const auto Work = Volume + "work"; QVERIFY(QDir().mkpath(Work + "\\folder")); QVERIFY(BinFiles::Put(Work + "\\plain.txt", "plain")); QVERIFY(BinFiles::Put(Work + "\\folder\\inner.txt", "inner"));
+        const auto Written = QFileInfo(Work + "\\plain.txt").lastModified();
+        const auto Count = [&] { SHQUERYRBINFO Info{}; Info.cbSize = sizeof(Info); return SHQueryRecycleBinW(reinterpret_cast<const wchar_t*>(Volume.utf16()), &Info) == S_OK ? int(Info.i64NumItems) : -1; };
+        // 아무것도 지우지 않은 드라이브의 휴지통은 비어 있다.
+        main_->show(); const auto Left = openIn("cmpLeftPanel", QDir::fromNativeSeparators(Volume) + "$Recycle.Bin"), Right = openIn("cmpRightPanel", QDir::fromNativeSeparators(Work));
+        QVERIFY(Left.Settled({})); QVERIFY(Left.model_->IsRecycleView()); QVERIFY(namesOf(Left).isEmpty()); QVERIFY(Right.Settled({"plain.txt", "folder"})); captureRecycle(main_, "real-empty");
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        // 반대 패널의 휴지통으로 이동하면 Windows 휴지통으로 들어가고 목록에 바로 나타난다.
+        Right.Select({"plain.txt", "folder"}, "plain.txt"); QTRY_VERIFY(Bridge->Action("hc.file.move")->isEnabled());
+        acceptShell("hc.dialog.recycleSend", true, [](hc::ui::DialogShell* Dialog) { captureRecycle(Dialog, "real-send"); }); QVERIFY(Bridge->ExecuteCommand("hc.file.move", Right.view_->ViewIndex(Right.Index("plain.txt"))));
+        QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(Work + "\\plain.txt") && !QFile::exists(Work + "\\folder"), 20000); QCOMPARE(Count(), 2);
+        QTRY_COMPARE_WITH_TIMEOUT(namesOf(Left), QStringList({"folder", "plain.txt"}), 10000); captureRecycle(main_, "real-list");
+        // 탐색기의 휴지통과 항목 · 이름 · 원래 위치 · 지운 시각 · 크기가 같다.
+        QMap<QString, QString> Explorer, Ours; compareShellBin(Explorer);
+        for (const auto& Drive : hc::recycle::BinVolumes()) {
+            const auto Found = hc::recycle::ReadFolder(*hc::storage::MakeNativeReadProvider(hc::storage::LocatorKind::Local), hc::recycle::OwnFolder(Drive), {}); QVERIFY(Found.HasValue());
+            for (const auto& Item : Found.Value().items_) if (Item.info_)
+                Ours.insert(Item.contentPath_.toCaseFolded(), QStringList{QString::fromStdString(Item.entry_.name_), hc::recycle::ParentFolder(Item.info_->originalPath_), QString::number(Item.info_->deletedUtcMs_ / 1000), QString::number(Item.info_->size_)}.join('|'));
+        }
+        qInfo() << "탐색기" << Explorer.size() << "HC" << Ours.size(); QVERIFY(Explorer.size() >= 2); QCOMPARE(Ours, Explorer);
+        // 모든 드라이브의 휴지통.
+        Left.panel_->sig_NotifyPanelActivated(); QVERIFY(Bridge->ExecuteCommand("hc.recycle.openAll")); QVERIFY(Left.Settled({"plain.txt", "folder"})); QTRY_COMPARE(Left.panel_->RecycleView().kind_, hc::recycle::PanelView::Kind::Everywhere);
+        captureRecycle(main_, "real-everywhere"); const auto Again = openIn("cmpLeftPanel", QDir::fromNativeSeparators(Volume) + "$Recycle.Bin"); QVERIFY(Again.Settled({"plain.txt", "folder"}));
+        // 복사한 항목을 탐색기의 '붙여넣기' 로 놓으면 원래 이름이 나온다.
+        QVERIFY(QDir().mkpath(Work + "\\pasted")); QApplication::clipboard()->clear(); Again.Select({"plain.txt", "folder"}, "plain.txt"); QTRY_VERIFY(Bridge->Action("hc.clipboard.copy")->isEnabled());
+        QVERIFY(Bridge->ExecuteCommand("hc.clipboard.copy", Again.view_->ViewIndex(Again.Index("plain.txt")))); QTRY_VERIFY(QApplication::clipboard()->mimeData() && QApplication::clipboard()->mimeData()->hasUrls());
+        QVERIFY(shellPaste(Work + "\\pasted")); QTRY_VERIFY_WITH_TIMEOUT(!QDir(Work + "\\pasted").entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty(), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(QDir(Work + "\\pasted").entryList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name), QStringList({"folder", "plain.txt"}), 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Work + "\\pasted\\folder\\inner.txt"), QByteArray("inner"), 10000); QCOMPARE(Count(), 2);
+        // 복원하면 내용과 시각이 그대로고 셸도 하나 줄었다고 답한다.
+        Again.Select({}, "plain.txt"); QVERIFY(Bridge->ExecuteCommand("hc.recycle.restore", Again.view_->ViewIndex(Again.Index("plain.txt"))));
+        QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Work + "\\plain.txt"), QByteArray("plain"), 15000); QCOMPARE(QFileInfo(Work + "\\plain.txt").lastModified(), Written); QTRY_COMPARE_WITH_TIMEOUT(Count(), 1, 10000);
+        // 옛 형식( Vista ~ 8.1 )의 기록도 읽는다.
+        const auto Own = hc::recycle::OwnFolder(Volume); QByteArray Old(544, '\0'); const qint64 Version = 1, Size = 3, Deleted = (1798160400000 + 11644473600000) * 10000; const auto Original = Volume + "work\\old.txt";
+        memcpy(Old.data(), &Version, 8); memcpy(Old.data() + 8, &Size, 8); memcpy(Old.data() + 16, &Deleted, 8); memcpy(Old.data() + 24, Original.utf16(), size_t(Original.size()) * 2);
+        QVERIFY(BinFiles::Put(Own + "\\$ROLDOLD.txt", "old")); QVERIFY(BinFiles::Put(Own + "\\$IOLDOLD.txt", Old)); Again.model_->Refresh(); QVERIFY(Again.Settled({"old.txt"}));
+        // 비우기: 이 드라이브만.
+        bool Here = false; Again.panel_->sig_NotifyPanelActivated();
+        acceptShell("hc.dialog.recycleEmpty", true, [&](hc::ui::DialogShell* Dialog) { Here = Dialog->findChild<QRadioButton*>("hc.recycle.emptyHere") && Dialog->findChild<QRadioButton*>("hc.recycle.emptyHere")->isChecked(); captureRecycle(Dialog, "real-purge"); if (!Here) Dialog->reject(); });
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.empty")); QTRY_COMPARE_WITH_TIMEOUT(Count(), 0, 20000); QVERIFY(Here); QTRY_VERIFY_WITH_TIMEOUT(namesOf(Again).isEmpty() && !Again.model_->IsLoading(), 10000);
+        QCOMPARE(QDir(Own).entryList({"$*"}, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), QStringList{}); QCOMPARE(BinFiles::Get(Work + "\\plain.txt"), QByteArray("plain"));
+    }
+
+    // 다른 사용자의 휴지통: 내 권한으로는 막히고, 관리자 권한으로 보고 지운다. 실제 권한 상승을 쓰므로 시험용 VM 에서만 돌린다.
+    void recycleOthersUi()
+    {
+        const auto Volume = QDir::toNativeSeparators(qEnvironmentVariable("HC_RECYCLE_REAL"));
+        if (Volume.isEmpty()) QSKIP("HC_RECYCLE_REAL: 이름표가 HCTEST 인 임시 볼륨의 루트");
+        wchar_t Label[MAX_PATH + 1]{}; QVERIFY(GetVolumeInformationW(reinterpret_cast<const wchar_t*>(Volume.utf16()), Label, MAX_PATH + 1, nullptr, nullptr, nullptr, nullptr, 0));
+        QCOMPARE(QString::fromWCharArray(Label), QString("HCTEST"));
+        const auto Workspace = main_->CaptureWorkspace(); const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); });
+        const auto Folder = Volume + "$Recycle.Bin\\S-1-5-21-1-2-3-9999"; QVERIFY(QDir().mkpath(Folder));
+        QCOMPARE(QProcess::execute("icacls.exe", {Folder, "/grant", "*" + hc::recycle::CurrentSid() + ":(OI)(CI)F", "/Q"}), 0);
+        hc::recycle::InfoRecord Info; Info.size_ = 6; Info.deletedUtcMs_ = 1798160400000; Info.originalPath_ = Volume + "others\\secret.txt";
+        QVERIFY(BinFiles::Put(Folder + "\\$RZZZZZZ.txt", "secret")); QVERIFY(BinFiles::Put(Folder + "\\$IZZZZZZ.txt", hc::recycle::EncodeInfo(Info)));
+        Info.originalPath_ = Volume + "others\\album"; Info.size_ = 5; Info.deletedUtcMs_ -= 60000;
+        QVERIFY(QDir().mkpath(Folder + "\\$RYYYYYY\\sub")); QVERIFY(BinFiles::Put(Folder + "\\$RYYYYYY\\sub\\inner.txt", "inner")); QVERIFY(BinFiles::Put(Folder + "\\$IYYYYYY", hc::recycle::EncodeInfo(Info)));
+        QCOMPARE(QProcess::execute("icacls.exe", {Folder, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "/Q"}), 0);
+        QCOMPARE(QProcess::execute("icacls.exe", {Folder, "/remove:g", "*" + hc::recycle::CurrentSid(), "/Q"}), 0); QVERIFY2(QDir(Folder).entryList(QDir::Files | QDir::Hidden | QDir::System).isEmpty(), "일반 권한에서 이미 보인다. 관리자 권한이 아닌 상태로 실행해야 한다.");
+        main_->show(); const auto Panel = openIn("cmpLeftPanel", QDir::fromNativeSeparators(Volume) + "$Recycle.Bin"); QVERIFY(Panel.Settled({})); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Panel.panel_->sig_NotifyPanelActivated();
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.others")); QTRY_COMPARE_WITH_TIMEOUT(Panel.panel_->RecycleView().kind_, hc::recycle::PanelView::Kind::Others, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(recycleButton(Panel.panel_, "hc.recycle.elevate"), 10000); captureRecycle(main_, "others-denied");
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.elevate")); const QStringList Both{"album", "secret.txt"}; QVERIFY(Panel.Settled(Both)); QCOMPARE(namesOf(Panel), Both);
+        // 원래 위치 자리에 지운 사용자가 보인다. 내 휴지통으로 돌아가면 되돌아온다.
+        const auto Visible = [&] { QStringList Fields; for (const auto& Column : Panel.view_->ColumnProfile().columns_) if (!Column.widths_[0].hidden_) Fields << Column.fieldId_; return Fields; };
+        QTRY_COMPARE_WITH_TIMEOUT(Visible(), QStringList({"file.name", "file.recycle.owner", "file.recycle.deleted", "file.size"}), 10000); captureRecycle(main_, "others-elevated");
+        // 권한을 받은 뒤에도 화면이 멈추지 않고 새로 고침이 같은 목록을 준다.
+        Panel.model_->Refresh(); QVERIFY(Panel.Settled(Both));
+        QTimer Agree; QStringList Asked; connect(&Agree, &QTimer::timeout, &Agree, [&] {
+            for (auto* Dialog : main_->findChildren<QDialog*>("hc.jobs.interaction")) if (Dialog->isVisible())
+                for (const auto Choice : {hc::operations::InteractionChoice::ElevateAll, hc::operations::InteractionChoice::Elevate})
+                    if (auto* Button = Dialog->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(Choice))); Button && Button->isVisible() && Button->isEnabled()) { Asked << Button->text(); captureRecycle(Dialog, "others-permission"); Button->click(); return; }
+        }); Agree.start(200);
+        Panel.Select(Both, "secret.txt"); acceptShell("hc.dialog.recyclePurge", true, [](hc::ui::DialogShell* Dialog) { captureRecycle(Dialog, "others-purge"); });
+        QVERIFY(Bridge->ExecuteCommand("hc.file.delete", Panel.view_->ViewIndex(Panel.Index("secret.txt")))); const auto Emptied = [&] { return namesOf(Panel).isEmpty() && !Panel.model_->IsLoading(); };
+        (void)QTest::qWaitFor(Emptied, 30000);
+        QVERIFY2(Emptied(), uiState()); qInfo() << "권한 확인" << Asked; captureRecycle(main_, "others-empty");
+        const auto Left = hc::recycle::OpenOthers(Volume, {}); QVERIFY(Left.HasValue());   // 관리자 권한으로 다시 열어도 남은 것이 없다
+        Panel.model_->Refresh(); QTest::qWait(500); QTRY_VERIFY(!Panel.model_->IsLoading()); QVERIFY(namesOf(Panel).isEmpty());
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.open")); QTRY_COMPARE_WITH_TIMEOUT(Panel.panel_->RecycleView().kind_, hc::recycle::PanelView::Kind::Drive, 10000);
+        QTRY_COMPARE_WITH_TIMEOUT(Visible(), QStringList({"file.name", "file.recycle.folder", "file.recycle.deleted", "file.size"}), 10000);
+    }
+
     void comicContextMenuUi()
     {
         QTemporaryDir Dir; QVERIFY(Dir.isValid()); const auto Workspace = main_->CaptureWorkspace(); const auto Before = hc::settings::AppSettings().Object();

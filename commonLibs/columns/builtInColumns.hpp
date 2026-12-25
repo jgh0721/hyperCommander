@@ -14,16 +14,18 @@ namespace hc::columns
     inline ColumnProfile DefaultProfile() { return hc::defaults::columnPolicy::DefaultColumnProfile(); }
     inline const QUuid& DownloadsProfileId = hc::defaults::columnPolicy::DownloadsProfileId;
     inline ColumnProfile DownloadsProfile() { return hc::defaults::columnPolicy::DownloadsColumnProfile(); }
+    inline const QUuid& RecycleProfileId = hc::defaults::columnPolicy::RecycleProfileId;
+    inline ColumnProfile RecycleProfile() { return hc::defaults::columnPolicy::RecycleColumnProfile(); }
     inline QJsonObject WithBuiltInProfiles(QJsonObject Library)
     {
-        for (const auto& Profile : {DefaultProfile(), DownloadsProfile()})
+        for (const auto& Profile : {DefaultProfile(), DownloadsProfile(), RecycleProfile()})
             if (!Library.contains(IdText(Profile.id_))) Library[IdText(Profile.id_)] = EncodeProfile(Profile);
         return Library;
     }
     inline ColumnProfile ReferenceProfile(bool TwoLine = false) { return hc::defaults::columnPolicy::ReferenceColumnProfile(TwoLine); }
     inline bool IsBuiltInProfile(const QUuid& Id)
     {
-        return Id == BuiltInProfileId || Id == DownloadsProfileId || Id == ReferenceProfileId || Id == ReferenceTwoLineProfileId;
+        return Id == BuiltInProfileId || Id == DownloadsProfileId || Id == RecycleProfileId || Id == ReferenceProfileId || Id == ReferenceTwoLineProfileId;
     }
     struct FileSnapshot
     {
@@ -38,6 +40,9 @@ namespace hc::columns
         // 평면 보기의 기준 폴더. 비어 있으면 file.relativePath는 값이 없다.
         QString basePath_;
         QString typeDescription_;
+        // 휴지통 보기: 지우기 전의 폴더 · 지운 시각 · 지운 사용자.
+        QString originalFolder_, deletedBy_;
+        QDateTime deleted_;
     };
     inline QString Extension(const FileSnapshot& File)
     {
@@ -93,6 +98,9 @@ namespace hc::columns
             const auto Date = FieldId == "file.created" ? File.created_ : FieldId == "file.modified" ? File.modified_ : File.accessed_;
             return Date.isValid() ? CellValue::Ready(Date) : CellValue::Missing(ValueState::Empty);
         }
+        if (FieldId == "file.recycle.folder") return File.originalFolder_.isEmpty() ? CellValue::Missing(ValueState::Empty) : CellValue::Ready(File.originalFolder_);
+        if (FieldId == "file.recycle.deleted") return File.deleted_.isValid() ? CellValue::Ready(File.deleted_) : CellValue::Missing(ValueState::Empty);
+        if (FieldId == "file.recycle.owner") return File.deletedBy_.isEmpty() ? CellValue::Missing(ValueState::Empty) : CellValue::Ready(File.deletedBy_);
         if (FieldId == "file.type") {
             if (!File.typeDescription_.isEmpty()) return CellValue::Ready(File.typeDescription_);
             const auto Ext = Extension(File);

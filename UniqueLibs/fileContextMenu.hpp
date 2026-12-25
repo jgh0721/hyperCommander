@@ -48,6 +48,8 @@ namespace hc::ui
         void build();
         void buildItemMenu();
         void buildBackgroundMenu();
+        // 휴지통: 원래 이름으로 보는 목록과 지운 폴더 안.
+        void buildRecycleMenu();
         void buildUserItems(QMenu* Into, const QJsonArray& Items, int Depth);
         void refreshHeader();
         void refreshSuggestions();

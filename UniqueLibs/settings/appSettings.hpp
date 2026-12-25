@@ -434,6 +434,15 @@ protected:
             if (!Copy["copySpeedMiB"].isDouble() || Speed < 0 || Speed > 1048576 || Speed != double(qint64(Speed))) { Copy["copySpeedMiB"] = hc::defaults::DefaultValue("options/copySpeedMiB"); Report("options.copySpeedMiB"); }
         }
         if (Copy.contains("deleteToRecycle") && !Copy["deleteToRecycle"].isBool()) { Copy["deleteToRecycle"] = hc::defaults::DefaultValue("options/deleteToRecycle"); Report("options.deleteToRecycle"); }
+        for (const auto* Key : {"recycleView", "recycleLocationMenu"}) if (Copy.contains(Key) && !Copy[Key].isBool()) {
+            Copy[Key] = hc::defaults::DefaultValue(QStringLiteral("options/") + Key); Report(QStringLiteral("options.") + Key);
+        }
+        if (Copy.contains("recycleFavorite") && !QStringList{"all", "drive"}.contains(Copy["recycleFavorite"].toString())) {
+            Copy["recycleFavorite"] = hc::defaults::DefaultValue("options/recycleFavorite"); Report("options.recycleFavorite");
+        }
+        if (Copy.contains("recycleConflict") && !QStringList{"ask", "keepBoth", "replace", "skip"}.contains(Copy["recycleConflict"].toString())) {
+            Copy["recycleConflict"] = hc::defaults::DefaultValue("options/recycleConflict"); Report("options.recycleConflict");
+        }
         if (Copy.contains("jobNotification") && !QStringList{"none", "status", "attention", "sound"}.contains(Copy["jobNotification"].toString())) { Copy["jobNotification"] = hc::defaults::DefaultValue("options/jobNotification"); Report("options.jobNotification"); }
         if (Copy.contains("jobGraphAxis") && !QStringList{"progress", "time"}.contains(Copy["jobGraphAxis"].toString())) {
             Copy["jobGraphAxis"] = hc::defaults::DefaultValue("options/jobGraphAxis"); Report("options.jobGraphAxis");

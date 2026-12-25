@@ -14,6 +14,7 @@
 /// 고유 라이브러리
 #include "fileIconService.hpp"
 #include "fileBatchOperations.hpp"
+#include "recycle/recycleBin.hpp"
 
 /// 플랫폼/프레임워크 헤더파일
 #include <QCheckBox>
@@ -108,7 +109,8 @@ namespace hc::ui
             if (!At.HasValue()) return QString::fromStdString(Value);
             auto Result = QString::fromStdString(At.Value().root_);
             for (const auto& Hop : At.Value().nesting_) Result += " > " + QString::fromStdString(Hop.entry_);
-            return QDir::toNativeSeparators(Result);
+            Result = QDir::toNativeSeparators(Result);
+            return At.Value().nesting_.empty() ? recycle::DisplayPath(Result) : Result;
         }
         QString Native(const std::string& Value)
         {
@@ -165,6 +167,15 @@ namespace hc::ui
             : Kind == InteractionKind::RetryFailure && Request.reason_.starts_with("delete-failure:") ? FileOperationErrorText(Request.reason_.substr(15))
                 + (Request.reason_ == "delete-failure:win32:5" ? tr("\n파일을 사용 중이거나 삭제 대기 중일 때도 이 오류가 발생할 수 있습니다. 파일 사용 정보를 확인한 뒤 다시 시도하세요.") : QString{}) + tr("\n건너뛰면 해당 항목을 남겨두고 나머지 삭제를 계속합니다. 모두 건너뛰기는 현재 삭제 작업의 후속 오류에도 적용됩니다.")
             : Kind == InteractionKind::Elevation ? FileOperationErrorText(Request.reason_) + (has(InteractionChoice::Elevate) ? tr("\n관리자 권한으로 다시 시도할 수 있습니다.") + (has(InteractionChoice::ElevateAll) ? tr("\n모두 재시도는 현재 작업에서 이후 발생하는 오류에도 적용됩니다.") : QString{}) : tr("\n허용된 방법으로 다시 시도하거나 작업을 취소하세요.")) : hc::ui::ErrorText(Request.reason_);
+        if (Kind == InteractionKind::Overwrite && snapshot_.metadata_.kind_ == JobKind::RecycleRestore) {
+            headingText_ = tr("원래 위치에 같은 이름의 항목이 있습니다.");
+            const auto Dot = originalName_.lastIndexOf('.'); const auto Split = Dot > 0 ? Dot : originalName_.size();
+            const auto& Progress = snapshot_.progress_;
+            messageText_ = Progress.itemsDone_ && Progress.plannedItems_ && *Progress.plannedItems_ > 1 && *Progress.itemsDone_ < *Progress.plannedItems_
+                ? tr("휴지통에서 복원 · %1개 중 %2번째").arg(*Progress.plannedItems_).arg(*Progress.itemsDone_ + 1) + '\n' : QString{};
+            if (has(InteractionChoice::RenameIncoming))
+                messageText_ += tr("둘 다 남기면 복원한 항목의 이름이 ‘%1’처럼 됩니다.").arg(originalName_.left(Split) + " (2)" + originalName_.mid(Split));
+        }
         setWindowTitle(Operation + (Kind == InteractionKind::Overwrite || Kind == InteractionKind::Rename ? tr(" · 이름 충돌") : Password ? tr(" · 암호 입력") : tr(" · 응답 필요")));
         QString ErrorDetails;
         std::optional<hc::ui::ErrorScreen> ErrorScreen;
@@ -350,8 +361,10 @@ namespace hc::ui
             return Button;
         };
         const auto Kind = snapshot_.interaction_->kind_;
+        const bool KeepBoth = has(InteractionChoice::RenameIncomingAll);
         if (rename_) {
             const auto Label = snapshot_.metadata_.kind_ == JobKind::Copy ? tr("이 이름으로 복사(&O)")
+                : snapshot_.metadata_.kind_ == JobKind::RecycleRestore ? tr("이 이름으로 복원(&O)")
                 : snapshot_.metadata_.kind_ == JobKind::Move ? tr("이 이름으로 이동(&O)")
                 : snapshot_.metadata_.kind_ == JobKind::MakeFile || snapshot_.metadata_.kind_ == JobKind::MakeDirectory ? tr("이 이름으로 만들기(&O)") : tr("이 이름으로 계속(&O)");
             apply_ = addButton(Primary, Label, "hc.jobs.renameApply", [this] { choose(InteractionChoice::Rename); });
@@ -367,6 +380,8 @@ namespace hc::ui
                 apply_ = ConfirmButton;
                 if (savedPasswords_) addButton(Primary, tr("저장된 암호(&D)..."), "hc.jobs.savedPasswords", savedPasswords_);
             }
+            // 휴지통 복원: 새 이름을 붙여 둘 다 남기는 쪽이 안전하므로 맨 앞에 두고 기본 단추로 쓴다.
+            if (KeepBoth) Add(Primary, InteractionChoice::RenameIncoming, tr("둘 다 남기기(&B)"));
             Add(Primary, InteractionChoice::Replace, tr("덮어쓰기(&O)"));
             Add(Primary, InteractionChoice::Retry, has(InteractionChoice::CopyOnly) ? tr("원본 제거 다시 시도(&T)") : tr("다시 시도(&T)"));
             Add(Primary, InteractionChoice::Elevate, tr("관리자 권한으로 재시도(&E)..."));
@@ -379,6 +394,7 @@ namespace hc::ui
         }
         if (Batch) {
             auto* All = NewRow(tr("일괄 처리"), "hc.jobs.actions.batch");
+            Add(All, InteractionChoice::RenameIncomingAll, tr("모두 둘 다 남기기(&W)"));
             Add(All, InteractionChoice::ConfirmAll, tr("모두 허용(&A)"));
             Add(All, InteractionChoice::ElevateAll, tr("모두 관리자 권한으로 재시도(&A)..."));
             Add(All, InteractionChoice::ReplaceAll, tr("모두 덮어쓰기(&A)"));
@@ -394,7 +410,7 @@ namespace hc::ui
         if (details_ && !rename_) addButton(Secondary, Kind == InteractionKind::Elevation ? tr("권한 오류 자세히(&P)...") : tr("파일 사용 정보(&L)..."),
             Kind == InteractionKind::Elevation ? "hc.jobs.permission" : "hc.jobs.fileLocks", details_);
         if (!rename_) {
-            if (has(InteractionChoice::RenameIncoming) || has(InteractionChoice::RenameExisting)) {
+            if (!KeepBoth && (has(InteractionChoice::RenameIncoming) || has(InteractionChoice::RenameExisting))) {
                 auto* Options = addButton(Secondary, tr("옵션(&M)"), "hc.jobs.conflictOptions", [] {});
                 auto* Menu = new QMenu(Options);
                 if (has(InteractionChoice::RenameIncoming)) {
@@ -418,6 +434,8 @@ namespace hc::ui
         addButton(Secondary, tr("작업 취소(&C)"), "hc.jobs.interaction.cancel", [this] { choose(InteractionChoice::Cancel); });
         // Expose the Enter action before the user starts keyboard navigation.
         auto* Default = apply_;
+        if (!Default && KeepBoth)
+            Default = findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(InteractionChoice::RenameIncoming)));
         if (!Default && Kind == InteractionKind::Overwrite)
             Default = findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(InteractionChoice::Replace)));
         if (!Default) Default = findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(InteractionChoice::Skip)));

@@ -32,6 +32,7 @@ namespace hc::environment { class EnvironmentCommands; }
 namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
 namespace hc::comic { class ComicUi; }
+namespace hc::recycle { class RecycleUi; }
 
 std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
 
@@ -75,6 +76,9 @@ public:
     // 열 · 사용자 정의 열 설정을 연다. FlatProfile이 있으면 그 평면 폴더 세트를 고른 상태로 연다.
     void ShowColumnSettings(CGridView* View, const QUuid& FlatProfile = {});
     void DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action);
+    // 휴지통을 보고 있는 목록에 놓은 파일. 확인을 받고 항목이 있던 드라이브의 휴지통으로 보낸다.
+    void DropToBin(const QStringList& Paths, CFSModel* Bin);
+    hc::recycle::RecycleUi* Recycle() const { return recycle_; }
     bool HasFileClipboard() const { return clipboard_.has_value() || clipboardImporting_; }
     FileJobUi* FileJobs() const { return fileJobs_; }
     hc::audio::AudioSession* Audio() const { return audio_; }
@@ -126,6 +130,10 @@ private:
     void createActions();
     void createCommandUi();
     void refreshActionState();
+    // 제출 단계의 실패는 진행 창이 없으므로 여기서 알린다.
+    void submitFileInvocation(hc::commands::CommandInvocation Invocation, const QString& Id);
+    // 휴지통이 걸린 요청을 원래 이름 · 권한 · 기록 정리에 맞게 고친다. 휴지통으로 들어가는 요청은 거절한다.
+    hc::storage::Result<hc::storage::Unit> prepareRecycle(hc::operations::FileOperationRequest& Request, CFSModel* Model);
     void finishCreatedFolderNavigation();
     void finishCreatedFileFocus();
     void submitInlineRename(const QModelIndex& Index, const QString& Name, std::function<void(hc::ui::InlineRenameResult)> Completion);
@@ -165,6 +173,10 @@ private:
     class ComicBridge;
     std::unique_ptr<ComicBridge> comicBridge_;
     hc::comic::ComicUi* comics_ = nullptr;
+    class RecycleBridge;
+    hc::recycle::RecycleUi* recycle_ = nullptr;
+    // 제출할 때 정한 상관 번호로 기다리는 완료 처리. 작업 번호가 생기면 jobCompletions_ 로 옮긴다.
+    std::map<std::string, std::function<void(const hc::operations::JobResult&)>> pendingCompletions_;
     // Called once after the lists were told to read again.
     std::map<std::string, std::function<void(const hc::operations::JobResult&)>> jobCompletions_;
     QtViewerHost* viewers_ = nullptr;
@@ -182,6 +194,9 @@ private:
     hc::sys::SystemCommands* system_ = nullptr;
     hc::registry::RegistryCommands* registryCommands_ = nullptr;
     hc::environment::EnvironmentCommands* environmentCommands_ = nullptr;
+    // 휴지통이 바꾸는 기능 키 이름: 0 없음, 1 휴지통 안( 삭제 = 영구 삭제 ), 2 반대 패널이 휴지통( 이동 = 휴지통으로 )
+    int recycleCaptions() const;
+    int functionBarRecycle_ = 0;
     int functionBarKind_ = -2;              // 기능 키 막대가 보이는 보기 종류(-1 파일, 0 프로세스, 1 서비스)
     QSet<QString> systemDisabled_;          // 시스템 보기 때문에 끈 명령. 파일 보기로 돌아오면 다시 켠다
     // Modal commands process watcher refreshes; resets must invalidate the

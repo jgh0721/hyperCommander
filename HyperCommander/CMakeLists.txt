@@ -170,6 +170,11 @@ set(PROJECT_UI_SRC
         UIs/cmnUiUtils.cpp
         UIs/cmnUiUtils.hpp
         UIs/cmpPanel.cpp
+        UIs/cmpPanelRecycle.cpp
+        UIs/recycleBar.cpp
+        UIs/recycleBar.hpp
+        UIs/dlgRecycle.cpp
+        UIs/dlgRecycle.hpp
         UIs/cmpPanel.hpp
         UIs/cmpPanel.ui
         UIs/panelPathBar.cpp
@@ -321,6 +326,16 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/comic/comicInfo.cpp
         ../UniqueLibs/comic/comicInfo.hpp
         ../UniqueLibs/comic/comicCommands.hpp
+        ../UniqueLibs/recycle/recycleBin.cpp
+        ../UniqueLibs/recycle/recycleBin.hpp
+        ../UniqueLibs/recycle/recycleColumns.hpp
+        ../UniqueLibs/recycle/recycleCommands.hpp
+        ../UniqueLibs/recycle/recycleUi.cpp
+        ../UniqueLibs/recycle/recycleUi.hpp
+        ../UniqueLibs/recycle/recycleView.cpp
+        ../UniqueLibs/recycle/recycleView.hpp
+        ../UniqueLibs/recycle/recycleProvider.cpp
+        ../UniqueLibs/recycle/recycleProvider.hpp
         ../UniqueLibs/comic/comicCover.cpp
         ../UniqueLibs/comic/comicCover.hpp
         ../UniqueLibs/comic/comicDetailView.cpp

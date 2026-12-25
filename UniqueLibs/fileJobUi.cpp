@@ -8,6 +8,7 @@
 #include "fileOperationErrorText.hpp"
 #include "fileJobInteraction.hpp"
 #include "jobProgressText.hpp"
+#include "recycle/recycleBin.hpp"
 #include "HyperCommander/UIs/permissionDialogs.hpp"
 #include "qtMessageDialog.hpp"
 #include "qtPathRow.hpp"
@@ -111,6 +112,7 @@ namespace
         const auto At = ParseLocator(Value);
         if (!At.HasValue()) return QDir::toNativeSeparators(QString::fromStdString(Value));
         auto Path = QString::fromStdString(At.Value().root_);
+        if (At.Value().nesting_.empty() && At.Value().kind_ == LocatorKind::Local) return hc::recycle::DisplayPath(QDir::toNativeSeparators(Path));
         for (const auto& Hop : At.Value().nesting_) {
             const auto Entry = QString::fromStdString(Hop.entry_);
             // The archive boundary already separates a root item from its container.
@@ -125,6 +127,8 @@ namespace
         case JobKind::Move: return QObject::tr("이동");
         case JobKind::Delete: return QObject::tr("영구 삭제");
         case JobKind::Recycle: return QObject::tr("휴지통으로 이동");
+        case JobKind::RecycleRestore: return QObject::tr("휴지통에서 복원");
+        case JobKind::RecycleEmpty: return QObject::tr("휴지통 비우기");
         case JobKind::Extract: return QObject::tr("압축 해제");
         case JobKind::ArchiveCreate: return QObject::tr("압축 파일 생성");
         case JobKind::ArchiveSeparate: return QObject::tr("압축 파일 개별 생성");
@@ -163,12 +167,12 @@ namespace
             if (Snapshot.wait_.reason_ == JobWaitReason::Resource)
                 return Snapshot.wait_.IsPathConflict() ? QObject::tr("경로 대기") : QObject::tr("처리기 대기");
         }
-        const auto Kind = Snapshot.metadata_.kind_;
+        const auto Kind = BaseKind(Snapshot.metadata_.kind_);
         if ((Kind == JobKind::Copy || Kind == JobKind::Move || Kind == JobKind::Delete || Kind == JobKind::Recycle)
             && (Snapshot.state_ == JobState::Preparing || Snapshot.state_ == JobState::Running || Snapshot.state_ == JobState::Committing)) {
             const auto Phase = Snapshot.progress_.phase_;
             if (Phase == JobPhase::None) return QObject::tr("작업 대상 확인 중");
-            return QObject::tr("%1 중").arg(PhaseText(Phase, Kind));
+            return QObject::tr("%1 중").arg(PhaseText(Phase, Snapshot.metadata_.kind_));
         }
         // Reading the list keeps "항목 확인 중"; a rewrite names its stage.
         if (IsArchiveChange(Kind) && (Snapshot.state_ == JobState::Preparing || Snapshot.state_ == JobState::Running)
@@ -192,7 +196,7 @@ namespace
     }
     std::optional<uint64_t> DiscoveredTransferTotal(const JobSnapshot& Snapshot, RateMode Mode)
     {
-        const auto Kind = Snapshot.metadata_.kind_;
+        const auto Kind = BaseKind(Snapshot.metadata_.kind_);
         const auto& Progress = Snapshot.progress_;
         if (Mode == RateMode::Bytes && (Kind == JobKind::Copy || Kind == JobKind::Move)
             && !Progress.bytesTotal_ && !Progress.workTotal_ && Progress.discoveredBytes_.value_or(0) > 0 && !IsTerminal(Snapshot.state_))
@@ -709,6 +713,10 @@ QString FileJobUi::SubmitSecurityJob(const QString& Path,bool Grant,const QJsonO
 
 Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
 {
+    if (Request.operation_ != hc::operations::FileOperation::Delete && Request.operation_ != hc::operations::FileOperation::Rename
+        && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
+        && hc::recycle::Locate(QDir::toNativeSeparators(QString::fromStdString(Request.destination_.root_))).kind_ != hc::recycle::Place::Kind::None)
+        return Error{ErrorCategory::Unsupported, "recycle-destination"};
     if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
         QStringList Paths;
         for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.entry_.locator_.root_));
@@ -742,7 +750,8 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     const auto Source = Request.sources_.empty() ? DisplayPath(Serialize(Request.selectionRoot_)) : DisplayPath(Serialize(Request.sources_.front().entry_.locator_));
     if(!Request.elevation_)Request.elevation_=ElevationService();
     int CompanionCount = 0;
-    auto Prepared = Companions ? hc::meta::prepareWithCompanions(main_,Request,Context,CompanionCount) : PrepareFileOperation(Request,Context);
+    // 휴지통 항목의 디스크 이름( $R… )은 딸린 파일을 찾는 단서가 되지 못한다.
+    auto Prepared = Companions && !Request.finished_ ? hc::meta::prepareWithCompanions(main_,Request,Context,CompanionCount) : PrepareFileOperation(Request,Context);
     if (!Prepared.HasValue()) return Prepared.Failure();
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     Prepared.Value().request_.deferred_ = Deferred;
@@ -750,7 +759,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     QString Options = tr("부모 폴더: %1").arg(Request.createParents_ ? tr("만듦") : tr("만들지 않음"));
     if (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
         Options += tr(" · 충돌: %1 · 대상 이름: %2")
-            .arg(Request.conflict_ == ConflictPolicy::Ask ? tr("확인") : Request.conflict_ == ConflictPolicy::Replace ? tr("교체") : tr("건너뜀"))
+            .arg(Request.conflict_ == ConflictPolicy::Ask ? tr("확인") : Request.conflict_ == ConflictPolicy::Replace ? tr("교체") : Request.conflict_ == ConflictPolicy::KeepBoth ? tr("둘 다 남기기") : tr("건너뜀"))
             .arg(Request.destinationName_.empty() ? tr("원래 이름") : QString::fromStdString(Request.destinationName_));
     if (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move) {
         Options += tr(" · 필터: %1 · 속도: %2 · 파일 메타데이터: %3 · SHA-256: %4 · DACL: %5 · ADS: %6")
@@ -770,6 +779,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
             : Operation == hc::operations::FileOperation::Move ? JobKind::Move
             : Operation == hc::operations::FileOperation::Delete ? (Request.deleteMode_ == DeleteMode::Recycle ? JobKind::Recycle : JobKind::Delete)
             : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
+        if (Request.presentation_) Prepared.Value().request_.metadata_.kind_ = *Request.presentation_;
     }
     auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground);
     if (Submitted.HasValue()) {
@@ -834,6 +844,11 @@ Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, Prepa
     Job.request_.operation_.providerInteractions_ = true;
     ApplyWriteSettings(Job.request_.operation_);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    // 압축 · 변환 · 새 파일의 결과를 휴지통 안에 만들지 않는다. 짝이 되는 기록이 없어 찾거나 되돌릴 수 없다.
+    if (const auto Making = Job.request_.metadata_.kind_; (Making == JobKind::Extract || Making == JobKind::ArchiveCreate || Making == JobKind::ArchiveSeparate
+            || Making == JobKind::IsoCreate || Making == JobKind::MakeFile || Making == JobKind::MakeLink || Making == JobKind::MediaConvert)
+        && hc::recycle::Locate(QDir::toNativeSeparators(QString::fromStdString(Job.request_.metadata_.destination_))).kind_ != hc::recycle::Place::Kind::None)
+        return Error{ErrorCategory::Unsupported, "recycle-destination"};
     Job.request_.metadata_.label_ = Label.toStdString();
     const auto Presentation = Job.request_.metadata_.kind_;
     const bool Renaming = Presentation == JobKind::Rename || Presentation == JobKind::BatchRename || Presentation == JobKind::RenameUndo
@@ -1248,7 +1263,7 @@ double FileJobUi::measuredRate(const JobSnapshot& Snapshot) const
 }
 bool FileJobUi::deletionJob(const JobSnapshot& Snapshot) const
 {
-    if (Snapshot.metadata_.kind_ == JobKind::Delete || Snapshot.metadata_.kind_ == JobKind::Recycle || Snapshot.metadata_.kind_ == JobKind::ArchiveDelete) return true;
+    if (BaseKind(Snapshot.metadata_.kind_) == JobKind::Delete || Snapshot.metadata_.kind_ == JobKind::Recycle || Snapshot.metadata_.kind_ == JobKind::ArchiveDelete) return true;
     if (Snapshot.progress_.deletedFiles_) return true;
     const int At = jobs_->findData(QString::fromStdString(Snapshot.id_));
     return At >= 0 && jobs_->itemData(At, Qt::UserRole + 1).toInt() == int(hc::operations::FileOperation::Delete);
@@ -1392,7 +1407,7 @@ void FileJobUi::updateJobs()
             }
             if (PartialCopies) {
                 Information += tr("\n복사 완료, 후처리 실패: 확인된 %1개 항목은 대상에 저장되었습니다.").arg(PartialCopies);
-                if (Snapshot.metadata_.kind_ == JobKind::Move) Information += tr("\n이동 원본은 유지되었습니다. 원본과 대상을 확인하세요.");
+                if (BaseKind(Snapshot.metadata_.kind_) == JobKind::Move) Information += tr("\n이동 원본은 유지되었습니다. 원본과 대상을 확인하세요.");
             }
             if (!Snapshot.metadata_.source_.empty()) Information += tr("\n원본: %1").arg(DisplayPath(Snapshot.metadata_.source_));
             if (!Snapshot.metadata_.destination_.empty()) Information += tr("\n대상: %1").arg(DisplayPath(Snapshot.metadata_.destination_));
@@ -1405,7 +1420,7 @@ void FileJobUi::updateJobs()
             // 글(text · informativeText)은 API · 자동화에 그대로 남는다.
             {
                 using hc::operations::JobKind; const auto Kind = Snapshot.metadata_.kind_;
-                const auto Verb = Kind == JobKind::Copy ? tr("복사") : Kind == JobKind::Move ? tr("이동") : Kind == JobKind::Delete ? tr("삭제")
+                const auto Verb = Kind == JobKind::RecycleRestore ? tr("복원") : Kind == JobKind::RecycleEmpty ? tr("삭제") : Kind == JobKind::Copy ? tr("복사") : Kind == JobKind::Move ? tr("이동") : Kind == JobKind::Delete ? tr("삭제")
                     : Kind == JobKind::Recycle ? tr("휴지통으로 이동") : Kind == JobKind::Extract ? tr("압축 해제")
                     : (Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveAdd) ? tr("압축")
                     : (Kind == JobKind::Rename || Kind == JobKind::BatchRename) ? tr("이름 변경") : Kind == JobKind::MediaConvert ? tr("변환") : tr("처리");
@@ -1418,9 +1433,9 @@ void FileJobUi::updateJobs()
                     : hc::ui::DescribeError(QString(), hc::storage::ErrorCategory::Internal);
                 const bool Copying = Kind == JobKind::Copy || Kind == JobKind::Extract || Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveAdd;
                 auto Screen = hc::ui::DescribeFileJobScreen(Presented, Verb, Name, int(Snapshot.failedItems_), Target, int(Snapshot.completedItems_),
-                    Copying, Kind == JobKind::Move || Kind == JobKind::Delete || Kind == JobKind::Recycle);
+                    Copying, BaseKind(Kind) == JobKind::Move || BaseKind(Kind) == JobKind::Delete || Kind == JobKind::Recycle);
                 if (PartialCopies) Screen.impact_ = tr("확인된 %1개 항목은 대상에 저장되었지만 후처리하지 못했습니다.").arg(PartialCopies)
-                    + (Kind == JobKind::Move ? tr(" 이동 원본은 유지되었습니다.") : QString());
+                    + (BaseKind(Kind) == JobKind::Move ? tr(" 이동 원본은 유지되었습니다.") : QString());
                 if (!Snapshot.error_) { Screen.description_ = tr("일부 항목을 %1하지 못했습니다.").arg(Verb); Screen.hint_ = tr("작업 관리자에서 실패한 항목을 확인하세요."); }
                 QStringList Cleanup;
                 for (const auto& Error : Stored->second.cleanupErrors_) Cleanup << hc::ui::ErrorText(Error) + (Error.nativePath_.empty() ? QString() : "\n" + DisplayPath(Error.nativePath_));
@@ -1729,12 +1744,12 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         + (ArchiveCreation ? tr("현재 단계 남은 시간 %1   경과 %2") : tr("남은 시간 %1   경과 %2")).arg(Remaining, DurationText(Elapsed)));
     // Counter digits and rate units change continuously; only available width
     // and the operation determine the row layout.
-    const bool WrapMetrics = Kind == JobKind::Copy || Kind == JobKind::Move || dialog_->width() < qMax(760, metrics_->fontMetrics().height() * 44);
+    const bool WrapMetrics = Kind == JobKind::Copy || BaseKind(Kind) == JobKind::Move || dialog_->width() < qMax(760, metrics_->fontMetrics().height() * 44);
     metrics_->setToolTip(metrics_->text());
     metricsLayout_->setDirection(WrapMetrics ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     metricsLayout_->setStretch(1, WrapMetrics ? 0 : 1);
     metrics_->setAlignment((WrapMetrics ? Qt::AlignLeft : Qt::AlignRight) | Qt::AlignVCenter);
-    const bool HasGraph = ArchiveCreation || Kind == JobKind::Move || Mode != RateMode::None;
+    const bool HasGraph = ArchiveCreation || BaseKind(Kind) == JobKind::Move || Mode != RateMode::None;
     graphToggle_->setVisible(HasGraph);
     graphToggle_->setText(detailed_ ? tr("그래프 숨김(&D)") : tr("그래프 표시(&D)"));
     graph_->setVisible(detailed_ && HasGraph);
@@ -1744,7 +1759,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
         + QString::number(detailed_ && HasGraph);
     if (dialog_->property("hc.jobs.presentationShape").toString() != Shape) {
         dialog_->setProperty("hc.jobs.presentationShape", Shape);
-        if (dialog_->isVisible() && Kind != JobKind::Move) QTimer::singleShot(0, this, [this] { fitProgressDialog(); });
+        if (dialog_->isVisible() && BaseKind(Kind) != JobKind::Move) QTimer::singleShot(0, this, [this] { fitProgressDialog(); });
     }
 }
 
@@ -2062,7 +2077,7 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
                 : Dialog.SelectedReply() == Reply::Skip ? InteractionChoice::Skip : InteractionChoice::Cancel, {});
     }
     else {
-        hc::ui::PermissionRequest Request; Request.screen_ = Snapshot.metadata_.kind_ == JobKind::Move ? "A03" : "A02";
+        hc::ui::PermissionRequest Request; Request.screen_ = BaseKind(Snapshot.metadata_.kind_) == JobKind::Move ? "A03" : "A02";
         Request.source_ = QString::fromStdString(Query.source_); Request.destination_ = QString::fromStdString(Query.destination_);
         Request.reason_ = QString::fromStdString(Query.reason_); Request.jobId_ = QString::fromStdString(Snapshot.id_);
         Request.canSkip_ = Has(InteractionChoice::Skip); Request.canRetry_ = Has(InteractionChoice::Retry); Request.canCopyOnly_ = Has(InteractionChoice::CopyOnly);

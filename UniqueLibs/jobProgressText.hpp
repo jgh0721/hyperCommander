@@ -23,8 +23,15 @@ namespace hc::jobs
         return Kind == JobKind::Rename || Kind == JobKind::BatchRename || Kind == JobKind::RenameUndo || Kind == JobKind::RenameRedo
             || Kind == JobKind::RenameResume || Kind == JobKind::RenameRestore;
     }
+    // 휴지통 복원 · 비우기는 이름만 다른 이동 · 삭제다. 단계 문구와 진행률은 같은 규칙을 쓴다.
+    inline JobKind BaseKind(JobKind Kind)
+    {
+        return Kind == JobKind::RecycleRestore ? JobKind::Move : Kind == JobKind::RecycleEmpty ? JobKind::Delete : Kind;
+    }
     inline QString PhaseText(JobPhase Phase, JobKind Kind = JobKind::Unknown)
     {
+        if (Kind == JobKind::RecycleRestore && Phase == JobPhase::ApplyingNames) return QObject::tr("원래 위치로 복원");
+        Kind = BaseKind(Kind);
         switch (Phase) {
         case JobPhase::Preparing:
             if (Kind == JobKind::Copy || Kind == JobKind::Move) return QObject::tr("원본 목록 확인");
@@ -58,7 +65,7 @@ namespace hc::jobs
     enum class RateMode { None, Bytes, Items, Files };
     inline RateMode ProgressRate(const JobSnapshot& Snapshot)
     {
-        const auto Kind = Snapshot.metadata_.kind_;
+        const auto Kind = BaseKind(Snapshot.metadata_.kind_);
         const auto& Progress = Snapshot.progress_;
         if (Kind == JobKind::Delete || (Kind == JobKind::Unknown && Progress.deletedFiles_))
             return Progress.deletedFiles_ ? RateMode::Files : RateMode::Items;

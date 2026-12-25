@@ -21,7 +21,8 @@ class CEnvironmentView;
 class CEnvironmentDetailView;
 class CRegistryView;
 class CRegistryDetailView;
-namespace hc::ui { class PanelPathBar; }
+namespace hc::ui { class PanelPathBar; class RecycleBar; class RecyclePage; struct RecycleNotice; }
+namespace hc::recycle { struct PanelView; }
 namespace hc::jobs { struct JobProgressLine; }
 
 namespace Qtitan
@@ -179,6 +180,10 @@ public:
     int                             ToolTab(const CViewT* Page) const;
     void                            ShowTab(int TabIndex) { ui.tabWidget->setCurrentIndex(TabIndex); }
     void                            UpdateStatus() { processPanelStatusText(); }
+    // 휴지통: 탭이 보고 있는 곳, 경로 줄 아래의 결과 안내( 같은 탭의 같은 폴더에 있는 동안만 남는다 ).
+    hc::recycle::PanelView          RecycleView(int TabIndex = -1) const;
+    void                            ShowRecycleNotice(hc::ui::RecycleNotice Notice);
+    void                            ClearRecycleNotice();
     bool                            IsToolTab(int TabIndex = -1) const;
     // 저장하지 않은 내용이 있으면 묻는다. 취소하면 false.
     bool                            CloseToolTab(const CViewT* Page);
@@ -223,6 +228,7 @@ signals:
     void                            sigDeferredWorkspaceSave();
     void                            sigNavigationStateChanged();
     void                            sigRegistryCommandRequested(const QString& Command);
+    void                            sigRecycleCommandRequested(const QString& Command);
     void                            sigTagDetailRequested(hc::tag::TagView* Source,bool On);
     void                            sigEnvironmentCommandRequested(const QString& Command);
     void                            sig_NotifyCurrentDirectory( const QString& CurrentPath );
@@ -236,6 +242,9 @@ private:
     void                            resizeEvent( QResizeEvent* event ) override;
 
     void                            initializeUIs();
+    void                            initializeRecycle();
+    void                            syncRecycle();
+    void                            applyRecycleTitles();
     void                            applyChromeMetrics();
     QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
@@ -286,6 +295,9 @@ private:
     fm::ui::PanelTabStrip*           tabs_ = nullptr;
     hc::ui::PanelPathBar*            path_ = nullptr;
     QWidget*                        pathRow_ = nullptr;
+    hc::ui::RecycleBar*             recycleBar_ = nullptr;
+    hc::ui::RecyclePage*            recyclePage_ = nullptr;
+    QString                         recycleResultKey_;
     fm::ui::ProgressBar*             navigationProgress_ = nullptr;
     fm::ui::DriveButton*             drive_ = nullptr;
     fm::ui::SegmentedControl*        viewMode_ = nullptr;
@@ -314,6 +326,9 @@ private:
     bool                           darkTheme_ = false;
     // 위치 메뉴의 드라이브 여유 / 전체 용량(루트별 마지막 값). 메뉴를 열 때 먼저 보이고 백그라운드로 다시 잰다.
     QHash<QString, QString>        capacityText_;
+    // 위치 메뉴의 휴지통 묶음. 세는 동안은 지난번 값을 보인다.
+    void addRecycleLocations(QMenu* Menu);
+    QHash<QString, QString>        recycleText_;
     bool                           restoringSystem_ = false;   // 작업공간 복원 중에는 패널 활성화를 바꾸지 않는다
 };
 

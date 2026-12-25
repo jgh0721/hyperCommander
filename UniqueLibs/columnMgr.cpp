@@ -4,6 +4,7 @@
 #include "builtInFsModel.hpp"
 #include "storageProviders.hpp"
 #include "cmnHCUtils.hpp"
+#include "recycle/recycleColumns.hpp"
 
 CColumnMgr::CColumnMgr() { Initialize(); }
 
@@ -44,6 +45,7 @@ hc::columns::CellValue CColumnMgr::GetFieldValue(const QString& Field, const nsH
         File.parentPath_ = QFileInfo(QString::fromStdString(*Path)).absolutePath();
     File.basePath_ = BasePath;
     if (Info->storageEntry_) {
+        if (Field.startsWith(u"file.recycle.") || (File.directory_ && !File.size_ && Field == u"file.size")) hc::recycle::FillColumns(File, *Info->storageEntry_);
         const auto& Hints = Info->storageEntry_->hints_;
         if (const auto It = Hints.find("accessedUtcMs"); It != Hints.end()) {
             bool Ok = false; const auto Time = QString::fromStdString(It->second).toLongLong(&Ok);
@@ -67,7 +69,7 @@ QString CColumnMgr::FormatValue(const hc::columns::ColumnDefinition& Column, con
     if (Info && Column.fieldId_ == "file.size" && Value.State() == hc::columns::ValueState::OnDemand)
         return Info->Attributes_ & FILE_ATTRIBUTE_REPARSE_POINT ? QObject::tr("<링크>") : QObject::tr("<폴더>");
     const auto Text = hc::columns::Format(Value, Column.format_);
-    if (Column.template_.isEmpty() && (Column.fieldId_ == "file.path" || Column.fieldId_ == "file.parentPath" || Column.fieldId_ == "file.relativePath"))
+    if (Column.template_.isEmpty() && (Column.fieldId_ == "file.path" || Column.fieldId_ == "file.parentPath" || Column.fieldId_ == "file.relativePath" || Column.fieldId_ == "file.recycle.folder"))
         return QDir::toNativeSeparators(Text);
     return Text;
 }

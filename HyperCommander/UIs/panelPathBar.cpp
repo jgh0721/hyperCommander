@@ -77,8 +77,9 @@ void PanelPathBar::setFullPath(const QString& Path, bool NativePath)
 {
     const auto Display = NativePath ? QDir::toNativeSeparators(Path) : Path;
     BreadcrumbBar::setFullPath(Display);
-    if (fullPath_ == Display) return;
+    if (fullPath_ == Display && !named_) return;
     clickTimer_.stop(); dismissMenu();
+    named_ = false; setAccessibleDescription({});
     fullPath_ = Display; crumbs_.clear();
     auto Normal = QDir::fromNativeSeparators(Path);
     int Start = 0;
@@ -104,6 +105,32 @@ void PanelPathBar::setFullPath(const QString& Path, bool NativePath)
     }
     revealed_ = false; hover_ = pressed_ = -1; keyboard_ = qMax(0, (int(crumbs_.size()) - 1) * 2);
     layoutCrumbs(); update();
+}
+
+void PanelPathBar::SetNamedPath(const QString& Path, const QList<QPair<QString, QString>>& Names)
+{
+    const auto Same = [&] {
+        if (!named_ || fullPath_ != Path || crumbs_.size() != Names.size()) return false;
+        for (int Index = 0; Index < Names.size(); ++Index)
+            if (crumbs_[Index].label_ != Names[Index].first || crumbs_[Index].path_ != Names[Index].second) return false;
+        return true;
+    };
+    if (Same()) return;
+    setFullPath(Path);
+    named_ = true; crumbs_.clear();
+    QStringList Labels;
+    for (const auto& [Label, Target] : Names) { crumbs_.append({Label, Target, {}, {}}); Labels.append(Label); }
+    setAccessibleDescription(Labels.join(QStringLiteral(" › ")));
+    keyboard_ = qMax(0, (int(crumbs_.size()) - 1) * 2);
+    layoutCrumbs(); update();
+}
+
+bool PanelPathBar::crumbsShown() const
+{
+    if (crumbs_.isEmpty()) return false;
+    if (!named_) return revealed_;
+    const auto* Editor = findChild<QLineEdit*>();
+    return !Editor || !Editor->isVisible();
 }
 
 void PanelPathBar::SetBreadcrumbsEnabled(bool Enabled)
@@ -142,7 +169,8 @@ int PanelPathBar::hitAt(const QPoint& Position) const
     if (overflow_.contains(Position)) return -2;
     for (int Index = firstVisible_; Index < crumbs_.size(); ++Index) {
         if (crumbs_[Index].text_.contains(Position)) return Index * 2;
-        if (crumbs_[Index].arrow_.contains(Position)) return Index * 2 + 1;
+        // 이름 붙인 조각은 폴더 하나와 짝이 맞지 않아 하위 폴더 목록을 열지 않는다.
+        if (crumbs_[Index].arrow_.contains(Position)) return named_ ? -1 : Index * 2 + 1;
     }
     return -1;
 }
@@ -151,6 +179,7 @@ bool PanelPathBar::overPath(const QPoint& Position) const
 {
     const auto TextRect = rect().adjusted(4, 2, -4, -2);
     const QFontMetrics Metrics(fm::style::pixelFont(font(), PathPx()));
+    if (named_) return TextRect.contains(Position) && Position.x() <= crumbs_.back().text_.right();
     return TextRect.contains(Position) && Position.x() < 4 + qMin(TextRect.width(), Metrics.horizontalAdvance(fullPath_));
 }
 
@@ -159,14 +188,14 @@ void PanelPathBar::updateHover(const QPoint& Position)
     if (enabled_ && !crumbs_.isEmpty() && overPath(Position)) revealed_ = true;
     hover_ = revealed_ ? hitAt(Position) : -1;
     setCursor(hover_ != -1 ? Qt::PointingHandCursor : Qt::IBeamCursor);
-    setToolTip(hover_ >= 0 ? crumbs_[hover_ / 2].path_ : fullPath_);
+    setToolTip(hover_ >= 0 && !crumbs_[hover_ / 2].path_.startsWith(QStringLiteral("::")) ? crumbs_[hover_ / 2].path_ : named_ && fullPath_.startsWith(QStringLiteral("::")) ? QString{} : fullPath_);
     update();
 }
 
 void PanelPathBar::paintEvent(QPaintEvent* Event)
 {
     BreadcrumbBar::paintEvent(Event);
-    if (!revealed_ || crumbs_.isEmpty()) return;
+    if (!crumbsShown()) return;
     const auto& Colors = fm::style::themeColorsFor(this);
     using fm::style::Token;
     QPainter Painter(this);
@@ -199,7 +228,7 @@ void PanelPathBar::paintEvent(QPaintEvent* Event)
     if (!overflow_.isEmpty()) Draw(overflow_, -2, QStringLiteral("…"), false);
     for (int Index = firstVisible_; Index < crumbs_.size(); ++Index) {
         Draw(crumbs_[Index].text_, Index * 2, crumbs_[Index].label_, false);
-        Draw(crumbs_[Index].arrow_, Index * 2 + 1, {}, true);
+        if (!named_ || Index + 1 < crumbs_.size()) Draw(crumbs_[Index].arrow_, Index * 2 + 1, {}, true);
     }
 }
 
@@ -309,9 +338,13 @@ void PanelPathBar::keyPressEvent(QKeyEvent* Event)
         revealed_ = true;
         if (keyboard_ == -2) keyboard_ = Event->key() == Qt::Key_Right ? firstVisible_ * 2 : -2;
         else if (keyboard_ == firstVisible_ * 2 && Event->key() == Qt::Key_Left && firstVisible_) keyboard_ = -2;
-        else keyboard_ = std::clamp(keyboard_ + (Event->key() == Qt::Key_Left ? -1 : 1), firstVisible_ * 2, int(crumbs_.size()) * 2 - 1);
+        else {
+            const int Step = named_ ? 2 : 1;
+            keyboard_ = std::clamp(keyboard_ + (Event->key() == Qt::Key_Left ? -Step : Step), firstVisible_ * 2, int(crumbs_.size()) * 2 - (named_ ? 2 : 1));
+        }
         update(); return;
     }
+    if (named_ && keyboard_ >= 0 && (Event->key() == Qt::Key_Down || Event->key() == Qt::Key_Space)) return;
     if (Event->key() == Qt::Key_Down || Event->key() == Qt::Key_Space) {
         revealed_ = true; openMenu(keyboard_ < 0 ? -2 : keyboard_ | 1); update(); return;
     }

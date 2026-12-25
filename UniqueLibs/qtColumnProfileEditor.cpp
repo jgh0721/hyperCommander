@@ -212,7 +212,7 @@ QtColumnProfileEditor::QtColumnProfileEditor(QWidget* Parent) : QWidget(Parent)
         const int Next = row_ + Direction; if (row_ < 0 || Next < 0 || Next >= draft_.columns_.size()) return;
         draft_.columns_.swapItemsAt(row_, Next); dirty_ = true; rebuildList(Next);
     });
-    Button(tr("기본값"), "hc.columns.reset", 1, 2, [this] { const auto Id = draft_.id_; const auto Title = draft_.title_; draft_ = Id == DownloadsProfileId ? DownloadsProfile() : Id == ReferenceProfileId ? ReferenceProfile() : Id == ReferenceTwoLineProfileId ? ReferenceProfile(true) : DefaultProfile(); draft_.id_ = Id; draft_.title_ = Title; dirty_ = true; rebuildList(0); });
+    Button(tr("기본값"), "hc.columns.reset", 1, 2, [this] { const auto Id = draft_.id_; const auto Title = draft_.title_; draft_ = Id == DownloadsProfileId ? DownloadsProfile() : Id == RecycleProfileId ? RecycleProfile() : Id == ReferenceProfileId ? ReferenceProfile() : Id == ReferenceTwoLineProfileId ? ReferenceProfile(true) : DefaultProfile(); draft_.id_ = Id; draft_.title_ = Title; dirty_ = true; rebuildList(0); });
     auto* ListHeader = new QWidget(Left); auto* ListHeaderRows = new QHBoxLayout(ListHeader);
     ListHeaderRows->setContentsMargins(30, 2, 6, 2); ListHeaderRows->setSpacing(0);
     const QStringList Captions{tr("제목"), tr("필드"), tr("너비"), tr("글자 정렬")};

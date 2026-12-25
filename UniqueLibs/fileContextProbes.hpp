@@ -58,13 +58,15 @@ namespace hc::filecontext
     // Zone 3(인터넷) · 4(제한된 사이트)를 인터넷에서 받은 파일로 본다.
     inline bool IsInternetZone(Probe State, quint32 Zone) { return State == Probe::Ready && Zone >= 3; }
     inline bool IsNative(Place At) { return At == Place::Local || At == Place::Smb; }
+    // 휴지통 보기에서 연 메뉴인가. 항목마다 할 수 있는 일이 달라 메뉴를 따로 만든다.
+    enum class RecyclePlace { None, List, Others, Inside, Raw };
 
     struct TargetItem
     {
         QString name_, path_, probePath_;   // probePath_: 필드 조회 경로(모델의 FieldQueryPath)
         quint32 attributes_ = 0, reparseTag_ = 0;
         qint64 size_ = -1;                  // 폴더는 계산된 크기가 있을 때만 0 이상
-        QDateTime modified_;
+        QDateTime modified_, deleted_;      // deleted_: 휴지통으로 보낸 시각
         bool directory_ = false;
         Probe zone_ = Probe::Unknown; quint32 zoneValue_ = 0;
         Probe link_ = Probe::Unknown; QString linkTarget_;
@@ -85,6 +87,9 @@ namespace hc::filecontext
         int totalCount_ = 0;                // items_ 밖의 대상을 포함한 개수
         int cursor_ = 0;                    // 기본 동작을 정하는 커서 행(items_ 안의 위치)
         int clipboardCount_ = 0;
+        RecyclePlace bin_ = RecyclePlace::None;
+        bool binEverywhere_ = false;        // 모든 드라이브의 휴지통
+        QString binTitle_;
     };
 
     struct ProbeInputs
@@ -308,13 +313,13 @@ namespace hc::filecontext
     {
         const auto Time = [&](const QDateTime& Value) { return Value.isValid() ? Locale.toString(Value.toLocalTime(), QStringLiteral("yyyy-MM-dd HH:mm")) : QString{}; };
         const auto Join = [](QStringList Parts) { Parts.removeAll(QString{}); return Parts.join(QStringLiteral(" · ")); };
-        if (Target.background_) return {Target.folder_, QObject::tr("현재 폴더")};
+        if (Target.background_) return {Target.binTitle_.isEmpty() ? Target.folder_ : Target.binTitle_, Target.binTitle_.isEmpty() ? QObject::tr("현재 폴더") : QString{}};
         if (Target.selectAll_) return {QObject::tr("%1개 항목 · 전체 선택").arg(Locale.toString(Target.totalCount_)), QObject::tr("판정 생략")};
         if (Target.items_.empty()) return {};
         if (Target.totalCount_ <= 1) {
             const auto& Item = Target.items_.front();
             const auto Size = Item.size_ >= 0 ? Locale.formattedDataSize(Item.size_, 1, QLocale::DataSizeTraditionalFormat) : QString{};
-            return {Item.name_, Join({Item.directory_ ? QObject::tr("폴더") : Size, Item.directory_ && Item.size_ >= 0 ? Size : QString{}, Time(Item.modified_)})};
+            return {Item.name_, Join({Item.directory_ ? QObject::tr("폴더") : Size, Item.directory_ && Item.size_ >= 0 ? Size : QString{}, Item.deleted_.isValid() ? QObject::tr("%1에 삭제").arg(Time(Item.deleted_)) : Time(Item.modified_)})};
         }
         int Folders = 0; qint64 Bytes = 0; bool Partial = int(Target.items_.size()) < Target.totalCount_;
         for (const auto& Item : Target.items_) { Folders += Item.directory_; if (Item.size_ > 0) Bytes += Item.size_; }

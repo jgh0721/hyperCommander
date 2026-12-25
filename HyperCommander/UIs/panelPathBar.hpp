@@ -19,6 +19,9 @@ public:
     explicit PanelPathBar(QWidget* Parent = nullptr);
     ~PanelPathBar() override;
     void setFullPath(const QString& Path, bool NativePath = true);
+    // 경로 글자 대신 이름 붙인 조각을 늘 보인다( 휴지통처럼 실제 경로가 읽히지 않는 곳 ). 주소를 고치면 실제 경로가 나온다.
+    void SetNamedPath(const QString& Path, const QList<QPair<QString, QString>>& Names);
+    bool HasNamedPath() const { return named_; }
     void SetBreadcrumbsEnabled(bool Enabled);
     void EditPath();
 
@@ -52,7 +55,8 @@ private:
     QList<Crumb> crumbs_;
     QRect overflow_;
     int firstVisible_ = 0, hover_ = -1, pressed_ = -1, keyboard_ = 0;
-    bool enabled_ = true, revealed_ = false, composing_ = false;
+    bool enabled_ = true, revealed_ = false, composing_ = false, named_ = false;
+    bool crumbsShown() const;
     QTimer clickTimer_;
     QPointer<QMenu> menu_;
     std::stop_source menuStop_;

@@ -21,6 +21,8 @@ public:
         setUrls(Urls);
         setData(marker(), {});
     }
+    // 휴지통 항목은 디스크 이름이 $R… 이다. 받는 프로그램이 원래 이름을 쓰게 한다( CFSTR_FILENAMEMAPW ).
+    void SetNameMap(const QByteArray& Names) { if (!Names.isEmpty()) setData("application/x-qt-windows-mime;value=\"FileNameMapW\"", Names); }
     QStringList formats() const override {
         auto Formats = QMimeData::formats(); Formats.removeAll("text/uri-list"); return Formats;
     }

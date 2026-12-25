@@ -14,11 +14,12 @@ namespace hc::columns
     inline constexpr int GroupKeyRole = Qt::UserRole + 70, GroupOrderRole = Qt::UserRole + 71, GroupTextRole = Qt::UserRole + 72;
     struct GroupValue { QString key_, text_; QVariant order_; };
     inline QString GroupText(const char* Text) { return QCoreApplication::translate("ColumnGrouping", Text); }
-    inline bool IsGroupingDate(const QString& Field) { return Field == "file.modified" || Field == "file.created"; }
+    inline bool IsGroupingDate(const QString& Field) { return Field == "file.modified" || Field == "file.created" || Field == "file.recycle.deleted"; }
     inline bool SupportsGrouping(const ColumnDefinition& Column)
     {
         return Column.template_.isEmpty() && (IsGroupingDate(Column.fieldId_) || Column.fieldId_ == "file.extension"
-            || Column.fieldId_ == "file.type" || Column.fieldId_ == "file.parentPath" || Column.fieldId_ == "file.relativePath");
+            || Column.fieldId_ == "file.type" || Column.fieldId_ == "file.parentPath" || Column.fieldId_ == "file.relativePath"
+            || Column.fieldId_ == "file.recycle.folder" || Column.fieldId_ == "file.recycle.owner");
     }
     inline bool SupportsGroupingMode(const QString& Field, const QString& Mode)
     {

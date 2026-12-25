@@ -1022,7 +1022,7 @@ namespace hc::operations
                 Request.destinationWriter_ = request_.destinationWriter_;
                 Request.protectedInputPaths_ = request_.protectedInputPaths_;
                 Request.conflict_ = request_.conflict_; Request.copyOptions_ = request_.copyOptions_;
-                Request.conflictDecision_ = request_.conflictDecision_;
+                Request.conflictDecision_ = request_.conflictDecision_; Request.offerKeepBoth_ = request_.offerKeepBoth_;
                 Request.approvedDestination_ = request_.approvedDestination_;
                 const bool Streams = request_.copyOptions_.streams_ && Item.source_.entry_.locator_.kind_ != LocatorKind::Archive;
                 Request.maxBytes_ = Streams ? request_.maxBytes_ : Item.source_.entry_.size_;
@@ -2429,6 +2429,7 @@ namespace hc::operations
                         expected_ = {true, Existing.Value()->id_.revision_};
                         const auto Policy = request_.conflictDecision_ ? request_.conflictDecision_->load() : request_.conflict_;
                         if (Policy == ConflictPolicy::Skip && !current().source_.entry_.directory_) return done(ItemOutcome::Status::Skipped);
+                        if (Policy == ConflictPolicy::KeepBoth && offersKeepBoth()) return numberIncoming();
                         const bool Protected = request_.protectedInputPaths_ && request_.protectedInputPaths_->contains(LaneFor(current().destination_));
                         if (Policy != ConflictPolicy::Replace || Protected || Existing.Value()->directory_ || current().source_.entry_.directory_)
                         {
@@ -2442,11 +2443,15 @@ namespace hc::operations
                                 Step.interaction_->choices_.push_back(InteractionChoice::Skip);
                                 Step.interaction_->choices_.push_back(InteractionChoice::SkipAll);
                             }
+                            if (offersKeepBoth()) {
+                                Step.interaction_->choices_.push_back(InteractionChoice::RenameIncoming);
+                                Step.interaction_->choices_.push_back(InteractionChoice::RenameIncomingAll);
+                            }
                             if (replaceAllowed_) {
                                 Step.interaction_->choices_.push_back(InteractionChoice::Replace);
                                 Step.interaction_->choices_.push_back(InteractionChoice::ReplaceAll);
                                 if (request_.operation_ == FileOperation::Copy && !copiesForMove_) {
-                                    Step.interaction_->choices_.push_back(InteractionChoice::RenameIncoming);
+                                    if (!offersKeepBoth()) Step.interaction_->choices_.push_back(InteractionChoice::RenameIncoming);
                                     const auto RenameSupport = request_.destinationWriter_->Supports(Mutation::Rename, current().destination_, Context);
                                     if (RenameSupport.HasValue() && RenameSupport.Value().availability_ != Availability::Unsupported
                                         && Existing.Value()->id_ != current().source_.entry_.id_) {
@@ -2471,6 +2476,10 @@ namespace hc::operations
                 if (Choice == InteractionChoice::Skip || Choice == InteractionChoice::SkipAll) {
                     if (Choice == InteractionChoice::SkipAll && request_.conflictDecision_) request_.conflictDecision_->store(ConflictPolicy::Skip);
                     return done(ItemOutcome::Status::Skipped);
+                }
+                if (offersKeepBoth() && (Choice == InteractionChoice::RenameIncoming || Choice == InteractionChoice::RenameIncomingAll)) {
+                    if (Choice == InteractionChoice::RenameIncomingAll && request_.conflictDecision_) request_.conflictDecision_->store(ConflictPolicy::KeepBoth);
+                    return numberIncoming();
                 }
                 if (Choice == InteractionChoice::RenameIncoming || Choice == InteractionChoice::RenameExisting) {
                     if (request_.operation_ != FileOperation::Copy || !replaceAllowed_
@@ -2509,6 +2518,15 @@ namespace hc::operations
                 phase_ = renamesFile(Context.operation_) ? Phase::Rename : Phase::OpenRead;
                 auto Step = progress(); if (phase_ == Phase::Rename) Step.next_ = JobState::Committing;
                 return Step;
+            }
+            bool offersKeepBoth() const
+            {
+                return request_.offerKeepBoth_ && !items_[index_].source_.entry_.directory_;
+            }
+            JobStep numberIncoming()
+            {
+                automaticExisting_ = false; automaticIndex_ = 2; automaticOriginal_ = current().destination_;
+                phase_ = Phase::AutomaticName; return progress();
             }
             bool renamesFile(const OperationContext& Context) const
             {
@@ -3107,8 +3125,37 @@ namespace hc::operations
         bool unifiedPrepared_ = false;
     };
     }
+    namespace
+    {
+        // 안쪽 작업이 모든 핸들을 놓은 뒤에 뒷정리를 부른다.
+        class FinishedTask final : public IJobTask
+        {
+        public:
+            FinishedTask(std::unique_ptr<IJobTask> Inner, std::function<void()> Finished) : inner_(std::move(Inner)), finished_(std::move(Finished)) {}
+            JobStep Advance(JobStepContext Context) override { return inner_->Advance(std::move(Context)); }
+            CompletedEffects TakeCompletedEffects() override { return inner_->TakeCompletedEffects(); }
+            std::vector<Error> Finalize(JobState State) override
+            {
+                inner_->finalizeProgress_ = finalizeProgress_;
+                auto Errors = inner_->Finalize(State);
+                inner_.reset();
+                if (finished_) finished_();
+                return Errors;
+            }
+        private:
+            std::unique_ptr<IJobTask> inner_;
+            std::function<void()> finished_;
+        };
+    }
     Result<PreparedJob> PrepareFileOperation(FileOperationRequest Request, OperationContext Context)
     {
+        if (auto Finished = std::exchange(Request.finished_, {})) {
+            auto Prepared = PrepareFileOperation(std::move(Request), Context);
+            if (Prepared.HasValue()) Prepared.Value().task_ = std::make_unique<FinishedTask>(std::move(Prepared.Value().task_), std::move(Finished));
+            return Prepared;
+        }
+        if (Request.conflict_ == ConflictPolicy::KeepBoth && !Request.offerKeepBoth_)
+            return Error{ErrorCategory::InvalidRequest, "invalid-conflict-policy"};
         if (RequiresGroupResolution(Request.conflict_))
             return Error{ErrorCategory::InvalidRequest,"rule-conflict"};
         if (!Request.conflictDecision_) Request.conflictDecision_ = std::make_shared<std::atomic<ConflictPolicy>>(Request.conflict_);

@@ -14,7 +14,7 @@ namespace hc::operations
     std::string FileOperationPath(std::string Path);
     enum class InteractionKind { Overwrite, Rename, Elevation, Password, DeleteConfirmation, RetryFailure, ReadOnlyRemoval };
     enum class InteractionChoice { Replace, Skip, Rename, Retry, Elevate, Confirm, Cancel, ConfirmAll, ElevateAll, SkipAll, CopyOnly,
-        ReplaceAll, RenameIncoming, RenameExisting };
+        ReplaceAll, RenameIncoming, RenameExisting, RenameIncomingAll };
     struct InteractionRequest
     {
         std::string id_;
@@ -35,7 +35,7 @@ namespace hc::operations
     enum class JobKind { Unknown, Copy, Move, Delete, Recycle, Extract, ArchiveCreate, ArchiveSeparate, IsoCreate,
         ArchiveAdd, ArchiveMove, ArchiveDelete, ArchiveRename, ArchiveMakeDirectory, Rename, BatchRename,
         RenameUndo, RenameRedo, RenameResume, RenameRestore, MakeFile, MakeDirectory, SecurityChange, SecurityRestore, MakeLink, MediaConvert,
-        ComicInfoSave, ComicInfoUndo };
+        ComicInfoSave, ComicInfoUndo, RecycleRestore, RecycleEmpty };
     enum class JobPhase { None, Preparing, Copying, Verifying, RemovingSource, PreparingInputs, BuildingArchive,
         SavingOutput, RewritingArchive, Committing, Inspecting, TemporaryNames, ApplyingNames, RestoringNames,
         Creating, BackingUpSecurity, ApplyingSecurity, RestoringSecurity, Deleting, Converting,

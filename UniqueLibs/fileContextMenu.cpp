@@ -153,7 +153,62 @@ namespace hc::ui
         auto* HeaderAction = new QWidgetAction(this); HeaderAction->setDefaultWidget(Header); HeaderAction->setObjectName("hc.fileContext.header");
         addAction(HeaderAction); addSeparator();
         refreshHeader();
-        if (target_.background_) buildBackgroundMenu(); else buildItemMenu();
+        if (target_.bin_ != RecyclePlace::None && target_.bin_ != RecyclePlace::Raw) buildRecycleMenu();
+        else if (target_.background_) buildBackgroundMenu();
+        else buildItemMenu();
+    }
+
+    void FileContextMenu::buildRecycleMenu()
+    {
+        const auto Plain = [this](Glyph Kind) { return fm::style::themedGlyphIcon(Kind, this); };
+        const auto Danger = fm::style::glyphIcon(Glyph::Trash, fm::style::themeColorsFor(this)[Token::Danger]);
+        const bool List = target_.bin_ == RecyclePlace::List, Inside = target_.bin_ == RecyclePlace::Inside;
+        if (target_.background_) {
+            if (List) {
+                defaultAction_ = addCommand(this, "hc.recycle.restoreAll", QObject::tr("모두 복원…"), 'A', {});
+                addCommand(this, "hc.recycle.empty", QObject::tr("휴지통 비우기…"), 'B', Danger);
+                addSeparator();
+            }
+            if (Inside) { addCommand(this, "hc.recycle.restoreFolder", QObject::tr("지운 폴더 전체 복원"), 'S', {}); addSeparator(); }
+            addCommand(this, "hc.navigate.refresh", QObject::tr("새로 고침"), 'R', Plain(Glyph::Refresh));
+            auto* Selection = addMenu(QObject::tr("선택(&S)")); Selection->setObjectName("hc.fileContext.selectionMenu"); Selection->setToolTipsVisible(true);
+            if (Inside) Selection->setTitle(QObject::tr("선택(&E)"));
+            addCommand(Selection, "hc.selection.all", QObject::tr("전체 선택"), 'A', {});
+            addCommand(Selection, "hc.selection.select", QObject::tr("항목 선택…"), 'S', {});
+            addCommand(Selection, "hc.selection.invertAll", QObject::tr("선택 반전"), 'I', {});
+            addCommand(Selection, "hc.selection.restore", QObject::tr("이전 선택 복원"), 'R', {});
+            addCommand(this, "hc.view.columns", QObject::tr("열 설정…"), 'C', {});
+            addSeparator();
+            if (!List || target_.binEverywhere_) addCommand(this, "hc.recycle.open", QObject::tr("이 드라이브의 휴지통"), 'I', {});
+            if (!target_.binEverywhere_) addCommand(this, "hc.recycle.openAll", QObject::tr("모든 드라이브의 휴지통"), 'L', {});
+            if (List && !target_.binEverywhere_) addCommand(this, "hc.recycle.others", QObject::tr("다른 사용자의 휴지통"), 'U', {});
+            if (!Inside && !target_.binEverywhere_) addCommand(this, "hc.recycle.raw", QObject::tr("실제 파일 구조로 보기"), 'F', {});
+            return;
+        }
+        const bool Folder = target_.totalCount_ == 1 && !target_.items_.empty() && target_.items_.front().directory_;
+        if (List) {
+            addCommand(this, "hc.recycle.restore", QObject::tr("복원"), 'S', {});
+            addCommand(this, "hc.recycle.restoreTo", QObject::tr("다른 위치로 복원…"), 'P', {});
+        }
+        if (!Inside) { addCommand(this, "hc.recycle.openOriginal", QObject::tr("원래 위치 열기"), 'W', Plain(Glyph::Folder)); addSeparator(); }
+        // Enter 는 폴더를 열고 파일은 뷰어로 본다. 연결 프로그램으로 여는 일은 없다.
+        if (Folder) defaultAction_ = addCommand(this, "hc.navigate.open", QObject::tr("열기"), 'O', Plain(Glyph::Folder), {}, {}, nullptr, QObject::tr("Enter와 같습니다."));
+        auto* Look = addCommand(this, "hc.viewer.open", QObject::tr("보기"), 'V', {});
+        if (!Folder) defaultAction_ = Look;
+        if (defaultAction_) setDefaultAction(defaultAction_);
+        addSeparator();
+        addCommand(this, "hc.clipboard.copy", QObject::tr("복사"), 'C', Plain(Glyph::Copy));
+        addCommand(this, "hc.file.copy", QObject::tr("다른 패널로 복사…"), 'Y', Plain(Glyph::Copy));
+        addCommand(this, "hc.file.move", QObject::tr("다른 패널로 이동…"), 'M', Plain(Glyph::Move));
+        addSeparator();
+        addCommand(this, "hc.file.delete", QObject::tr("영구 삭제…"), 'D', Danger);
+        addSeparator();
+        auto* Paths = addMenu(fm::style::menuIcon(u"pathcopy", this), QObject::tr("경로 복사(&H)")); Paths->setObjectName("hc.fileContext.pathMenu"); Paths->setToolTipsVisible(true);
+        addCommand(Paths, "hc.clipboard.copyPath", Inside ? QObject::tr("전체 경로") : QObject::tr("원래 전체 경로"), 'F', {}, {{"format", "full"}}, "full", nullptr, QObject::tr("여러 항목은 한 줄에 하나씩 복사합니다."));
+        addCommand(Paths, "hc.clipboard.copyPath", QObject::tr("이름"), 'N', {}, {{"format", "name"}}, "name");
+        addCommand(Paths, "hc.clipboard.copyPath", Inside ? QObject::tr("상위 폴더 경로") : QObject::tr("원래 폴더 경로"), 'P', {}, {{"format", "parent"}}, "parent");
+        if (!Inside) addCommand(Paths, "hc.clipboard.copyPath", QObject::tr("휴지통 안의 실제 경로"), 'R', {}, {{"format", "stored"}}, "stored");
+        addCommand(this, "hc.file.attributes", QObject::tr("속성 변경…"), 'A', Plain(Glyph::Info));
     }
 
     void FileContextMenu::refreshHeader()

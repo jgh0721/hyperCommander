@@ -27,6 +27,7 @@
 #include "keyboardSettingsPage.hpp"
 #include "osIntegrationSettings.hpp"
 #include "settingsSearch.hpp"
+#include "dlgRecycle.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
 #include <QDir>
 #include <QJsonDocument>
@@ -360,6 +361,12 @@ void QMainOpts::LoadSettings()
         auto* GraphAxis = findChild<QComboBox*>("hc.settings.jobGraphAxis");
         GraphAxis->setCurrentIndex(qMax(0, GraphAxis->findData(Options["jobGraphAxis"].toString())));
         findChild<QCheckBox*>("hc.settings.recycleDefault")->setChecked(Options["deleteToRecycle"].toBool(hc::defaults::DefaultValue("options/deleteToRecycle").toBool()));
+        findChild<QCheckBox*>("hc.settings.recycleView")->setChecked(Options["recycleView"].toBool(hc::defaults::DefaultValue("options/recycleView").toBool()));
+        findChild<QCheckBox*>("hc.settings.recycleLocationMenu")->setChecked(Options["recycleLocationMenu"].toBool(hc::defaults::DefaultValue("options/recycleLocationMenu").toBool()));
+        for (const auto& [Name, Key] : {std::pair{"hc.settings.recycleFavorite", "recycleFavorite"}, std::pair{"hc.settings.recycleConflict", "recycleConflict"}}) {
+            auto* Box = findChild<QComboBox*>(Name);
+            Box->setCurrentIndex(qMax(0, Box->findData(Options[Key].toString(hc::defaults::DefaultValue(QStringLiteral("options/") + Key).toString()))));
+        }
         const auto Companions = Options["companions"].toObject(hc::defaults::DefaultValue("options/companions").toObject());
         for (const auto& Key : QStringList{"copy","move","rename","delete"})
             findChild<QCheckBox*>("hc.settings.companions."+Key)->setChecked(Companions[Key].toBool(true));
@@ -631,6 +638,10 @@ bool QMainOpts::SaveSettings()
     Options["jobDetailed"] = defaultDetailed_->isChecked(); Options["jobCloseOnSuccess"] = defaultClose_->isChecked();
     Options["jobGraphAxis"] = findChild<QComboBox*>("hc.settings.jobGraphAxis")->currentData().toString();
     Options["deleteToRecycle"] = findChild<QCheckBox*>("hc.settings.recycleDefault")->isChecked();
+    Options["recycleView"] = findChild<QCheckBox*>("hc.settings.recycleView")->isChecked();
+    Options["recycleLocationMenu"] = findChild<QCheckBox*>("hc.settings.recycleLocationMenu")->isChecked();
+    Options["recycleFavorite"] = findChild<QComboBox*>("hc.settings.recycleFavorite")->currentData().toString();
+    Options["recycleConflict"] = findChild<QComboBox*>("hc.settings.recycleConflict")->currentData().toString();
     auto Companions = Options["companions"].toObject();
     for (const auto& Key : QStringList{"copy","move","rename","delete"})
         Companions[Key] = findChild<QCheckBox*>("hc.settings.companions."+Key)->isChecked();
@@ -1460,6 +1471,14 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     IncrementalDelete->setObjectName("hc.settings.deleteWhileListing"); DeleteForm->addRow(IncrementalDelete);
     IncrementalDelete->setToolTip(tr("기본값은 켜짐입니다. 확인한 파일부터 처리하며, 전체 목록 확인이 끝나기 전까지 총개수는 집계 중으로 표시합니다.\n이 옵션을 끄고 사전 크기 계산을 켠 경우에만 전체 목록 확인 후 삭제합니다. 휴지통 삭제는 복원 구조를 유지하도록 선택 항목별로 확인 후 이동합니다.\n압축 파일 내부는 압축 파일을 갱신하는 일괄 작업으로 처리합니다."));
     auto* DeleteNote = new QLabel(tr("휴지통을 지원하지 않는 위치는 영구 삭제를 직접 선택해야 합니다."), Delete); DeleteNote->setWordWrap(true); DeleteForm->addRow(DeleteNote);
+    auto* BinForm = JobGroup(DeleteRows, tr("휴지통 폴더")); auto* Bin = BinForm->parentWidget();
+    auto* BinView = new QCheckBox(tr("$Recycle.Bin 폴더를 원래 파일 이름으로 보기"), Bin); BinView->setObjectName("hc.settings.recycleView"); BinForm->addRow(BinView);
+    BinView->setToolTip(tr("끄면 디스크에 저장된 이름($R…, $I…)을 그대로 보입니다. 이미 연 탭은 새로 고치면 바뀝니다."));
+    auto* BinMenu = new QCheckBox(tr("위치 메뉴에 휴지통 표시"), Bin); BinMenu->setObjectName("hc.settings.recycleLocationMenu"); BinForm->addRow(BinMenu);
+    auto* BinFavorite = new QComboBox(Bin); BinFavorite->setObjectName("hc.settings.recycleFavorite");
+    BinFavorite->addItem(tr("모든 드라이브"), "all"); BinFavorite->addItem(tr("현재 드라이브"), "drive"); BinForm->addRow(tr("즐겨찾기의 '휴지통'"), BinFavorite);
+    auto* BinConflict = new QComboBox(Bin); BinConflict->setObjectName("hc.settings.recycleConflict"); hc::ui::FillRecycleConflicts(BinConflict, {});
+    BinForm->addRow(tr("복원할 위치에 같은 이름이 있으면"), BinConflict);
     DeleteRows->addStretch();
     auto* CompanionRows = JobTab(tr("딸린 파일"), "hc.settings.companions.page");
     auto* CompanionForm = JobGroup(CompanionRows, tr("딸린 파일 (사이드카) 함께 처리"));

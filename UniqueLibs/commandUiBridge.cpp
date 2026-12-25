@@ -63,6 +63,11 @@
 #include "UniqueLibs/tag/tagLookupDialog.hpp"
 #include "UniqueLibs/comic/comicProbe.hpp"
 #include "UniqueLibs/comic/comicUi.hpp"
+#include "HyperCommander/UIs/dlgRecycle.hpp"
+#include "HyperCommander/UIs/recycleBar.hpp"
+#include "UniqueLibs/recycle/recycleCommands.hpp"
+#include "UniqueLibs/recycle/recycleUi.hpp"
+#include "UniqueLibs/cmnHCUtils.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
@@ -149,6 +154,9 @@ namespace
             Request.sources_.push_back({std::move(Entry.Value()), Reader, MakeNativeWritableStorage(Location.kind_, Reader)});
         }
         if (Request.sources_.empty()) return Error{ErrorCategory::InvalidRequest, "file-selection-empty"};
+        // 휴지통에서 끌어오거나 복사한 파일은 원래 이름으로 꺼낸다.
+        const auto Ready = hc::recycle::Adapt(Request, hc::recycle::Transfer::Take);
+        if (!Ready.HasValue()) return Ready.Failure();
         return Request;
     }
 
@@ -454,6 +462,113 @@ private:
     hc::comic::OnlineLookup lookup_{hc::settings::Paths().directory_, [] { return hc::tag::LookupOptions()["days"].toInt(30); }};
 };
 
+// What the recycle bin view needs from the program: the panels, the selection and the job line.
+class CommandUiBridge::RecycleBridge final : public hc::recycle::Host
+{
+public:
+    explicit RecycleBridge(CommandUiBridge* Owner) : owner_(Owner) {}
+    QWidget* Window() const override { return owner_->main_; }
+    CmpPanel* ActivePanel() const override { return owner_->activePanel_; }
+    CmpPanel* OtherPanel() const override
+    {
+        for (auto* Panel : owner_->main_->findChildren<CmpPanel*>()) if (Panel != owner_->activePanel_) return Panel;
+        return nullptr;
+    }
+    CFSModel* Model(CmpPanel* Panel) const override { return Panel ? PanelModel(Panel) : nullptr; }
+    std::vector<EntrySnapshot> Selection(const QModelIndex& Index) const override
+    {
+        std::vector<EntrySnapshot> Output;
+        const auto Context = owner_->captureFiles(Index, false);
+        auto* Model = owner_->findModel(Context.tabId_);
+        if (!Model) return Output;
+        if (Context.selectionManifest_) {
+            auto Page = Context.selectionManifest_->Read(0, 256, {});
+            return Page.HasValue() ? std::move(Page.Value().entries_) : Output;
+        }
+        for (const auto& At : SelectedEntries(Model, Context))
+            if (const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Item && Item->storageEntry_) Output.push_back(*Item->storageEntry_);
+        return Output;
+    }
+    bool HasSelection() const override
+    {
+        const auto* Panel = owner_->activePanel_.data(); auto* Model = PanelModel(owner_->activePanel_);
+        auto* View = Panel ? qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())) : nullptr;
+        if (!View || !Model || View->BaseModel() != Model) return false;
+        const auto Cursor = SourceIndex(View->CursorIndexForMenu());
+        if (const auto Item = Cursor.isValid() && Cursor.model() == Model ? Model->GetFileInfo(Cursor) : nsHC::TySpFileSource{}; Item && Item->Name_ != "..") return true;
+        return !View->SelectedSourceIndexes().isEmpty();
+    }
+    std::uint64_t SelectionCount(const QModelIndex& Index) const override
+    {
+        const auto Context = owner_->captureFiles(Index, false);
+        return Context.selectionManifest_ ? Context.selectionManifest_->Count() : Context.selection_.size();
+    }
+    hc::ui::RecycleEntry Describe(const EntrySnapshot& Entry) const override
+    {
+        hc::ui::RecycleEntry Output{QString::fromStdString(Entry.name_), {}, {}, Entry.directory_};
+        if (const auto Size = hc::recycle::RecordedSize(Entry); Size || !Entry.directory_)
+            Output.size_ = GetFormattedSizeText(qint64(Size.value_or(Entry.size_)), static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(false)));
+        else Output.size_ = tr("폴더");
+        // 목록이 이미 그린 그림을 쓴다. 디스크를 다시 읽지 않는다.
+        auto* Model = PanelModel(owner_->activePanel_);
+        for (int Row = 0; Model && Row < qMin(Model->rowCount(), 4096); ++Row) {
+            const auto At = Model->index(Row, 0); const auto Item = Model->GetFileInfo(At);
+            if (!Item || !Item->storageEntry_ || Item->storageEntry_->locator_ != Entry.locator_) continue;
+            const auto Decoration = At.data(Qt::DecorationRole);
+            Output.icon_ = Decoration.typeId() == QMetaType::QIcon ? Decoration.value<QIcon>() : QIcon(Decoration.value<QPixmap>());
+            break;
+        }
+        return Output;
+    }
+    Result<std::string> Submit(hc::operations::FileOperationRequest Request, std::vector<Locator> Affected,
+        std::function<void(const hc::operations::JobResult&)> Done) override
+    {
+        auto Started = owner_->fileJobs_->Submit(std::move(Request), OperationContext{});
+        if (!Started.HasValue()) return Started.Failure();
+        owner_->affectedLocations_[Started.Value().id_] = std::move(Affected);
+        if (Done) owner_->jobCompletions_[Started.Value().id_] = std::move(Done);
+        return Started.Value().id_;
+    }
+    void Send(const QModelIndex& Index, bool AllowReadOnly, std::function<void(const hc::operations::JobResult&)> Done) override
+    {
+        CommandInvocation Invocation;
+        Invocation.id_ = "hc.file.delete"; Invocation.source_ = "ui"; Invocation.permissions_.insert("file-write");
+        Invocation.context_ = owner_->captureFiles(Index, false);
+        Invocation.correlationId_ = QUuid::createUuid().toString(QUuid::Id128).toStdString();
+        Invocation.parameters_["deleteMode"] = std::string("recycle");
+        Invocation.parameters_["allowReadOnly"] = AllowReadOnly; Invocation.parameters_["confirmed"] = true;
+        if (Done) owner_->pendingCompletions_[Invocation.correlationId_] = std::move(Done);
+        owner_->submitFileInvocation(std::move(Invocation), "hc.file.delete");
+    }
+    void SendPaths(const QStringList& Paths, bool AllowReadOnly, std::function<void(const hc::operations::JobResult&)> Done) override
+    {
+        QList<QUrl> Urls; for (const auto& Path : Paths) Urls.append(QUrl::fromLocalFile(Path));
+        using Loaded = Result<hc::operations::FileOperationRequest>;
+        auto* Watcher = new QFutureWatcher<Loaded>(owner_);
+        QObject::connect(Watcher, &QFutureWatcher<Loaded>::finished, owner_, [this, Watcher, AllowReadOnly, Done = std::move(Done)]() mutable {
+            auto Request = Watcher->result(); Watcher->deleteLater();
+            const auto Fail = [this](const Error& Error) { hc::ui::MessageDialog::warning(owner_->main_, tr("휴지통으로 이동"), hc::ui::ErrorText(Error)); };
+            if (!Request.HasValue()) { Fail(Request.Failure()); return; }
+            auto& Value = Request.Value();
+            Value.operation_ = hc::operations::FileOperation::Delete; Value.deleteMode_ = hc::operations::DeleteMode::Recycle; Value.confirmDelete_ = false;
+            Value.readOnly_ = AllowReadOnly ? hc::operations::ReadOnlyPolicy::Allow : hc::operations::ReadOnlyPolicy::Ask;
+            std::vector<Locator> Affected;
+            for (const auto& Source : Value.sources_) {
+                auto Parent = Source.entry_.locator_; Parent.root_ = hc::recycle::ParentFolder(QString::fromStdString(Parent.root_)).toStdString();
+                if (std::ranges::find(Affected, Parent) != Affected.end()) continue;
+                std::ranges::copy(hc::recycle::BinLocations(QString::fromStdString(Parent.root_).left(3)), std::back_inserter(Affected));
+                Affected.push_back(std::move(Parent));
+            }
+            if (const auto Started = Submit(std::move(Value), std::move(Affected), std::move(Done)); !Started.HasValue()) Fail(Started.Failure());
+        });
+        Watcher->setFuture(QtConcurrent::run([Urls] { return NativeFileRequest(Urls, true, {}); }));
+    }
+    void PromptDelete(const QModelIndex& Index) override { owner_->PromptFileOperation("hc.file.delete", "ui", Index); }
+    void Message(const QString& Text) override { owner_->statusMessage(Text); }
+private:
+    CommandUiBridge* owner_;
+};
+
 CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), executor_(MakeQtExecutor(this)),
     registry_(std::make_shared<CommandRegistry>()), events_(hc::operations::FileJobService::Events())
 {
@@ -492,6 +607,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     fileJobs_ = new FileJobUi(Main, events_);
     comicBridge_ = std::make_unique<ComicBridge>(this);
     comics_ = new hc::comic::ComicUi(comicBridge_.get(), Main);
+    recycle_ = new hc::recycle::RecycleUi(std::make_unique<RecycleBridge>(this), this);
     audio_ = new hc::audio::AudioSession(this);
     audio_->SetPlaybackLease([Guard = QPointer<FileJobUi>(fileJobs_)](const QString& Path) {
         return Guard ? Guard->Scheduler().TryReadPath(Path.toStdString()) : std::shared_ptr<void>{};
@@ -633,7 +749,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         const auto It = Guard->affectedLocations_.find(Result.snapshot_.id_);
         if (It == Guard->affectedLocations_.end()) return;
         using hc::operations::JobKind;
-        const auto Kind = Result.snapshot_.metadata_.kind_;
+        const auto Kind = hc::jobs::BaseKind(Result.snapshot_.metadata_.kind_);
         const bool WatchedDeletion = Kind == JobKind::Delete || Kind == JobKind::Recycle;
         const bool WatchedTransfer = Kind == JobKind::Copy || Kind == JobKind::Move;
         for (auto* Model : Guard->main_->findChildren<CFSModel*>()) {
@@ -1543,6 +1659,12 @@ void CommandUiBridge::createAudioUi(QWidget* Window)
 bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index)
 {
     const QScopedValueRollback<QPersistentModelIndex> Context(commandIndex_, Index);
+    // 화면에만 있는 단추( 안내 줄 )의 명령은 QAction 이 없다.
+    if (hc::recycle::RecycleUi::Handles(Id)) return recycle_->Invoke(Id, Index);
+    // 단축키로 부르면 꺼진 명령도 조용히 지나가지 않고 이유를 알린다.
+    if (recycle_->RefuseIfBlocked(Id)) return true;
+    // 휴지통으로의 복사는 꺼 두지만, 단축키로 부르면 패널에서 까닭과 대신할 명령을 보인다.
+    if (Id == "hc.file.copy" && recycleCaptions() == 2 && recycle_->Intercept(Id, Index)) return true;
     if (auto* Command = Action(Id)) {
         if (Command->isEnabled()) Command->trigger();
         return true;
@@ -1634,7 +1756,12 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     const bool Complete = !Target.selectAll_ && int(Target.items_.size()) == Count;
     if (!State.enabled_) State.reason_ = tr("이 위치나 지금 상태에서는 사용할 수 없습니다.");
     // 핸들러마다 흩어진 실행 조건을 메뉴에서 미리 보인다(설계 8.3절).
-    if (Id == "hc.media.convertSelection") {
+    if (hc::recycle::RecycleUi::Handles(Id)) {
+        State.enabled_ = recycle_->CanInvoke(Id);
+        if (Id == "hc.recycle.restore") State.key_ = QKeySequence(Qt::CTRL | Qt::Key_R).toString(QKeySequence::NativeText);
+    } else if (Target.bin_ != hc::filecontext::RecyclePlace::None && recycle_->Blocks(Id)) {
+        Deny(tr("휴지통에서는 쓸 수 없습니다. 먼저 복원하세요."));
+    } else if (Id == "hc.media.convertSelection") {
         Allow((Native || Target.searchResults_) && Count > 0, tr("변환할 파일을 선택하세요."));
     } else if (Id.startsWith("hc.comic.")) {
         Allow((Native || Target.searchResults_) && !Target.selectAll_ && Count > 0, tr("로컬 또는 SMB의 만화 파일이나 이미지 폴더를 선택하세요."));
@@ -1714,6 +1841,13 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     Target.searchResults_ = Model->IsSearchResults();
     Target.background_ = Background;
     Target.folder_ = QDir::toNativeSeparators(Model->GetCurrentPathWithRoot());
+    if (const auto Bin = hc::recycle::ViewOf(Model)) {
+        using Kind = hc::recycle::PanelView::Kind;
+        Target.bin_ = Bin.kind_ == Kind::Drive || Bin.kind_ == Kind::Everywhere ? RecyclePlace::List : Bin.kind_ == Kind::Others ? RecyclePlace::Others
+            : Bin.kind_ == Kind::Inside ? RecyclePlace::Inside : RecyclePlace::Raw;
+        Target.binEverywhere_ = Bin.kind_ == Kind::Everywhere;
+        if (Bin.kind_ != Kind::Raw) { Target.binTitle_ = Bin.title_; Target.place_ = Place::Local; }
+    }
     Target.writable_ = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb
         || (Location.kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider());
     if (clipboard_ && ownsFileClipboard())
@@ -1721,7 +1855,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     std::vector<ResourceId> Ids;
     QModelIndex CursorSource = SourceIndex(Cursor);
     if (!Background) {
-        const bool Comics = hc::comic::ComicSettings::Load().menu_;
+        const bool Comics = hc::comic::ComicSettings::Load().menu_ && Target.bin_ == RecyclePlace::None;
         Target.selectAll_ = Model->UsesIndexedOrder() && Model->property("hc.selectAllEntries").toBool();
         QList<QModelIndex> Selected;
         for (const auto& At : View->SelectedSourceIndexes()) Selected.push_back(At);
@@ -1738,6 +1872,10 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
             Entry.directory_ = Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY;
             Entry.size_ = Entry.directory_ ? (Item->directorySize_ ? qint64(*Item->directorySize_) : -1) : Item->Size_;
             Entry.modified_ = Item->Modified_;
+            if (Target.bin_ == RecyclePlace::List || Target.bin_ == RecyclePlace::Others) {
+                if (const auto Deleted = Item->storageEntry_ ? hc::recycle::DeletedUtcMs(*Item->storageEntry_) : std::nullopt) Entry.deleted_ = QDateTime::fromMSecsSinceEpoch(*Deleted);
+                if (const auto Size = Item->storageEntry_ ? hc::recycle::RecordedSize(*Item->storageEntry_) : std::nullopt) Entry.size_ = qint64(*Size);
+            }
             // 검색 결과는 항목마다 원래 위치가 있다. 첫 항목의 위치로 메뉴 위치를 정한다.
             if (Target.searchResults_ && Target.items_.empty() && Item->storageEntry_) Target.place_ = PlaceOf(Item->storageEntry_->locator_.kind_);
             // 모델 캐시만 본다(I/O 없음). 색상 규칙 · 열이 이미 읽은 값은 그대로 쓰고, 없으면 메뉴가 지연 조회한다(7.2절).
@@ -1751,7 +1889,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
                 }
                 return Value;
             };
-            if (!Entry.directory_ && !IsCloudOnly(Entry.attributes_) && !Target.selectAll_) {
+            if (!Entry.directory_ && !IsCloudOnly(Entry.attributes_) && !Target.selectAll_ && Target.bin_ == RecyclePlace::None) {
                 const auto Zone = Cached(ZoneField, Entry.zone_); if (Entry.zone_ == Probe::Ready) Entry.zoneValue_ = quint32(Zone.Raw().toULongLong());
             }
             if (const auto Link = LinkKindOf(Entry.attributes_, Entry.reparseTag_, Entry.name_); Link == LinkKind::Symlink || Link == LinkKind::Junction) {
@@ -1791,7 +1929,7 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     Menu->SetShare([Listing](const QString& Path, const QString& Field, const hc::columns::CellValue& Value) {
         if (Listing) Listing->ShareRuleFieldValues(Path, {{Field, Value}});
     });
-    Menu->SetUserItems(userContextItems());
+    if (Target.bin_ == RecyclePlace::None || Target.bin_ == RecyclePlace::Raw) Menu->SetUserItems(userContextItems());
     const QPointer<hc::ui::FileContextMenu> Guard(Menu);
     // 로컬 고정 디스크에서만 지연 판정을 잠깐 기다린다(7.2절). SMB · 이동식 · 네트워크 드라이브는 기다리지 않는다.
     bool Wait = Target.place_ == Place::Local && !Target.items_.empty();
@@ -2014,6 +2152,13 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
     }));
 }
 
+int CommandUiBridge::recycleCaptions() const
+{
+    const auto View = activePanel_ ? activePanel_->RecycleView() : hc::recycle::PanelView{};
+    if (View) return View.kind_ == hc::recycle::PanelView::Kind::Raw ? 0 : 1;
+    return recycle_ && recycle_->OtherIsBin() ? 2 : 0;
+}
+
 void CommandUiBridge::RefreshFunctionBar() {
     auto* Window = qobject_cast<QMainWindow*>(main_.data()); if (!Window) return;
     auto* Layout = qobject_cast<QVBoxLayout*>(Window->centralWidget()->layout()); if (!Layout) return;
@@ -2021,6 +2166,12 @@ void CommandUiBridge::RefreshFunctionBar() {
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     // 활성 패널이 프로세스·서비스 보기면 그 보기의 기능 키 막대를 보인다.
     functionBarKind_ = environmentCommands_ && environmentCommands_->Active() ? 3 : registryCommands_ && registryCommands_->Active() ? 2 : system_ ? system_->ActiveKind() : -1;
+    functionBarRecycle_ = recycleCaptions();
+    const auto RecycleCaption = [this](const QString& Id, const QString& Caption) {
+        if (functionBarRecycle_ == 1 && Id == "hc.file.delete") return tr("영구 삭제");
+        if (functionBarRecycle_ == 2 && Id == "hc.file.move") return tr("휴지통으로");
+        return Caption;
+    };
     const auto Kind = functionBarKind_ == 3 ? hc::ui::FunctionBarKind::SystemEnvironmentView : functionBarKind_ == 2 ? hc::ui::FunctionBarKind::RegistryView : functionBarKind_ == 0 ? hc::ui::FunctionBarKind::ProcessView : functionBarKind_ == 1 ? hc::ui::FunctionBarKind::ServiceView : hc::ui::FunctionBarKind::File;
     const auto Desired = hc::ui::FunctionCommandsFor(General, Kind); QStringList Current;
     if (Old) for (auto* Button : Old->buttons()) Current.append(Button->property("hc.commandId").toString());
@@ -2028,7 +2179,7 @@ void CommandUiBridge::RefreshFunctionBar() {
         for (int Slot = 0; Slot < Desired.size(); ++Slot) {
             auto* Command = Action(Desired[Slot]);
             const auto Label = Command ? Command->property("hc.baseLabel").toString() : Desired[Slot];
-            hc::ui::SetFunctionCaption(Old->buttons()[Slot], Command, hc::ui::FunctionCaptionFor(General, Kind, Slot, Desired[Slot], Label));
+            hc::ui::SetFunctionCaption(Old->buttons()[Slot], Command, RecycleCaption(Desired[Slot], hc::ui::FunctionCaptionFor(General, Kind, Slot, Desired[Slot], Label)));
         }
         Old->setVisible(General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool())); return;
     }
@@ -2037,7 +2188,7 @@ void CommandUiBridge::RefreshFunctionBar() {
     for (int Slot = 0; Slot < Desired.size(); ++Slot) {
         const auto& Id = Desired[Slot];
         auto* Command = Action(Id); const auto Label = Command ? Command->property("hc.baseLabel").toString() : Id;
-        auto* Button = Bar->addKey({}, hc::ui::FunctionCaptionFor(General, Kind, Slot, Id, Label)); Button->setObjectName("hc.function." + Id); Button->setProperty("hc.commandId", Id);
+        auto* Button = Bar->addKey({}, RecycleCaption(Id, hc::ui::FunctionCaptionFor(General, Kind, Slot, Id, Label))); Button->setObjectName("hc.function." + Id); Button->setProperty("hc.commandId", Id);
         if (Command) hc::ui::BindFunctionButton(Button, Command); else Button->setEnabled(false);
     }
     Layout->addWidget(Bar); Bar->setVisible(hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
@@ -2139,6 +2290,7 @@ void CommandUiBridge::refreshActionState()
         }
     }
     for (const auto& C : hc::comic::Commands) if (auto* A = Action(QString::fromLatin1(C.id_))) A->setEnabled(comics_->CanInvoke(activePanel_, A->property("hc.commandId").toString()));
+    for (const auto& C : hc::recycle::Commands) if (auto* A = Action(QString::fromLatin1(C.id_))) A->setEnabled(recycle_->CanInvoke(A->property("hc.commandId").toString()));
     finishCreatedFolderNavigation();
     finishCreatedFileFocus();
     // 시스템 보기를 떠났을 때만 껐던 명령을 되돌린다. 아래 규칙이 파일 보기 기준으로 다시 정한다.
@@ -2165,7 +2317,7 @@ void CommandUiBridge::refreshActionState()
     for (const auto* Id : {"hc.file.new", "hc.file.mkdir"})
         if (auto* Command = Action(Id)) Command->setEnabled(Ready && (!Model->IsSearchResults() || (Model->IsFlatListing() && QString(Id) == "hc.file.mkdir")));
     // HC 문맥 메뉴는 모든 위치에서 열린다. 쓸 수 없는 항목은 메뉴가 항목마다 이유와 함께 끈다(설계 8.3절).
-    const bool NativeLocation = Ready && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
+    const bool NativeLocation = Ready && (Model->IsSearchResults() || Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
         || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
     if (auto* Command = Action("hc.file.batchRename"))
         Command->setEnabled(NativeLocation || (Ready && Model->WorkspaceLocation().kind_ == LocatorKind::Archive
@@ -2181,7 +2333,7 @@ void CommandUiBridge::refreshActionState()
     const bool ClipboardSource = Ready && Model->ProviderEnabled() && Model->SnapshotProvider();
     if (auto* Command = Action("hc.clipboard.copy")) Command->setEnabled(ClipboardSource);
     if (auto* Command = Action("hc.clipboard.cut")) Command->setEnabled(ClipboardSource
-        && (Model->IsSearchResults() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
+        && (Model->IsSearchResults() || Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local
             || Model->WorkspaceLocation().kind_ == LocatorKind::Smb
             || (Model->WorkspaceLocation().kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())));
     if (auto* Command = Action("hc.clipboard.paste")) Command->setEnabled(ClipboardSource && clipboard_
@@ -2212,10 +2364,16 @@ void CommandUiBridge::refreshActionState()
     if (auto* Command = Action("hc.file.ads.allowInternetBlock"))
         Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
     if (auto* Command = Action("hc.file.attributes")) {
-        const bool Native = Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
+        const bool Native = Ready && (Model->IsRecycleView() || Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb);
         Command->setEnabled(Native);
         Command->setToolTip(Native ? tr("선택한 파일·폴더의 속성과 수정 시각을 변경합니다.") : tr("로컬 또는 SMB 파일·폴더에서 사용할 수 있습니다."));
     }
+    // 휴지통에서 막는 명령. 위의 규칙이 켠 것만 끈다.
+    if (activePanel_ && activePanel_->RecycleView()) {
+        for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
+            if (It.value() && It.value()->isEnabled() && recycle_->Blocks(It.key())) It.value()->setEnabled(false);
+    }
+    else if (recycle_->OtherIsBin()) { if (auto* Command = Action("hc.file.copy")) Command->setEnabled(false); }
     if (!system_) return;
     system_->RefreshState();
     if (registryCommands_ && registryCommands_->ActiveView())
@@ -2234,7 +2392,7 @@ void CommandUiBridge::refreshActionState()
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
             if (It.value() && It.value()->isEnabled() && !hc::ui::IsSystemViewGlobalCommand(It.key())) { It.value()->setEnabled(false); systemDisabled_.insert(It.key()); }
     }
-    if (Kind != functionBarKind_) RefreshFunctionBar();
+    if (Kind != functionBarKind_ || recycleCaptions() != functionBarRecycle_) RefreshFunctionBar();
 }
 
 void CommandUiBridge::createCommandUi()
@@ -2271,6 +2429,10 @@ void CommandUiBridge::createCommandUi()
     for (const auto& C : hc::comic::Commands) {
         const auto Id = QString::fromLatin1(C.id_);
         Add(Id, hc::comic::CommandLabel(C), [this, Id] { comics_->Invoke(activePanel_, Id, commandIndex()); });
+    }
+    for (const auto& C : hc::recycle::Commands) {
+        const auto Id = QString::fromLatin1(C.id_);
+        Add(Id, hc::recycle::CommandLabel(C), [this, Id] { recycle_->Invoke(Id, commandIndex()); });
     }
     Add("hc.file.compare", tr("파일·폴더 비교"), [this] { Dispatch("hc.file.compare", {}, "ui", commandIndex()); });
     Add("hc.file.edit", tr("문서 편집"), [this] { Dispatch("hc.file.edit", {}, "ui", commandIndex()); });
@@ -2436,6 +2598,8 @@ void CommandUiBridge::createCommandUi()
     const auto SyncFind = [QuickFind] { QuickFind->Synchronize(); };
     for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigNavigationStateChanged, this, [this, Panel, SyncFind] {
         if (!activePanel_ || Panel == activePanel_) { SyncFind(); refreshActionState(); }
+        // 반대 패널이 휴지통을 드나들면 복사 · 이동의 뜻이 바뀐다.
+        else if (recycleCaptions() != functionBarRecycle_) refreshActionState();
     });
     for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigEnvironmentCommandRequested, this, [this, Panel](const QString& Id) {
         if (Panel == activePanel_ && environmentCommands_) environmentCommands_->Execute(Id);
@@ -2443,6 +2607,11 @@ void CommandUiBridge::createCommandUi()
     for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigRegistryCommandRequested, this, [this, Panel](const QString& Id) {
         if (Panel == activePanel_) ExecuteCommand(Id);
     });
+    // 단추를 누르면 그 패널이 먼저 활성화된다. 메뉴가 닫힌 뒤에 대화상자를 연다.
+    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigRecycleCommandRequested, this, [this, Panel](const QString& Id) {
+        if (Panel != activePanel_) emit Panel->sig_NotifyPanelActivated();
+        if (Panel == activePanel_) ExecuteCommand(Id);
+    }, Qt::QueuedConnection);
     if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this, SyncFind](CmpPanel* Panel) { activePanel_ = Panel; SyncFind(); refreshActionState(); });
     Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
     Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
@@ -3306,6 +3475,17 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
     const auto Grid = View->BaseView();
     if (!Single && Model->UsesIndexedOrder() && Model->property("hc.selectAllEntries").toBool()) {
         auto Manifest = Model->SelectAllEntries();
+        if (Manifest.HasValue() && Model->IsRecycleView()) {
+            // 휴지통 항목은 저마다 원래 이름과 기록이 있어 하나씩 넘긴다.
+            Context.selection_.clear();
+            for (std::uint64_t Offset = 0; Offset < Manifest.Value()->Count();) {
+                const auto Page = Manifest.Value()->Read(Offset, 4096, {});
+                if (!Page.HasValue() || Page.Value().entries_.empty()) break;
+                for (const auto& Entry : Page.Value().entries_) Context.selection_.push_back(Entry.id_);
+                Offset += Page.Value().entries_.size();
+            }
+            return Context;
+        }
         if (Manifest.HasValue()) { Context.selectionManifest_ = Manifest.Value(); Context.selection_.clear(); return Context; }
     }
     QList<QModelIndex> Selected;
@@ -3332,6 +3512,8 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
 void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index)
 {
     if (activePanel_ && activePanel_->TagEditor()) return;
+    if (Source == "cell-click" && recycle_->Blocks(Id)) return;
+    if (recycle_->Intercept(Id, Index)) return;
     if (Id == "hc.file.mklink") { PromptLinkCreation(Index); return; }
     // Capture before showing a dialog: a nested Qt event loop can change tabs.
     CommandInvocation Invocation;
@@ -3367,12 +3549,19 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
     DialogRequest.nativeSource_ = Invocation.context_.location_.kind_ == LocatorKind::Local || Invocation.context_.location_.kind_ == LocatorKind::Smb;
     if (Model->IsSearchResults()) DialogRequest.nativeSource_ = true;
     QSet<QString> FlatFolders;
+    // 휴지통에서 꺼내는 항목은 꺼낸 뒤의 이름으로 보인다. 이름이 같은 항목은 서로 다른 이름을 받는다.
+    const bool FromBin = Model->IsRecycleView();
+    std::vector<hc::recycle::OutputName> Outputs;
     for (const auto& At : SelectedEntries(Model, Invocation.context_)) {
         const auto Entry = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};
         if (!Entry || !Entry->storageEntry_) continue;
         if (Model->IsSearchResults() && DialogRequest.names_.isEmpty())
             DialogRequest.source_ = QFileInfo(QString::fromStdString(Entry->storageEntry_->locator_.root_)).absolutePath();
         DialogRequest.names_.append(Model->IsSearchResults() && Id != "hc.file.rename" ? Model->GetFileFullPath(At) : Entry->Name_);
+        if (FromBin) {
+            DialogRequest.paths_.append(QString::fromStdString(Entry->storageEntry_->locator_.root_));
+            Outputs.push_back({{}, Entry->Name_, Entry->storageEntry_->directory_});
+        }
         if (DialogRequest.icons_.size() < hc::ui::FileOperationSummaryRows) {
             // 선택 요약 줄은 파일 목록과 같은 셸 아이콘을 쓴다(목록 행 크기로 이미 읽은 그림 — 디스크를 다시 읽지 않는다).
             const auto Decoration = At.data(Qt::DecorationRole);
@@ -3385,6 +3574,19 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         }
     }
     DialogRequest.flatFolders_ = int(FlatFolders.size());
+    if (FromBin && !Outputs.empty()) {
+        hc::recycle::MakeUnique(Outputs);
+        int Renamed = 0;
+        for (std::size_t At = 0; At < Outputs.size(); ++At) {
+            Renamed += DialogRequest.names_[qsizetype(At)] != Outputs[At].name_;
+            DialogRequest.names_[qsizetype(At)] = Outputs[At].name_;
+        }
+        if (Renamed) DialogRequest.note_ = tr("이름이 같은 항목 %1개는 둘 다 남깁니다. 뒤의 항목 이름에 번호가 붙습니다.").arg(Renamed + 1);
+        DialogRequest.sourceText_ = PanelOf(Model)->RecycleView().title_;
+        // 원본 볼륨은 항목이 있는 드라이브다. "모든 드라이브" 에는 실제 폴더가 없다.
+        DialogRequest.source_ = QDir::toNativeSeparators(QFileInfo(DialogRequest.paths_.front()).absolutePath());
+        DialogRequest.nativeSource_ = true;
+    }
     if (Id == "hc.file.delete") {
         hc::ui::FileOperationDialog Dialog(DialogRequest, main_);
         if (Dialog.exec() != QDialog::Accepted) return;
@@ -3414,7 +3616,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         auto Default = Archive ? QString::fromStdString(Destination.nesting_.back().entry_) : QString::fromStdString(Destination.root_);
         if (NameOnly) Default = Id == "hc.file.mkdir" ? tr("새 폴더") : DialogRequest.names_.value(0);
         DialogRequest.initialValue_ = Default;
-        DialogRequest.relativeBase_ = DialogRequest.nativeSource_ ? DialogRequest.source_
+        DialogRequest.relativeBase_ = FromBin ? Default : DialogRequest.nativeSource_ ? DialogRequest.source_
             : Invocation.context_.location_.kind_ == LocatorKind::Archive ? QFileInfo(DialogRequest.source_).absolutePath() : Default;
         DialogRequest.nativeDestination_ = (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
         DialogRequest.providerKey_ = Destination.kind_ == LocatorKind::Local ? "local" : Destination.kind_ == LocatorKind::Smb ? "smb" : "";
@@ -3480,13 +3682,20 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
             }
         }
     }
+    submitFileInvocation(std::move(Invocation), Id);
+}
+
+void CommandUiBridge::submitFileInvocation(CommandInvocation Invocation, const QString& Id)
+{
     // Submission itself can fail before a job/progress window exists. Keep the
     // result visible after the confirmation dialog has closed.
+    const auto Correlation = Invocation.correlationId_;
     auto Future = std::make_shared<Task<CommandOutcome>>(DispatchInvocation(std::move(Invocation)));
     auto* Poll = new QTimer(this); Poll->setInterval(15);
-    connect(Poll, &QTimer::timeout, this, [this, Poll, Future, Id] {
+    connect(Poll, &QTimer::timeout, this, [this, Poll, Future, Id, Correlation] {
         if (Future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         const auto Result = Future->get(); Poll->stop(); Poll->deleteLater();
+        if (!Result.HasValue()) pendingCompletions_.erase(Correlation);
         if (!Result.HasValue() && main_) {
             auto* Error = new hc::ui::MessageDialog(QMessageBox::Warning, tr("파일 작업을 시작할 수 없습니다"),
                 hc::ui::ErrorText(Result.Failure()), QMessageBox::Ok, main_);
@@ -3670,6 +3879,7 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     const auto Kind = Target.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive) || (Target.startsWith("\\\\") && !Target.startsWith("\\\\?\\"))
         ? LocatorKind::Smb : LocatorKind::Local;
     const Locator At{Kind, Target.toStdString()};
+    if (hc::recycle::IsBinPath(Target)) { statusMessage(hc::ui::DescribeError(QStringLiteral("recycle-destination")).Summary()); return; }
     const auto PathKey = [](const QString& Path) { return QDir::cleanPath(QDir::fromNativeSeparators(Path)).toCaseFolded(); };
     QSet<QString> SourcePaths; for (const auto& Path : Paths) SourcePaths.insert(PathKey(Path));
     std::vector<std::function<void()>> Selections;
@@ -3723,6 +3933,14 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     Watcher->setFuture(QtConcurrent::run([Urls, Action] { return NativeFileRequest(Urls, Action == Qt::MoveAction, {}); }));
 }
 
+void CommandUiBridge::DropToBin(const QStringList& Paths, CFSModel* Bin)
+{
+    auto* Panel = Bin ? PanelOf(Bin) : nullptr;
+    if (!Panel || PanelModel(Panel) != Bin) return;
+    // 끌어온 프로그램은 놓는 동안 멈춰 있다. 대화상자는 끌기가 끝난 뒤에 연다.
+    QTimer::singleShot(0, this, [this, Paths, Panel = QPointer<CmpPanel>(Panel)] { if (Panel) recycle_->Drop(Panel, Paths); });
+}
+
 void CommandUiBridge::refreshClipboardVisuals()
 {
     if (main_) for (auto* Model : main_->findChildren<CFSModel*>()) Model->SetClipboardCut(cutKeys_, cutRoot_);
@@ -3764,7 +3982,7 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         if (!Model->CanUseSnapshot()) return Error{ErrorCategory::Unavailable, "navigation-in-progress"};
         if (Invocation.context_.location_ != Model->WorkspaceLocation()) return Error{ErrorCategory::StaleRevision, "navigation-context-changed"};
         const auto Format = Text("format", "full");
-        if (Format != "full" && Format != "name" && Format != "parent") return Error{ErrorCategory::InvalidRequest, "copy-path-format-unknown"};
+        if (Format != "full" && Format != "name" && Format != "parent" && Format != "stored") return Error{ErrorCategory::InvalidRequest, "copy-path-format-unknown"};
         QStringList Lines;
         const auto Add = [&](const QString& Path, const QString& Name) {
             const auto Native = QDir::toNativeSeparators(Path);
@@ -3774,8 +3992,11 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         else {
             if (Invocation.context_.selectionManifest_) return Error{ErrorCategory::InvalidRequest, "copy-path-select-all-unsupported"};
             for (const auto& At : SelectedEntries(Model, Invocation.context_))
-                if (const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Item && Item->Name_ != "..")
-                    Add(Model->GetFileFullPath(At), Item->Name_);
+                if (const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Item && Item->Name_ != "..") {
+                    // 휴지통에서는 지우기 전의 경로가 쓸모 있다. 디스크의 $R… 경로는 따로 고른다.
+                    const auto Original = Format != "stored" && Item->storageEntry_ && Model->IsRecycleView() ? hc::recycle::OriginalPath(*Item->storageEntry_) : QString{};
+                    Add(Original.isEmpty() ? Model->GetFileFullPath(At) : Original, Item->Name_);
+                }
         }
         if (Lines.isEmpty()) return Error{ErrorCategory::InvalidRequest, "copy-path-selection-empty"};
         Lines.removeDuplicates();
@@ -3787,8 +4008,10 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         return Error{ErrorCategory::Unavailable, "clipboard-provider-not-ready"};
     if (Invocation.context_.location_ != Model->WorkspaceLocation())
         return Error{ErrorCategory::StaleRevision, "navigation-context-changed"};
-    const auto Kind = Invocation.context_.location_.kind_;
+    // 모든 드라이브의 휴지통은 셸 위치지만 항목은 모두 로컬 파일이다.
+    const auto Kind = Model->IsRecycleView() ? LocatorKind::Local : Invocation.context_.location_.kind_;
     if (Invocation.id_ == "hc.clipboard.paste") {
+        if (hc::recycle::ViewOf(Model)) return Error{ErrorCategory::Unsupported, "recycle-destination"};
         if (!clipboard_ || !ownsFileClipboard()) return Error{ErrorCategory::Unavailable, "file-clipboard-empty"};
         if (Model->IsSearchResults()) return Error{ErrorCategory::InvalidRequest, "search-results-have-no-destination"};
         if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Plugin)
@@ -3809,6 +4032,8 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
             if (!Listed) return Error{ErrorCategory::StaleRevision, "paste-destination-not-listed"};
             Request.destination_ = Locator{Kind, QDir::toNativeSeparators(Into).toStdString()};
         }
+        if (Request.destination_.kind_ == LocatorKind::Local && hc::recycle::IsBinPath(QString::fromStdString(Request.destination_.root_)))
+            return Error{ErrorCategory::Unsupported, "recycle-destination"};
         Request.destinationWriter_ = Kind == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
             : MakeNativeWritableStorage(Kind, MakeNativeReadProvider(Kind));
         if (!Request.destinationWriter_) return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
@@ -3872,6 +4097,7 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         if (Request.sources_.empty()) return Error{ErrorCategory::InvalidRequest, "clipboard-selection-empty"};
         if (Request.sources_.size() != Selected.size()) return Error{ErrorCategory::StaleRevision, "selection-changed"};
     }
+    if (const auto Ready = prepareRecycle(Request, Model); !Ready.HasValue()) return Ready.Failure();
     auto* Mime = new QMimeData;
     const auto Token = QUuid::createUuid().toByteArray();
     Mime->setData("application/x-hypercommander-files", Token);
@@ -3880,6 +4106,11 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         // Qt's native MIME bridge publishes Explorer's preferred copy/move effect.
         QByteArray Effect(4, '\0'); Effect[0] = Cut ? 2 : 1;
         Mime->setData("application/x-qt-windows-mime;value=\"Preferred DropEffect\"", Effect);
+        // 탐색기에 붙여넣어도 $R… 이 아니라 원래 이름이 된다.
+        if (Model->IsRecycleView()) {
+            QStringList Paths; for (const auto& Url : std::as_const(Urls)) Paths.append(Url.toLocalFile());
+            if (const auto Map = hc::recycle::FileNameMap(Paths); !Map.isEmpty()) Mime->setData("application/x-qt-windows-mime;value=\"FileNameMapW\"", Map);
+        }
     }
     clipboardImportStop_.request_stop(); ++clipboardGeneration_; clipboardImporting_ = false; clipboardExternal_ = false;
     clipboard_ = std::move(Request); clipboardToken_ = Token; clipboardLocations_ = std::move(Locations);
@@ -3894,12 +4125,33 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
     return CommandOutcome{};
 }
 
+Result<Unit> CommandUiBridge::prepareRecycle(hc::operations::FileOperationRequest& Request, CFSModel* Model)
+{
+    using hc::operations::FileOperation;
+    const auto View = hc::recycle::ViewOf(Model);
+    const bool Writes = Request.operation_ != FileOperation::Delete;
+    if (Writes && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
+        && hc::recycle::IsBinPath(QString::fromStdString(Request.destination_.root_))) return Error{ErrorCategory::Unsupported, "recycle-destination"};
+    using Kind = hc::recycle::PanelView::Kind;
+    if (View.kind_ == Kind::None || View.kind_ == Kind::Raw) return Unit{};
+    if (Request.operation_ == FileOperation::Rename || Request.operation_ == FileOperation::MakeDirectory) return Error{ErrorCategory::Unsupported, "recycle-item-locked"};
+    if (View.kind_ == Kind::Inside) {
+        // 지운 폴더 안의 파일은 이름이 그대로다. 묶음 복사 · 삭제가 되도록 로컬 공급자를 직접 쓴다.
+        if (Request.selection_) return Unit{};
+        const auto Reader = MakeNativeReadProvider(LocatorKind::Local); const auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+        for (auto& Source : Request.sources_) { Source.reader_ = Reader; Source.writer_ = Writer; }
+        return Unit{};
+    }
+    return hc::recycle::Adapt(Request, Writes ? hc::recycle::Transfer::Take : hc::recycle::Transfer::Purge);
+}
+
 Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Invocation, CFSModel* Model)
 {
     using namespace hc::operations;
     if (!Model->CanUseSnapshot()) return Error{ErrorCategory::InvalidRequest, "navigation-in-progress"};
     if (Model->IsSearchResults() && (Invocation.id_ == "hc.file.new" || Invocation.id_ == "hc.file.mkdir"))
         return Error{ErrorCategory::InvalidRequest, "search-results-have-no-destination"};
+    if (Invocation.id_ == "hc.file.new" && hc::recycle::ViewOf(Model)) return Error{ErrorCategory::Unsupported, "recycle-destination"};
     if (Invocation.id_ == "hc.file.new") {
         const auto Kind = Invocation.context_.location_.kind_; auto Reader = Model->SnapshotProvider();
         if (!Model->ProviderEnabled() || !Reader) return Error{ErrorCategory::Unsupported, "provider-snapshot-required"};
@@ -3951,7 +4203,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
             return Error{ErrorCategory::InvalidRequest, "invalid-conflict-policy"};
         Request.conflict_ = Policy == "replace" ? ConflictPolicy::Replace : Policy == "skip" ? ConflictPolicy::Skip : ConflictPolicy::Ask;
     }
-    const auto Kind = Model->IsFlatListing() ? Model->WorkspaceLocation().kind_ : Model->IsSearchResults() ? LocatorKind::Local : Invocation.context_.location_.kind_;
+    const auto Kind = Model->IsFlatListing() ? Model->WorkspaceLocation().kind_ : Model->IsSearchResults() || Model->IsRecycleView() ? LocatorKind::Local : Invocation.context_.location_.kind_;
     if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Archive && Kind != LocatorKind::Plugin)
         return Error{ErrorCategory::Unsupported, "file-operation-provider-required"};
     auto Reader = Model->SnapshotProvider();
@@ -4009,6 +4261,11 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     }
     if (Request.deleteMode_ == DeleteMode::Recycle && Kind != LocatorKind::Local)
         return Error{ErrorCategory::Unsupported, "recycle-requires-fixed-local-volume"};
+    const auto FromBin = hc::recycle::ViewOf(Model);
+    // 휴지통에 있는 것을 다시 휴지통으로 보낼 수는 없다.
+    if (FromBin && Request.operation_ == hc::operations::FileOperation::Delete && Request.deleteMode_ == DeleteMode::Recycle)
+        return Error{ErrorCategory::Unsupported, "recycle-item-locked"};
+    if (const auto Ready = prepareRecycle(Request, Model); !Ready.HasValue()) return Ready.Failure();
     const auto RecentTarget = Request.destination_;
     const bool Remember = Invocation.parameters_.contains("recentProvider");
     const auto RecentProvider = Remember ? std::get<std::string>(Invocation.parameters_.at("recentProvider")) : std::string{};
@@ -4026,6 +4283,17 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         if (Destination.kind_ != LocatorKind::Archive && (Request.operation_ == hc::operations::FileOperation::Rename || Request.operation_ == hc::operations::FileOperation::MakeDirectory))
             Destination.root_ = QFileInfo(QString::fromStdString(Destination.root_)).path().toStdString();
         Affected.push_back(std::move(Destination));
+    }
+    // 휴지통을 드나드는 작업은 드라이브 하나 · 모든 드라이브의 휴지통 목록을 함께 바꾼다.
+    if (FromBin || (Request.operation_ == hc::operations::FileOperation::Delete && Request.deleteMode_ == DeleteMode::Recycle)) {
+        QStringList Volumes;
+        const auto Add = [&](const std::string& Path) {
+            const auto Volume = QString::fromStdString(Path).left(3).toUpper();
+            if (Volume.size() == 3 && Volume[1] == u':' && !Volumes.contains(Volume)) Volumes.append(Volume);
+        };
+        for (const auto& Source : Request.sources_) Add(Source.entry_.locator_.root_);
+        if (Request.selection_) Add(Request.selectionRoot_.root_);
+        for (const auto& Volume : std::as_const(Volumes)) std::ranges::copy(hc::recycle::BinLocations(Volume), std::back_inserter(Affected));
     }
     const auto DestinationModel = [&]() -> Result<CFSModel*> {
         CFSModel* Target = nullptr;
@@ -4092,7 +4360,10 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         Move.conflict_ = Request.conflict_;
         Move.createParents_ = Request.createParents_; Move.destinationName_ = Request.destinationName_;
         Move.selection_ = Request.selection_; Move.selectionRoot_ = Request.selectionRoot_;
-        Move.sourceReader_ = Reader; Move.sourceWriter_ = Writer; Move.destination_ = Request.destination_; Move.correlationId_ = Request.correlationId_;
+        Move.sourceReader_ = Reader; Move.sourceWriter_ = Writer;
+        // 휴지통에서 압축 파일로 옮길 때는 원래 이름과 기록 정리를 아는 공급자를 쓴다.
+        if (FromBin && !Request.sources_.empty()) { Move.sourceReader_ = Request.sources_.front().reader_; Move.sourceWriter_ = Request.sources_.front().writer_; }
+        Move.destination_ = Request.destination_; Move.correlationId_ = Request.correlationId_;
         for (const auto& Source : Request.sources_) Move.sources_.push_back(Source.entry_);
         if (Kind == LocatorKind::Archive)
         {
@@ -4142,6 +4413,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     }
     if (!Started.HasValue()) return Started.Failure();
     affectedLocations_.emplace(Started.Value().id_, std::move(Affected));
+    if (auto Node = pendingCompletions_.extract(Invocation.correlationId_); !Node.empty()) jobCompletions_[Started.Value().id_] = std::move(Node.mapped());
     rememberJobSelection(Started.Value().id_, Invocation.context_);
     if (Flag("openCreated") && Invocation.id_ == "hc.file.mkdir" && NativeTarget)
         createdFolderNavigation_[Started.Value().id_] = {Invocation.context_.tabId_, Invocation.context_.location_, FullTarget, Model};
@@ -4435,7 +4707,7 @@ void CommandUiBridge::PromptFileAttributes(const QModelIndex& Index)
     const auto Context = captureFiles(Index, false);
     auto* Model = findModel(Context.tabId_);
     if (!Model || !Model->GetRoot() || !Model->CanUseSnapshot()) return;
-    if (!Model->IsSearchResults() && Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) {
+    if (!Model->IsSearchResults() && !Model->IsRecycleView() && Context.location_.kind_ != LocatorKind::Local && Context.location_.kind_ != LocatorKind::Smb) {
         hc::ui::MessageDialog::information(main_, tr("속성 변경"), tr("이 저장소에서는 속성 변경을 지원하지 않습니다.")); return;
     }
     std::vector<EntrySnapshot> Entries;
@@ -4445,6 +4717,7 @@ void CommandUiBridge::PromptFileAttributes(const QModelIndex& Index)
     }
     if (Entries.empty() && !Context.selectionManifest_) { hc::ui::MessageDialog::information(main_, tr("속성 변경"), tr("변경할 파일이나 폴더를 선택하세요.")); return; }
     auto Reader = Model->SnapshotProvider(); if (!Reader) Reader = MakeNativeReadProvider(Context.location_.kind_);
+    if (Model->IsRecycleView()) Reader = MakeNativeReadProvider(LocatorKind::Local);
     if (Model->IsSearchResults() && !Entries.empty()) {
         Reader = Model->ProviderFor(Entries.front());
         for (const auto& Entry : Entries) if (Model->ProviderFor(Entry) != Reader) {

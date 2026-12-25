@@ -56,7 +56,7 @@ QStringList aliases(const QString& Name)
         {QRegularExpression("플러그인", QRegularExpression::CaseInsensitiveOption), {"plugin", "wcx", "wdx", "wlx", "wfx"}},
         {QRegularExpression("복사", QRegularExpression::CaseInsensitiveOption), {"copy"}},
         {QRegularExpression("이동", QRegularExpression::CaseInsensitiveOption), {"move"}},
-        {QRegularExpression("휴지통", QRegularExpression::CaseInsensitiveOption), {"recycle", "trash"}},
+        {QRegularExpression("휴지통", QRegularExpression::CaseInsensitiveOption), {"recycle", "trash", "복원", "restore", "$recycle.bin"}},
         {QRegularExpression("숨김|숨긴", QRegularExpression::CaseInsensitiveOption), {"hidden"}},
         {QRegularExpression("정렬", QRegularExpression::CaseInsensitiveOption), {"sort"}},
         {QRegularExpression("색인", QRegularExpression::CaseInsensitiveOption), {"index", "indexer"}},

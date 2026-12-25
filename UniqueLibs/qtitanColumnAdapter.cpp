@@ -69,7 +69,7 @@ void QtitanColumnAdapter::Bind(const ColumnView& Columns)
         if (Definition.id_ == definition_.primaryNameId_) nameColumn_ = Column.Index;
         const auto& Field = Definition.fieldId_;
         readableFloors_[Id] = Field == "file.name" || Field == "file.stem" ? 200
-            : Field == "file.size" ? 88 : Field == "file.created" || Field == "file.modified" ? 190
+            : Field == "file.size" ? 88 : Field == "file.created" || Field == "file.modified" ? 190 : Field == "file.recycle.deleted" ? 150
             : Field == "file.attributes" ? 56 : 80;
         if (referencePresentation_) {
             // The reference uses minute timestamps and a separate extension.
@@ -238,7 +238,7 @@ int QtitanColumnAdapter::contentWidth(const QString& Id) const
     if (Definition == definition_.columns_.end() || !Definition->template_.isEmpty()) return 0;
     const auto& Field = Definition->fieldId_;
     QStringList Samples;
-    if (Field == "file.created" || Field == "file.modified" || Field == "file.accessed")
+    if (Field == "file.created" || Field == "file.modified" || Field == "file.accessed" || Field == "file.recycle.deleted")
         Samples.append(hc::columns::Format(hc::columns::CellValue::Ready(QDateTime(QDate(2000, 12, 28), QTime(23, 59, 59))), Definition->format_));
     else if (Field == "file.attributes") Samples.append("-----");
     else if (Field == "file.size") {

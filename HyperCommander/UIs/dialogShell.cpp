@@ -482,7 +482,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     const bool Transfer = Copy || Request.command_.endsWith("move");
     const auto Defaults = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
     SetSummary((Mkdir ? tr("위치: ") : Request.manifestSelection_ ? tr("선택 목록 전체 · ")
-        : tr("%1개 항목 · ").arg(Request.names_.size())) + QDir::toNativeSeparators(Request.source_));
+        : tr("%1개 항목 · ").arg(Request.names_.size())) + (Request.sourceText_.isEmpty() ? QDir::toNativeSeparators(Request.source_) : Request.sourceText_));
     const auto Label = [this](const QString& Text) {
         auto* Item = new QLabel(Text, this);
         Item->setTextFormat(Qt::PlainText); Item->setWordWrap(true);
@@ -720,6 +720,10 @@ void FileOperationDialog::arrangeCompactOperation()
     const auto Add = [this](QWidget* Widget) { BodyLayout()->addWidget(Widget); Widget->show(); };
     if (Files && !Rename) { Files->setMaxVisibleRows(Delete ? 3 : 2); Add(Files); }
     if (!Rename) Add(sourceSummary_);
+    if (!request_.note_.isEmpty()) {
+        auto* Note = new QLabel(request_.note_, this); Note->setObjectName("hc.operation.note");
+        Note->setTextFormat(Qt::PlainText); Note->setWordWrap(true); Add(Note);
+    }
     if (Delete) {
         auto* Row = new QHBoxLayout;
         Row->addWidget(recycle_); recycle_->show();
@@ -948,7 +952,7 @@ void FileOperationDialog::probeTarget()
     if (targetWatcher_->isRunning() || stop_.stop_requested()) return;
     const auto Target = ResolvedTarget();
     const bool Folder = !TargetIsName() && !request_.command_.endsWith("rename") && !request_.command_.endsWith("mkdir");
-    targetWatcher_->setFuture(QtConcurrent::run([Target, Folder, Source = request_.source_, SourceName = request_.names_.value(0), NativeSource = request_.nativeSource_, Parts = PathParts(Input()), Mkdir = bool(plan_), Generation = generation_, Stop = stop_.get_token()] {
+    targetWatcher_->setFuture(QtConcurrent::run([Target, Folder, Source = request_.source_, SourceName = request_.paths_.isEmpty() ? request_.names_.value(0) : request_.paths_.front(), NativeSource = request_.nativeSource_, Parts = PathParts(Input()), Mkdir = bool(plan_), Generation = generation_, Stop = stop_.get_token()] {
         QJsonObject Result{{"target", Target}, {"generation", qint64(Generation)}};
         if (Stop.stop_requested()) return Result;
         auto Native = QDir::toNativeSeparators(Target);
@@ -1002,7 +1006,7 @@ void FileOperationDialog::summarizeSource()
         const auto Text = Watcher->result()["text"].toString(); sourceSummary_->setText(Text.section('\n',0,0)); sourceSummary_->setToolTip(Text);
         Watcher->deleteLater();
     });
-    Watcher->setFuture(QtConcurrent::run([Source = request_.source_, Names = request_.names_, Stop = stop_.get_token()] {
+    Watcher->setFuture(QtConcurrent::run([Source = request_.source_, Names = request_.paths_.isEmpty() ? request_.names_ : request_.paths_, Stop = stop_.get_token()] {
         quint64 Files = 0, Folders = 0, Bytes = 0; bool Partial = false;
         const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         const auto Count = [&](const QFileInfo& Info) {

@@ -6,6 +6,7 @@
 #include "nativeWritableStorage.hpp"
 #include "nativeStorageRevision.hpp"
 #include "fileSecurityRecovery.hpp"
+#include "recycle/recycleBin.hpp"
 #include <condition_variable>
 #include <atomic>
 namespace hc::permissions {
@@ -93,6 +94,8 @@ WriteRecoveryRecord Recovery(const QJsonObject& R) {
     return {String(R["transaction"]),{LocatorKind::Local,String(R["destination"])},{LocatorKind::Local,String(R["stage"])},
         {LocatorKind::Local,String(R["backup"])},String(R["stageId"]),String(R["originalId"]),WritePhase(R["phase"].toInt())};
 }
+// A revision that names the file itself, not only its size and times.
+bool IdentityRevision(const QString& Revision) { return Revision.startsWith("directory:") || Revision.contains(":identity:"); }
 Result<EntrySnapshot> Verify(const QJsonObject& E,std::shared_ptr<IStorageProvider> Reader,OperationContext Context,bool AllowReparse=false) {
     const auto Path=E["path"].toString();if(!Local(Path)||E["revision"].toString().isEmpty())return Failure(ERROR_INVALID_PARAMETER,"elevation-source");
     auto Resolved=Reader->Resolve({LocatorKind::Local,Path.toStdString()},Context).get();if(!Resolved.HasValue())return Resolved.Failure();
@@ -286,16 +289,16 @@ public:
             // A protected entry may only be readable by the directory helper.
             // Require its captured file-ID revision; the elevated process verifies
             // it again and pins parents before opening the mutation handle.
-            const auto& Revision = R.source_->id_.revision_->token_;
-            if (!Revision.starts_with("directory:") && Revision.find(":identity:") == std::string::npos)
+            if (!IdentityRevision(Text(R.source_->id_.revision_->token_)))
                 return Failure(ERROR_FILE_INVALID, "metadata-identity-required");
         }
         if(Streamed) {Object["size"]=QString::number(R.source_->size_);Object["modified"]=QString::number(R.source_->modifiedUtcMs_);Object["attributes"]=int(R.source_->attributes_);}
+        bool ProtectedRemoval = false;
         if(R.source_&&!Streamed && R.action_ != FileElevationAction::Metadata) {
             // Stat verifies the caller's revision and upgrades cheap listings to
             // a file-ID revision before the user sees UAC.
             auto Fresh=Writer->Inspect(R.source_->locator_,Context);
-            const bool ProtectedRemoval = !Fresh.HasValue() && Fresh.Failure().category_ == ErrorCategory::AccessDenied
+            ProtectedRemoval = !Fresh.HasValue() && Fresh.Failure().category_ == ErrorCategory::AccessDenied
                 && (R.action_ == FileElevationAction::Remove || R.action_ == FileElevationAction::Recycle)
                 && !(R.source_->attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) && R.source_->id_.revision_;
             if (ProtectedRemoval) {
@@ -317,7 +320,14 @@ public:
         }
         if(R.publishedDestination_)Object["published"]=Snapshot(*R.publishedDestination_);
         QJsonArray Parents;for(const auto& P: R.action_ == FileElevationAction::Metadata ? QStringList{} : QStringList{QFileInfo(Path(Text(R.destination_.root_))).absolutePath(),R.source_&&!Streamed?QFileInfo(Path(Text(R.source_->locator_.root_))).absolutePath():QString(),Object["backupFolder"].toString()}) {
-            if(P.isEmpty())continue;const auto Identity=filetools::Inspect(P).identity_;if(Identity.isEmpty())return Failure(ERROR_FILE_INVALID,"elevation-parent");Parents.append(QJsonObject{{"path",P},{"identity",QString::fromLatin1(Identity)}});
+            if(P.isEmpty())continue;const auto Identity=filetools::Inspect(P).identity_;
+            if (Identity.isEmpty() && ProtectedRemoval && Path(Text(R.destination_.root_)) == Path(Text(R.source_->locator_.root_)) && IdentityRevision(Text(R.source_->id_.revision_->token_))) {
+                // The caller may not even open a protected folder (another user's
+                // recycle bin). The helper pins the parents and verifies the
+                // captured file ID, as it does for metadata changes.
+                Object["protectedParents"] = true; continue;
+            }
+            if(Identity.isEmpty())return Failure(ERROR_FILE_INVALID,"elevation-parent");Parents.append(QJsonObject{{"path",P},{"identity",QString::fromLatin1(Identity)}});
         }
         Object["parents"]=Parents;auto State=std::make_shared<SessionState>();State->context_=Context;State->original_=R;State->launcher_=launcher_;State->nonce_=Object["id"].toString();State->helper_=QDir::toNativeSeparators(HelperPath());
         const auto PipeName="\\\\.\\pipe\\HyperCommander-"+State->nonce_;Object["pipe"]=PipeName;
@@ -375,9 +385,16 @@ DWORD ExecuteFileElevation(const QJsonObject& Bootstrap) {
         const auto SourceObject = R["source"].toObject(); const auto Revision = SourceObject["revision"].toString();
         if (!Parsed || !Patch.Valid() || Patch.Empty() || !Local(SourceObject["path"].toString())
             || Path(SourceObject["path"].toString()) != Path(R["destination"].toString())
-            || (!Revision.startsWith("directory:") && !Revision.contains(":identity:"))) return ERROR_INVALID_PARAMETER;
+            || !IdentityRevision(Revision)) return ERROR_INVALID_PARAMETER;
         if (!filetools::PinNativeParents(QFileInfo(SourceObject["path"].toString()).absolutePath(), Pins).isEmpty()) PinError = ERROR_FILE_INVALID;
         Required.clear(); // Leaf file-ID is verified below; parents remain pinned.
+    }
+    if (R["protectedParents"].toBool()) {
+        const auto SourceObject = R["source"].toObject(); const auto Source = SourceObject["path"].toString();
+        if ((Action != FileElevationAction::Remove && Action != FileElevationAction::Recycle) || R["requirePublished"].toBool() || !Local(Source)
+            || Path(Source) != Path(R["destination"].toString()) || !IdentityRevision(SourceObject["revision"].toString())) return ERROR_INVALID_PARAMETER;
+        if (!filetools::PinNativeParents(QFileInfo(Source).absolutePath(), Pins).isEmpty()) PinError = ERROR_FILE_INVALID;
+        Required.clear();
     }
     if(!Required.isEmpty())PinError=ERROR_INVALID_PARAMETER;
     auto Reader=MakeNativeReadProvider(LocatorKind::Local);auto Writer=MakeNativeWritableStorage(LocatorKind::Local,Reader);OperationContext Context;
@@ -832,6 +849,19 @@ DWORD ExecuteDirectoryElevation(const QJsonObject& Bootstrap)
         }
         auto Page = Cursor->Next(std::size_t(Limit), Context).get();
         if (!Page.HasValue()) { if (!Report(Page.Failure())) break; continue; }
+        // 휴지통의 $I 는 원래 이름을 담은 작은 기록이다. 승인받은 폴더 안에서만, 목록과 함께 보낸다.
+        const bool Recycled = QFileInfo(Current).fileName().startsWith("S-1-", Qt::CaseInsensitive)
+            && QFileInfo(QFileInfo(Current).path()).fileName().compare("$Recycle.Bin", Qt::CaseInsensitive) == 0;
+        if (Recycled) for (auto& Entry : Page.Value().entries_) {
+            if (Entry.directory_ || !Text(Entry.name_).startsWith("$I", Qt::CaseInsensitive) || Entry.size_ > quint64(recycle::RecordHintLimit)
+                || (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            filetools::Handle File(CreateFileW(reinterpret_cast<LPCWSTR>(filetools::NativePath(Text(Entry.locator_.root_)).utf16()), GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (File.value_ == INVALID_HANDLE_VALUE) continue;
+            QByteArray Bytes(qsizetype(recycle::RecordHintLimit), Qt::Uninitialized); DWORD Read = 0;
+            if (ReadFile(File.value_, Bytes.data(), DWORD(Bytes.size()), &Read, nullptr) && Read)
+                Entry.hints_[recycle::RecordHint] = Bytes.left(Read).toBase64().toStdString();
+        }
         QJsonArray Rows; for (const auto& Entry : Page.Value().entries_) Rows.append(ListingEntry(Entry));
         if (!Send(Pipe.value_, {{"kind", "page"}, {"entries", Rows}, {"end", Page.Value().end_}}, Nonce)) return ERROR_BROKEN_PIPE;
         if (Page.Value().end_) { Cursor.reset(); Pins.clear(); Current.clear(); }

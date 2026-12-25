@@ -2,6 +2,7 @@
 #include "commonLibs/columns/columnContracts.hpp"
 #include "ProductContants.hpp"
 #include "comic/comicCommands.hpp"
+#include "recycle/recycleCommands.hpp"
 #include "tag/tagCommands.hpp"
 
 // 제품 기본값의 편집 지점. 이 헤더를 고친 뒤 다시 빌드하면 새 설치에 적용된다.
@@ -731,6 +732,8 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
         Result.append({QObject::tr("태그"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
     for (const auto& C : hc::comic::Commands)
         Result.append({QObject::tr("만화 정보"),QLatin1String(C.id_),Qt::Key_unknown,hc::comic::CommandLabel(C)});
+    for (const auto& C : hc::recycle::Commands)
+        Result.append({QObject::tr("휴지통"),QLatin1String(C.id_),Qt::Key_unknown,hc::recycle::CommandLabel(C)});
     for (const auto& C : hc::tag::TagKeys)
         Result.append({QObject::tr("태그 보기"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
     return Result;
@@ -1718,6 +1721,10 @@ namespace hc::defaults
                  { "jobGraphAxis",            "progress" },
                  { "jobCloseOnSuccess",       true },
                  { "deleteToRecycle",         ExistingInstallation },
+                 { "recycleView",             true },
+                 { "recycleLocationMenu",     true },
+                 { "recycleFavorite",         "all" },
+                 { "recycleConflict",         "ask" },
                  { "deleteWhileListing",      true },
                  { "jobNotification",         "attention" },
                  { "queueInsertion",          "last" },
@@ -1842,6 +1849,10 @@ namespace hc::defaults
         Group(QObject::tr("날짜·시간"), {{"file.created", QObject::tr("만든 날짜"), FieldType::Timestamp},
             {"file.modified", QObject::tr("수정 날짜"), FieldType::Timestamp},
             {"file.accessed", QObject::tr("접근 시각"), FieldType::Timestamp}});
+        // 휴지통 보기에서만 값이 있다. 다른 폴더에서는 빈칸이다.
+        Group(QObject::tr("휴지통"), {{"file.recycle.folder", QObject::tr("원래 위치"), FieldType::Text},
+            {"file.recycle.deleted", QObject::tr("삭제한 날짜"), FieldType::Timestamp},
+            {"file.recycle.owner", QObject::tr("지운 사용자"), FieldType::Text}});
         Group(QObject::tr("경로"), {{"file.path", QObject::tr("전체 경로"), FieldType::Text},
             {"file.parentPath", QObject::tr("폴더 경로"), FieldType::Text},
             {"file.parentName", QObject::tr("부모 폴더명"), FieldType::Text},
@@ -1964,6 +1975,31 @@ namespace hc::defaults
         Profile.sorts_ = {{Profile.columns_[1].id_, Qt::DescendingOrder}, {Profile.primaryNameId_, Qt::AscendingOrder}};
         Profile.grouping_ = ProfileGrouping{};
         Profile.grouping_->levels_ = {{true, Profile.columns_[1].id_, "relativeDate", Qt::DescendingOrder}};
+        return Profile;
+    }
+    inline const QUuid RecycleProfileId{"1f1c5a52-6c0e-4a2f-9d0b-6b4f3f0f7a61"};
+    inline hc::columns::ColumnProfile RecycleColumnProfile()
+    {
+        ColumnProfile Profile; Profile.id_ = RecycleProfileId; Profile.title_ = QObject::tr("휴지통");
+        const std::array<const char*, 5> Ids{{"5b0a4b2e-1a5e-4f0d-8f5c-0f6a3f7f5d11", "c0f2a6b8-2b57-4c55-9a7e-6a0c4f2d9e22",
+            "e7d8b9c3-3c68-4d66-8b8f-7b1d5a3e0f33", "9a6e7f14-4d79-4e77-9c90-8c2e6b4f1a44", "3c4d5e6f-5e8a-4f88-ada1-9d3f7c5a2b55"}};
+        const QStringList Fields{"file.name", "file.recycle.folder", "file.recycle.deleted", "file.size", "file.recycle.owner"};
+        const QStringList Titles{QObject::tr("이름"), QObject::tr("원래 위치"), QObject::tr("삭제한 날짜"), QObject::tr("크기"), QObject::tr("지운 사용자")};
+        const std::array<double, 5> One{{34, 35, 19, 12, 14}}, Two{{100, 54, 28, 18, 16}};
+        for (int Index = 0; Index < int(Ids.size()); ++Index) {
+            ColumnDefinition Column; Column.id_ = QUuid(Ids[Index]); Column.fieldId_ = Fields[Index]; Column.title_ = Titles[Index];
+            Column.alignment_ = Index == 3 ? Qt::AlignRight : Index == 2 ? Qt::AlignCenter : Qt::AlignLeft;
+            if (Index == 2) Column.format_.datePattern_ = "yyyy-MM-dd HH:mm";
+            if (Index == 3) { Column.format_.size_ = SizeFormat::Adaptive; Column.format_.precision_ = 1; }
+            for (int Mode = 0; Mode < 3; ++Mode) {
+                auto& Width = Column.widths_[Mode]; Width.unit_ = hc::view::WidthUnit::Percent; Width.mode_ = hc::view::WidthMode::Flexible;
+                // 지운 사용자는 다른 사용자의 휴지통을 볼 때만 필요하다.
+                Width.value_ = Mode ? Two[Index] : One[Index]; Width.hidden_ = Index == 4;
+            }
+            Profile.columns_.append(Column);
+        }
+        Profile.primaryNameId_ = Profile.columns_[0].id_;
+        Profile.sorts_ = {{Profile.columns_[2].id_, Qt::DescendingOrder}, {Profile.primaryNameId_, Qt::AscendingOrder}};
         return Profile;
     }
     inline const QUuid ReferenceProfileId{"5ff35fcb-93ae-47ac-9a4b-c4e723991e38"};

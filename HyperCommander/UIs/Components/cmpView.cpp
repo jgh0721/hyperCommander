@@ -46,6 +46,7 @@
 #include <fmstyle/Glyphs.h>
 #include <QMimeData>
 #include "UniqueLibs/fileDragMime.hpp"
+#include "UniqueLibs/recycle/recycleView.hpp"
 #include <QUrl>
 #include <QLabel>
 #include <QHelpEvent>
@@ -3208,7 +3209,7 @@ QStringList CGridView::ShellMenuPaths(const QModelIndex& Index, bool UseSelectio
     const auto* Native = qobject_cast<CFSModel*>(model_);
     if (!Native || !Native->CanUseSnapshot() || !view_) return {};
     const auto Kind = Native->WorkspaceLocation().kind_;
-    if (!Native->IsSearchResults() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
+    if (!Native->IsSearchResults() && !Native->IsRecycleView() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
     const auto SourceIndex = [](QModelIndex At) {
         while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(At.model())) At = Proxy->mapToSource(At);
         return At;
@@ -3585,12 +3586,21 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                 QCoreApplication::sendEvent(Watched, &Release);
                 resetRenameClicks();
                 auto* Mime = new hc::ui::FileDragMime(Paths);
+                // 휴지통에서 끌면 원래 이름으로 꺼낸다. 이때만 이동도 허용한다.
+                const auto* Listing = qobject_cast<CFSModel*>(model_);
+                const bool FromBin = Listing && Listing->IsRecycleView();
+                if (FromBin) Mime->SetNameMap(hc::recycle::FileNameMap(Paths));
                 auto* Drag = new QDrag(this); Drag->setMimeData(Mime);
                 Mime->setData("application/x-hypercommander-drag-button", Button == Qt::RightButton ? "right" : "left");
                 Mime->setData("application/x-hypercommander-source-panel", FilePanelDragToken(this).toUtf8());
                 // Explorer must copy a left drag even on the same volume.
-                Drag->exec(Button == Qt::RightButton ? Qt::CopyAction | Qt::MoveAction | Qt::LinkAction : Qt::CopyAction, Qt::CopyAction);
+                if (FromBin) Drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::MoveAction);
+                else Drag->exec(Button == Qt::RightButton ? Qt::CopyAction | Qt::MoveAction | Qt::LinkAction : Qt::CopyAction, Qt::CopyAction);
                 Drag->deleteLater();
+                // 탐색기가 옮겨 간 항목의 기록을 지운다. 그대로 있는 항목은 건드리지 않는다.
+                // 탐색기는 놓은 뒤에 따로 옮기므로 끌기가 끝난 시점에는 아직 남아 있을 수 있다.
+                if (FromBin) for (const int Delay : {0, 3000, 20000})
+                    QTimer::singleShot(Delay, qApp, [Paths] { (void)QtConcurrent::run([Paths] { hc::recycle::ForgetTaken(Paths); }); });
                 // The shell target performs a move; never remove source files here.
                 return true;
             }
@@ -3721,7 +3731,11 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         }
         Paths.removeDuplicates();
         auto Allowed = Drop->possibleActions() & (Qt::CopyAction | Qt::MoveAction | Qt::LinkAction);
-        if (!rightDrop_) Allowed &= Qt::CopyAction;
+        const auto Offered = Allowed;
+        const bool FromBin = !Paths.isEmpty() && std::all_of(Paths.begin(), Paths.end(), [](const auto& Path) { return hc::recycle::Locate(Path).kind_ == hc::recycle::Place::Kind::Item; });
+        const bool KeepSource = Drop->modifiers().testFlag(Qt::ControlModifier);
+        // 휴지통에서 꺼내는 끌기는 이동이 기본이고 Ctrl 을 누르면 복사다. 그 밖의 왼쪽 끌기는 언제나 복사한다.
+        if (!rightDrop_) Allowed &= FromBin && !KeepSource && Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::CopyAction;
         const auto Reject = [&] {
             Drop->setDropAction(Qt::IgnoreAction);
             // Keep a valid payload's entry accepted so later DragMove events
@@ -3748,6 +3762,22 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         const auto SourcePanel = Drop->mimeData()->data("application/x-hypercommander-source-panel");
         const bool SamePanel = (!SourcePanel.isEmpty() && SourcePanel == FilePanelDragToken(this).toUtf8())
             || (Source && (Source == this || (PanelFor(Source) && PanelFor(Source) == PanelFor(this))));
+        // 휴지통은 이동만 받는다. HC 에서 끈 파일은 놓은 뒤 확인을 받고 보낸다.
+        auto* Listing = qobject_cast<CFSModel*>(model_);
+        if (const auto Bin = hc::recycle::ViewOf(Listing)) {
+            const bool Internal = !SourcePanel.isEmpty() || Source;
+            const bool Takes = Bin.kind_ == hc::recycle::PanelView::Kind::Drive || Bin.kind_ == hc::recycle::PanelView::Kind::Everywhere;
+            if (!Takes || SamePanel || FromBin || KeepSource || Paths.isEmpty() || !(Internal || Offered.testFlag(Qt::MoveAction))) { Reject(); return true; }
+            if (Event->type() == QEvent::Drop) {
+                rightDrop_ = false;
+                auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+                if (!Bridge) { Drop->ignore(); return true; }
+                Bridge->DropToBin(Paths, Listing);
+            }
+            // 원본을 지우는 일은 HC 의 작업이 한다. 끌어온 프로그램이 다시 지우면 안 된다.
+            Drop->setDropAction(!Offered.testFlag(Qt::MoveAction) ? Qt::CopyAction : Event->type() == QEvent::Drop ? Qt::TargetMoveAction : Qt::MoveAction);
+            Drop->accept(); return true;
+        }
         const auto Destination = FileDropDirectory(Index, SamePanel);
         const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) {
             return Destination.compare(Path, Qt::CaseInsensitive) == 0 || Destination.startsWith(Path + '/', Qt::CaseInsensitive);
@@ -3791,6 +3821,11 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
 
         qDebug() << __FUNCTION__ << " : " << KeyEvent << KeyEvent->text();
 
+        // 휴지통 목록에서만 Ctrl+R 은 복원이다. 다른 목록에서는 설정한 명령 그대로다.
+        if (KeyEvent->key() == Qt::Key_R && KeyEvent->modifiers() == Qt::ControlModifier) {
+            const auto* Listing = qobject_cast<CFSModel*>(model_); auto* Bridge = StCommandMgr->Bridge();
+            if (Listing && Bridge && Listing->IsRecycleView()) { Bridge->ExecuteCommand("hc.recycle.restore", retrieveCursorIndex()); return true; }
+        }
         if( StCommandMgr->ProcessKeyPressEvent( KeyEvent, retrieveCursorIndex() ) == true )
             return true;
         // Configured commands take priority over the legacy Ctrl+A fallback.
@@ -4400,13 +4435,14 @@ struct AutomaticColumnQuery {
     QByteArray signature_;
 };
 
-std::optional<AutomaticColumnQuery> automaticColumnQuery(const QString& Path, quint64 Generation, bool BeforeListing)
+std::optional<AutomaticColumnQuery> automaticColumnQuery(const CFSModel& Model, const QString& Path, bool BeforeListing)
 {
     AutomaticColumnQuery Query;
     const auto Committed = hc::settings::AppSettings().CommittedObject();
     Query.columns_ = Committed["columns"].toObject();
     Query.policy_ = Query.columns_.value(hc::columns::AutoSelectionKey).toObject();
     Query.library_ = hc::columns::WithBuiltInProfiles(Query.columns_.value("ColumnsV2/Profiles").toObject());
+    if (Model.RecycleOthers()) hc::columns::ShowRecycleOwner(Query.library_);
     Query.colors_ = Committed["options"].toObject()["fileColorRules"].toObject();
     QJsonObject ResolvedSignature;
     for (const auto& Value : Query.policy_.value("rules").toArray()) {
@@ -4422,7 +4458,7 @@ std::optional<AutomaticColumnQuery> automaticColumnQuery(const QString& Path, qu
         Query.resolved_.insert(Token.token_, Resolved);
         ResolvedSignature[Token.token_] = Resolved;
     }
-    Query.signature_ = QByteArray::number(Generation) + Path.toUtf8() + QJsonDocument(Query.policy_).toJson(QJsonDocument::Compact)
+    Query.signature_ = QByteArray::number(Model.DirectoryGeneration()) + Path.toUtf8() + QJsonDocument(Query.policy_).toJson(QJsonDocument::Compact)
         + QJsonDocument(Query.library_).toJson(QJsonDocument::Compact) + QJsonDocument(Query.colors_).toJson(QJsonDocument::Compact)
         + QJsonDocument(ResolvedSignature).toJson(QJsonDocument::Compact);
     return Query;
@@ -4492,7 +4528,7 @@ void CGridView::connectAutomaticColumns(CFSModel* Model)
         [this, Model](const QString& Path, CFSModel::DirectoryColumnSelector& Select) {
             if (model_ != Model || !canSelectAutomaticColumns() || Model->IsSearchResults() || Model->HasPlaceholder()) return;
             hc::startup::Span Trace("listing.columns.plan");
-            const auto Query = automaticColumnQuery(Path, Model->DirectoryGeneration(), true);
+            const auto Query = automaticColumnQuery(*Model, Path, true);
             if (!Query) return;
             const auto Generation = automaticColumnsGeneration_;
             const auto Previous = ColumnProfile();
@@ -4548,8 +4584,8 @@ void CGridView::requestAutomaticColumns()
 {
     auto* Model = qobject_cast<CFSModel*>(model_);
     if (!Model || Model->IsLoading() || Model->HasPlaceholder() || Model->IsSearchResults() || !canSelectAutomaticColumns()) return;
-    const auto Path = QString::fromStdString(Model->WorkspaceLocation().root_);
-    auto Query = automaticColumnQuery(Path, Model->DirectoryGeneration(), false);
+    const auto Path = Model->ColumnPolicyPath();
+    auto Query = automaticColumnQuery(*Model, Path, false);
     if (Query->signature_ == automaticColumnsSignature_) return;
     automaticColumnsSignature_ = std::move(Query->signature_);
     automaticColumnsStop_.request_stop(); automaticColumnsStop_ = std::stop_source{};

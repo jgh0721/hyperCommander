@@ -20,7 +20,8 @@ namespace hc::operations
     enum class FileOperation { Copy, Move, Delete, MakeDirectory, Rename };
     enum class DeleteMode { Permanent, Recycle };
     enum class ReadOnlyPolicy { Ask, Allow, Skip };
-    enum class ConflictPolicy { Ask, Replace, Skip, Number, RecycleIdentical };
+    // KeepBoth: 이름이 겹친 파일에 "이름 (2)" 를 붙여 둘 다 남긴다( offerKeepBoth_ 인 작업에서만 ).
+    enum class ConflictPolicy { Ask, Replace, Skip, Number, RecycleIdentical, KeepBoth };
     // A rule resolves the whole group before submitting a native operation.
     // Callers without that evidence may never fall back to Ask or Replace.
     constexpr bool RequiresGroupResolution(ConflictPolicy Policy)
@@ -76,6 +77,12 @@ namespace hc::operations
         std::uint64_t bytesPerSecondLimit_ = 0; // Zero means unlimited, per job.
         // Optional single-selection output name for copy/move.
         std::string destinationName_;
+        // 휴지통에서 꺼내기: 이동에서도 들어오는 파일에 새 이름을 붙이는 선택과 '모두 둘 다 남기기' 를 준다.
+        bool offerKeepBoth_ = false;
+        // 화면에 보일 작업 종류. 없으면 operation_ 으로 정한다.
+        std::optional<JobKind> presentation_;
+        // 작업이 어떤 결과로든 끝날 때 작업 스레드에서 한 번 부른다( 다시 시도할 때마다 한 번 ).
+        std::function<void()> finished_;
         std::size_t maxEntries_ = std::numeric_limits<std::size_t>::max();
         std::size_t maxDepth_ = 32;
         std::uint64_t maxBytes_ = std::numeric_limits<std::uint64_t>::max();

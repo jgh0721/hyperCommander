@@ -4,6 +4,7 @@
 #include <QSet>
 #include <QWinEventNotifier>
 #include <QElapsedTimer>
+#include <QFileSystemWatcher>
 
 #include "columnMgr.hpp"
 #include "commonLibs/columns/columnQueryEngine.hpp"
@@ -166,6 +167,22 @@ public:
     void ClearPlaceholder();
     bool HasPlaceholder() const { return placeholder_.has_value(); }
     bool HasNavigationFallback() const { return recoveryLocation_.has_value(); }
+    // 휴지통 폴더를 원래 이름으로 보는 중인가. 삭제한 폴더 안이나 실제 파일 구조로 볼 때는 거짓이다.
+    bool IsRecycleView() const;
+    // $I · $R 을 그대로 보여 준다. 휴지통 폴더를 벗어나면 풀린다.
+    // 지금 위치를 원래 이름으로 보이는가. 읽는 중에도 답이 같아 화면이 미리 바뀐다.
+    bool UsesRecycleView() const { return recycleProvider(WorkspaceLocation()) != nullptr; }
+    bool RecycleRaw() const { return recycleRaw_; }
+    void SetRecycleRaw(bool Raw);
+    // 다른 사용자의 휴지통( 보기 · 영구 삭제만 ).
+    bool RecycleOthers() const { return recycleOthers_; }
+    void SetRecycleOthers(bool Others);
+    // 모든 드라이브의 휴지통에서 들어온 폴더 안인가. 위로 가면 그 목록으로 돌아간다.
+    // 관리자 권한으로 읽는 동안 도우미를 잡고 있는다. 휴지통을 떠나면 놓는다.
+    void OpenRecycleOthers(std::shared_ptr<hc::permissions::DirectoryElevationSession> Session);
+    bool RecycleFromAllDrives() const { return recycleFromAllDrives_; }
+    // 자동 열 구성의 폴더 조건이 보는 경로. 휴지통 보기는 언제나 "…\$Recycle.Bin" 이다.
+    QString ColumnPolicyPath() const { return columnPolicyPath(WorkspaceLocation()); }
     using CFsModelT::ChangeDirectory;
     void ChangeDirectory(const QString& Child) override;
     hc::storage::Result<hc::storage::Unit> EnterFile(const QModelIndex& Index, std::function<void()> BeforeMount = {});
@@ -583,6 +600,14 @@ private:
     std::optional<hc::storage::Error> navigationError_;
     std::function<void()> failedNavigationRetry_;
     bool elevatedDirectoryRequest_ = false;
+    bool recycleRaw_ = false, recycleOthers_ = false, recycleFromAllDrives_ = false;
+    std::unique_ptr<QFileSystemWatcher> recycleWatch_;
+    std::shared_ptr<hc::storage::IStorageProvider> recycleProvider(const hc::storage::Locator& At) const;
+    QString columnPolicyPath(const hc::storage::Locator& At) const;
+    // 감시와 폴더 확인에 쓰는 실제 폴더. 휴지통 보기는 내 SID 폴더다.
+    QString watchedFolder(const hc::storage::Locator& At) const;
+    void normalizeRecyclePath();
+    void watchRecycleFolders(const hc::storage::Locator& At);
     std::shared_ptr<hc::permissions::DirectoryElevationSession> elevatedDirectorySession_;
     QVector<nsHC::TySpFileSystem>    acceptedRoots_;
     QString                         acceptedPath_;

@@ -988,7 +988,8 @@ void QMainUI::initialize()
         const auto Previous = ColumnSettings.Object();
         auto Columns = ColumnSettings.Read(hc::settings::Section::Columns).toObject();
         QHash<QString, QString> ResolvedFolders;
-        for (const auto& Value : Columns[hc::columns::AutoSelectionKey].toObject()["rules"].toArray()) {
+        // [] 로 읽으면 빈 항목이 생겨, 새로 설치했을 때 아래 이관이 이미 정해 둔 조건으로 본다.
+        for (const auto& Value : Columns.value(hc::columns::AutoSelectionKey).toObject()["rules"].toArray()) {
             const auto Token = hc::shell::ParseFolderToken(Value.toObject()["path"].toString());
             if (!ResolvedFolders.contains(Token.token_) && Token.kind_ != hc::shell::FolderToken::Kind::None && Token.kind_ != hc::shell::FolderToken::Kind::Invalid)
                 ResolvedFolders[Token.token_] = hc::shell::ResolveFolderToken(Token).path_;
@@ -996,9 +997,10 @@ void QMainUI::initialize()
         // 다운로드 세트와 평면 폴더 기본 제공 세트는 각각 한 번만 이관한다.
         const bool Downloads = hc::columns::MigrateDownloadsColumnSet(Columns, hc::shell::ResolveKnownFolderPath(QUuid("{374DE290-123F-4565-9164-39C4925E467B}")), ResolvedFolders);
         const bool Flat = hc::columns::MigrateFlatColumnSets(Columns);
+        const bool Recycle = hc::columns::MigrateRecycleColumnSet(Columns);
         const auto Tags = ColumnSettings.Read(hc::settings::Section::General).toObject()["tags"].toObject();
         const bool Audio = hc::meta::TagsEnabled(Tags) && hc::columns::MigrateAudioColumnSet(Columns);
-        if (Downloads || Flat || Audio) {
+        if (Downloads || Flat || Recycle || Audio) {
             if (!ColumnSettings.Put(hc::settings::Section::Columns, Columns) || !ColumnSettings.Commit()) ColumnSettings.Replace(Previous);
         }
     }

@@ -205,6 +205,10 @@ namespace hc::ui
             Set(ErrorKind::Unavailable, QObject::tr("태그를 읽을 파일을 열 수 없습니다."));
         else if (Code == "tag-cancelled")
             Set(ErrorKind::Cancelled, QObject::tr("태그 읽기를 취소했습니다."));
+        else if (Code == "recycle-destination")
+            Set(ErrorKind::Unsupported, QObject::tr("휴지통 안에는 복사하거나 새로 만들 수 없습니다. Windows 휴지통은 이동만 받습니다."), QObject::tr("파일은 바뀌지 않았습니다."));
+        else if (Code == "recycle-item-locked" || Code == "recycle-write-denied")
+            Set(ErrorKind::Unsupported, QObject::tr("휴지통에 있는 항목은 바꿀 수 없습니다."), QObject::tr("먼저 원래 위치로 복원하세요."));
         else if (Code == "tag-format")
             Set(ErrorKind::Unsupported, QObject::tr("태그 읽기를 지원하지 않는 형식입니다."));
         else if (Code == "photoshop-composite-absent")

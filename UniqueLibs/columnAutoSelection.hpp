@@ -116,6 +116,44 @@ inline bool MigrateDownloadsColumnSet(QJsonObject& Columns, const QString& Downl
     Migrations.append("downloads-set-1"); Columns["ColumnsV2/Migrations"] = Migrations;
     return true;
 }
+// 휴지통 보기는 언제나 "…\$Recycle.Bin" 으로 물어본다( CFSModel::ColumnPolicyPath ). 실제 파일 구조로 볼 때는 맞지 않는다.
+inline bool MigrateRecycleColumnSet(QJsonObject& Columns) {
+    auto Migrations = Columns.value("ColumnsV2/Migrations").toArray();
+    if (Migrations.contains("recycle-set-1")) return false;
+    const auto Library = Columns.value("ColumnsV2/Profiles").toObject();
+    // 이전 판은 새로 설치했을 때 빈 조건을 저장했다. 없는 것과 같게 본다.
+    auto Policy = Columns.value(AutoSelectionKey).toObject();
+    if (Policy.isEmpty()) Policy = EmptyAutoSelection();
+    auto Rules = Policy["rules"].toArray(); const auto Id = IdText(RecycleProfileId);
+    // 세트가 저장되어 있는지는 보지 않는다. 바로 앞의 다운로드 세트 이관이 기본 제공 세트를 모두 저장한다.
+    bool Exists = false;
+    for (const auto& Value : Rules) Exists |= Value.toObject()["profile"] == QJsonValue(Id);
+    if (!Exists && Policy["version"] == QJsonValue(1) && Policy["rules"].isArray() && Rules.size() < 128) {
+        if (Rules.isEmpty()) Policy["enabled"] = true;
+        // 다른 규칙( * 등 )보다 먼저 본다. 이 경로는 휴지통 보기에서만 생긴다.
+        Rules.prepend(QJsonObject{{"enabled", true}, {"profile", Id}, {"path", "*\\$Recycle.Bin"}, {"group", ""}, {"percent", 50}});
+        Policy["rules"] = Rules; Columns[AutoSelectionKey] = Policy; Columns["ColumnsV2/Profiles"] = WithBuiltInProfiles(Library);
+    }
+    Migrations.append("recycle-set-1"); Columns["ColumnsV2/Migrations"] = Migrations;
+    return true;
+}
+// 다른 사용자의 휴지통에서는 원래 위치 자리에 지운 사용자를 보인다. 저장된 세트는 바꾸지 않는다.
+inline void ShowRecycleOwner(QJsonObject& Library)
+{
+    const auto Key = IdText(RecycleProfileId);
+    auto Profile = DecodeProfile(Library.value(Key).toObject());
+    if (!Profile) return;
+    const auto Column = [&](const char* Field) { return std::ranges::find(Profile->columns_, QString(Field), &ColumnDefinition::fieldId_); };
+    const auto Folder = Column("file.recycle.folder"), Owner = Column("file.recycle.owner");
+    if (Folder == Profile->columns_.end() || Owner == Profile->columns_.end()) return;
+    // 사용자가 지운 사용자 열을 직접 보이게 했으면 그대로 둔다.
+    if (std::ranges::any_of(Owner->widths_, [](const auto& Width) { return !Width.hidden_; })) return;
+    Owner->widths_ = Folder->widths_;
+    for (auto& Width : Owner->widths_) Width.hidden_ = false;
+    for (auto& Width : Folder->widths_) Width.hidden_ = true;
+    std::iter_swap(Folder, Owner);
+    Library[Key] = EncodeProfile(*Profile);
+}
 inline QString ProfileRuleSummary(const QUuid& Id, const QJsonObject& Policy, const QJsonObject& Colors,
     const QVector<hc::shell::KnownFolderChoice>& Choices) {
     QStringList Parts;

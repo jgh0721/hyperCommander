@@ -27,6 +27,8 @@
 #include <QPainter>
 #include <QStyle>
 #include "columnPluginFields.hpp"
+#include "recycle/recycleColumns.hpp"
+#include "recycle/recycleProvider.hpp"
 #include "commonLibs/columns/sortSnapshotSource.hpp"
 #include "commonLibs/columns/luaColumns.hpp"
 #include "commonLibs/columns/columnSort.hpp"
@@ -265,7 +267,7 @@ hc::columns::GroupValue CFSModel::groupValue(const hc::columns::ColumnDefinition
     const auto& Field = Definition.fieldId_;
     const auto Mode = groupingModes_.value(Definition.id_, QStringLiteral("value"));
     GroupValue Value;
-    if (IsGroupingDate(Field)) {
+    if (IsGroupingDate(Field) && Field != "file.recycle.deleted") {
         // These dates are already in the published row, including for non-native providers.
         // Group sort and group construction read them repeatedly without needing the row's path.
         const bool Modified = Field == "file.modified";
@@ -838,12 +840,13 @@ void CFSModel::updateDirectoryWatchBusy()
 
 bool CFSModel::UsesDetailedDirectoryWatch() const
 {
-    return watchEnabled_ && tracker_->NotificationsAvailable() && !elevatedDirectorySession_ && !searchResults_;
+    // 휴지통 보기에서는 $R 하나의 변화가 $I 와 짝을 이룬다. 이름 하나씩 고치지 않고 목록을 다시 만든다( $I 는 다시 읽지 않는다 ).
+    return watchEnabled_ && tracker_->NotificationsAvailable() && !elevatedDirectorySession_ && !searchResults_ && !IsRecycleView();
 }
 
 bool CFSModel::ApplyWatchedFileJob(const QStringList& RemovedNames, bool ChangesMetadata)
 {
-    if ((!watchEnabled_ && !watchRetained_) || elevatedDirectorySession_ || searchResults_ || !tracker_->CoversNames()
+    if ((!watchEnabled_ && !watchRetained_) || elevatedDirectorySession_ || searchResults_ || IsRecycleView() || !tracker_->CoversNames()
         || (ChangesMetadata && !tracker_->CoversMetadata()) || !pageSource_) return false;
     // 다른 프로그램을 쓰는 동안에는 감시가 멈춰 있어 통지가 목록에 반영되지 않는다.
     // 숨은 탭은 다시 선택할 때 모아 둔 통지를 처리하므로 여기서 읽지 않는다.
@@ -867,7 +870,7 @@ void CFSModel::configureDirectoryWatch(const hc::storage::Locator& Location)
 {
     const auto Root = GetRoot();
     using hc::storage::LocatorKind;
-    const auto Path = QDir::toNativeSeparators(QString::fromStdString(Location.root_));
+    const auto Path = watchedFolder(Location);
     const auto Parts = QDir::fromNativeSeparators(Path).split('/', Qt::SkipEmptyParts);
     const bool NativeKind = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb;
     const bool SharePath = Path.startsWith("\\\\") && Parts.size() >= 2;
@@ -1214,7 +1217,104 @@ void CFSModel::ChangeDirectory(const QString& Child)
         RestoreWorkspaceLocation(this, Target);
         return;
     }
+    const auto Leaving = Child == ".." && !recycleRaw_ ? hc::recycle::Locate(GetCurrentPathWithRoot()) : hc::recycle::Place{};
+    if (Leaving.kind_ == hc::recycle::Place::Kind::Item && recycleFromAllDrives_) {
+        SetRoot(nsHC::TySpFileSystem(new nsHC::CFSShell(FOLDERID_RecycleBinFolder)));
+        SetCurrentPath("\\");
+        setProperty("hc.parentFocusName", hc::recycle::LeafName(Leaving.item_)); setProperty("hc.parentNavigation", true);
+        setProperty("hc.parentFocusPath", Leaving.item_);
+        Refresh();
+        return;
+    }
     CFsModelT::ChangeDirectory(Child);
+    // 목록의 이름은 원래 이름이라 디스크 이름으로는 떠난 폴더를 찾지 못한다.
+    if (Leaving.kind_ == hc::recycle::Place::Kind::Item) setProperty("hc.parentFocusPath", Leaving.item_);
+}
+
+bool CFSModel::IsRecycleView() const
+{
+    return !searchResults_ && !placeholder_ && !recoveryLocation_ && hc::recycle::IsViewProvider(acceptedProvider_.get());
+}
+
+void CFSModel::SetRecycleRaw(bool Raw)
+{
+    if (recycleRaw_ == Raw) return;
+    recycleRaw_ = Raw; if (Raw) recycleOthers_ = false;
+    Refresh();
+}
+
+void CFSModel::SetRecycleOthers(bool Others)
+{
+    if (recycleOthers_ == Others) return;
+    recycleOthers_ = Others; if (Others) recycleRaw_ = false;
+    Refresh();
+}
+
+void CFSModel::OpenRecycleOthers(std::shared_ptr<hc::permissions::DirectoryElevationSession> Session)
+{
+    recycleOthers_ = true; recycleRaw_ = false;
+    elevatedDirectorySession_ = std::move(Session);
+    Refresh();
+}
+
+std::shared_ptr<hc::storage::IStorageProvider> CFSModel::recycleProvider(const hc::storage::Locator& At) const
+{
+    using namespace hc::recycle;
+    if (recycleRaw_ || (At.kind_ != hc::storage::LocatorKind::Local && At.kind_ != hc::storage::LocatorKind::Shell)) return {};
+    const auto Folder = At.kind_ == hc::storage::LocatorKind::Local && At.nesting_.empty() ? Locate(QString::fromStdString(At.root_)) : Place{};
+    const bool Everywhere = IsShellBin(At);
+    if (!Everywhere && Folder.kind_ != Place::Kind::Root && Folder.kind_ != Place::Kind::User) return {};
+    if (!hc::settings::AppSettings().CommittedObject()["options"].toObject()["recycleView"].toBool(hc::defaults::DefaultValue("options/recycleView").toBool())) return {};
+    if (recycleOthers_) return OtherUsersProvider();
+    return Everywhere || Folder.IsView() ? ViewProvider() : nullptr;
+}
+
+QString CFSModel::columnPolicyPath(const hc::storage::Locator& At) const
+{
+    const auto Path = QString::fromStdString(At.root_);
+    if (recycleProvider(At)) return hc::recycle::IsShellBin(At) ? QStringLiteral("*\\$Recycle.Bin") : hc::recycle::Locate(Path).RootPath();
+    return recycleRaw_ && hc::recycle::Locate(Path).kind_ == hc::recycle::Place::Kind::Root ? Path + QStringLiteral("\\.") : Path;
+}
+
+QString CFSModel::watchedFolder(const hc::storage::Locator& At) const
+{
+    const auto Path = QDir::toNativeSeparators(QString::fromStdString(At.root_));
+    if (hc::recycle::IsShellBin(At) || recycleOthers_ || !recycleProvider(At)) return Path;
+    const auto Own = hc::recycle::OwnFolder(hc::recycle::Locate(Path).volume_);
+    // 아직 아무것도 지우지 않은 드라이브에는 내 폴더가 없다. 상위 폴더를 보고 있으면 생기는 순간을 안다.
+    return QFileInfo::exists(Own) ? Own : Path;
+}
+
+void CFSModel::normalizeRecyclePath()
+{
+    using hc::recycle::Place;
+    const auto Root = GetRoot();
+    if (!Root || (Root->GetFeatures() & nsHC::FS_FEA_PACK)) return;
+    const auto At = Root->ReadLocation(retrieveRootWithPath());
+    if (hc::recycle::IsShellBin(At)) { recycleRaw_ = false; recycleFromAllDrives_ = false; return; }
+    const auto Folder = At.kind_ == hc::storage::LocatorKind::Local ? hc::recycle::Locate(QString::fromStdString(At.root_)) : Place{};
+    if (Folder.kind_ == Place::Kind::None) { recycleRaw_ = recycleOthers_ = recycleFromAllDrives_ = false; return; }
+    if (Folder.kind_ == Place::Kind::Item || Folder.kind_ == Place::Kind::Inside) {
+        // 읽는 동안 vecFs_ 는 이미 새 위치다. 떠나온 곳은 마지막으로 받아들인 위치에 남아 있다.
+        if (!acceptedRoots_.isEmpty() && hc::recycle::IsViewProvider(acceptedProvider_.get()))
+            recycleFromAllDrives_ = hc::recycle::IsShellBin(acceptedRoots_.back()->ReadLocation(acceptedPath_));
+        return;
+    }
+    recycleFromAllDrives_ = false;
+    // 내 SID 폴더는 휴지통 자체와 같은 목록이다. 한 단계로 보여 위로 가기가 드라이브 루트로 이어지게 한다.
+    if (Folder.kind_ == Place::Kind::User && (Folder.Own() || recycleOthers_) && recycleProvider(At))
+        SetCurrentPath(Folder.RootPath().mid(Root->GetRoot().size()));
+}
+
+void CFSModel::watchRecycleFolders(const hc::storage::Locator& At)
+{
+    const bool Watched = watchEnabled_ && hc::recycle::IsShellBin(At) && recycleProvider(At);
+    if (!Watched) { recycleWatch_.reset(); return; }
+    const auto Folders = hc::recycle::LastSummary(At).folders_;
+    if (recycleWatch_ && recycleWatch_->directories() == Folders) return;
+    recycleWatch_ = std::make_unique<QFileSystemWatcher>();
+    if (!Folders.isEmpty()) recycleWatch_->addPaths(Folders);
+    connect(recycleWatch_.get(), &QFileSystemWatcher::directoryChanged, this, [this] { tracker_->Invalidate(); });
 }
 
 bool CFSModel::PutMetadata(const hc::storage::EntrySnapshot& Entry, const QMap<QString, QString>& Values, quint64 Generation)
@@ -1423,15 +1523,18 @@ void CFSModel::refreshProvider()
     navigationStop_.request_stop();
     navigationStop_ = std::stop_source{};
     const auto Generation = ++generation_;
+    normalizeRecyclePath();
     const auto TargetRoots = vecFs_;
     const auto TargetPath = path_;
     const auto TargetFullPath = retrieveRootWithPath();
     const auto Root = GetRoot();
     if (!Root) return;
     const auto Location = Root->ReadLocation(retrieveRootWithPath());
-    const auto Provider = Root->ReadProvider();
+    const auto Bin = recycleProvider(Location);
+    const auto Provider = Bin ? Bin : Root->ReadProvider();
+    const auto WatchedFolder = watchedFolder(Location);
     const bool ReusedArchive = Location.kind_ == LocatorKind::Archive && Provider == acceptedProvider_;
-    const auto Session = Location.kind_ == LocatorKind::Local && elevatedDirectorySession_
+    const auto Session = Location.kind_ == LocatorKind::Local && elevatedDirectorySession_ && !Bin
         && elevatedDirectorySession_->Contains(QString::fromStdString(Location.root_)) ? elevatedDirectorySession_ : nullptr;
     const auto Key = hc::workspace::LocationKey(Location);
     if (tracker_->LocationKey() != Key) retainDirectoryListing();
@@ -1482,8 +1585,8 @@ void CFSModel::refreshProvider()
     using ReadResult = Result<Listing>;
     const auto Rules = fileColorRules_; const auto RuleGeneration = fileRuleLoadGeneration_; const bool Dark = colorScheme_.IsDarkMode;
     DirectoryColumnSelector Select;
-    if (!automaticRefresh_ && (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb))
-        emit PrepareDirectoryColumns(QString::fromStdString(Location.root_), Select);
+    if (!automaticRefresh_ && (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb || Bin))
+        emit PrepareDirectoryColumns(columnPolicyPath(Location), Select);
     auto Compare = pageComparison(TargetFullPath);
     bool Fallback = !Compare.HasValue();
     if (Fallback) Compare = pageComparison(TargetFullPath, true);
@@ -1502,7 +1605,7 @@ void CFSModel::refreshProvider()
         for (const auto Row : Order) PreviousRows.push_back(*vecNode_[Row]->storageEntry_);
     }
     const auto Query = pageQuery_; const auto Match = pageMatch_; const auto ShowHidden = pageShowHidden_;
-    const bool Native = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb;
+    const bool Native = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb || Bin;
     const auto TextOptions = sortTextOptions();
     bool PrepareNameRanks = Native && hasPlainNameColumn(columnView_);
     const auto DeltaBase = automaticRefresh_ && !PageWasBusy && Location.kind_ == LocatorKind::Local
@@ -1510,12 +1613,12 @@ void CFSModel::refreshProvider()
         && Sorts == pageSorts_ && property("hc.snapshotLocation").toString() == hc::workspace::LocationKey(Location)
         ? pageView_ : std::shared_ptr<PagedEntryIndex>{};
     auto* Watcher = new QFutureWatcher<ReadResult>(this);
-    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity] {
+    connect(Watcher, &QFutureWatcher<ReadResult>::finished, this, [this, Watcher, Generation, TargetRoots, TargetPath, Provider, Location, Query, Match, ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, InBin = bool(Bin)] {
         auto Result = Watcher->future().takeResult();
         Watcher->deleteLater();
         const bool Defer = Result.HasValue() && Result.Value().page_.entries_.size() > IndexedOrderThreshold;
         auto Apply = [this, Result = std::move(Result), Generation, TargetRoots, TargetPath, Provider, Location, Query, Match,
-            ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity]() mutable {
+            ShowHidden, Display, Append, RuleGeneration, Dark, ReusedArchive, DeltaBase, TextOptions, CachedIdentity, InBin]() mutable {
             if (Generation != generation_) return;
             const auto EndAutomatic = qScopeGuard([this] { automaticRefresh_ = false; });
             loading_ = false;
@@ -1569,7 +1672,7 @@ void CFSModel::refreshProvider()
             acceptedProvider_ = Provider;
             // A tab retains its approved subtree session across refreshes and child
             // navigation. Publishing a location outside it releases the helper.
-            elevatedDirectorySession_ = Result.Value().session_;
+            if (!InBin || !recycleOthers_) elevatedDirectorySession_ = Result.Value().session_;
             pageSource_ = Result.Value().source_; pageView_ = Result.Value().view_;
             pageSorts_ = Sorts; completedSorts_ = Sorts;
             appendOrder_ = Append;
@@ -1582,6 +1685,7 @@ void CFSModel::refreshProvider()
             setProperty("hc.snapshotLocation", hc::workspace::LocationKey(Location));
             SetWatchEnabled(watchEnabled_, watchRetained_);
             tracker_->CompleteListing();
+            watchRecycleFolders(Location);
             emit PageChanged();
             emit sigRefreshCompleted();
             const auto Notify = IsRoot() && (GetRoot()->GetFeatures() & nsHC::FS_FEA_PACK)
@@ -1593,7 +1697,7 @@ void CFSModel::refreshProvider()
         if (Defer) applyListingWhenIdle(std::move(Apply), Generation);
         else Apply();
     });
-    Watcher->setFuture(QtConcurrent::run([Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, Select = std::move(Select), TargetFullPath, Sorts, Fallback, SharedRead, CachedSource, CachedIdentity, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
+    Watcher->setFuture(QtConcurrent::run([Provider, Location, Context, Compare, Query, Match, ShowHidden, Elevated, Session, Append, Previous, SortPrevious, Rules, Dark, DeltaBase, TextOptions, PrepareNameRanks, Select = std::move(Select), TargetFullPath, Sorts, Fallback, SharedRead, CachedSource, CachedIdentity, WatchedFolder, RemoteCoverage, PreviousRows = std::move(PreviousRows)]() mutable -> ReadResult {
         // Only provider ownership and immutable values enter this worker.
         try
         {
@@ -1607,7 +1711,7 @@ void CFSModel::refreshProvider()
             if (RemoteCoverage) RemoteCoverage->WaitForWatch(Context.stopToken_);
             if (CachedSource) {
                 if (const auto Failure = Context.Check(Provider->Id())) return *Failure;
-                if (!QtDirectoryTracker::HasDirectoryIdentity(QString::fromStdString(Location.root_), CachedIdentity))
+                if (!QtDirectoryTracker::HasDirectoryIdentity(WatchedFolder, CachedIdentity))
                     return Error{ErrorCategory::StaleRevision, "history-directory-identity"};
             }
             auto Source = CachedSource ? RawListing(CachedSource)
@@ -1734,7 +1838,12 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
         const auto& Def = Binding.definition_;
         return Def.fieldId_ == u"file.type" || Def.sortField_ == u"file.type" || Def.template_.contains(u"file.type");
     });
-    const auto MakeRow = [Bindings, Parent, Types](const hc::storage::EntrySnapshot& Entry) {
+    // 폴더 크기도 휴지통의 기록에서 온다. 일반 폴더를 정렬하면서 힌트를 찾지 않게 필요할 때만 읽는다.
+    const bool Recycled = std::any_of(Bindings.begin(), Bindings.end(), [](const auto& Binding) {
+        const auto& Def = Binding.definition_;
+        return Def.fieldId_.startsWith(u"file.recycle.") || Def.sortField_.startsWith(u"file.recycle.") || Def.template_.contains(u"file.recycle.");
+    }) || Parent.contains(QLatin1String(hc::recycle::ShellLocation), Qt::CaseInsensitive) || hc::recycle::Locate(Parent).IsView();
+    const auto MakeRow = [Bindings, Parent, Types, Recycled](const hc::storage::EntrySnapshot& Entry) {
         FileSnapshot Item; Item.name_ = QString::fromStdString(Entry.name_); Item.attributes_ = Entry.attributes_;
         Item.directory_ = Entry.directory_; Item.parentPath_ = Parent;
         if (!Entry.directory_) Item.size_ = Entry.size_;
@@ -1745,6 +1854,7 @@ hc::storage::Result<hc::storage::PagedEntryIndex::Less> CFSModel::listingCompari
             if (Ok) Item.accessed_ = QDateTime::fromMSecsSinceEpoch(Time);
         }
         if (Types) Item.typeDescription_ = hc::storage::NativeTypeDescription(Entry);
+        if (Recycled) hc::recycle::FillColumns(Item, Entry);
         SortRow Row; Row.directory_ = Entry.directory_; Row.id_ = hc::workspace::SelectionKey(Entry);
         for (const auto& Binding : Bindings) {
             const auto Resolve = [&](const QString& Field) { return hc::columns::Resolve(Field, Item); };
@@ -3210,6 +3320,8 @@ void CFSModel::RequestDirectorySizes(const QModelIndexList& Entries, bool Automa
     const auto Mode = Options["folderSizeMode"].toString(hc::defaults::DefaultValue("options/folderSizeMode").toString());
     const auto Location = WorkspaceLocation();
     if (Automatic && !hc::folders::Automatic(Mode, Location)) return;
+    // 지운 폴더의 크기는 휴지통 기록에 있다. 따로 청할 때만 다시 센다.
+    if (Automatic && IsRecycleView()) return;
     const bool UseIndex = !searchResults_ && Options["folderSizeUseEverything"].toBool(hc::defaults::DefaultValue("options/folderSizeUseEverything").toBool())
         && !isNetworkLocation(Location)
         && (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb);

@@ -2,6 +2,8 @@
 #include "solFavoriteDirMgr.hpp"
 #include "shellFolderToken.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/commandUiBridge.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 
 #include "commandMgr.hpp"
 #include "UIs/dlgFavoriteDir.hpp"
@@ -297,6 +299,11 @@ void CFavoriteDirMgr::createShellPaths(QMenu* Menu)
         auto* Action = Parent->addAction(Choice.Name);
         Action->setData(Choice.Id);
         connect(Action, &QAction::triggered, this, [Choice] {
+            // 휴지통은 설정한 범위로 연다. 네트워크 위치처럼 드라이브를 정할 수 없으면 모든 드라이브를 보인다.
+            if (Choice.Id == "recycleBin" && hc::settings::AppSettings().CommittedObject()["options"].toObject()["recycleFavorite"].toString(hc::defaults::DefaultValue("options/recycleFavorite").toString()) == "drive")
+                if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Action("hc.recycle.open") && Bridge->Action("hc.recycle.open")->isEnabled()) {
+                    Bridge->ExecuteCommand("hc.recycle.open"); return;
+                }
             const auto Path = ResolveShellPath(Choice.Id);
             if (Path.isEmpty()) {
                 hc::ui::MessageDialog::warning(nullptr, tr("셸 경로"), tr("%1 경로를 찾을 수 없습니다.").arg(Choice.Name));
