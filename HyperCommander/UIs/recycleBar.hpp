@@ -49,6 +49,8 @@ public:
     // 작업 결과나 막은 이유. 닫거나 다른 곳으로 옮기면 사라진다.
     void ShowResult(RecycleNotice Notice);
     void ClearResult();
+    // 위의 도구 줄 · 경로 줄과 좌우 끝을 맞춘다.
+    void SetInset(int Left, int Right);
     const std::optional<RecycleNotice>& Result() const { return result_; }
 
 signals:
@@ -63,6 +65,7 @@ private:
     fm::ui::Button* add(const QString& Id, const QString& Label, QChar Key);
     void refresh();
     void fit();
+    void applyMetrics();
     void fillMenu(QMenu* Menu);
     void rebuildNotices();
     QString caption(const QString& Label, QChar Key) const;
@@ -76,6 +79,7 @@ private:
     std::vector<RecycleNotice> standing_;
     std::optional<RecycleNotice> result_;
     std::vector<QPointer<QWidget>> banners_;
+    int left_ = 0, right_ = 0;
 };
 
 // 목록 자리를 덮는 빈 화면: 비어 있는 휴지통, 관리자 권한이 필요한 휴지통.

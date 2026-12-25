@@ -25,6 +25,7 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QAbstractButton>
 #include <QEvent>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -81,6 +82,9 @@ RecycleBar::RecycleBar(QWidget* Parent) : QWidget(Parent)
     });
     Row->addWidget(more_);
     layout_->addWidget(row_);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &RecycleBar::applyMetrics);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, &RecycleBar::applyMetrics);
+    applyMetrics();
     hide();
 }
 
@@ -92,6 +96,30 @@ fm::ui::Button* RecycleBar::add(const QString& Id, const QString& Label, QChar K
     row_->layout()->addWidget(Button);
     entries_.push_back({Button, Id, Label, Key});
     return Button;
+}
+
+void RecycleBar::SetInset(int Left, int Right)
+{
+    left_ = Left; right_ = Right;
+    applyMetrics();
+}
+
+// 도구 줄 · 경로 줄과 같은 띠다( 시안 .bbar ): 단추와 범위 세그먼트는 높이와 글꼴이 같다.
+// 세그먼트는 디자인이 정한 높이를, 단추는 글자 높이를 따르므로 큰 쪽을 양쪽에 똑같이 건다.
+void RecycleBar::applyMetrics()
+{
+    const auto Segments = scope_->segmentButtons();
+    if (Segments.isEmpty()) return;
+    const bool Paper = fm::style::themeColorsFor(this).isPaperFluent();
+    QList<QAbstractButton*> Buttons{more_};
+    for (const auto& Entry : entries_) Buttons.append(Entry.button_);
+    int Height = Segments.front()->sizeHint().height();
+    for (auto* Button : Buttons) { Button->setFont(fm::style::pixelFont(QFont(), 12)); Height = std::max(Height, Button->sizeHint().height()); }
+    for (auto* Button : Buttons + Segments) Button->setFixedHeight(Height);
+    row_->layout()->setContentsMargins(left_, 0, right_, 0); row_->layout()->setSpacing(Paper ? 8 : 4);
+    if (Paper) row_->setFixedHeight(std::max(32, Height));
+    else { row_->setMinimumHeight(0); row_->setMaximumHeight(QWIDGETSIZE_MAX); }
+    fit();
 }
 
 QString RecycleBar::caption(const QString& Label, QChar Key) const { return withKey(Label, Key, state_.active_); }
@@ -114,9 +142,11 @@ void RecycleBar::refresh()
     {
         const QSignalBlocker Blocker(scope_);
         const QStringList Names{caption(tr("이 드라이브"), 'I'), caption(tr("모든 드라이브"), 'L')};
-        if (scope_->items() != Names) scope_->setItems(Names);
+        const bool Renamed = scope_->items() != Names;
+        if (Renamed) scope_->setItems(Names);
         scope_->setCurrentIndex(state_.kind_ == Kind::Everywhere ? 1 : 0);
         for (auto* Button : scope_->segmentButtons()) Button->setFocusPolicy(Qt::TabFocus);
+        if (Renamed) applyMetrics();   // 조각을 새로 만들었다
     }
     more_->setText(caption(tr("더 보기"), 'M'));
     row_->setVisible(List);
@@ -129,11 +159,12 @@ void RecycleBar::fit()
     if (state_.kind_ != Kind::Drive && state_.kind_ != Kind::Everywhere) return;
     // 좁으면 글자를 줄이지 않고 범위 전환부터 차례로 '더 보기' 에 옮긴다.
     const std::vector<QWidget*> Order{scope_, entries_[2].button_, entries_[1].button_};
+    const int Room = width() - left_ - right_;
     int Needed = more_->sizeHint().width();
     for (const auto& Entry : entries_) Needed += Entry.button_->sizeHint().width() + row_->layout()->spacing();
     Needed += scope_->sizeHint().width() + row_->layout()->spacing() * 2;
     for (auto* Widget : Order) {
-        const bool Fits = Needed <= width();
+        const bool Fits = Needed <= Room;
         if (!Fits) Needed -= Widget->sizeHint().width() + row_->layout()->spacing();
         if (Widget->isVisibleTo(row_) != Fits) Widget->setVisible(Fits);
     }

@@ -25063,6 +25063,31 @@ private slots:
         for (const auto* Id : {"hc.file.rename", "hc.file.batchRename", "hc.file.edit", "hc.file.mkdir", "hc.file.new", "hc.clipboard.paste", "hc.archive.create"}) QTRY_VERIFY2(!Bridge->Action(Id)->isEnabled(), Id);
         for (const auto* Id : {"hc.file.copy", "hc.file.move", "hc.file.delete", "hc.clipboard.copy", "hc.viewer.open", "hc.recycle.restore"}) QTRY_VERIFY2(Bridge->Action(Id)->isEnabled(), Id);
         captureRecycle(main_, "view-list");
+        // 휴지통 줄의 단추와 범위 세그먼트는 디자인과 글꼴 크기가 바뀌어도 높이 · 글꼴이 같고, 좌우 끝이 위의 도구 줄과 맞는다.
+        {
+            auto& Theme = fm::style::ThemeManager::instance(); const auto Design = Theme.design(); const int Px = Theme.uiFontPx(); const auto Size = main_->size();
+            const auto Back = qScopeGuard([&] { Theme.setDesign(Design); Theme.setUiFontPx(Px); main_->resize(Size); QTest::qWait(50); });
+            main_->resize(2400, Size.height());
+            const auto* Row = Panel.panel_->findChild<QWidget*>("hc.recycle.row"); const auto* Drive = Panel.panel_->findChild<QWidget*>("hc.panelDrive"); const auto* Modes = Panel.panel_->findChild<QWidget*>("hc.panelViewMode");
+            QVERIFY(Row && Drive && Modes);
+            const auto Edge = [&](const QWidget* Widget, bool Right) { return Widget->mapTo(Panel.panel_, QPoint(Right ? Widget->width() : 0, 0)).x(); };
+            for (const auto Look : {hc::theme::ProductDesign, fm::style::Design::Standard, fm::style::Design::Watercolor}) for (const int Font : {15, 13, 20, 24}) {
+                Theme.setDesign(Look); Theme.setUiFontPx(Font); QTest::qWait(60);
+                QList<QAbstractButton*> Buttons; for (auto* Button : Row->findChildren<QAbstractButton*>()) if (Button->isVisible()) Buttons << Button;
+                const auto Where = QStringLiteral("디자인 %1 글꼴 %2").arg(int(Look)).arg(Font).toUtf8();
+                // 복원 · 모두 복원 · 비우기 · 두 조각 · 더 보기. 창은 화면보다 넓어지지 않으므로 좁은 화면의 큰 글꼴에서는 범위부터 메뉴로 옮겨 간다.
+                QVERIFY2(Buttons.size() == 6 || (Font > 15 && Buttons.size() == 4), QByteArray(Where + " 단추 " + QByteArray::number(Buttons.size()) + " 폭 " + QByteArray::number(Row->width())));
+                std::ranges::sort(Buttons, {}, [&](const QWidget* Button) { return Edge(Button, false); });
+                for (const auto* Button : Buttons) {
+                    const QByteArray Text = Where + ' ' + Button->text().toUtf8() + ' ' + QByteArray::number(Button->height()) + '/' + QByteArray::number(Buttons.front()->height());
+                    QVERIFY2(Button->height() == Buttons.front()->height() && Button->mapTo(Row, QPoint()).y() == Buttons.front()->mapTo(Row, QPoint()).y(), Text);
+                    QVERIFY2(qFuzzyCompare(Button->font().pointSizeF(), Buttons.front()->font().pointSizeF()), Text);
+                    QVERIFY2(Button->height() >= Button->fontMetrics().height() + 2, Text);
+                }
+                QCOMPARE(Edge(Buttons.front(), false), Edge(Drive, false)); QCOMPARE(Edge(Buttons.back(), true), Edge(Modes, true));
+                captureRecycle(main_, QStringLiteral("bar-%1-%2").arg(int(Look)).arg(Font).toUtf8().constData());
+            }
+        }
         // 이름 변경 키를 눌러도 편집이 시작되지 않는다.
         QVERIFY(Bridge->ExecuteCommand("hc.file.rename", Panel.view_->ViewIndex(Panel.Index("report.txt")))); QTest::qWait(150); QVERIFY(!Panel.view_->IsEditing());
         // 지운 폴더 안: 원래 이름의 탭과 경로, 폴더 전체 복원.
@@ -25096,9 +25121,20 @@ private slots:
         QVERIFY2(quiet(), uiState());
         // 복원한 뒤 커서가 옮겨 간 항목도 바로 복원할 수 있다.
         QTRY_VERIFY_WITH_TIMEOUT(recycleButton(Panel.panel_, "hc.recycle.restore") && recycleButton(Panel.panel_, "hc.recycle.restore")->isEnabled(), 5000);
-        QVERIFY(BinFiles::Put(Bin.Path("docs\\image.png"), "newer")); Panel.Select({}, "image.png"); QVERIFY(Bridge->ExecuteCommand("hc.recycle.restore", Panel.view_->ViewIndex(Panel.Index("image.png"))));
+        QVERIFY(BinFiles::Put(Bin.Path("docs\\image.png"), "newer")); Panel.Select({}, "image.png");
+        // 앞 복원의 변경으로 목록을 다시 읽는 동안에는 제품이 명령을 받지 않는다. 다 읽은 그 자리에서 바로 보낸다.
+        QTRY_VERIFY_WITH_TIMEOUT(!Panel.model_->IsLoading() && Panel.view_->CursorIndexForMenu().isValid(), 10000);
+        QVERIFY(Bridge->ExecuteCommand("hc.recycle.restore", Panel.view_->ViewIndex(Panel.Index("image.png"))));
         const auto Prompt = [&]() -> QDialog* { for (auto* Dialog : main_->findChildren<QDialog*>("hc.jobs.interaction")) if (Dialog->isVisible()) return Dialog; return nullptr; };
-        QVERIFY2(QTest::qWaitFor([&] { return Prompt() != nullptr; }, 15000), uiState()); auto* Keep = Prompt()->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(hc::operations::InteractionChoice::RenameIncoming)));
+        const auto Left = [&] {
+            QStringList Text{"목록=" + namesOf(Panel).join(',')}; const auto Cursor = Panel.view_->CursorIndexForMenu(); Text << "커서=" + Cursor.data().toString();
+            QStringList Chosen; for (const auto& At : Panel.view_->SelectedSourceIndexes()) Chosen << Panel.model_->GetName(At); Text << "선택=" + Chosen.join(',');
+            Text << "휴지통=" + QDir(Bin.folder_).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot).join(',') << "원래=" + QDir(Bin.Path("docs")).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).join(',');
+            for (const auto* Label : Panel.panel_->findChildren<QLabel*>()) if (Label->isVisible() && !Label->text().isEmpty()) Text << Label->text().left(60);
+            Text << "읽는 중=" + QString::number(Panel.model_->IsLoading()) << "알림=" + main_->statusBar()->currentMessage();
+            return Text.join(" ; ").toUtf8() + " | " + uiState();
+        };
+        QVERIFY2(QTest::qWaitFor([&] { return Prompt() != nullptr; }, 15000), Left()); auto* Keep = Prompt()->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(hc::operations::InteractionChoice::RenameIncoming)));
         QVERIFY(Keep && Keep->isDefault()); QCOMPARE(Prompt()->findChild<QLabel*>("hc.jobs.interaction.heading")->text(), QStringLiteral("원래 위치에 같은 이름의 항목이 있습니다."));
         captureRecycle(Prompt(), "restore-conflict"); Keep->click();
         QTRY_COMPARE_WITH_TIMEOUT(BinFiles::Get(Bin.Path("docs\\image (2).png")), QByteArray("image"), 15000); QCOMPARE(BinFiles::Get(Bin.Path("docs\\image.png")), QByteArray("newer"));

@@ -2473,6 +2473,7 @@ void CmpPanel::applyChromeMetrics()
         const auto Inset = tabs_->layout()->contentsMargins();
         pathRow_->layout()->setContentsMargins(Inset.left(), 0, Inset.right(), Paper ? 8 : 0);
         pathRow_->layout()->setSpacing(Paper ? 8 : 2);
+        if (recycleBar_) recycleBar_->SetInset(Inset.left(), Inset.right());
     }
     if (Paper) {
         ui.lblVolumeStatus->setFont(fm::style::pixelFont(font(), 12));
