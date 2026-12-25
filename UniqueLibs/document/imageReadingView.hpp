@@ -158,6 +158,9 @@ class ImageReadingView final : public QAbstractScrollArea
     void rebuild(bool KeepAnchor = true);
     void request(const Placement &Place, const QRect &Tile);
     void prefetch();
+    std::optional<int> missingAhead() const;
+    bool readsPrivately() const;
+    static constexpr int PagesAhead = 5;
     void expandSubpages();
     struct RenderWork
     {

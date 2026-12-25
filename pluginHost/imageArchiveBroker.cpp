@@ -170,6 +170,8 @@ struct ImageArchiveBroker::State
             token_ = QUuid::createUuid().toString(QUuid::Id128);
     std::mutex mutex_;
     QSet<QString> roots_, files_;
+    // Paths already resolved to an allowed file. On a server each resolution takes several round trips.
+    QSet<QString> resolved_;
     std::shared_ptr<ArchiveEpoch> epoch_ = std::make_shared<ArchiveEpoch>();
     std::vector<std::shared_ptr<ArchiveEpoch>> retired_;
     std::list<std::pair<HANDLE, std::stop_source>> active_;
@@ -178,13 +180,20 @@ struct ImageArchiveBroker::State
 
     bool allowed(const QString &Path)
     {
+        {
+            std::lock_guard Lock(mutex_);
+            if (resolved_.contains(Path)) return true;
+        }
         const QFileInfo File(Path);
         const auto Canonical = File.canonicalFilePath();
         if (Canonical.isEmpty() || !File.isFile())
             return false;
         std::lock_guard Lock(mutex_);
-        return files_.contains(Canonical.toCaseFolded()) ||
-               roots_.contains(QFileInfo(Canonical).absolutePath().toCaseFolded());
+        if (!files_.contains(Canonical.toCaseFolded()) &&
+            !roots_.contains(QFileInfo(Canonical).absolutePath().toCaseFolded()))
+            return false;
+        resolved_.insert(Path);
+        return true;
     }
     bool trusted(HANDLE Pipe) const
     {
@@ -326,6 +335,11 @@ void ImageArchiveBroker::State::serve(std::stop_token Stop, HANDLE Raw)
         const auto Request = Document.object();
         if (Request["token"].toString() != token_) return;
         if (Request["automatic"].toBool()) ConfigureImagePreviewRead(Context);
+        const auto Front = Request.contains("front") ? WireUnsigned(Request["front"]) : Result<std::uint64_t>(std::uint64_t(0));
+        if (!Front.HasValue()) return;
+        // The viewer may ask for less than the policy of this program, never name a folder.
+        if (Front.Value() || Request["private"].toBool())
+            Context.contentCache_ = ContentCachePolicy{{}, 0, false, Request["private"].toBool(), Front.Value()};
         if (!answer(Stop, Pipe, Payload, Request, std::move(Context))) return;
     }
 }
@@ -528,6 +542,7 @@ void ImageArchiveBroker::Clear()
         std::lock_guard Lock(state_->mutex_);
         state_->files_.clear();
         state_->roots_.clear();
+        state_->resolved_.clear();
         Stop = state_->epoch_->stop_;
         state_->retired_.push_back(std::exchange(state_->epoch_, std::make_shared<ArchiveEpoch>()));
     }

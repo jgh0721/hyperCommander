@@ -1,4 +1,5 @@
 ﻿#include "sevenZipBackend.hpp"
+#include "remoteArchiveFile.hpp"
 #include "zipxVolumes.hpp"
 #include "zipRemoteEdit.hpp"
 #include "commonLibs/system/protectedData.hpp"
@@ -123,7 +124,7 @@ public:
             try { if (FinishVerification(*finalDigest_) != S_OK) state_->Fail(Failure("7zip-input-digest")); }
             catch (...) { state_->Fail(Failure("7zip-input-digest")); }
         }
-        for (const auto& Part : parts_) CloseHandle(Part.handle_);
+        for (const auto& Part : parts_) if (!Part.remote_) CloseHandle(Part.handle_);
     }
     bool BindPlannedSource(const QString& Path, const ArchiveUpdate::NativeSource& Metadata, QByteArray* Digest) {
         BY_HANDLE_FILE_INFORMATION Info{};
@@ -163,6 +164,18 @@ public:
         const auto Width = QFileInfo(Path).suffix().size();
         do {
             if (state_->Check() != S_OK) return false;
+            if (bufferRemoteReads_ && state_->context_.contentCache_) {
+                const auto& Policy = *state_->context_.contentCache_;
+                auto Remote = RemoteArchiveFile::Open(Name, Policy);
+                if (!Remote) return parts_.size() >= RequiredPart && GetLastError() == ERROR_FILE_NOT_FOUND;
+                const auto Size = Policy.frontBytes_ ? std::min(Policy.frontBytes_, Remote->Size()) : Remote->Size();
+                if (Size > INT64_MAX - size_) return false;
+                if (FirstInfo && parts_.empty()) *FirstInfo = Remote->Info();
+                parts_.push_back({INVALID_HANDLE_VALUE, size_, Size, std::move(Remote)}); size_ += Size;
+                if (!Split) return true;
+                Name = Path.left(Path.size() - Width) + QString::number(++Number).rightJustified(Width, '0');
+                continue;
+            }
             const auto Handle = CreateFileW(reinterpret_cast<const wchar_t*>(hc::storage::native::FilePath(Name).utf16()), GENERIC_READ, FILE_SHARE_READ,
                 nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
             if (Handle == INVALID_HANDLE_VALUE) return parts_.size() >= RequiredPart && GetLastError() == ERROR_FILE_NOT_FOUND;
@@ -187,6 +200,13 @@ public:
             return finishRead(Data, Count, Done);
         }
         for (const auto& Part : parts_) if (position_ >= Part.offset_ && position_ - Part.offset_ < Part.size_) {
+            if (Part.remote_) {
+                std::uint32_t Count = 0;
+                const auto At = position_ - Part.offset_;
+                if (!Part.remote_->Read(At, Data, UInt32(std::min<uint64_t>(Size, Part.size_ - At)), Count,
+                    [this] { return state_->Check(position_) != S_OK; })) return HRESULT_FROM_WIN32(GetLastError());
+                return finishRead(Data, Count, Done);
+            }
             LARGE_INTEGER At{}; At.QuadPart = position_ - Part.offset_;
             // Coalesce adjacent small decoder reads over SMB. Random probes and
             // large requests go straight to the handle without speculative I/O.
@@ -243,6 +263,10 @@ public:
         position_ = 0;
     }
     uint64_t Size() const { return size_; }
+    void ReadsDirectory() const { for (const auto& Part : parts_) if (Part.remote_) Part.remote_->ReadsDirectory(); }
+    // The directory has been read. What follows are the entries themselves.
+    void ReadsEntries() const { for (const auto& Part : parts_) if (Part.remote_) Part.remote_->ReadsEntries(); }
+    std::shared_ptr<RemoteArchiveFile> Remote() const { return parts_.empty() ? nullptr : parts_.front().remote_; }
     uint64_t PartOffset(unsigned Number) const { return parts_.at(Number - 1).offset_; }
 private:
     HRESULT finishRead(const void* Data, UInt32 Count, UInt32* Done) {
@@ -267,7 +291,7 @@ private:
     uint64_t recorded_ = 0;
     ContentSha256 hash_;
     QByteArray digest_, captured_;
-    struct Part { HANDLE handle_; uint64_t offset_, size_; };
+    struct Part { HANDLE handle_; uint64_t offset_, size_; std::shared_ptr<RemoteArchiveFile> remote_ = {}; };
     std::vector<Part> parts_;
     QByteArray readBuffer_;
     uint64_t bufferedAt_ = 0, lastReadEnd_ = UINT64_MAX;
@@ -622,6 +646,7 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
         }
         GUID Class{}; memcpy(&Class, Id.bstrVal, sizeof(Class));
         if (Create(&Class, &IID_IInArchive, reinterpret_cast<void**>(&Value->archive_.value_)) != S_OK) continue;
+        Value->input_->ReadsDirectory();
         const auto Code = Value->archive_->Open(Value->input_.value_, Scan ? nullptr : &StartOnly, Value->callback_.value_);
         if (Code != S_OK && Value->state_->attempts_ > FirstAttempt && Value->state_->attempts_ < 104
             && (!Value->state_->error_ || Value->state_->error_->category_ == ErrorCategory::AccessDenied)) {
@@ -643,7 +668,9 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
         if (Value->state_->volumeError_) return *Value->state_->volumeError_;
         if (!Value->state_->selectedVolume_.isEmpty() && !Value->state_->selectedSeen_)
             return Failure("7zip-volume-not-in-set:" + Value->state_->selectedVolume_.toStdString(), ErrorCategory::InvalidRequest);
-        Property Errors; if (Value->archive_->GetArchiveProperty(kpidErrorFlags, &Errors) != S_OK || Errors.Number())
+        // The end is missing on purpose when only the front was asked for.
+        const bool Front = Context.contentCache_ && Context.contentCache_->frontBytes_ && Value->input_->Remote();
+        Property Errors; if (Value->archive_->GetArchiveProperty(kpidErrorFlags, &Errors) != S_OK || (Errors.Number() && !Front))
             return Value->state_->volumeError_.value_or(Failure("7zip-archive-errors:" + std::to_string(Errors.Number())));
         if (Value->archive_->GetNumberOfItems(&Value->count_) != S_OK) return Failure("7zip-item-count");
         Property IsVolume; if (Value->archive_->GetArchiveProperty(kpidIsVolume, &IsVolume) == S_OK && IsVolume.Boolean()) Value->state_->volumeSet_ = true;
@@ -713,6 +740,11 @@ private:
 class Backend final : public IArchiveBackend {
 public:
     explicit Backend(HMODULE Module) : module_(Module) {}
+    // A stored listing brings the reader here without one, so every way to a book goes through this.
+    void KeepOpen(const std::string& Path, const OperationContext& Context) {
+        if (!Context.contentCache_ || !Context.contentCache_->keepOpen_ || !hc::storage::native::ServerLocation({hc::storage::LocatorKind::Local, Path})) return;
+        if (auto File = RemoteArchiveFile::Open(QString::fromStdString(Path), *Context.contentCache_)) book_ = RemoteArchiveFile::Keeper(std::move(File));
+    }
     Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Path, bool Test, OperationContext Context) override {
         auto Value = Open(module_, std::move(Path), Context); if (!Value.HasValue()) return Value.Failure();
         return std::unique_ptr<IArchiveListing>(new Listing(module_, std::move(Value.Value()), Test));
@@ -738,6 +770,7 @@ public:
         if (!QFileInfo(PathTo).isAbsolute() || PathTo.contains(QChar::Null)) return Failure("7zip-output-path", ErrorCategory::InvalidRequest);
         QFile File(PathTo); if (!File.open(QIODevice::WriteOnly | QIODevice::Truncate)) return Failure("7zip-output-open");
         auto Cleanup = qScopeGuard([&] { File.close(); File.remove(); });
+        Archive.input_->ReadsEntries();
         auto Done = hc::plugins::Extract(Archive, *Selected, Expected, &File, false);
         if (!Done.HasValue()) {
             if (!RetryPassword(Done.Failure(), Archive.state_->attempts_, Expected.encrypted_)) return Done;
@@ -825,6 +858,8 @@ public:
     }
 private:
     HMODULE module_;
+    // The book this worker serves. It is still known when its pages are read after the listing.
+    RemoteArchiveFile::Keeper book_;
 };
 #include "sevenZipMsi.inl"
 #undef HC_COM_REFS

@@ -143,8 +143,17 @@ Result<std::unique_ptr<Package>> Load(const std::string& Path, OperationContext 
     } catch (const Error& E) { return E; }
 }
 bool IsMsi(HMODULE Module, const std::string& Path, OperationContext Context) {
-    QFile Probe(QString::fromStdString(Path));
-    if (!Probe.open(QIODevice::ReadOnly) || Probe.read(8) != QByteArray::fromHex("d0cf11e0a1b11ae1")) return false;
+    const auto Signature = QByteArray::fromHex("d0cf11e0a1b11ae1");
+    if (Context.contentCache_) {
+        // The same open file serves the archive reader right after this.
+        const auto Shared = std::make_shared<State>(); Shared->context_ = Context;
+        Com<Input> Probe{new Input(Shared)};
+        QByteArray Start(Signature.size(), '\0'); UInt32 Count = 0;
+        if (!Probe->Open(QString::fromStdString(Path)) || Probe->Read(Start.data(), UInt32(Start.size()), &Count) != S_OK || Start != Signature) return false;
+    } else {
+        QFile Probe(QString::fromStdString(Path));
+        if (!Probe.open(QIODevice::ReadOnly) || Probe.read(Signature.size()) != Signature) return false;
+    }
     auto Value = Open(Module, Path, Context); if (!Value.HasValue() || Value.Value()->format_ != "compound") return false;
     Property Extension;
     return Value.Value()->archive_->GetArchiveProperty(kpidExtension, &Extension) == S_OK && Extension.Text() == "msi";
@@ -214,6 +223,7 @@ class Adapter final : public IArchiveBackend {
 public:
     explicit Adapter(HMODULE Module) : module_(Module), raw_(std::make_shared<Backend>(Module)) {}
     Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Path, bool Test, OperationContext Context) override {
+        raw_->KeepOpen(Path, Context);
         if (!IsMsi(module_, Path, Context)) return raw_->Enumerate(std::move(Path), Test, Context);
         auto Raw = Headers(*raw_, Path, Test, Context); if (!Raw.HasValue()) return Raw.Failure();
         for (const auto& H : Raw.Value()) if (H.name_ == Root || H.name_.starts_with(std::string(Root) + '/')) return Bad("reserved-browse-path");
@@ -303,6 +313,7 @@ public:
         return Ordered.Save(To.path());
     }
     Result<std::unique_ptr<IArchiveReadSession>> OpenReadSession(std::string Path, std::vector<uint32_t> Ordinals, OperationContext Context) override {
+        raw_->KeepOpen(Path, Context);
         if (IsMsi(module_, Path, Context)) return Failure("archive-stream-unsupported", ErrorCategory::Unsupported);
         return raw_->OpenReadSession(std::move(Path), std::move(Ordinals), Context);
     }
@@ -336,6 +347,6 @@ private:
         }
         if (!Output.flush()) return Bad("output-flush"); Cleanup.dismiss(); return Unit{};
     }
-    HMODULE module_; std::shared_ptr<IArchiveBackend> raw_;
+    HMODULE module_; std::shared_ptr<Backend> raw_;
 };
 }

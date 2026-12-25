@@ -30,12 +30,14 @@ namespace hc::plugins
             explicit Backend(ApprovedWcxOptions Options) : options_(std::move(Options)) {}
             Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Archive, bool Test, OperationContext Context) override
             {
+                configureCache(Context);
                 if (!Context.passwordPrompt_) Context.passwordPrompt_ = options_.passwordPrompt_;
                 auto Listed = read(Context, [&](IArchiveBackend& Host) { return Host.Enumerate(Archive, Test, Context); }); if (!Listed.HasValue()) return Listed.Failure();
                 return std::unique_ptr<IArchiveListing>(new PromptListing(std::move(Listed.Value()), Context.passwordPrompt_));
             }
             Result<Unit> Extract(std::string Archive, ArchiveHeader Expected, std::string Output, OperationContext Context) override
             {
+                configureCache(Context);
                 if (!Context.passwordPrompt_) Context.passwordPrompt_ = options_.passwordPrompt_;
                 auto Host = connect(Context); if (!Host.HasValue()) return Host.Failure();
                 return Host.Value()->Extract(std::move(Archive), std::move(Expected), std::move(Output), Context);
@@ -52,6 +54,7 @@ namespace hc::plugins
                 return Host.Value()->ExtractSelected(std::move(Archive), std::move(Directory), std::move(Indices), std::move(Context));
             }
             Result<std::unique_ptr<IArchiveReadSession>> OpenReadSession(std::string Archive,std::vector<std::uint32_t> Indices,OperationContext Context) override {
+                configureCache(Context);
                 if (!Context.passwordPrompt_) Context.passwordPrompt_=options_.passwordPrompt_;
                 return read(Context, [&](IArchiveBackend& Host) { return Host.OpenReadSession(Archive, Indices, Context); });
             }
@@ -70,6 +73,16 @@ namespace hc::plugins
                 package_.reset();
             }
         private:
+            void configureCache(OperationContext& Context) const
+            {
+                if (!options_.contentCache_) return;
+                auto Policy = *options_.contentCache_;
+                if (Context.contentCache_) {
+                    Policy.privateReading_ = Context.contentCache_->privateReading_;
+                    Policy.frontBytes_ = Context.contentCache_->frontBytes_;
+                }
+                Context.contentCache_ = std::move(Policy);
+            }
             // Denies writing and replacing the files of a bundled package, so that bytes hashed
             // under the lease need no second hash. Other plugins may be updated while they run.
             std::shared_ptr<packages::FileLease> lease(const OperationContext& Context) const

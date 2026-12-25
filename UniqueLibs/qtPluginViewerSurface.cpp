@@ -541,9 +541,11 @@ void QtPluginViewerSurface::poll()
             if (!Sent.HasValue()) clipboardToken_.clear();
         }
     }
-    if (!ready_ && Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_
+    const bool Extracting = Details.frontSequence_ && Details.frontSequence_ == preparedSequence_ && !Details.frontImage_.isEmpty();
+    if (!ready_ && Details.documentChannel_ && (Details.commandSequence_ >= preparedSequence_ || Extracting)
         && preparationImage_->isHidden()) {
-        const auto Image = hc::document::DecodeLoadingImageFrame(Details.documentState_["loadingImage"].toObject());
+        const auto Image = Extracting ? hc::document::DecodeLoadingImageFrame(Details.frontImage_, hc::document::FrontImageExtent)
+            : hc::document::DecodeLoadingImageFrame(Details.documentState_["loadingImage"].toObject());
         if (!Image.isNull()) {
             preparationImage_->setPixmap(QPixmap::fromImage(Image));
             preparationImage_->show();

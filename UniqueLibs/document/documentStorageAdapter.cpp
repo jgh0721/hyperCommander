@@ -351,7 +351,7 @@ namespace hc::document
         const QFileInfo FileInfo(Path);
         if(!FileInfo.isAbsolute())return Invalid("document-absolute-path-required");
         if(IsImageBook(Path)||FileInfo.isDir()) {
-            auto Book=OpenImageBook(Path,Context,false);if(!Book.HasValue())return Book.Failure();
+            auto Book=OpenImageBook(Path,Context,false,Preview,PreviewBounds);if(!Book.HasValue())return Book.Failure();
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
             TextInput Input;Input.path_=QFileInfo(Path).absoluteFilePath();Input.viewId_="image";Input.book_=Book.Value();
             // Books are read-only page sources. A content hash of the complete

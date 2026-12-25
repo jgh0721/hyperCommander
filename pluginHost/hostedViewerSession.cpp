@@ -3,6 +3,7 @@
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "documentViewerClient.hpp"
 #include "imageArchiveBroker.hpp"
+#include "nestedBookFront.hpp"
 #include "pipeChannel.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "commonLibs/document/documentStateProgress.hpp"
@@ -12,6 +13,8 @@
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
+#include "UniqueLibs/document/comicCache.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QFile>
 #include <QScopeGuard>
 #include "../commonLibs/Qt/sha256.hpp"
@@ -44,6 +47,11 @@ namespace hc::plugins
         {
             return Entry.locator_.kind_ == LocatorKind::Archive && !Entry.directory_
                 && ImageArchiveKindForPath(QString::fromUtf8(Entry.name_)) != ImageArchiveKind::None;
+        }
+        // Taking such a book out of its archive reads it over the network.
+        bool IsRemoteNestedBook(const EntrySnapshot& Entry)
+        {
+            return IsNestedBook(Entry) && native::ServerLocation({LocatorKind::Local, Entry.locator_.root_});
         }
         QJsonObject ReadingSource(const EntrySnapshot& Entry){
             // The leased file already contains the whole book. Binding its parent
@@ -458,6 +466,11 @@ namespace hc::plugins
                 { std::lock_guard Lock(State->mutex_); State->details_.preparationProgress_ = Progress; }
                 if (Observer) Observer(Progress);
             };
+            if (IsRemoteNestedBook(Entry)) {
+                // Opening it again, or the next one from the same archive, then needs less of the network.
+                Calls.contentCache_ = hc::document::ComicCachePolicy();
+                Calls.contentCache_->keepOpen_ = false;
+            }
             return Calls;
         };
         const auto ClearPreparation = [State] {
@@ -1046,7 +1059,20 @@ namespace hc::plugins
                             const bool DirectImage=bool(ArchiveBroker) && IsDirectNative(Input.source_->Describe());
                             if(!DirectBook && !DirectImage && !Materializer){auto Created=Factory();if(!Created.HasValue()){Result=Created.Failure();break;}Materializer=std::move(Created.Value());}
                             hc::document::ImageTraceSpan PrepareTrace("viewer.prepare-input",QString::fromUtf8(Input.source_->Describe().locator_.root_));
-                            auto Materialized = DirectBook?BorrowBook(Input.source_,Reading):DirectImage?BorrowNative(Input.source_,Reading):Materializer->Materialize({Input.source_, {}, {}}, PreparationContext(Reading, Input.source_->Describe())).get();
+                            MaterializationRequest Extraction{Input.source_, {}, {}};
+                            if (Replacing && IsRemoteNestedBook(Input.source_->Describe()) && NestedBookFront::Supports(QString::fromUtf8(Input.source_->Describe().name_))) {
+                                auto Front = std::make_shared<NestedBookFront>([&](const QString& File) {
+                                    auto Reply = Document->Execute({{"action", "frontImage"}, {"path", File}}, Reading);
+                                    if (!Reply.HasValue() || !Reply.Value()["accepted"].toBool()) return false;
+                                    std::lock_guard Lock(State->mutex_);
+                                    State->details_.frontImage_ = Reply.Value()["image"].toObject();
+                                    State->details_.frontSequence_ = Command->sequence_;
+                                    State->publish();
+                                    return true;
+                                });
+                                Extraction.onWritten_ = [Front](const std::vector<std::byte>& Bytes) { Front->Add(Bytes); };
+                            }
+                            auto Materialized = DirectBook?BorrowBook(Input.source_,Reading):DirectImage?BorrowNative(Input.source_,Reading):Materializer->Materialize(std::move(Extraction), PreparationContext(Reading, Input.source_->Describe())).get();
                             ClearPreparation();
                             if (!Materialized.HasValue()) { Result = Materialized.Failure(); break; }
                             const auto Entry = Input.source_->Describe();
@@ -1085,6 +1111,7 @@ namespace hc::plugins
                         if (Replacing && State->replaceable_) State->EndInput();
                     }
                     std::lock_guard Lock(State->mutex_); State->details_.commandSequence_ = Command->sequence_;
+                    State->details_.frontImage_ = {};
                     // Publish no old bootstrap state with the new completion
                     // sequence; the following poll supplies the new documents.
                     if (Command->command_ == 7 && Command->parameter_ == 1) {

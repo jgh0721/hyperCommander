@@ -133,6 +133,7 @@ private:
                         Result=Error; break;
                     }
                 }
+                Value.input_->ReadsEntries();
                 Com<Callback> Output{new Callback(*this,Value)};
                 const auto Code=Value.archive_->Extract(ordinals_.data(),UInt32(ordinals_.size()),0,Output.value_);
                 Result=Code==S_OK && !Value.state_->error_?hc::storage::Result<Unit>(Unit{}):hc::storage::Result<Unit>(Value.state_->Result(Code));

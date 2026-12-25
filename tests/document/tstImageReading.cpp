@@ -49,6 +49,7 @@
 #include "pluginHost/approvedWcxBackend.hpp"
 #include "pluginHost/archiveCodec.hpp"
 #include "pluginHost/imageArchiveBroker.hpp"
+#include "pluginHost/nestedBookFront.hpp"
 #include "commonLibs/document/imageVolume.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include "UniqueLibs/document/documentViewPane.hpp"
@@ -313,7 +314,7 @@ QJsonObject Document(const DocumentWorkspaceWidget &W)
 class ImageReadingTests : public QObject
 {
     Q_OBJECT
-    QTemporaryDir settings_;
+    QTemporaryDir settings_, comicCache_;
   private slots:
     void initTestCase()
     {
@@ -323,6 +324,81 @@ class ImageReadingTests : public QObject
         QCoreApplication::instance()->setProperty("documentViewsConfigDir",
                                                   settings_.path());
         QVERIFY(settings_.isValid());
+        QVERIFY(comicCache_.isValid());
+        qputenv("HC_COMIC_CACHE_DIR", comicCache_.path().toUtf8());
+    }
+    void remoteBookKeepsALocalCopy()
+    {
+        QTemporaryDir Root;
+        const auto Local = Root.filePath("book.cbz");
+        const auto Path = "//localhost/" + Local.left(1) + "$" + Local.mid(2);
+        {
+            QZipWriter Zip(Local); Zip.setCompressionPolicy(QZipWriter::NeverCompress);
+            for (int I = 0; I < 30; ++I) Zip.addFile(QString("%1.png").arg(I, 3, 10, QChar('0')), Png());
+            Zip.close();
+        }
+        if (!QFileInfo::exists(Path)) QSKIP("The administrative share of this computer is not available.");
+        const auto Copies = [&] { return QDir(comicCache_.path()).entryList({"*.hcblocks"}, QDir::Files).size(); };
+        const auto Clear = [&] {
+            for (const auto& Name : QDir(comicCache_.path()).entryList(QDir::Files)) QFile::remove(comicCache_.filePath(Name));
+            return Copies() == 0;
+        };
+        QTRY_VERIFY(Clear());
+        for (const bool Private : {true, false}) {
+            hc::storage::OperationContext Context;
+            Context.contentCache_.emplace().privateReading_ = Private;
+            auto Book = OpenImageBook(Path, Context);
+            QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
+            QVERIFY(Book.Value()->remote_); QCOMPARE(Book.Value()->private_.load(), Private);
+            QCOMPARE(Book.Value()->pages_.size(), 30);
+            // Forward, a jump, and back again.
+            for (const int Page : {0, 1, 2, 20, 21, 3, 0}) {
+                auto Read = ReadImagePage(Book.Value(), Page, {});
+                QVERIFY2(Read.HasValue(), Read.HasValue() ? "" : Read.Failure().code_.c_str());
+                QVERIFY(!Read.Value().image_.isNull());
+            }
+            QCOMPARE(Copies(), Private ? 0 : 1);
+            // Private reading that starts in the open book takes its copy away.
+            if (!Private) {
+                Book.Value()->private_ = true;
+                QVERIFY(ReadImagePage(Book.Value(), 10, {}).HasValue());
+            }
+            Book.Value().reset();
+            Book = std::shared_ptr<ImageBook>{};
+            QTRY_COMPARE(Copies(), 0);
+        }
+        // Nothing holds the archive after the last reader is gone.
+        QTRY_VERIFY(QFile::remove(Local) || !QFileInfo::exists(Local));
+        auto Same = OpenImageBook(Root.filePath("missing.cbz")); QVERIFY(!Same.HasValue());
+    }
+    void frontOfANestedBookShowsItsFirstPage()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("inner.zip");
+        QImage Large(900, 1300, QImage::Format_RGB32);
+        for (int Y = 0; Y < Large.height(); ++Y) for (int X = 0; X < Large.width(); ++X) Large.setPixel(X, Y, qRgb((X * 7 + Y) & 255, (Y * 3) & 255, (X * Y) & 255));
+        QByteArray Page; { QBuffer Buffer(&Page); Buffer.open(QIODevice::WriteOnly); QVERIFY(Large.save(&Buffer, "JPEG", 92)); }
+        for (const auto Policy : {QZipWriter::NeverCompress, QZipWriter::AlwaysCompress}) {
+            {
+                QZipWriter Zip(Path); Zip.setCompressionPolicy(Policy); Zip.addDirectory("pages"); Zip.addFile("pages/.hidden.jpg", "x"); Zip.addFile("info.txt", QByteArray(5000, 'a'));
+                for (int I = 0; I < 8; ++I) Zip.addFile(QString("pages/%1.jpg").arg(I), Page);
+                Zip.close();
+            }
+            QFile File(Path); QVERIFY(File.open(QIODevice::ReadOnly)); const auto Bytes = File.readAll();
+            QImage Shown; qsizetype Fed = 0; int Calls = 0;
+            plug::NestedBookFront Front([&](const QString& Name) { ++Calls; Shown = ReadFrontImage(Name, QSize(400, 400)); return !Shown.isNull(); });
+            for (qsizetype At = 0; At < Bytes.size(); At += 10000) {
+                const auto Part = Bytes.mid(At, 10000); const auto* Data = reinterpret_cast<const std::byte*>(Part.constData());
+                Front.Add(std::vector<std::byte>(Data, Data + Part.size())); if (Shown.isNull()) Fed = At + Part.size();
+            }
+            QCOMPARE(Calls, 1); QVERIFY(!Shown.isNull());
+            QVERIFY2(Fed < Bytes.size() / 4, qPrintable(QString("%1 of %2").arg(Fed).arg(Bytes.size())));
+            QVERIFY(Shown.width() <= 900 && Shown.height() >= 300);
+        }
+        // Anything else waits for the whole file.
+        int Calls = 0; plug::NestedBookFront Other([&](const QString&) { ++Calls; return true; });
+        Other.Add(std::vector<std::byte>(100000, std::byte{7})); QCOMPARE(Calls, 0);
+        QVERIFY(plug::NestedBookFront::Supports("a.CBZ") && !plug::NestedBookFront::Supports("a.rar"));
     }
     void watermarkCoordinatesAndPixels()
     {

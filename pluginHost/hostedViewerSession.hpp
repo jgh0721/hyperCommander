@@ -45,6 +45,9 @@ namespace hc::plugins
         bool externalArchive_ = false, externalArchiveClosed_ = false, externalArchiveDone_ = false;
         QString externalArchiveDraft_;
         QJsonObject documentState_, documentReply_;
+        // First page of a book that is still being taken out of another archive, for the open command frontSequence_.
+        QJsonObject frontImage_;
+        std::uint64_t frontSequence_ = 0;
     };
     class PluginViewerService;
     struct PluginViewerSelectionPolicy

@@ -4,15 +4,18 @@
 #include "HyperCommanderBuiltInPlugin/AlzEgg/builtinUnEgg.hpp"
 #include "HyperCommanderBuiltInPlugin/IsoImage/builtinIso.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/builtinSevenZip.hpp"
+#include "UniqueLibs/document/comicCache.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "commonLibs/plugins/archiveVolumeNames.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QJsonDocument>
 #include <QJsonArray>
+#include <QThreadPool>
 #include <QtEndian>
 #include <cstring>
 #include <algorithm>
@@ -45,6 +48,7 @@ std::shared_ptr<IArchiveBackend> MakeBuiltinImageArchiveBackend(ImageArchiveKind
     }
     if (!Options.approval_.approved_) return {};
     Options.passwordPrompt_ = std::move(Prompt);
+    Options.contentCache_ = hc::document::ComicCachePolicy();
     return MakeApprovedWcxBackend(std::move(Options));
 }
 
@@ -409,6 +413,10 @@ Result<ImageArchiveReply> CallImageArchive(const QJsonObject &Endpoint, QJsonObj
     const auto Address = Endpoint["address"].toString();
     Request["token"] = Endpoint["token"];
     if (Context.workload_.IsAutomatic()) Request["automatic"] = true;
+    if (Context.contentCache_) {
+        if (Context.contentCache_->privateReading_) Request["private"] = true;
+        if (Context.contentCache_->frontBytes_) Request["front"] = QString::number(Context.contentCache_->frontBytes_);
+    }
     const auto Packet = RequestPacket(Request);
     if (Packet.isEmpty()) return Failure("image-archive-request");
     auto Connection = ConnectionPool::Instance().Take(Address);
@@ -477,6 +485,11 @@ class CatalogStore final
         static CatalogStore Store;
         return Store;
     }
+    bool Contains(const QString &Path)
+    {
+        std::lock_guard Lock(mutex_);
+        return std::ranges::any_of(books_, [&](const Book &Item) { return Item.path_ == Path; });
+    }
     std::optional<QByteArray> Find(const QString &Path, const QByteArray &Identity, std::size_t Limit)
     {
         std::lock_guard Lock(mutex_);
@@ -532,21 +545,36 @@ Result<std::unique_ptr<ImageArchiveCatalog>> ImageArchiveCatalog::Open(const QSt
 {
     std::unique_ptr<ImageArchiveCatalog> Out(new ImageArchiveCatalog);
     Out->path_ = CatalogKey(Path);
-    Out->identity_ = CatalogIdentity(Path);
+    // On a file server every question about the file is a round trip. Without a
+    // stored listing to compare with, the reader does not wait for the answers.
+    const bool Remote = native::ServerLocation({LocatorKind::Local, Path.toStdString()});
+    if (Remote && !CatalogStore::Instance().Contains(Out->path_)) {
+        auto Answer = std::make_shared<std::promise<QByteArray>>();
+        Out->remoteIdentity_ = Answer->get_future().share();
+        QThreadPool::globalInstance()->start([Path, Answer] { Answer->set_value(CatalogIdentity(Path)); });
+    } else Out->identity_ = CatalogIdentity(Path);
     if (!Out->identity_.isEmpty())
         if (auto Stored = CatalogStore::Instance().Find(Out->path_, Out->identity_, Context.EnumerationLimit()))
         {
+            // Nobody needs to look at the front of an archive whose whole listing is here.
+            if (Context.contentCache_ && Context.contentCache_->frontBytes_) return Failure("image-archive-listing-known");
             Out->entries_ = std::move(*Stored);
             Out->complete_ = true;
             return Out;
         }
     // Names learned with a password stay with the reader that asked for it.
     Out->protected_ = std::make_shared<std::atomic_bool>(false);
-    if (!Context.passwordPrompt_) Out->identity_.clear();
+    // The front of an archive is not its listing.
+    if (!Context.passwordPrompt_ || (Context.contentCache_ && Context.contentCache_->frontBytes_)) Out->forget();
     auto Opened = Live(Out->watched(std::move(Context)));
     if (!Opened.HasValue()) return Opened.Failure();
     Out->live_ = std::move(Opened.Value());
     return Out;
+}
+void ImageArchiveCatalog::forget()
+{
+    identity_.clear();
+    remoteIdentity_ = {};
 }
 OperationContext ImageArchiveCatalog::watched(OperationContext Context) const
 {
@@ -574,7 +602,7 @@ void ImageArchiveCatalog::receive(std::size_t Count, OperationContext Context)
         }
         for (const auto &Entry : Page.Value().entries_)
         {
-            if (Entry.encrypted_ || Entry.rebuildEncrypted_) identity_.clear();
+            if (Entry.encrypted_ || Entry.rebuildEncrypted_) forget();
             auto Added = AppendArchiveRecord(Entry, entries_);
             if (!Added.HasValue())
             {
@@ -587,7 +615,12 @@ void ImageArchiveCatalog::receive(std::size_t Count, OperationContext Context)
         // A slow archive still shows how far it has got.
         if (std::chrono::steady_clock::now() - Started > std::chrono::milliseconds(40)) break;
     }
-    if (failure_ || *protected_ || entries_.size() > CatalogStore::EntryLimit) identity_.clear();
+    if (failure_ || *protected_ || entries_.size() > CatalogStore::EntryLimit) forget();
+    if (complete_ && remoteIdentity_.valid())
+        QThreadPool::globalInstance()->start([Path = path_, Entries = entries_, Count = total_, Before = std::exchange(remoteIdentity_, {})] {
+            const auto Identity = Before.get();
+            if (!Identity.isEmpty() && CatalogIdentity(Path) == Identity) CatalogStore::Instance().Insert(Path, Identity, Entries, Count);
+        });
     if (complete_ && !identity_.isEmpty() && CatalogIdentity(path_) == identity_)
         CatalogStore::Instance().Insert(path_, identity_, entries_, total_);
 }
@@ -609,7 +642,7 @@ Result<ImageArchiveEntries> ImageArchiveCatalog::Next(std::size_t Count, Operati
     offset_ = End;
     delivered_ += Out.count_;
     // Nothing keeps what will not be stored.
-    if (identity_.isEmpty()) entries_.remove(0, std::exchange(offset_, 0));
+    if (identity_.isEmpty() && !remoteIdentity_.valid()) entries_.remove(0, std::exchange(offset_, 0));
     return Out;
 }
 

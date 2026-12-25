@@ -168,6 +168,17 @@ private slots:
         auto Invalid = EncodeContextV2(Context); Invalid["milliseconds"] = QString::number(UINT64_MAX);
         QVERIFY(!DecodeContextV2(Invalid).HasValue());
         Invalid = EncodeContextV2(Context); Invalid["entries"] = "-1"; QVERIFY(!DecodeContextV2(Invalid).HasValue());
+        QVERIFY(!Decoded.Value().contentCache_);
+        Context.contentCache_ = ContentCachePolicy{"C:/cache", 5ull << 30, true, false, 4096};
+        Decoded = DecodeContextV2(EncodeContextV2(Context)); QVERIFY(Decoded.HasValue() && Decoded.Value().contentCache_);
+        QCOMPARE(Decoded.Value().contentCache_->directory_, std::string("C:/cache")); QCOMPARE(Decoded.Value().contentCache_->limitBytes_, 5ull << 30);
+        QVERIFY(Decoded.Value().contentCache_->keepOpen_); QCOMPARE(Decoded.Value().contentCache_->frontBytes_, 4096u);
+        // Private reading never tells the worker where a copy could be kept.
+        Context.contentCache_->privateReading_ = true;
+        Decoded = DecodeContextV2(EncodeContextV2(Context)); QVERIFY(Decoded.HasValue() && Decoded.Value().contentCache_);
+        QVERIFY(Decoded.Value().contentCache_->directory_.empty()); QCOMPARE(Decoded.Value().contentCache_->limitBytes_, 0u);
+        Invalid = EncodeContextV2(Context); auto Cache = Invalid["contentCache"].toObject(); Cache["limit"] = -1; Invalid["contentCache"] = Cache;
+        QVERIFY(!DecodeContextV2(Invalid).HasValue());
     }
     void framing()
     {

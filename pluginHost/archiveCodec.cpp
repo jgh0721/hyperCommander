@@ -209,11 +209,17 @@ namespace hc::plugins
             {"autoDepth", QString::number(Context.workload_.automaticDepth_)}, {"autoRatio", QString::number(Context.workload_.automaticExpansionRatio_)}};
         Value["milliseconds"] = Context.deadline_ == std::chrono::steady_clock::time_point::max() ? QJsonValue(QJsonValue::Null)
             : QJsonValue(QString::number(std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(Context.deadline_ - std::chrono::steady_clock::now()).count())));
+        if (Context.contentCache_) {
+            const auto& Policy = *Context.contentCache_;
+            // The worker needs no reason why nothing may be stored.
+            Value["contentCache"] = QJsonObject{{"directory", Policy.privateReading_ ? QString() : QString::fromStdString(Policy.directory_)},
+                {"limit", QString::number(Policy.privateReading_ ? 0 : Policy.limitBytes_)}, {"front", QString::number(Policy.frontBytes_)}, {"keep", Policy.keepOpen_}};
+        }
         return Value;
     }
     Result<OperationContext> DecodeContextV2(const QJsonObject& Object)
     {
-        if (Object.size() != 9 + Object.contains("attributeMask") + Object.contains("hasModified") + Object.contains("metadataRename") || (Object.contains("metadataRename") && !Object["metadataRename"].isBool()) || !Object["automatic"].isBool()) return Invalid();
+        if (Object.size() != 9 + Object.contains("attributeMask") + Object.contains("hasModified") + Object.contains("metadataRename") + Object.contains("contentCache") || (Object.contains("metadataRename") && !Object["metadataRename"].isBool()) || !Object["automatic"].isBool()) return Invalid();
         auto Entries = WireUnsigned(Object["entries"]), Page = WireUnsigned(Object["page"]), Read = WireUnsigned(Object["read"]),
             Bytes = WireUnsigned(Object["autoBytes"]), Count = WireUnsigned(Object["autoEntries"]), Depth = WireUnsigned(Object["autoDepth"]), Ratio = WireUnsigned(Object["autoRatio"]);
         if (!Entries.HasValue() || Entries.Value() > SIZE_MAX || !Page.HasValue() || !Page.Value() || Page.Value() > 100000
@@ -228,6 +234,13 @@ namespace hc::plugins
             const auto Remaining = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::time_point::max() - Now).count();
             if (Time.Value() > std::uint64_t(Remaining)) return Invalid();
             Context.deadline_ = Now + std::chrono::milliseconds(Time.Value());
+        }
+        if (Object.contains("contentCache"))
+        {
+            const auto Cache = Object["contentCache"].toObject();
+            const auto Limit = WireUnsigned(Cache["limit"]), Front = WireUnsigned(Cache["front"]);
+            if (Cache.size() != 4 || !Cache["directory"].isString() || !Cache["keep"].isBool() || !Limit.HasValue() || !Front.HasValue()) return Invalid();
+            Context.contentCache_ = ContentCachePolicy{Cache["directory"].toString().toStdString(), Limit.Value(), Cache["keep"].toBool(), false, Front.Value()};
         }
         return Context;
     }

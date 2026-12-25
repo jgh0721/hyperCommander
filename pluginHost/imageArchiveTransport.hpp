@@ -3,6 +3,7 @@
 #include <QJsonObject>
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 namespace hc::plugins
@@ -75,7 +76,10 @@ class ImageArchiveCatalog final
     std::unique_ptr<IArchiveListing> live_;
     std::optional<storage::Error> failure_;
     QString path_;
+    void forget();
     QByteArray identity_, entries_;
+    // The identity of a file on a server, collected while the listing is read.
+    std::shared_future<QByteArray> remoteIdentity_;
     qsizetype offset_ = 0;
     std::size_t total_ = 0, delivered_ = 0;
     bool complete_ = false;

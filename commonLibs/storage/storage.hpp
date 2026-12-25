@@ -194,6 +194,22 @@ namespace hc::storage
         std::atomic<Clock::rep> last_{0};
         std::atomic<int> pauses_{0};
     };
+    // Archives on a file server are read block by block and kept on this computer
+    // while a book is read. Neither grants access to a path nor changes a result.
+    struct ContentCachePolicy
+    {
+        // Folder and size of the copies on disk. Empty or zero keeps them in memory only.
+        std::string directory_;
+        std::uint64_t limitBytes_ = 0;
+        // The archive worker serves one book and holds its file until it ends.
+        bool keepOpen_ = false;
+        // The reader leaves no traces on disk.
+        bool privateReading_ = false;
+        // Only this many bytes exist for the archive reader: a first look at an
+        // archive whose directory takes long to collect.
+        std::uint64_t frontBytes_ = 0;
+        bool operator==(const ContentCachePolicy&) const = default;
+    };
     struct OperationContext
     {
         std::string requestId_;
@@ -222,6 +238,8 @@ namespace hc::storage
         // External helpers observe a paused job between their own bounded I/O
         // units. The scheduler installs a value-only, weakly owned query.
         std::function<bool()> pauseRequested_;
+        // Set by readers of image books. Archive workers ignore it for local files.
+        std::optional<ContentCachePolicy> contentCache_;
         // Coordinator-local selection session hint, never serialized or an authority grant.
         bool orderedBatchRead_ = false;
         // Coordinator-only execution hints; neither grants access to a path.

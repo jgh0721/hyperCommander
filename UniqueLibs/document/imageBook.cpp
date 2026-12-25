@@ -11,6 +11,7 @@
 #include "imagePerformance.hpp"
 #include "imageZipRecovery.hpp"
 #include "pluginHost/imageArchiveTransport.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QJsonDocument>
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include "../../commonLibs/Qt/sha256.hpp"
@@ -251,7 +252,9 @@ storage::Result<QList<int>> CountSubpages(const std::shared_ptr<ImageBook>& Book
                 LastPage = I;
                 if (IsTiff(Next.name_)) Ordinals.push_back(Next.ordinal_);
             }
-            auto Opened = Book->archive_->OpenReadSession(Book->path_.toUtf8().toStdString(), std::move(Ordinals), Context);
+            auto Inner = Context;
+            Inner.contentCache_ = Book->CachePolicy();
+            auto Opened = Book->archive_->OpenReadSession(Book->path_.toUtf8().toStdString(), std::move(Ordinals), std::move(Inner));
             if (Opened.HasValue()) Session = std::move(Opened.Value());
             else Session.reset();
         }
@@ -284,7 +287,106 @@ storage::Result<QList<int>> CountSubpages(const std::shared_ptr<ImageBook>& Book
     }
     return Counts;
 }
+// The headers of a RAR archive are spread over the whole file, so its list takes
+// one round trip per page. The front of the file already holds the first page.
+void ShowFront(const ImageBook& Book, storage::OperationContext Context, const std::function<bool(const QString&)>& IsPage,
+               const std::function<void(QImage)>& Show, QSize Bounds)
+{
+    constexpr std::uint64_t Look = 4 * 1024 * 1024, Largest = 64 * 1024 * 1024;
+    ImageTraceSpan Trace("comic.front", Book.path_);
+    const auto Front = std::make_shared<ImageBook>();
+    Front->path_ = Book.path_;
+    Front->revision_ = Book.revision_;
+    Front->archive_ = Book.archive_;
+    Front->remote_ = true;
+    Front->private_ = Book.private_.load();
+    Front->revisionChecked_ = Book.revisionChecked_;
+    Front->frontBytes_ = Look;
+    plugins::ConfigureImagePreviewRead(Context);
+    Context.interactionPrompt_ = {}; Context.interactionStart_ = {}; Context.reportProgress_ = {};
+    Context.contentCache_ = Front->CachePolicy();
+    std::uint64_t End = 0;
+    {
+        auto Listing = Front->archive_->Enumerate(Front->path_.toUtf8().toStdString(), false, Context);
+        if (!Listing.HasValue()) return;
+        std::uint64_t Packed = 0;
+        for (std::uint32_t Ordinal = 0;;) {
+            auto Batch = Listing.Value()->Next(256, Context);
+            if (!Batch.HasValue()) return;
+            for (auto& Entry : Batch.Value().entries_) {
+                Packed += Entry.packedSize_;
+                const auto Name = QString::fromUtf8(Entry.name_).replace('\\', '/');
+                if (!Entry.directory_ && IsPage(Name)) {
+                    if (Front->pages_.isEmpty()) End = Packed;
+                    ImagePage Page;
+                    Page.name_ = Name; Page.ordinal_ = Ordinal; Page.entry_ = std::move(Entry);
+                    Front->pages_ << Page;
+                }
+                ++Ordinal;
+            }
+            if (Batch.Value().end_) break;
+        }
+    }
+    if (Front->pages_.isEmpty() || Front->pages_.first().entry_.encrypted_ || End > Largest) return;
+    // Archives in reading order only. Otherwise the first page may lie anywhere.
+    const auto First = Front->pages_.first();
+    PageOrder Order;
+    for (const auto& Page : std::as_const(Front->pages_)) Order.Add(Page.name_);
+    SortPages(Front->pages_, Order);
+    if (Front->pages_.first().ordinal_ != First.ordinal_) return;
+    Front->pages_ = {First};
+    Front->frontBytes_ = std::max(Look, End + 1024 * 1024);
+    auto Content = ReadImagePage(Front, 0, Context, {}, {}, Bounds);
+    if (Content.HasValue() && !Context.stopToken_.stop_requested() && !Content.Value().image_.isNull()) Show(std::move(Content.Value().image_));
+}
+// A reader that continues elsewhere in the book must not see its first page.
+bool ContinuesElsewhere(const ImageBook& Book)
+{
+    AppSettings Settings;
+    QFile History(hc::defaults::edit::ImageReadingFile(QFileInfo(Settings.fileName()).absolutePath()));
+    if (!History.open(QIODevice::ReadOnly)) return false;
+    const auto Entry = QJsonDocument::fromJson(History.readAll()).object()[Book.path_].toObject();
+    return Entry["revision"].toString() == Book.revision_ && Entry["page"].toInt() > 0;
+}
 } // namespace
+QImage ReadFrontImage(const QString& Path, QSize Bounds)
+{
+    const auto Entries = zipRecovery::Scan(Path, {});
+    if (!Entries.HasValue()) return {};
+    for (const auto& Entry : Entries.Value()) {
+        if (Ignored(Entry.name_) || !IsImageFile(Entry.name_)) continue;
+        const auto Page = zipRecovery::Read(Path, Entry, {});
+        if (!Page.HasValue() || !Page.Value().warning_.isEmpty()) return {};
+        auto Image = ImagePartialDecoder::DecodeCompletePreview(Page.Value().bytes_, Bounds);
+        if (!Image.isNull()) return Image;
+        QBuffer Buffer;
+        Buffer.setData(Page.Value().bytes_);
+        Buffer.open(QIODevice::ReadOnly);
+        QImageReader Reader(&Buffer);
+        Reader.setAutoTransform(true);
+        return Reader.read();
+    }
+    return {};
+}
+std::optional<storage::ContentCachePolicy> ImageBook::CachePolicy() const
+{
+    if (!remote_) return {};
+    storage::ContentCachePolicy Policy;
+    Policy.privateReading_ = private_;
+    Policy.frontBytes_ = frontBytes_;
+    return Policy;
+}
+bool ImageBook::Unchanged()
+{
+    // The worker holds a remote archive open without write sharing. Asking the
+    // server around every page would cost more than reading the page itself.
+    std::lock_guard Lock(revisionMutex_);
+    const auto Now = std::chrono::steady_clock::now();
+    if (remote_ && Now - revisionChecked_ < std::chrono::seconds(2)) return true;
+    if (Revision(path_) != revision_) return false;
+    revisionChecked_ = Now;
+    return true;
+}
 QSize PageDecodeSize(QSize Page, QSize Display)
 {
     if (Page.isEmpty()) return {};
@@ -309,7 +411,8 @@ bool IsImageBook(const QString &Path)
 {
     return plugins::ImageArchiveKindForPath(Path) != plugins::ImageArchiveKind::None;
 }
-storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context, bool ExpandTiff)
+storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context, bool ExpandTiff,
+                                                          std::function<void(QImage)> Front, QSize FrontBounds)
 {
     if (!Context.passwordPrompt_)
         Context.passwordPrompt_ = plugins::PromptArchivePassword;
@@ -323,6 +426,11 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
     Book->path_ = Info.isDir() || ArchiveKind != plugins::ImageArchiveKind::None ? Info.absoluteFilePath() : Info.absolutePath();
     Book->title_ = QFileInfo(Book->path_).completeBaseName();
     Book->revision_ = Revision(Book->path_);
+    Book->revisionChecked_ = std::chrono::steady_clock::now();
+    Book->remote_ = ArchiveKind != plugins::ImageArchiveKind::None
+        && storage::native::ServerLocation({storage::LocatorKind::Local, Book->path_.toStdString()});
+    Book->private_ = Context.contentCache_ && Context.contentCache_->privateReading_;
+    Context.contentCache_ = Book->CachePolicy();
     const auto Suffixes = ImageExtensions();
     // Most names of a book share one suffix.
     auto IsPage = [&Suffixes, Last = QString(), Known = false](const QString& Name) mutable {
@@ -365,6 +473,8 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
             return EndpointBytes.isEmpty() ? plugins::EnumerateImageArchive(Book->archive_, Book->path_, Context)
                 : Book->archive_->Enumerate(Book->path_.toUtf8().toStdString(), false, Context);
         };
+        if (Front && Book->remote_ && QStringList{"rar", "cbr"}.contains(Info.suffix().toLower()) && !ContinuesElsewhere(*Book))
+            ShowFront(*Book, Context, IsPage, Front, FrontBounds);
         auto Listing = Enumerate();
         if (!Listing.HasValue()) {
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
@@ -434,7 +544,7 @@ storage::Result<std::shared_ptr<ImageBook>> ExpandImageBook(const std::shared_pt
         Context.passwordPrompt_ = plugins::PromptArchivePassword;
     const auto Counts = CountSubpages(Book, Context);
     if (!Counts.HasValue()) return Counts.Failure();
-    if (Book->archive_ && Revision(Book->path_) != Book->revision_) return Error("image-book-changed");
+    if (Book->archive_ && !Book->Unchanged()) return Error("image-book-changed");
     auto Out = std::make_shared<ImageBook>();
     Out->path_ = Book->path_;
     Out->revision_ = Book->revision_;
@@ -442,6 +552,8 @@ storage::Result<std::shared_ptr<ImageBook>> ExpandImageBook(const std::shared_pt
     Out->listingWarning_ = Book->listingWarning_;
     Out->readingAnalysis_ = Book->readingAnalysis_;
     Out->archive_ = Book->archive_;
+    Out->remote_ = Book->remote_;
+    Out->private_ = Book->private_.load();
     for (int Index = 0; Index < Book->pages_.size(); ++Index) {
         const auto& Page = Book->pages_.at(Index);
         if (Index == Book->selectedPage_) Out->selectedPage_ = int(Out->pages_.size());
@@ -501,6 +613,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         return Error("image-page-index");
     if (auto Stop = Context.Check({"image-book"}))
         return *Stop;
+    Context.contentCache_ = Book->CachePolicy();
     ++Book->pageRequests_;
     const auto Finished = qScopeGuard([&] { --Book->pageRequests_; });
     const auto &Page = Book->pages_[Index];
@@ -526,7 +639,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
     bool Streamed = false;
     QString Warning;
     if(Page.recoveredMethod_>=0){
-        if(Revision(Book->path_)!=Book->revision_)return Error("image-book-changed");
+        if(!Book->Unchanged())return Error("image-book-changed");
         auto Recovered=zipRecovery::Read(Book->path_,{Page.name_,Page.recoveredOffset_,Page.recoveredPacked_,Page.recoveredSize_,Page.recoveredCrc_,quint16(Page.recoveredMethod_)},Context);
         if(!Recovered.HasValue())return Recovered.Failure();
         StreamBytes=std::move(Recovered.Value().bytes_);Warning=Recovered.Value().warning_;Streamed=true;
@@ -539,10 +652,12 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
             ImageTraceSpan WaitTrace("comic.streamWait", Book->path_ + "#" + QString::number(Index));
             while(!Lock.try_lock_for(std::chrono::milliseconds(10)))if(auto Stop=Context.Check({"image-book"}))return *Stop;
         }
-        if (Revision(Book->path_) != Book->revision_)
+        if (!Book->Unchanged())
             return Error("image-book-changed");
         const auto Advance=[&]{
             Book->nextStreamPage_=Index+1;
+            // A session on a server is as good after a minute as at once. The broker drops it after two.
+            if(Book->remote_)Book->streamAge_.start();
             if(Index>=Book->lastStreamPage_){Book->stream_.reset();Book->nextStreamPage_=-1;}
         };
         if(Page.subpage_==0){
@@ -555,8 +670,9 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
             if(Book->stream_ && Book->nextStreamPage_==Index)Advance();
             Publish(StreamBytes,false);Streamed=true;
         }
-        else if(!Book->stream_ || Book->nextStreamPage_!=Index || Book->streamAge_.elapsed()>5000){
-            Book->stream_.reset();Book->nextStreamPage_=-1;
+        else if(!Book->stream_ || Book->nextStreamPage_!=Index || Book->streamAge_.elapsed()>(Book->remote_?90000:5000)
+            || Book->streamPrivate_!=Book->private_){
+            Book->stream_.reset();Book->nextStreamPage_=-1;Book->streamPrivate_=Book->private_;
             std::vector<std::uint32_t> Ordinals{Page.ordinal_};Book->lastStreamPage_=Index;
             // Natural reading order may differ from archive order. Stop at an
             // inversion (or TIFF subpage); never skip an unread selected member.
@@ -673,7 +789,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
     }
     if (auto Stop = Context.Check({"image-book"}))
         return *Stop;
-    if (Book->archive_ ? Revision(Book->path_) != Book->revision_ : Page.sourceRevision_ != Revision(Page.file_))
+    if (Book->archive_ ? !Book->Unchanged() : Page.sourceRevision_ != Revision(Page.file_))
         return Error("image-page-changed");
     return Content;
 }
@@ -707,7 +823,9 @@ static QString analysisRevision(const ImageBook& Book)
 ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonObject& Cached)
 {
     const int Mode = Cached["mode"].toInt(-1);
-    if (Cached["version"].toInt() != ImageReadingAnalysis::Version || (Mode != 1 && Mode != 2)
+    // A complete look that could not decide is an answer too; it keeps its reason.
+    const bool Undecided = Mode == -1 && Cached["reason"].toString() == "ambiguous-content";
+    if (Cached["version"].toInt() != ImageReadingAnalysis::Version || (Mode != 1 && Mode != 2 && !Undecided)
         || Cached["revision"].toString() != analysisRevision(Book))
         return {};
     ImageReadingAnalysis Analysis;
@@ -733,8 +851,11 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
     // just to guess a display mode. Normal page acquisition still supports them.
     if (Book->archive_ && !QStringList{"zip", "cbz"}.contains(QFileInfo(Book->path_).suffix().toLower())) return {};
     Context.passwordPrompt_={};Context.interactionPrompt_={};Context.interactionStart_={};
+    Context.contentCache_=Book->CachePolicy();
     const auto OriginalDeadline=Context.deadline_;
-    Context.deadline_=qMin(Context.deadline_,std::chrono::steady_clock::now()+std::chrono::milliseconds(1800));
+    // Every sample of a remote archive is a round trip until its copy is complete.
+    // The reader has its pages by then, and its requests still come first.
+    Context.deadline_=qMin(Context.deadline_,std::chrono::steady_clock::now()+std::chrono::milliseconds(Book->remote_?12000:1800));
     constexpr qint64 Budget=8*1024*1024; qint64 Bytes=0;
     struct Probe {QByteArray bytes_;bool complete_=false;};
     QMap<int,Probe> Headers;std::unique_ptr<plugins::IArchiveReadSession> MetadataStream;QSet<std::uint32_t> BatchOrdinals;
@@ -782,7 +903,8 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
     for(int I=0;I<qMin(12,Count);++I)Indices.insert(I);
     for(int I=0;I<24;++I)Indices.insert(int(qint64(Count-1)*I/23));
     auto Sorted=Indices.values();std::sort(Sorted.begin(),Sorted.end());QList<ImageReadingSample> Samples;
-    Context.deadline_=qMin(AnalysisDeadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(900));
+    Context.deadline_=qMin(AnalysisDeadline,std::chrono::steady_clock::now()+std::chrono::milliseconds(Book->remote_?6000:900));
+    bool Complete=true;int Looked=0;
     auto ReadOrder=Sorted;
     if(Book->archive_){
         std::vector<std::uint32_t> Ordinals;qint64 Expanded=0;
@@ -801,7 +923,12 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
     int Inspected=0;
     for(const int Index:ReadOrder){
         if(Context.reportProgress_)Context.reportProgress_({0,std::uint64_t(Inspected++),std::uint64_t(ReadOrder.size()),{},Book->path_.toStdString()});
-        if(Context.Check({"image-classification"}))break;
+        if(Context.Check({"image-classification"})){Complete=false;break;}
+        if(Book->remote_ && Looked++==12){
+            // A webtoon shows itself in its first pages. Do not collect the others for it.
+            const auto Early=ImageReadingClassifier::Classify(Samples);
+            if(Early.mode_==2 && Early.longPages_>=Early.samples_*.6)break;
+        }
         auto Probe=Read(Index,64*1024);Headers[Index]=Probe;QBuffer Buffer(&Probe.bytes_);Buffer.open(QIODevice::ReadOnly);
         QImageReader Reader(&Buffer);Reader.setAutoTransform(true);const auto Size=Reader.effectiveSize();
         if(Size.isValid())Samples.append({Index,Size,{}});
@@ -817,7 +944,7 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
         Inspected=0;
         for(const int Index:Runs){
             if(Context.reportProgress_)Context.reportProgress_({0,std::uint64_t(Inspected++),std::uint64_t(Runs.size()),{},Book->path_.toStdString()});
-            if(Context.Check({"image-classification"}))break;
+            if(Context.Check({"image-classification"})){Complete=false;break;}
             auto Probe=Read(Index,1024*1024);if(!Probe.complete_)continue;
             if(Book->archive_){
                 std::lock_guard SampleLock(Book->sampledMutex_);
@@ -841,8 +968,11 @@ ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, st
         Analysis=ImageReadingClassifier::Classify(Samples);
     }
     // Cancellation and source replacement never publish a confident result.
-    if (Context.stopToken_.stop_requested() || std::chrono::steady_clock::now() >= OriginalDeadline || Revision(Book->path_) != Book->revision_)
+    if (Context.stopToken_.stop_requested() || std::chrono::steady_clock::now() >= OriginalDeadline
+        || (Book->archive_ ? !Book->Unchanged() : Revision(Book->path_) != Book->revision_))
         return {};
+    // Cut short, "undecided" only means that the time was over.
+    if (Analysis.mode_ < 0 && !Complete) Analysis.reason_ = "insufficient-samples";
     Analysis.revision_ = Identity;
     Analysis.bytes_ = Bytes;
     Analysis.elapsedMs_ = Clock.elapsed();
@@ -857,7 +987,7 @@ void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::Operation
     if (History.open(QIODevice::ReadOnly) && History.size() <= 16 * 1024 * 1024) {
         const auto Entry = QJsonDocument::fromJson(History.readAll()).object()[Book->path_].toObject();
         const auto Cached = CachedImageBookAnalysis(*Book, Entry["readingAnalysis"].toObject());
-        if (Cached.mode_ >= 0) {
+        if (Cached.cached_) {
             Book->readingAnalysis_ = Cached;
             return;
         }

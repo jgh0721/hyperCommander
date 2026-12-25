@@ -16,6 +16,7 @@
 #include <iostream>
 #include <QUuid>
 #include "UniqueLibs/document/documentSettingsDialog.hpp"
+#include "UniqueLibs/document/comicCache.hpp"
 #include "tools/epub/render/readingSettings.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "documentTabsProbe.hpp"
@@ -77,6 +78,8 @@
 #include <QTableWidget>
 #include <QLineEdit>
 #include <QLabel>
+#include <QPushButton>
+#include <qt_windows.h>
 #include <QSet>
 #include <QCheckBox>
 #include <QComboBox>
@@ -3144,6 +3147,40 @@ private slots:
         }
         const auto Conflict = DocumentShortcutRegistry::Validate({{"image.watermarkToggle", "Ctrl+D"}});
         QVERIFY(!Conflict.isEmpty());
+    }
+    void comicCacheSettings()
+    {
+        QTemporaryDir Temp, Cache;
+        const auto Previous = qgetenv("HC_COMIC_CACHE_DIR");
+        qputenv("HC_COMIC_CACHE_DIR", Cache.path().toUtf8());
+        const auto Restore = qScopeGuard([&] { if (Previous.isNull()) qunsetenv("HC_COMIC_CACHE_DIR"); else qputenv("HC_COMIC_CACHE_DIR", Previous); });
+        const auto Put = [&](const QString& Name, qsizetype Size) { QFile File(Cache.filePath(Name)); QVERIFY(File.open(QIODevice::WriteOnly)); QCOMPARE(File.write(QByteArray(Size, 'x')), Size); };
+        const auto Copies = [&] { return QDir(Cache.path()).entryList({"*.hcblocks"}, QDir::Files).size(); };
+        const auto Config = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Temp.path());
+        const auto RestoreConfig = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Config); });
+        const auto Path = Temp.filePath("HyperEditor.json");
+        QCOMPARE(hc::document::ComicCacheLimit(), 2048ull * 1024 * 1024);
+        Put("a.hcblocks", 300000); Put("b.hcblocks", 300000); Put("note.txt", 10);
+        DocumentSettingsDialog Dialog(Path, {});
+        Dialog.ShowPage("image");
+        auto* Limit = Dialog.findChild<QComboBox*>("documentViews/imageView/comic/cacheMegabytes"); QVERIFY(Limit);
+        QCOMPARE(Limit->currentText(), QStringLiteral("2 GB")); QCOMPARE(Limit->count(), 7);
+        auto* Clear = Dialog.findChild<QPushButton*>("comicCacheClear"); auto* Usage = Dialog.findChild<QLabel*>("comicCacheUsage"); QVERIFY(Clear && Usage);
+        QTRY_VERIFY(!Usage->text().isEmpty()); QVERIFY(Clear->isEnabled());
+        // The book that is being read cannot be removed.
+        {
+            const auto Open = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Cache.filePath("a.hcblocks")).utf16()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+            QVERIFY(Open != INVALID_HANDLE_VALUE); Clear->click(); QCOMPARE(Copies(), 1); QVERIFY(Usage->text().contains(QStringLiteral("열려 있는"))); CloseHandle(Open);
+        }
+        Clear->click(); QCOMPARE(Copies(), 0); QVERIFY(!Clear->isEnabled()); QVERIFY(QFile::exists(Cache.filePath("note.txt")));
+        // Switching it off removes what is there, when the setting is applied and not before.
+        Put("c.hcblocks", 300000); Limit->setCurrentIndex(Limit->findData(0)); QCOMPARE(Limit->currentText(), QStringLiteral("사용 안 함")); QCOMPARE(Copies(), 1);
+        QVERIFY(Dialog.Apply()); QCOMPARE(Copies(), 0); QCOMPARE(hc::document::ComicCacheLimit(), 0ull);
+        QVERIFY(hc::document::ComicCachePolicy().directory_.empty() && hc::document::ComicCachePolicy().keepOpen_);
+        // A larger limit removes nothing.
+        Put("d.hcblocks", 300000); Limit->setCurrentIndex(Limit->findData(4096)); QVERIFY(Dialog.Apply()); QCOMPARE(Copies(), 1);
+        QCOMPARE(hc::document::ComicCacheLimit(), 4096ull * 1024 * 1024); QVERIFY(!hc::document::ComicCachePolicy().directory_.empty());
     }
     void comicSettingsAndShortcutCatalog()
     {

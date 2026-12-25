@@ -46,6 +46,7 @@
 #include <QStackedWidget>
 #include <QVBoxLayout>
 #include "commonLibs/document/documentFormatSupport.hpp"
+#include "UniqueLibs/document/comicCache.hpp"
 #include "UniqueLibs/document/sqlite/sqliteHistory.hpp"
 #include "UniqueLibs/document/sqlite/sqliteKeyManager.hpp"
 #include "UniqueLibs/document/sqlite/sqliteRuntime.hpp"
@@ -894,6 +895,36 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     Note(ComicCard, tr("뷰어에서 바꾼 읽기 방향은 프로그램을 종료할 때까지 모든 만화책에 적용됩니다."));
     Check(ComicCard, "documentViews/imageView/comic/coverAlone", tr("표지 단독"));
     Note(ComicCard, tr("코믹 보기에서 첫 쪽을 단독으로 표시합니다. 읽기 설정 메뉴에서 바꾼 값도 함께 저장됩니다."));
+    Combo(ComicCard, "documentViews/imageView/comic/cacheMegabytes", tr("네트워크 만화 캐시"),
+          {tr("사용 안 함"), "512 MB", "1 GB", "2 GB", "4 GB", "8 GB", "16 GB"}, {0, 512, 1024, 2048, 4096, 8192, 16384});
+    {
+        auto* Row = new QWidget(this); auto* Fields = new QHBoxLayout(Row); Fields->setContentsMargins(0, 0, 0, 0);
+        auto* Usage = new QLabel(Row); Usage->setObjectName("comicCacheUsage");
+        auto* Clear = new QPushButton(tr("지금 비우기"), Row); Clear->setObjectName("comicCacheClear"); Clear->setAutoDefault(false); fm::style::setSmall(Clear);
+        Fields->addWidget(Usage, 1); Fields->addWidget(Clear);
+        ComicCard->addRow(tr("사용 중인 크기"), Row);
+        const auto Refresh = [this, Usage, Clear](bool Cleared) {
+            const auto Bytes = storage::native::ContentCacheBytes(ComicCacheFolder());
+            const auto Size = QLocale().formattedDataSize(qint64(Bytes));
+            Usage->setText(Cleared && Bytes ? tr("%1 · 열려 있는 책은 닫은 뒤 비울 수 있습니다.").arg(Size) : Size);
+            Clear->setEnabled(Bytes != 0);
+        };
+        connect(Clear, &QPushButton::clicked, this, [Refresh] {
+            storage::native::TrimContentCache(ComicCacheFolder(), 0);
+            Refresh(true);
+        });
+        auto* Limit = qobject_cast<QComboBox*>(controls_["documentViews/imageView/comic/cacheMegabytes"]);
+        connect(this, &DocumentSettingsDialog::PreferencesSaved, Usage, [Refresh, Limit] {
+            // A smaller limit applies at once, not when the next book is opened.
+            const auto Before = Limit->property("savedMegabytes"), Now = Limit->currentData();
+            if (Before.isValid() && Now.toLongLong() < Before.toLongLong())
+                storage::native::TrimContentCache(ComicCacheFolder(), Now.toULongLong() * 1024 * 1024);
+            Limit->setProperty("savedMegabytes", Now);
+            Refresh(false);
+        });
+        QTimer::singleShot(0, Usage, [Refresh, Limit] { Limit->setProperty("savedMegabytes", Limit->currentData()); Refresh(false); });
+    }
+    Note(ComicCard, tr("네트워크 폴더의 만화 압축 파일을 읽은 만큼 이 컴퓨터에 보관해, 쪽을 넘기거나 다시 열 때 빨리 표시합니다. 한도를 넘으면 오래전에 읽은 책부터 지웁니다. 시크릿 읽기에서는 보관하지 않습니다."));
     auto *MarkCard=Card(ImagePage,tr("워터마크 보정"));
     const QString MarkKey="documentViews/imageView/watermark/";
     Combo(MarkCard,MarkKey+"policy",tr("새 책을 열 때"),{tr("수동"),tr("자동 찾기"),tr("자동 보정 · 허용 프로필만"),tr("자동 보정 · 반복 로고 포함")},{0,1,2,3});

@@ -39,6 +39,7 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QWheelEvent>
+#include <QScopeGuard>
 #include <QtConcurrent>
 #include <algorithm>
 #include <cmath>
@@ -275,10 +276,11 @@ void ImageReadingView::OpenPath(const QString &Path, const QString &Entry, int R
                 for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);
             });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(),
-        [Path, Entry, Stop]() -> OpenResult
+        [Path, Entry, Stop, Private = readsPrivately()]() -> OpenResult
         {
             storage::OperationContext Context;
             Context.stopToken_ = Stop->get_token();
+            Context.contentCache_.emplace().privateReading_ = Private;
             auto Book = OpenImageBook(Path, Context, false);
             if (!Book.HasValue())
                 return Book.Failure();
@@ -303,6 +305,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     SavePosition();
     Cancel();
     book_ = std::move(Book);
+    if (book_) book_->private_ = readsPrivately();
     scrollClock_.invalidate(); webtoonLookahead_ = 1; direction_ = 1;
     tiles_.clear();
     sources_.clear();
@@ -455,7 +458,8 @@ void ImageReadingView::invalidateRenders()
 void ImageReadingView::trimSourceWork()
 {
     for (auto At = sourceStops_.begin(); At != sourceStops_.end(); ++At)
-        if (At.key() < index_ - 2 || At.key() > index_ + 3) At.value()->request_stop();
+        if (At.key() < index_ - (book_ && book_->remote_ ? PagesAhead : 2) || At.key() > index_ + (book_ && book_->remote_ ? PagesAhead + 1 : 3))
+            At.value()->request_stop();
 }
 
 void ImageReadingView::RetryPage()
@@ -1081,7 +1085,7 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
 }
 void ImageReadingView::startReadingAnalysis()
 {
-    if (analysisStarted_ || book_->readingAnalysis_.mode_ >= 0 || modeOrigin_ == "user"
+    if (analysisStarted_ || book_->readingAnalysis_.mode_ >= 0 || book_->readingAnalysis_.cached_ || modeOrigin_ == "user"
         || book_->subpagesPending_ || book_->pages_.size() < 8 || presentedPage_ != index_ || presentedTiles_.isEmpty())
         return;
 
@@ -1093,10 +1097,11 @@ void ImageReadingView::startReadingAnalysis()
     connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Generation] {
         auto Analysis = Watcher->result();
         DeleteCompletedImageWork(Watcher);
-        if (Generation != bookGeneration_ || Analysis.mode_ < 0) return;
+        if (Generation != bookGeneration_ || Analysis.revision_.isEmpty()) return;
 
+        // Undecided is kept as well, so that the next opening does not look again.
         book_->readingAnalysis_ = std::move(Analysis);
-        if (modeOrigin_ != "user") {
+        if (modeOrigin_ != "user" && book_->readingAnalysis_.mode_ >= 0) {
             const auto Relative = State()["relative"].toDouble();
             modeOrigin_ = "auto";
             if (mode_ != Mode(book_->readingAnalysis_.mode_)) {
@@ -1119,7 +1124,11 @@ void ImageReadingView::prefetch()
     if (suspended_ || !book_ || animation_->Playing()) return;
     watermarks_->Process();
     expandSubpages();
-    startReadingAnalysis();
+    // On a file server the pages ahead come first. The analysis reads all over the book.
+    const auto Rest = qScopeGuard([this] {
+        if (book_ && book_->remote_ && sourceStops_.isEmpty() && (mode_ == Webtoon || !missingAhead())) startReadingAnalysis();
+    });
+    if (!book_->remote_) startReadingAnalysis();
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
     if (mode_ == Webtoon) {
@@ -1155,6 +1164,8 @@ void ImageReadingView::prefetch()
     const int Next=index_+groupCount(index_), Previous=previousGroups_.value(index_,index_>=2 && groupCount(index_-2)==2 ? index_-2 : index_-1);
     const QList<int> Groups = direction_ > 0 ? QList<int>{Next,Previous} : QList<int>{Previous,Next};
     for (const int Page : Groups) {
+        if (Page == Groups.last())
+            if (const auto Ahead = missingAhead()) { requestSource(*Ahead); return; }
         if (Page < 0 || Page >= sizes_.size() || Page == index_ || pageErrors_.contains(Page)) continue;
         if (!pageSource(Page) && !pageErrors_.contains(Page)) { requestSource(Page); return; }
         if (!layoutReady(Page)) { requestSource(Page+1); return; }
@@ -1165,6 +1176,24 @@ void ImageReadingView::prefetch()
                 if (!tiles_.contains(renderKey(P,Tile))) { request(P,Tile); if(workers_>=2)return; }
         }
     }
+}
+
+// The next page to read in advance from an archive on a file server. One at a
+// time and in order, so that a single pass over the archive serves them.
+std::optional<int> ImageReadingView::missingAhead() const
+{
+    if (!book_->remote_) return {};
+    // At most half of the page cache, so that the pages already read stay for turning back.
+    const auto* Current = pageSource(index_);
+    const auto Bytes = Current ? qint64(Current->image_.sizeInBytes()) + Current->bytes_.size() : 0;
+    const int Pages = int(std::clamp(192ll * 1024 * 1024 / std::max(1ll, Bytes), 1ll, static_cast<long long>(PagesAhead)));
+    const int First = direction_ > 0 ? index_ + groupCount(index_) : index_ - 1;
+    for (int Count = 0; Count < Pages; ++Count) {
+        const int Page = First + Count * direction_;
+        if (Page < 0 || Page >= sizes_.size()) break;
+        if (!pageSource(Page) && !pageErrors_.contains(Page)) return Page;
+    }
+    return {};
 }
 
 bool ImageReadingView::paintAdjustmentPreview(QPainter &Painter)
@@ -1498,10 +1527,11 @@ void ImageReadingView::openVolumePath(const QString &Path)
                 for (const auto& MoveKey : Moves) Move(MoveKey.first, MoveKey.second);
             });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(),
-        [Path, Stop]
+        [Path, Stop, Private = readsPrivately()]
         {
             storage::OperationContext Context;
             Context.stopToken_ = Stop->get_token();
+            Context.contentCache_.emplace().privateReading_ = Private;
             return OpenImageBook(Path, Context, false);
         }));
 }
@@ -1687,10 +1717,13 @@ QJsonObject ImageReadingView::State() const
             {"rendering", IsBusy()},
             {"error", error_}};
 }
+bool ImageReadingView::readsPrivately() const
+{
+    return private_ || QCoreApplication::instance()->property("privateReading").toBool();
+}
 void ImageReadingView::persist()
 {
-    if (!book_ || book_->pages_.isEmpty() || private_ ||
-        QCoreApplication::instance()->property("privateReading").toBool())
+    if (!book_ || book_->pages_.isEmpty() || readsPrivately())
         return;
     // No blocking GUI wait: retry a contended interprocess merge on the next timer tick.
     QLockFile Lock(historyFile() + ".lock");
@@ -1780,6 +1813,7 @@ void ImageReadingView::SetPrivate(bool Enabled)
 {
     if (private_!=Enabled) { watermarks_->Reset(); invalidateRenders(); }
     private_ = Enabled;
+    if (book_) book_->private_ = readsPrivately();
     if (Enabled)
         saveTimer_.stop();
     else

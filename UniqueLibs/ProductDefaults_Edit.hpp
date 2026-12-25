@@ -340,7 +340,8 @@ namespace hc::defaults::edit
             {"epubEditor/requireEpubCheck", false},
             {"imageView/watermark/policy", 3}, {"imageView/watermark/defaultScope", 1},
             {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
-            {"imageView/comic/rtl", true}, {"imageView/comic/coverAlone", false}, {"imageView/fullscreenRemember", true},
+            {"imageView/comic/rtl", true}, {"imageView/comic/coverAlone", false}, {"imageView/comic/cacheMegabytes", 2048},
+            {"imageView/fullscreenRemember", true},
             {"imageView/fullscreenPinTop", false}, {"imageView/fullscreenPinBottom", false},
             {"imageView/fullscreenHideCursor", true}, {"imageView/normalMaximized", false},
             {"imageView/fullscreen", false},
@@ -432,6 +433,13 @@ namespace hc::defaults::edit
     }
     // Edited copies of files inside an archive that are not yet written back into it.
     inline QString ArchiveDraftDirectory(const QString& ConfigDirectory) { return RecoveryDirectory(ConfigDirectory) + "/archive-drafts"; }
+    // Copies of comic books on file servers. Shared by every program and installation of this user.
+    inline QString ComicCacheDirectory()
+    {
+        const auto Override = qEnvironmentVariable("HC_COMIC_CACHE_DIR");
+        if (!Override.isEmpty() && QDir::isAbsolutePath(Override)) return QDir::cleanPath(Override);
+        return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/HyperCommander/ComicCache";
+    }
     inline QString HwpCacheDirectory()
     { return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/rhwp"; }
     inline QString TextBackupDirectory()

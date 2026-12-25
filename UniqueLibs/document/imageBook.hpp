@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QStringList>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <QElapsedTimer>
@@ -36,6 +37,18 @@ struct ImageBook
     QElapsedTimer streamAge_;
     std::unique_ptr<plugins::IArchiveReadSession> stream_;
     int nextStreamPage_ = -1, lastStreamPage_ = -1;
+    // An archive on a file server. Its worker reads it through a copy on this computer.
+    bool remote_ = false;
+    // The reader leaves no traces, so that copy stays in memory.
+    std::atomic_bool private_ = false;
+    bool streamPrivate_ = false;
+    // Nonzero while only the front of the archive is looked at.
+    std::uint64_t frontBytes_ = 0;
+    std::optional<storage::ContentCachePolicy> CachePolicy() const;
+    // Whether the archive is still the one that was listed.
+    bool Unchanged();
+    std::mutex revisionMutex_;
+    std::chrono::steady_clock::time_point revisionChecked_{};
     // Pages the reader is waiting for. Background reads of the same archive pause for them.
     std::atomic_int pageRequests_ = 0;
     // Complete pages read by the reading analysis, within its own byte budget.
@@ -58,7 +71,11 @@ QSize PageDecodeSize(QSize Page, QSize Display);
 QStringList ImageExtensions();
 bool IsImageFile(const QString &Path);
 bool IsImageBook(const QString &Path);
-storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context = {}, bool ExpandTiff = true);
+// The first image of a ZIP archive of which only the front exists yet. Null when that is not complete.
+QImage ReadFrontImage(const QString& Path, QSize Bounds);
+// Front receives the first page of an archive whose list takes long to collect, before the list is complete.
+storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, storage::OperationContext Context = {}, bool ExpandTiff = true,
+                                                          std::function<void(QImage)> Front = {}, QSize FrontBounds = {});
 // The same book with every TIFF subpage, read behind the reader's own page requests.
 storage::Result<std::shared_ptr<ImageBook>> ExpandImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context);
 std::shared_ptr<ImageBook> DetectImageChapter(const QString& Path, storage::OperationContext Context);

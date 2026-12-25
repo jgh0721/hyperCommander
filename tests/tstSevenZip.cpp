@@ -14,6 +14,8 @@
 #include "commonLibs/operations/archiveOperation.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/sevenZipBackend.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/sevenZipJob.hpp"
+#include "HyperCommanderBuiltInPlugin/SevenZip/remoteArchiveFile.hpp"
+#include "commonLibs/storage/contentCacheDirectory.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "pluginHost/archiveCodec.hpp"
 #include <Windows.h>
@@ -21,6 +23,8 @@
 #include <set>
 #include <algorithm>
 #include <atomic>
+#include <random>
+#include <thread>
 #include "msiBrowseFixture.hpp"
 #include "remoteZipFixture.hpp"
 #include "wireTraffic.hpp"
@@ -41,6 +45,23 @@ OperationContext PasswordContext(const QString& Password) {
         return hc::storage::Password(Password.toStdString());
     }; return Context;
 }
+QByteArray RandomBytes(qsizetype Size, quint32 Seed) {
+    QByteArray Out(Size, Qt::Uninitialized); std::mt19937 Next(Seed);
+    for (qsizetype At = 0; At < Size; At += 4) { const auto Value = Next(); memcpy(Out.data() + At, &Value, size_t(qMin<qsizetype>(4, Size - At))); }
+    return Out;
+}
+QByteArray ReadRemote(RemoteArchiveFile& File, quint64 At, quint32 Size) {
+    QByteArray Out(Size, Qt::Uninitialized); qsizetype Filled = 0;
+    while (Filled < Out.size()) {
+        std::uint32_t Done = 0;
+        if (!File.Read(At + quint64(Filled), Out.data() + Filled, std::uint32_t(Out.size() - Filled), Done, {})) return "failed";
+        if (!Done) break;
+        Filled += Done;
+    }
+    Out.truncate(Filled); return Out;
+}
+ContentCachePolicy CachePolicy(const QTemporaryDir& Directory, quint64 Limit = 1024ull * 1024 * 1024) { return {Directory.path().toStdString(), Limit, true, false, 0}; }
+QStringList CacheFiles(const QTemporaryDir& Directory) { return QDir(Directory.path()).entryList({"*.hcblocks"}, QDir::Files); }
 QJsonObject ZipxFixtures() { return QJsonDocument::fromJson(Read(QFINDTESTDATA("fixtures/zipx.json"))).object(); }
 QJsonArray SplitFixtures() {
     auto Cases = QJsonDocument::fromJson(Read(QFINDTESTDATA("fixtures/split-volumes.json")))["cases"].toArray();
@@ -2113,6 +2134,197 @@ private slots:
         QVERIFY(Read(Target).contains("entry comment")); QVERIFY(Read(Target).endsWith("archive comment"));
         const auto Artifacts = qEnvironmentVariable("HC_SEVENZIP_WRITE_ARTIFACTS"); if (!Artifacts.isEmpty()) { QVERIFY(QDir().mkpath(Artifacts)); QVERIFY(Put(QDir(Artifacts).filePath("comments.zip"), Read(Target))); }
     }
+    void remoteFileServesItsLocalCopy() {
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.zip");
+        const auto Bytes = RandomBytes(5 * 1024 * 1024 + 123, 1); QVERIFY(Put(Path, Bytes));
+        {
+            auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(File->Size(), quint64(Bytes.size()));
+            QCOMPARE(RemoteArchiveFile::Open(Path, CachePolicy(Cache)), File);
+            QCOMPARE(ReadRemote(*File, 0, 100), Bytes.first(100));
+            QCOMPARE(ReadRemote(*File, 3 * 1024 * 1024 + 7, 200000), Bytes.mid(3 * 1024 * 1024 + 7, 200000));
+            QCOMPARE(ReadRemote(*File, quint64(Bytes.size()) - 10, 100), Bytes.last(10));
+            QCOMPARE(ReadRemote(*File, quint64(Bytes.size()), 100), QByteArray());
+            QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes);
+            QVERIFY(File->Count().serverBytes_ <= quint64(Bytes.size()) + 1024 * 1024);
+            // The archive cannot change while it is read, as with every archive reader.
+            QFile Writer(Path); QVERIFY(!Writer.open(QIODevice::ReadWrite));
+        }
+        QCOMPARE(CacheFiles(Cache).size(), 1);
+        {
+            auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File);
+            QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes);
+            QCOMPARE(File->Count().serverReads_, 0u);
+        }
+        // Released: the archive can be deleted at once.
+        QVERIFY(QFile::remove(Path));
+    }
+    void remoteFileIgnoresDamagedAndOldCopies() {
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.rar");
+        auto Bytes = RandomBytes(2 * 1024 * 1024, 2); QVERIFY(Put(Path, Bytes));
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); }
+        QCOMPARE(CacheFiles(Cache).size(), 1);
+        const auto Copy = Cache.filePath(CacheFiles(Cache).first());
+        {
+            QFile File(Copy); QVERIFY(File.open(QIODevice::ReadWrite)); const auto Middle = File.size() - Bytes.size() / 2;
+            QVERIFY(File.seek(Middle)); QByteArray One = File.read(1); One[0] = char(One[0] ^ 1); QVERIFY(File.seek(Middle)); QCOMPARE(File.write(One), 1);
+        }
+        {
+            auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes);
+            const auto Server = File->Count().serverBytes_; QVERIFY2(Server > 0 && Server <= 1024 * 1024, qPrintable(QString::number(Server)));
+        }
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); QCOMPARE(File->Count().serverReads_, 0u); }
+        // Another content under the same name and size, and even with the old time.
+        const auto Time = QFileInfo(Path).lastModified(); Bytes = RandomBytes(Bytes.size(), 3); QVERIFY(Put(Path, Bytes));
+        { QFile File(Path); QVERIFY(File.open(QIODevice::ReadWrite)); QVERIFY(File.setFileTime(Time, QFileDevice::FileModificationTime)); }
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); }
+        // A copy that is only a stump, or no copy at all.
+        for (const auto& Name : CacheFiles(Cache)) { QFile File(Cache.filePath(Name)); QVERIFY(File.resize(5000)); }
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); }
+        for (const auto& Name : CacheFiles(Cache)) QVERIFY(Put(Cache.filePath(Name), "nonsense"));
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); }
+    }
+    void remoteFileLeavesNoTracesWhenPrivate() {
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.zip");
+        const auto Bytes = RandomBytes(3 * 1024 * 1024, 4); QVERIFY(Put(Path, Bytes));
+        ContentCachePolicy Private; Private.keepOpen_ = true;
+        { auto File = RemoteArchiveFile::Open(Path, Private); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes);
+          const auto Reads = File->Count().serverReads_; QCOMPARE(ReadRemote(*File, 1000, 50000), Bytes.mid(1000, 50000)); QCOMPARE(File->Count().serverReads_, Reads); }
+        QVERIFY(CacheFiles(Cache).isEmpty());
+        // Private reading that begins while the book is open takes the copy away.
+        {
+            auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, 2000000), Bytes.first(2000000)); QCOMPARE(CacheFiles(Cache).size(), 1);
+            QCOMPARE(RemoteArchiveFile::Open(Path, Private), File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes);
+        }
+        QVERIFY(CacheFiles(Cache).isEmpty());
+        // No room at all is the same as no cache.
+        { auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache, 0)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); }
+        QVERIFY(CacheFiles(Cache).isEmpty());
+    }
+    void remoteFileCacheStaysWithinItsLimit() {
+        QTemporaryDir Root, Cache; constexpr quint64 Limit = 16 * 1024 * 1024; QByteArray First;
+        QVERIFY(Put(Cache.filePath("other.txt"), "kept"));
+        for (int Index = 0; Index < 8; ++Index) {
+            const auto Path = Root.filePath(QString("%1.rar").arg(Index)); const auto Bytes = RandomBytes(4 * 1024 * 1024, 10 + Index); QVERIFY(Put(Path, Bytes));
+            auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache, Limit)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); File.reset();
+            // The size of a sparse file is only exact when its blocks are written out.
+            for (const auto& Name : CacheFiles(Cache)) {
+                const auto Copy = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Cache.filePath(Name)).utf16()), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+                QVERIFY(Copy != INVALID_HANDLE_VALUE); FlushFileBuffers(Copy); CloseHandle(Copy);
+            }
+            const auto Used = native::ContentCacheBytes(QDir::toNativeSeparators(Cache.path()).toStdWString());
+            QVERIFY2(Used && Used <= Limit + 512 * 1024, qPrintable(QString::number(Used))); QTest::qWait(20);
+        }
+        // The last book is still here, the first is not.
+        for (const int Index : {7, 0}) {
+            auto File = RemoteArchiveFile::Open(Root.filePath(QString("%1.rar").arg(Index)), CachePolicy(Cache, Limit)); QVERIFY(File);
+            QCOMPARE(ReadRemote(*File, 0, 4 * 1024 * 1024), RandomBytes(4 * 1024 * 1024, 10 + Index)); QCOMPARE(File->Count().serverReads_ == 0, Index == 7);
+        }
+        // A book larger than the whole limit is read correctly and leaves the limit alone.
+        const auto Path = Root.filePath("large.rar"); const auto Bytes = RandomBytes(24 * 1024 * 1024, 99); QVERIFY(Put(Path, Bytes));
+        auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache, Limit)); QVERIFY(File);
+        QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); QCOMPARE(ReadRemote(*File, 5, 100000), Bytes.mid(5, 100000));
+        const auto Folder = QDir::toNativeSeparators(Cache.path()).toStdWString(); QVERIFY(native::ContentCacheBytes(Folder) <= Limit + 512 * 1024);
+        // Emptying leaves the copy that is being read and every other file.
+        native::TrimContentCache(Folder, 0); QCOMPARE(CacheFiles(Cache).size(), 1); File.reset();
+        QCOMPARE(native::TrimContentCache(Folder, 0), 0u); QVERIFY(CacheFiles(Cache).isEmpty()); QVERIFY(QFile::exists(Cache.filePath("other.txt")));
+    }
+    void remoteFileReadsAhead() {
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.zip");
+        const auto Bytes = RandomBytes(40 * 1024 * 1024, 5); QVERIFY(Put(Path, Bytes));
+        auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File);
+        // Before a page is asked for only the start and the directory are fetched.
+        QTRY_VERIFY(File->Count().serverBytes_ >= 1024 * 1024); QTest::qWait(300); QVERIFY(File->Count().serverBytes_ <= 2 * 1024 * 1024);
+        File->ReadsEntries(); QCOMPARE(ReadRemote(*File, 20 * 1024 * 1024, 1000), Bytes.mid(20 * 1024 * 1024, 1000));
+        QTRY_VERIFY(File->Count().serverBytes_ >= 16 * 1024 * 1024); QTest::qWait(200); QVERIFY(File->Count().serverBytes_ <= 24 * 1024 * 1024);
+        // Whoever stays gets the whole book, also the part in front of the reader.
+        QTRY_VERIFY_WITH_TIMEOUT(File->Count().serverBytes_ >= quint64(Bytes.size()), 15000); QTest::qWait(100);
+        const auto Reads = File->Count().serverReads_; QCOMPARE(ReadRemote(*File, 0, quint32(Bytes.size())), Bytes); QCOMPARE(File->Count().serverReads_, Reads);
+    }
+    void remoteFileLetsGoWhenUnused() {
+        // The viewer went on to another file. The book it has left can be renamed, changed and opened again.
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.zip");
+        const auto Free = [&] {
+            const auto Alone = CreateFileW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(Path).utf16()), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (Alone != INVALID_HANDLE_VALUE) CloseHandle(Alone);
+            return Alone != INVALID_HANDLE_VALUE;
+        };
+        const auto Bytes = RandomBytes(6 * 1024 * 1024 + 5, 21); QVERIFY(Put(Path, Bytes));
+        auto File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); File->ReadsEntries();
+        const auto* First = File.get(); RemoteArchiveFile::Keeper Kept(File);
+        QCOMPARE(ReadRemote(*File, 0, 1000), Bytes.first(1000));
+        QTest::qWait(1600); QVERIFY(!Free()); // A reader that pauses keeps its book.
+        File.reset(); QTRY_VERIFY_WITH_TIMEOUT(Free(), 3000);
+        File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(File.get() == First, true);
+        QCOMPARE(ReadRemote(*File, 3 * 1024 * 1024, 70000), Bytes.mid(3 * 1024 * 1024, 70000)); QVERIFY(!Free());
+        File.reset(); const auto Other = RandomBytes(Bytes.size(), 22); QTRY_VERIFY_WITH_TIMEOUT(Put(Path, Other), 3000);
+        File = RemoteArchiveFile::Open(Path, CachePolicy(Cache)); QVERIFY(File); QCOMPARE(ReadRemote(*File, 0, quint32(Other.size())), Other);
+    }
+    void remoteFileServesSeveralReaders() {
+        QTemporaryDir Root, Cache; const auto Path = Root.filePath("book.zip");
+        const auto Bytes = RandomBytes(12 * 1024 * 1024 + 77, 6); QVERIFY(Put(Path, Bytes)); std::atomic_int Wrong = 0;
+        for (const bool Disk : {true, false}) {
+            auto File = RemoteArchiveFile::Open(Path, Disk ? CachePolicy(Cache) : ContentCachePolicy{}); QVERIFY(File); File->ReadsEntries();
+            std::vector<std::jthread> Readers;
+            for (int Index = 0; Index < 6; ++Index) Readers.emplace_back([&, Index] {
+                std::mt19937 Next(quint32(100 + Index));
+                for (int Step = 0; Step < 300; ++Step) {
+                    const auto At = Next() % quint32(Bytes.size()); const auto Size = quint32(1 + Next() % 300000);
+                    if (ReadRemote(*File, At, Size) != Bytes.mid(At, Size)) ++Wrong;
+                }
+            });
+            Readers.clear(); QCOMPARE(Wrong.load(), 0);
+        }
+        // A cancelled request ends, and the next one works again.
+        auto File = RemoteArchiveFile::Open(Path, ContentCachePolicy{}); QVERIFY(File);
+        char Data[16]{}; std::uint32_t Done = 0;
+        if (!File->Read(9 * 1024 * 1024, Data, sizeof(Data), Done, [] { return true; })) QCOMPARE(GetLastError(), DWORD(ERROR_CANCELLED));
+        QCOMPARE(ReadRemote(*File, 9 * 1024 * 1024, 16), Bytes.mid(9 * 1024 * 1024, 16));
+    }
+    void remoteArchiveKinds_data() {
+        QTest::addColumn<QString>("Suffix"); QTest::addColumn<bool>("Solid"); QTest::addColumn<bool>("Encrypt");
+        QTest::newRow("zip") << "zip" << false << false; QTest::newRow("zip-password") << "zip" << false << true;
+        QTest::newRow("7z") << "7z" << false << false; QTest::newRow("7z-solid") << "7z" << true << false; QTest::newRow("7z-solid-password") << "7z" << true << true;
+    }
+    void remoteArchiveKinds() {
+        // Two programs read one archive on a server at the same time and share its local copy.
+        QFETCH(QString, Suffix); QFETCH(bool, Solid); QFETCH(bool, Encrypt);
+        QTemporaryDir Input, Cache; const auto Local = QDir::cleanPath(Input.filePath("book." + Suffix));
+        std::vector<QByteArray> Data; ArchiveUpdate Create{Local.toStdString(), Input.path().toStdString(), {}};
+        for (int Index = 0; Index < 12; ++Index) {
+            const auto Name = QString("page-%1.bin").arg(Index, 2, 10, QChar('0'));
+            Data.push_back(RandomBytes(300000 + Index * 1111, quint32(40 + Index))); QVERIFY(Put(Input.filePath(Name), Data.back())); Create.add_.push_back(Name.toStdString());
+        }
+        Create.encrypt_ = Encrypt; Create.creation_ = ArchiveCreationOptions{1, Solid}; const auto Context = Encrypt ? PasswordContext("secret") : OperationContext{};
+        { auto Done = MakeApprovedWcxBackend(BuiltinSevenZipOptions())->Update(Create, Context); QVERIFY2(Done.HasValue(), Done.HasValue() ? "" : Done.Failure().code_.c_str()); }
+        const auto Shared = "//localhost/" + Local.left(1) + "$" + Local.mid(2);
+        if (!QFileInfo::exists(Shared)) QSKIP("The administrative share of this computer is not available.");
+        const auto ReadAll = [&]() -> std::string {
+            auto Options = BuiltinSevenZipOptions(); Options.contentCache_ = CachePolicy(Cache); auto Backend = MakeApprovedWcxBackend(Options);
+            const auto Close = qScopeGuard([&] { CloseApprovedWcxBackend(Backend); });
+            auto Listed = Backend->Enumerate(Shared.toStdString(), false, Context); if (!Listed.HasValue()) return Listed.Failure().code_;
+            auto Page = Listed.Value()->Next(64, Context); if (!Page.HasValue()) return Page.Failure().code_; Listed.Value().reset();
+            if (Page.Value().entries_.size() != Data.size()) return "entries";
+            for (const std::vector<std::uint32_t>& Ordinals : {std::vector<std::uint32_t>{0, 1, 2, 3}, {9, 10, 11}, {4, 5}}) {
+                auto Stream = Backend->OpenReadSession(Shared.toStdString(), Ordinals, Context); if (!Stream.HasValue()) return Stream.Failure().code_;
+                for (const auto Ordinal : Ordinals) {
+                    QByteArray Got;
+                    for (;;) {
+                        auto Chunk = Stream.Value()->Read(Ordinal, 128 * 1024, Context); if (!Chunk.HasValue()) return Chunk.Failure().code_;
+                        Got.append(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), qsizetype(Chunk.Value().bytes_.size())); if (Chunk.Value().eof_) break;
+                    }
+                    const auto Name = QString::fromStdString(Page.Value().entries_[Ordinal].name_); if (Got != Data[size_t(Name.mid(5, 2).toInt())]) return "content of " + Name.toStdString();
+                }
+            }
+            return {};
+        };
+        for (int Round = 0; Round < 2; ++Round) {
+            auto Other = std::async(std::launch::async, ReadAll); const auto Mine = ReadAll();
+            QCOMPARE(QString::fromStdString(Mine), QString()); QCOMPARE(QString::fromStdString(Other.get()), QString());
+        }
+        QCOMPARE(CacheFiles(Cache).size(), 1);
+        // Closing the last reader leaves the archive free for the user.
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::remove(Local) || !QFileInfo::exists(Local), 3000);
+    }
     void sevenZipPosixMetadata() {
         // Copy archive with an uncompressed header carrying UNIX mode 0100751;
         // both header CRCs were rebuilt independently and checked by official 7z.
@@ -2402,13 +2614,23 @@ private slots:
         cases_ = QJsonDocument::fromJson(Read(Path))["cases"].toArray(); QVERIFY(cases_.size() >= 17); root_ = QFileInfo(Path).absolutePath();
     }
     void corpus_data() {
-        QTest::addColumn<int>("Row");
-        for (int Index = 0; Index < cases_.size(); ++Index) QTest::newRow(QFileInfo(cases_[Index].toObject()["archive"].toString()).fileName().toUtf8()) << Index;
+        QTest::addColumn<int>("Row"); QTest::addColumn<bool>("Server");
+        for (int Index = 0; Index < cases_.size(); ++Index) {
+            const auto Name = QFileInfo(cases_[Index].toObject()["archive"].toString()).fileName();
+            QTest::newRow(Name.toUtf8()) << Index << false; QTest::newRow(("server-" + Name).toUtf8()) << Index << true;
+        }
     }
     void corpus() {
-        QFETCH(int, Row); const auto Case = cases_[Row].toObject(); const auto Path = Case["archive"].toString();
-        QTemporaryDir Output; auto Options = BuiltinSevenZipOptions(); auto Context = PasswordContext(Case["password"].toString());
-        auto Backend = MakeApprovedWcxBackend(Options); auto Listed = Backend->Enumerate(Path.toStdString(), false, Context);
+        QFETCH(int, Row); QFETCH(bool, Server); const auto Case = cases_[Row].toObject(); auto Path = Case["archive"].toString();
+        QTemporaryDir Output, Cache; auto Options = BuiltinSevenZipOptions();
+        if (Server) {
+            // Volumes, solid blocks and passwords give the same files through the local copy.
+            Path = "//localhost/" + Path.left(1) + "$" + QDir::fromNativeSeparators(Path.mid(2)); Options.contentCache_ = CachePolicy(Cache);
+            if (!QFileInfo::exists(Path)) QSKIP("The administrative share of this computer is not available.");
+        }
+        auto Context = PasswordContext(Case["password"].toString());
+        auto Backend = MakeApprovedWcxBackend(Options); const auto Close = qScopeGuard([&] { CloseApprovedWcxBackend(Backend); });
+        auto Listed = Backend->Enumerate(Path.toStdString(), false, Context);
         QVERIFY2(Listed.HasValue(), Listed.HasValue() ? "" : Listed.Failure().code_.c_str());
         std::vector<ArchiveHeader> Headers;
         for (;;) { auto Page = Listed.Value()->Next(2, Context); QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());

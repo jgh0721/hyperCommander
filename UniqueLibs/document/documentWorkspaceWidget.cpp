@@ -2425,9 +2425,10 @@ namespace hc::document
         // Quick view shows the beginning at once instead of asking; its notice offers the whole file.
         Large.prefix_ = property("hc.quickPreview").toBool() && !Tab->largeTextConfirmed_;
         Large.longLines_ = Tab->longLinesConfirmed_;
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, Private=qApp->property("privateReading").toBool(), DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, ReadPrefix=std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.progressClock_ = std::make_shared<storage::ProgressClock>(std::chrono::seconds(30));
+                if (Private) Context.contentCache_.emplace().privateReading_ = true;
                 Context.reportProgress_=[Progress](const storage::OperationContext::Progress& P){
                     QJsonObject State{{"bytesDone",qint64(P.bytesDone_)},{"itemsDone",qint64(P.itemsDone_)},{"itemsTotal",qint64(P.itemsTotal_)}};
                     if(P.bytesTotal_)State["bytesTotal"]=qint64(*P.bytesTotal_);
@@ -3097,6 +3098,12 @@ namespace hc::document
             PrepareDocumentTextRuntime(this);
             viewerCloseRequested_ = false;
             return {{"accepted", true}};
+        }
+        // The host is still taking a book out of another archive. Its first page can be shown already.
+        if (Action == "frontImage") {
+            if (!hosted_) return Error("viewer-front-image");
+            const auto Image = ReadFrontImage(Request["path"].toString(), QSize(FrontImageExtent, FrontImageExtent));
+            return {{"accepted", !Image.isNull()}, {"image", Image.isNull() ? QJsonObject{} : EncodeLoadingImageFrame(Image, FrontImageExtent)}};
         }
         if (Action == "open" || Action == "openHost") {
             const auto Reply=open(Request["path"].toString(), Action == "openHost", Request["sourceToken"].toString(), Request["broker"].toBool(), {}, {}, Request["readPrefix"].toObject());
