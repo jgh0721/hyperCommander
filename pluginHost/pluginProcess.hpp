@@ -45,7 +45,8 @@ namespace hc::plugins
         static storage::Result<std::unique_ptr<PluginProcess>> Start(const QString& Executable, const QString& ManifestPath,
             const PluginApproval& Approval, HostLimits Limits = {}, storage::OperationContext Context = {},
             const QString& DefaultIniPath = {}, const QJsonObject& ImageArchiveEndpoint = {},
-            const std::optional<QString>& ConfiguredArchiveBinary = {});
+            // StateEvent: the built-in document viewer signals it when its documents changed.
+            const std::optional<QString>& ConfiguredArchiveBinary = {}, void* StateEvent = nullptr);
         ~PluginProcess();
         storage::Result<QJsonObject> Probe(storage::OperationContext Context = {});
         storage::Result<QJsonObject> Ping(storage::OperationContext Context = {});

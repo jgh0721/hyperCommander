@@ -125,6 +125,10 @@ namespace hc::sqlite
         bool fetchPage(int PageIndex) const;
         using ReadPage = std::function<Page(Connection&, QString&)>;
         ReadPage pageReader(int PageIndex) const;
+        // Keys(rowid 순서) 또는 Count · First 만큼 읽는 쿼리. 모델을 만지지 않아 작업 스레드가 불러도 된다.
+        struct PageSource { QString select_, from_, where_, orderBy_; int columns_ = 0; };
+        PageSource pageSource() const;
+        static Page readPage(Connection& Db, const PageSource& Source, const QVector<qint64>& Keys, qint64 First, int Count, QString& Error);
         void cachePage(int Index, Page Fetched) const;
         mutable QHash<int, std::shared_ptr<WorkerJob>> pageJobs_;
         mutable QSet<int> failedPages_;
@@ -134,7 +138,7 @@ namespace hc::sqlite
         struct Edit { QVector<QVariant> original_, keyValues_; QHash<int, QVariant> changed_; qint64 rowid_ = 0; bool deleted_ = false; };
         struct Inserted { QHash<int, QVariant> values_; };
         QString keyCondition(const Edit& Item, bool Literal) const;
-        void finishLoad(quint64 Generation, QVector<qint64> Keys, qint64 Count, QString Error);
+        void finishLoad(quint64 Generation, QVector<qint64> Keys, qint64 Count, QString Error, Page First);
 
         Connection& reader_;
         Opener openWorker_;

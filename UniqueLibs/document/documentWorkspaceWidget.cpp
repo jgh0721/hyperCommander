@@ -465,13 +465,20 @@ namespace hc::document
             return input_.book_ && !path_.isEmpty() && readingPath_ == path_ && !hostSlot_ && !broker_ && sourceToken_.isEmpty();
         }
         bool Dirty() const { return session_->Snapshot().dirty_; }
+        // Why the host may not close this document now, or empty.
+        QString CloseError(bool Discard = false) const
+        {
+            if (choosingSavePath_ || saving_ || composingSave_ || comparingText_ || !pendingToken_.isEmpty() || checkpointing_) return QStringLiteral("document-close-busy");
+            return (Dirty() || archivePending_) && !Discard ? QStringLiteral("document-close-dirty") : QString{};
+        }
         std::uint64_t Revision() const { return session_->Snapshot().revision_; }
     };
-    DocumentWorkspaceWidget::DocumentWorkspaceWidget(QString RecoveryRoot, bool Hosted, QWidget* Parent)
+    DocumentWorkspaceWidget::DocumentWorkspaceWidget(QString RecoveryRoot, bool Hosted, QWidget* Parent, bool QuickPreview)
         : QWidget(Parent), recoveryRoot_(std::move(RecoveryRoot)),
           workspaceId_(QUuid::createUuid().toString(QUuid::Id128)), hosted_(Hosted), workspace_(Hosted?0:16)
     {
         hc::document::startup::Scope BuildTrace("editor.shellControls");
+        if (QuickPreview) setProperty("hc.quickPreview", true);
         if (Hosted) { DocumentThemeAdapter::InstallLocal(*this); QImageReader::setAllocationLimit(0); }
         else DocumentThemeAdapter::Install(*qApp);
         InitializePortedViewResources();
@@ -2169,6 +2176,8 @@ namespace hc::document
         Tab->loading_ = true; Tab->pane_->SetReadOnly(true);Tab->pane_->ShowLoadingPreview({});Tab->pane_->HideOpenError(); Tab->error_.clear();
         Tab->loadingImage_ = {};
         const auto Generation = Started.Value(); auto Cancellation = Tab->cancellation_; const auto Path = Tab->path_;
+        // After a replaced document has gone: its renderer serves this one.
+        QTimer::singleShot(0,this,[Tab,Path,Editor=!hosted_]{if(Tab->loading_&&!Tab->closed_)MarkdownDocumentView::Prepare(Path,Editor);});
         // A hosted viewer's first open is shown by the HyperCommander surface; only later reads use the overlay.
         if (!hosted_ || Tab->everReady_) {
             const auto Name = QFileInfo(Path).fileName();
@@ -2957,8 +2966,8 @@ namespace hc::document
         }
         if (Type == "Heartbeat") return Reply({{"alive", true}, {"idle", IsIdle()}});
         if (Type == "OpenDocuments") {
-            const auto Inputs = Payload["documents"].toArray();
-            if (Inputs.isEmpty() || (!hosted_ && Inputs.size() > 16)) return Reply(Error("document-open-count"));
+            const auto Inputs = Payload["documents"].toArray(); const bool Replace = Payload["replace"].toBool();
+            if ((Inputs.isEmpty() && !Replace) || (!hosted_ && Inputs.size() > 16)) return Reply(Error("document-open-count"));
             for (const auto& Input : Inputs) {
                 const auto Name = Input.toObject()["displayName"];
                 if (!Name.isUndefined() && (!Name.isString() || Name.toString().size() > 1024
@@ -2966,6 +2975,10 @@ namespace hc::document
                     || Name.toString().contains('\\') || Name.toString().contains('\r') || Name.toString().contains('\n')))
                     return Reply(Error("document-display-name"));
             }
+            // A preview shows one document: the opened ones take the place of these.
+            const auto Previous = Replace ? documents_ : decltype(documents_){};
+            for (const auto& Tab : Previous)
+                if (const auto Reason = Tab->CloseError(); !Reason.isEmpty()) return Reply(Error(Reason));
             // Commander recycles a closed viewer as its next warm viewer.
             viewerCloseRequested_ = false;
             QJsonArray Results; for (const auto& Input : Inputs) {
@@ -3004,6 +3017,13 @@ namespace hc::document
                     Tab->pane_->SetReadingSource(Tab->readingPath_, Tab->readingEntry_, Archive);
                 }
             }
+            // Closed after the next one took the place, so its area is neither removed and built again nor painted
+            // empty in between. Loading documents are cancelled.
+            for (const auto& Tab : Previous) {
+                const bool Kept = std::any_of(Results.begin(), Results.end(), [&](const auto& Item) { return Item.toObject()["documentId"] == Tab->id_; });
+                if (!Kept && !Tab->closed_) retire(Tab, false);
+            }
+            if (Replace) update();
             return Reply({{"documents", Results}});
         }
         static const QMap<QString, QString> Actions{{"DocumentState", "state"}, {"ActivateDocument", "activate"}, {"SaveRequest", "prepareSave"},
@@ -3153,8 +3173,7 @@ namespace hc::document
         if (Action == "reload") { if (Tab->Dirty() && !Request["discard"].toBool()) return Error("document-reload-dirty"); load(Tab, Request["discard"].toBool()); return {{"accepted", true}}; }
         if(Tab->pane_->IsProcessDocument()&& !(Tab->pane_->CanEditEpub() && (Action=="saveAs" || Action=="save")) && (Action=="save"||Action=="saveAs"||Action=="prepareSave"))return Error(Tab->pane_->IsEpub()?"epub-read-only":"document-edit-in-hypereditor");
         if (Action == "close") {
-            if (Tab->choosingSavePath_ || Tab->saving_ || Tab->composingSave_ || Tab->comparingText_ || !Tab->pendingToken_.isEmpty() || Tab->checkpointing_) return Error("document-close-busy");
-            if ((Tab->Dirty() || Tab->archivePending_) && !Request["discard"].toBool()) return Error("document-close-dirty");
+            if (const auto Reason = Tab->CloseError(Request["discard"].toBool()); !Reason.isEmpty()) return Error(Reason);
             retire(Tab, Request["discard"].toBool()); update(); return {{"accepted", true}};
         }
         if (Tab->loading_ || Tab->navigating_ || !Tab->pane_) return Error("document-not-ready");
@@ -4634,10 +4653,11 @@ void DocumentWorkspaceWidget::buildDocks()
     auto* SearchHost = new QWidget; SearchHost->setObjectName("documentSearchHost");
     auto* SearchLayout = new QVBoxLayout(SearchHost); SearchLayout->setContentsMargins(0, 0, 0, 0); SearchLayout->setSpacing(0);
     searchTool_ = makeTool(QStringLiteral("search"), tr("파일에서 찾기"), SearchHost);
-    buildExplorer();
+    // Ctrl+Q 빠른 보기에는 탐색기가 없다(설계 5.1).
+    if (!property("hc.quickPreview").toBool()) buildExplorer();
     if (hosted_) {
         // 좁은 패널: 도구 창은 사이드바(자동 숨김)에서 시작한다. 탐색기 · 개요 · 파일에서 찾기만 처음부터 탭이 보인다.
-        docks_->addAutoHideDockWidget(SideBarLocation::Left, explorerTool_);
+        if (explorerTool_) docks_->addAutoHideDockWidget(SideBarLocation::Left, explorerTool_);
         docks_->addAutoHideDockWidget(SideBarLocation::Left, tools_["outline"]);
         docks_->addAutoHideDockWidget(SideBarLocation::Left, tools_["bookTree"]);
         docks_->addAutoHideDockWidget(SideBarLocation::Bottom, searchTool_);
@@ -5015,7 +5035,7 @@ bool DocumentWorkspaceWidget::event(QEvent* Event)
         for (auto* Tool : std::as_const(tools_)) Tool->toggleView(false);
         searchTool_->toggleView(false);
     }
-    // Ctrl+Q 빠른 보기에는 탐색기가 없다(설계 5.1): HyperViewer 가 창을 만든 뒤 hc.quickPreview 를 붙인다.
+    // Ctrl+Q 빠른 보기에는 탐색기가 없다(설계 5.1): 창을 만든 뒤 hc.quickPreview 를 붙이면 여기서 뺀다.
     if (Event->type() == QEvent::DynamicPropertyChange && explorerTool_
         && static_cast<QDynamicPropertyChangeEvent*>(Event)->propertyName() == "hc.quickPreview" && property("hc.quickPreview").toBool()) {
         tools_.remove(QStringLiteral("explorer"));

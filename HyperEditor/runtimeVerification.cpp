@@ -18,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QThread>
 #include "../commonLibs/Qt/sha256.hpp"
+#include "HyperEditor/src/pdf/PDFRenderSession.h"
 #include <fpdfview.h>
 #include <fpdf_edit.h>
 #include <iostream>
@@ -76,7 +77,7 @@ int VerifyDocumentRuntime() {
             if (!Wait([&] { return Workspace.IsIdle(); })) Fail("document-save-timeout");
             for (int Index = 0; Index < Ids.size(); ++Index) { const auto State = Document(Workspace.Snapshot(), Ids[Index]); if (State["dirty"].toBool() || !State["error"].toString().isEmpty()) Fail("document-save:" + State["error"].toString()); }
             if (Read(TextPath) != Edited.toUtf8()) Fail("text-save-roundtrip");
-            auto Pdf = Read(PdfPath); auto Handle = FPDF_LoadMemDocument64(Pdf.constData(), Pdf.size(), nullptr);
+            auto Pdf = Read(PdfPath); PdfiumLock Hold; auto Handle = FPDF_LoadMemDocument64(Pdf.constData(), Pdf.size(), nullptr);
             if (!Handle) Fail("pdf-save-roundtrip"); else { auto Page = FPDF_LoadPage(Handle, 0); if (!Page || FPDF_GetPageCount(Handle) != 1 || FPDFPage_GetRotation(Page) != 1) Fail("pdf-save-rotation"); if (Page) FPDF_ClosePage(Page); FPDF_CloseDocument(Handle); }
             if (QImage(ImagePath).size() != QSize(12, 8)) Fail("image-save-roundtrip");
             for (const auto& Path : {TextPath, PdfPath, ImagePath}) Saves.append(QJsonObject{{"name", QFileInfo(Path).fileName()}, {"sha256", QString::fromLatin1(hc::crypto::Sha256::Hash(Read(Path)).toHex())}});

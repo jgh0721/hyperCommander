@@ -4163,14 +4163,23 @@ void CQuickView::SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::ICo
     if (Entry.directory_ || std::find(Formats.begin(), Formats.end(), Extension) != Formats.end()) {
         openContent(Host, std::move(Source), std::move(Writer), false); return;
     }
-    SetInformation(tr("파일 형식을 확인하는 중…\n\n%1").arg(QString::fromStdString(Entry.name_)));
     const auto Generation = probeGeneration_;
+    // The first bytes of a local file answer within a few milliseconds. Keep the shown document until then
+    // instead of closing its helper for a message nobody can read; a slow source still explains the wait.
+    const auto Checking = tr("파일 형식을 확인하는 중…\n\n%1").arg(QString::fromStdString(Entry.name_));
+    if (!surface_ || surface_->isHidden()) showInformation(Checking);
+    else QTimer::singleShot(150, this, [this, Generation, Checking] {
+        if (Generation != probeGeneration_ || IsPinned()) return;
+        if (surface_) { surface_->Close(); surface_->hide(); }
+        showInformation(Checking);
+    });
     const auto Stop = probeStop_.get_token();
     auto* Watcher = new QFutureWatcher<bool>(this);
     connect(Watcher, &QFutureWatcher<bool>::finished, this,
         [this, Watcher, Generation, HostGuard = QPointer<QtViewerHost>(&Host), Source, Writer] {
         const auto TextContent = Watcher->result(); Watcher->deleteLater();
         if (Generation != probeGeneration_ || !HostGuard || IsPinned()) return;
+        cancelProbe();
         openContent(*HostGuard, Source, Writer, TextContent);
     });
     Watcher->setFuture(QtConcurrent::run([Source, Stop] {
@@ -4260,23 +4269,8 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
     const auto Entry = Source->Describe();
     informationText_ = tr("파일 정보\n\n이름: %1\n위치: %2\n크기: %3 byte")
         .arg(QString::fromStdString(Entry.name_), QString::fromStdString(Entry.locator_.root_)).arg(Entry.size_);
-    auto& Settings = hc::settings::AppSettings();
-    const auto SettingsKey = QJsonDocument(QJsonObject{{"editors", Settings.Read(hc::settings::Section::Editors)},
-        {"plugins", Settings.Read(hc::settings::Section::Plugins)}}).toJson(QJsonDocument::Compact);
-    const auto Stamp = [](const QString& Path) { const QFileInfo File(Path); return qMakePair(File.size(), File.lastModified().toMSecsSinceEpoch()); };
-    bool Changed = !handlerCatalog_ || handlerSettings_ != SettingsKey;
-    for (auto It = handlerFiles_.cbegin(); !Changed && It != handlerFiles_.cend(); ++It) Changed = Stamp(It.key()) != It.value();
-    if (Changed) {
-        std::vector<hc::document::DocumentHandlerTarget> Plugins;
-        for (const auto& Choice : QPluginHostSettings::ViewerChoices(Settings))
-            Plugins.push_back(hc::document::BuildPluginViewerTarget(Choice.name_, Choice.options_, Choice.extensions_));
-        handlerCatalog_ = std::make_shared<hc::document::DocumentHandlerCatalog>(hc::document::BuildDocumentHandlerCatalog(Settings, QCoreApplication::applicationDirPath(), std::move(Plugins)));
-        handlerSettings_ = SettingsKey; handlerFiles_.clear();
-        for (const auto& [Id, Target] : handlerCatalog_->targets_)
-            for (const auto& Path : {Target.plugin_.binaryPath_, Target.plugin_.manifestPath_, Target.plugin_.executable_, Target.executable_})
-                if (!Path.isEmpty()) handlerFiles_.insert(Path, Stamp(Path));
-    }
-    const auto& Catalog = *handlerCatalog_;
+    const auto Handlers = hc::document::SharedHandlerCatalog(hc::settings::AppSettings());
+    const auto& Catalog = *Handlers;
     const auto& Default = Catalog.defaultView_;
     hc::document::HandlerSelection Selection; Selection.names_ = {Entry.name_}; Selection.textContent_ = {TextContent};
     const auto Resolution = hc::document::DocumentHandlerResolver::Resolve(Catalog.registry_, hc::document::DocumentIntent::View, Selection, Default);
@@ -4292,6 +4286,8 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
     if (!surface_)
     {
         surface_ = Host.CreateSurface(this); vbox_->addWidget(surface_); setFocusProxy(surface_);
+        // While this panel is open, folders and unsupported files only pause the preview.
+        Host.HoldPreview(this);
         connect(surface_, &QtViewerSurface::CloseRequested, this, &CQuickView::CloseRequested);
         connect(surface_, &QtViewerSurface::ReturnFocusRequested, this, &CQuickView::ReturnFocusRequested);
         connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, &CQuickView::FollowSelectionRequested);
@@ -4311,6 +4307,10 @@ void CQuickView::SetInformation(const QString& Information)
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe();
     if (surface_) { surface_->Close(); surface_->hide(); }
+    showInformation(Information);
+}
+void CQuickView::showInformation(const QString& Information)
+{
     if (!information_) {
         auto* Label = new QLabel(this);
         Label->setObjectName("hc.quickInformation");

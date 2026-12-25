@@ -18,6 +18,8 @@ public:
         std::function<void(bool, const QString&)> Completion = {},
         std::function<std::vector<hc::plugins::PluginViewerOptions>()> AutomaticViewers = {});
     void PreparePlugin(hc::plugins::PluginViewerOptions Options);
+    // Keeps the helper of a closed preview while Owner is on screen.
+    void HoldPreview(QWidget* Owner);
     void CloseAll();
     bool IsIdle() const;
     std::function<void(const QString&)> reviewPlugin_;

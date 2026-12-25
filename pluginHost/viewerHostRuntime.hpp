@@ -5,6 +5,8 @@
 namespace hc::plugins
 {
     inline constexpr unsigned ViewerControlLimit = 16 * 1024;
+    // Application property with the event of the owning session, set before the viewer is loaded.
+    inline constexpr const char* HostStateEventProperty = "hc.hostStateEvent";
     bool RuntimeIdentity(const QString& Value);
     bool IsRuntimeCommand(WireKind Kind);
     QByteArray RuntimeJson(const QJsonObject& Value);

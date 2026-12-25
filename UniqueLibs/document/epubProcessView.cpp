@@ -31,6 +31,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <functional>
+#include <future>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -47,6 +49,7 @@ namespace hc::document
         std::uintptr_t parent_ = 0;
         WebProcessSnapshot snapshot_;
         std::atomic<bool> cancel_ = false, done_ = false, ready_ = false, attached_ = false;
+        std::function<void()> notify_; // Wakes the GUI-side collection from the worker.
         std::atomic<bool> focusRequested_ = false;
         // Ctrl+Q preview window: the reader activates itself when focused, so a request is sent only while
         // the keyboard is already inside that window (the user entered the preview).
@@ -112,6 +115,10 @@ namespace hc::document
             Entry->proxy_ = parkingThread_.CreateProxy(Host->width(), Host->height(), property_, reinterpret_cast<HANDLE>(Entry.get()));
             if(!Entry->proxy_) return {};
             Work->parent_ = reinterpret_cast<std::uintptr_t>(Entry->proxy_);
+            Work->notify_ = [Wake = wake_] {
+                std::lock_guard Lock(Wake->mutex_);
+                if(Wake->registry_) QMetaObject::invokeMethod(Wake->registry_, [Registry = Wake->registry_] { Registry->collect(); Registry->deliver(); }, Qt::QueuedConnection);
+            };
             entries_.push_back(Entry); timer_.start(); return Entry;
         }
         bool Current(const std::shared_ptr<BindingState>& Entry, NativeBinding Token) const
@@ -159,6 +166,7 @@ namespace hc::document
             // QApplication::exit()/destruction without a drained event loop is a
             // caller contract violation. Never turn it into a successful ACK.
             Q_ASSERT(entries_.empty());
+            { std::lock_guard Lock(wake_->mutex_); wake_->registry_ = nullptr; }
             parkingThread_.Stop();
         }
     protected:
@@ -177,6 +185,7 @@ namespace hc::document
         }
         Registry() : QObject(qApp)
         {
+            wake_->registry_ = this;
             parking_ = parkingThread_.Start();
             qApp->installEventFilter(this); timer_.setInterval(10);
             connect(&timer_, &QTimer::timeout, this, [this] { collect(); });
@@ -184,6 +193,13 @@ namespace hc::document
         static bool owns(const BindingState& Entry)
         {
             return Entry.proxy_ && GetPropW(Entry.proxy_, property_) == reinterpret_cast<HANDLE>(const_cast<BindingState*>(&Entry));
+        }
+        void deliver()
+        {
+            // Signals of a view may delete it or run a nested loop.
+            std::vector<QPointer<EpubProcessView>> Hosts;
+            for(const auto& Entry : entries_) if(Entry->host_) Hosts.push_back(Entry->host_);
+            for(const auto& Host : Hosts) if(Host) Host->collect();
         }
         void collect()
         {
@@ -198,7 +214,9 @@ namespace hc::document
                         || !SetParent(Entry->proxy_, Entry->hostWindow_)) Invalidate(Entry);
                     else {
                         ShowWindow(Entry->proxy_, SW_SHOWNOACTIVATE);
-                        Entry->attached_ = true; Entry->work_->attached_.store(true, std::memory_order_release);
+                        Entry->attached_ = true;
+                        { std::lock_guard Lock(Entry->work_->mutex_); Entry->work_->attached_.store(true, std::memory_order_release); }
+                        Entry->work_->wake_.notify_all();
                     }
                 }
                 if(Entry->valid_ && Entry->attached_) Resize(Entry);
@@ -218,6 +236,8 @@ namespace hc::document
             }
         }
         static constexpr const wchar_t* property_ = L"HyperCommander.EpubProxyOwner";
+        struct Wake { std::mutex mutex_; Registry* registry_ = nullptr; };
+        const std::shared_ptr<Wake> wake_ = std::make_shared<Wake>();
         DocumentParkingThread parkingThread_;
         HWND parking_ = nullptr;
         QTimer timer_;
@@ -435,18 +455,23 @@ namespace hc::document
                 QDeadlineTimer Deadline(60000);
                 // The authenticated helper verifies the mapped bytes and builds the
                 // publication index before any resource reaches WebEngine.
+                // It needs the hash only after its start, so both run at the same time.
+                std::future<QByteArray> Hashing;
                 if (SourceHash.size() != hc::crypto::Sha256::Length)
-                    SourceHash = hc::crypto::Sha256::Hash(State->bytes_);
-                Id = QString::fromLatin1(SourceHash.toHex());
+                    Hashing = std::async(std::launch::async, [State] { return hc::crypto::Sha256::Hash(State->bytes_); });
                 Owner = DocumentWebProcess::Start(Runtime, Limits, State->parent_, Error, &Pending, Cancelled);
                 Metrics["authenticatedMs"] = Elapsed.elapsed();
                 if (!Owner) { Failure = Error.code_; return; }
                 if (Cancelled()) return;
-                Payload = State->bytes_;
                 State->snapshot_ = Owner->Snapshot();
-                State->ready_.store(true, std::memory_order_release);
-                while(!State->attached_.load(std::memory_order_acquire) && !Cancelled() && !Deadline.hasExpired())
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                State->ready_.store(true, std::memory_order_release); State->notify_();
+                if(Hashing.valid()) SourceHash = Hashing.get();
+                Id = QString::fromLatin1(SourceHash.toHex()); Payload = State->bytes_;
+                {
+                    std::unique_lock Lock(State->mutex_);
+                    while(!State->attached_.load(std::memory_order_acquire) && !Cancelled() && !Deadline.hasExpired())
+                        State->wake_.wait_for(Lock, std::chrono::milliseconds(100));
+                }
                 if(Cancelled()) return;
                 if(Deadline.hasExpired()) { Failure = "epub-view-attach-timeout"; return; }
                 QJsonObject Applied;
@@ -557,7 +582,8 @@ namespace hc::document
                     const auto Status = View["status"].toString();
                     if(Status == "error" || Status == "cancelled") { Failure = View["message"].toString("epub-renderer-failed"); return; }
                     const bool Stable=Status=="ready" && !View["readerBusy"].toBool() && !View["locator"].toString().isEmpty();
-                    if(!DocumentReady && Stable) Metrics["readyMs"] = Elapsed.elapsed();
+                    const bool FirstReady = !DocumentReady && Stable;
+                    if(FirstReady) Metrics["readyMs"] = Elapsed.elapsed();
                     DocumentReady = DocumentReady || Stable;
                     const auto Usage = Owner->Snapshot();Metrics["ownerStartup"]=Usage.startupMetrics_;
                     PeakBytes = qMax(PeakBytes, Usage.peakJobBytes_);
@@ -603,6 +629,7 @@ namespace hc::document
                         if(!State->reloadState_.isEmpty())View["reload"]=State->reloadState_;
                     }
                     State->Update(std::move(View));
+                    if(FirstReady) State->notify_();
                     if(!DocumentReady && Deadline.hasExpired()) { Failure = "epub-view-load-timeout"; return; }
                     std::unique_lock Lock(State->mutex_);
                     const bool Scrolling=ScrollActive.isValid() && ScrollActive.elapsed()<500;
@@ -639,6 +666,6 @@ namespace hc::document
             {"message", Failure}, {"activeProcessesAfterClose", 0},
             {"nativeError",qint64(Error.native_)},{"childExitCode",Error.childExitCode_?QJsonValue(qint64(*Error.childExitCode_)):QJsonValue(QJsonValue::Null)},
             {"lastReaderState", Failure.isEmpty() ? QJsonObject{} : LastReaderState}});
-        State->done_.store(true, std::memory_order_release);
+        State->done_.store(true, std::memory_order_release); State->notify_();
     }
 }

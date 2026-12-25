@@ -8,10 +8,12 @@
 #include "UniqueLibs/document/documentOpenController.hpp"
 #include "UniqueLibs/inputGate.hpp"
 #include "UniqueLibs/nativeMaterializer.hpp"
+#include "UniqueLibs/packageVerification.hpp"
 #include "UniqueLibs/qtViewerChoices.hpp"
 #include "UniqueLibs/qtViewerHost.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/storageProviders.hpp"
+#include "UniqueLibs/viewerVerification.hpp"
 
 /// 공용 라이브러리
 #include "commonLibs/storage/materializedContent.hpp"
@@ -27,6 +29,8 @@ namespace hc::search
     namespace
     {
         constexpr int QuietMs = 80;
+        // 이 시간 안에 이동 키가 있었으면 선택은 사용자가 옮긴 것이다.
+        constexpr int StepMs = 100;
         struct Resolved {
             std::shared_ptr<storage::IContentSource> source_;
             QDateTime created_;
@@ -105,6 +109,14 @@ namespace hc::search
             QDir().mkpath(Base);
             return storage::MakeNativeMaterializer(Base.toStdString());
         },[this] { return viewer::ViewerChoices(*settings_); },[this] { return viewer::ViewerSelection(*settings_); });
+        // HyperCommander 없이 실행하면 뷰어 패키지의 검증 결과를 이 프로세스가 보관한다.
+        if (!qEnvironmentVariableIsSet(packages::VerificationEndpoint) && !qEnvironmentVariableIsSet(packages::VerifyEachOpen)
+            && QCoreApplication::applicationName() == "HyperSearch" && !QStandardPaths::isTestModeEnabled()) {
+            packages::ConfigureViewerVerification(QCoreApplication::instance(),*settings_,
+                settings_->CommittedObject()["options"].toObject()["verifyPackagesOnOpen"].toBool());
+        }
+        // 미리 보기를 숨겨도 창이 보이는 동안 뷰어 프로세스를 유지해 다시 켤 때 바로 연다.
+        host_->HoldPreview(window_);
         window_->installEventFilter(this);
         surface_ = host_->CreateSurface(view_);
         surface_->setMinimumSize(0,0);
@@ -148,7 +160,11 @@ namespace hc::search
 
     bool PreviewController::Pinned() const { return surface_ && surface_->IsPinned(); }
     bool PreviewController::Ready() const { return opening_ == generation_ && surface_ && surface_->isVisible() && surface_->IsReady(); }
-    bool PreviewController::Idle() const { return !delay_.isActive() && (!host_ || host_->IsIdle()); }
+    bool PreviewController::Idle() const
+    {
+        // 창이 보이는 동안에는 문서를 닫아도 뷰어 프로세스를 유지한다.
+        return !delay_.isActive() && (!surface_ || surface_->Snapshot().status_ == viewer::ViewerStatus::Closed);
+    }
 
     void PreviewController::Resume()
     {
@@ -162,7 +178,7 @@ namespace hc::search
             // 뒤의 호스트 필터가 편집 중인 문서에 닫기 승인을 요청한다.
             // 수동 입력이 없는 미리 보기는 재사용 캐시까지 바로 비운다.
             closing_ = Pinned();
-            if (!closing_) Stop();
+            if (!closing_) { Stop(); if (host_) host_->CloseAll(); }
         }
         return QObject::eventFilter(Object,Event);
     }
@@ -189,8 +205,8 @@ namespace hc::search
         focus_.stop();
         row_ = {};
         if (Pinned() && !surface_->RequestClose()) return;
-        if (host_) host_->CloseAll();
-        if (surface_) surface_->hide();
+        // 문서만 닫는다. 프로세스는 창을 닫을 때 끝낸다.
+        if (surface_) { surface_->Close(); surface_->hide(); }
     }
 
     void PreviewController::unavailable(const QString& Text)
@@ -222,12 +238,14 @@ namespace hc::search
         phrase_ = std::move(Phrase);
         if (row_.path_.isEmpty()) { unavailable(tr("고른 항목이 없습니다")); return; }
         if (config_.isEmpty()) { unavailable(tr("미리 볼 수 없습니다")); return; }
-        delay_.start(35);
+        // 화살표 한 번은 바로 연다. 검색어를 입력하는 동안 바뀌는 결과는 묶어서 마지막 것만 연다.
+        const auto Since = ui::InputGate::SinceInput();
+        delay_.start(Since >= 0 && Since < StepMs && !ui::InputGate::Settling(QuietMs) ? 1 : 35);
     }
 
     void PreviewController::open()
     {
-        if (ui::InputGate::Busy(QuietMs)) {
+        if (ui::InputGate::Settling(QuietMs)) {
             const auto Elapsed = ui::InputGate::SinceInput();
             delay_.start(Elapsed < 0 ? 10 : std::max(10,QuietMs-int(std::min<qint64>(Elapsed,QuietMs))));
             return;
@@ -247,10 +265,8 @@ namespace hc::search
             if (Large || Result.large_) { unavailable(tr("%1 MB 초과 · 파일 정보만 표시").arg(limit_)); return; }
             if (!Result.source_) { unavailable(tr("미리 볼 수 없습니다")); return; }
             init();
-            std::vector<document::DocumentHandlerTarget> Plugins;
-            for (const auto& Item : viewer::ViewerChoices(*settings_))
-                Plugins.push_back(document::BuildPluginViewerTarget(Item.name_,Item.options_,Item.extensions_));
-            const auto Catalog = document::BuildDocumentHandlerCatalog(*settings_,QCoreApplication::applicationDirPath(),std::move(Plugins));
+            const auto Handlers = document::SharedHandlerCatalog(*settings_);
+            const auto& Catalog = *Handlers;
             document::HandlerSelection Selection;
             Selection.names_ = {Result.source_->Describe().name_};
             const auto Resolution = document::DocumentHandlerResolver::Resolve(Catalog.registry_,

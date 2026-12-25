@@ -18,6 +18,9 @@
 #include "tests/nativeTestInput.hpp"
 #include "markdownPreviewState.hpp"
 #include <QProcess>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QUuid>
 #include <QLabel>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -204,6 +207,76 @@ static void onNextMenu(std::function<void(QMenu *)> Inspect)
             return Md && QTest::qWaitFor([&]{return Md->State()["renderedRevision"].toInteger()==Md->State()["revision"].toInteger();},30000);
         }
     };
+// Speaks to a preview helper as MarkdownProcessView does, without putting its window anywhere.
+struct HelperClient
+{
+    QLocalServer server_;
+    QProcess process_;
+    QPointer<QLocalSocket> socket_;
+    QString token_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QByteArray input_;
+    QList<QJsonObject> received_;
+    ~HelperClient()
+    {
+        process_.kill();
+        process_.waitForFinished();
+    }
+    bool start(const QStringList &Arguments)
+    {
+        if (!server_.listen("hc-markdown-test-" + token_))
+            return false;
+        process_.start(QCoreApplication::applicationDirPath() + "/hc-markdown-render.exe", QStringList{server_.serverName(), token_} + Arguments);
+        if (!QTest::qWaitFor([&] { return server_.hasPendingConnections(); }, 20000))
+            return false;
+        socket_ = server_.nextPendingConnection();
+        return socket_;
+    }
+    void send(const QJsonObject &Message)
+    {
+        socket_->write(QJsonDocument(Message).toJson(QJsonDocument::Compact) + '\n');
+        socket_->flush();
+    }
+    // The next message that fits; earlier ones are dropped.
+    QJsonObject next(const std::function<bool(const QJsonObject &)> &Fits)
+    {
+        QJsonObject Found;
+        (void)QTest::qWaitFor([&] {
+            input_ += socket_->readAll();
+            for (qsizetype End; Found.isEmpty() && (End = input_.indexOf('\n')) >= 0; input_.remove(0, End + 1))
+                if (const auto Message = QJsonDocument::fromJson(input_.first(End)).object(); Fits(Message))
+                    Found = Message;
+            return !Found.isEmpty();
+        }, 20000);
+        return Found;
+    }
+    QJsonObject next(const QString &Type)
+    {
+        return next([&](const QJsonObject &Message) { return Message["type"] == Type; });
+    }
+    bool render(const QString &Path, const QString &Text)
+    {
+        send({{"type", "render"}, {"revision", ++revision_}, {"path", Path}, {"resourcePath", Path}, {"text", Text},
+              {"baseUrl", QUrl::fromLocalFile(QFileInfo(Path).absolutePath() + "/").toString()},
+              {"options", QJsonObject{{"math", true}, {"mermaid", true}, {"codeHighlight", true}, {"inlineDollar", true}}}});
+        return next("rendered")["revision"].toInteger() == revision_;
+    }
+    QJsonObject measure(const QJsonArray &Images = {})
+    {
+        send({{"type", "diagnostics"}, {"id", ++id_}, {"images", Images}});
+        return next([&](const QJsonObject &Message) { return Message["type"] == "diagnostics" && Message["id"].toInt() == id_; });
+    }
+    qint64 revision_ = 0;
+    int id_ = 0;
+};
+// The process whose window fills the preview, 0 when it has none there.
+qint64 shownBy(DocumentViewPane &In)
+{
+    auto *Preview = In.findChild<MarkdownProcessView *>();
+    const auto Child = Preview ? GetWindow(reinterpret_cast<HWND>(Preview->winId()), GW_CHILD) : nullptr;
+    DWORD Id = 0;
+    if (Child && IsWindowVisible(Child)) GetWindowThreadProcessId(Child, &Id);
+    return qint64(Id);
+}
 class MarkdownTests final : public QObject
 {
     Q_OBJECT
@@ -268,6 +341,29 @@ class MarkdownTests final : public QObject
         QJsonObject Page;
         QTRY_VERIFY_WITH_TIMEOUT((Page = Probe.measure({})["page"].toObject())["imageWidth"].toInt() == 17, 15000);
         QCOMPARE(Page["color"].toString(), QStringLiteral("rgb(12, 34, 56)"));
+    }
+    void htmlStaysInItsPreview()
+    {
+        // The next page keeps the window too, whether its renderer is new or the one of the page before.
+        QTemporaryDir Temp;
+        auto Next = input();
+        Next.path_ = Temp.filePath("page.html");
+        QWidget Window;
+        Window.resize(1100, 800);
+        auto *Pane = new DocumentViewPane(&Window);
+        Pane->resize(Window.size());
+        Window.show();
+        for (const auto Title : {"First", "Second", "Third"})
+        {
+            Next.text_ = QStringLiteral("<h1>%1</h1>").arg(Title);
+            Next.bytes_ = Next.text_.toUtf8();
+            QVERIFY(Pane->Load(Next, true, false));
+            auto *Md = Pane->findChild<MarkdownDocumentView *>();
+            QVERIFY(Md && Md->IsHtml() && !Md->SourceVisible());
+            QTRY_COMPARE_WITH_TIMEOUT(Md->Headings().value(0).first, QString(Title), 30000);
+            QTest::qWait(300);
+            QVERIFY2(shownBy(*Pane) != 0, Title);
+        }
     }
     void htmlPreviewAndEdit()
     {
@@ -346,6 +442,8 @@ class MarkdownTests final : public QObject
     }
     void rendererRecovery()
     {
+        // Only this pane's renderer may be running: the one that is ended below.
+        MarkdownProcessView::ReleaseIdle();
         DocumentViewPane Pane;
         Pane.resize(1100, 800);
         auto Input = input();
@@ -401,6 +499,155 @@ class MarkdownTests final : public QObject
         QTRY_COMPARE_WITH_TIMEOUT(Md->State()["mode"].toString(), QString("source"), 25000);
         QVERIFY(!Md->State()["pending"].toBool());
         QVERIFY(!Md->State()["error"].toString().isEmpty());
+    }
+    void resetForgetsDocument_data()
+    {
+        QTest::addColumn<bool>("Html");
+        QTest::newRow("markdown") << false;
+        QTest::newRow("html") << true;
+    }
+    void resetForgetsDocument()
+    {
+        // A renderer kept for the next document must not show the previous one or read its folder, not even
+        // from Chromium's memory cache, which answers without asking the resource policy.
+        QFETCH(bool, Html);
+        QTemporaryDir Temp;
+        const auto Folder = QFileInfo(Temp.path()).canonicalFilePath();
+        QImage Picture(37, 21, QImage::Format_RGB32);
+        Picture.fill(Qt::red);
+        for (const auto Name : {"first", "second"})
+        {
+            QVERIFY(QDir(Folder).mkdir(Name));
+            QVERIFY(Picture.save(Folder + '/' + Name + "/own.png"));
+        }
+        const auto Text = [&](const QString &Images) {
+            return Html ? "<h1>Title</h1><img src='" + Images + "'>" : "# Title\n\n![](" + Images + ")\n";
+        };
+        const auto Path = [&](const char *Name) { return Folder + '/' + Name + (Html ? "/page.html" : "/page.md"); };
+        // An HTML page's folder is taken from the file itself.
+        for (const auto Name : {"first", "second"})
+        {
+            QFile Page(Path(Name));
+            QVERIFY(Page.open(QIODevice::WriteOnly));
+        }
+        HelperClient Helper;
+        QVERIFY(Helper.start(Html ? QStringList{"--html"} : QStringList{}));
+        const auto Ready = Helper.next("ready");
+        QCOMPARE(Ready["token"].toString(), Helper.token_);
+        // Chromium slows the timers of a page that is not shown.
+        Helper.send({{"type", "attached"}});
+        const auto Shown = [&](const QString &Image) {
+            const auto Result = Helper.measure({Image});
+            return Html ? Result["page"].toObject()["imageWidth"].toInt() == 37 : Result["images"].toObject()[Image].toObject()["loaded"].toBool();
+        };
+        QVERIFY(Helper.render(Path("first"), Text("own.png")));
+        QTRY_VERIFY(Shown("own.png"));
+        const auto Width = Helper.measure()["viewportWidth"].toInt();
+        Helper.send({{"type", "zoom"}, {"value", 2.0}});
+
+        Helper.send({{"type", "reset"}, {"session", 1}});
+        const auto Again = Helper.next("ready");
+        QCOMPARE(Again["token"].toString(), Helper.token_);
+        QCOMPARE(Again["session"].toInt(), 1);
+        Helper.send({{"type", "attached"}});
+        if (!Html)
+        {
+            // Nothing is shown and the zoom is the page's own again.
+            const auto Empty = Helper.measure({"own.png"});
+            QVERIFY(Empty["images"].toObject().isEmpty());
+            QCOMPARE(Empty["viewportWidth"].toInt(), Width);
+        }
+        QVERIFY(Helper.render(Path("second"), Text("../first/own.png")));
+        QTest::qWait(300);
+        QVERIFY(!Shown("../first/own.png"));
+        QVERIFY(Helper.render(Path("second"), Text("own.png")));
+        QTRY_VERIFY(Shown("own.png"));
+    }
+    void librariesLoadWhenNeeded()
+    {
+        HelperClient Helper;
+        QVERIFY(Helper.start({}));
+        QVERIFY(!Helper.next("ready").isEmpty());
+        Helper.send({{"type", "attached"}});
+        const auto Path = config_.filePath("libraries.md");
+        const auto Loaded = [&] {
+            QStringList Names;
+            for (const auto &Name : Helper.measure()["libraries"].toArray()) Names.append(Name.toString());
+            Names.sort();
+            return Names;
+        };
+        QVERIFY(Helper.render(Path, "# Plain\n\nText with 5 $ and `code`.\n\n    indented\n"));
+        QCOMPARE(Loaded(), QStringList{});
+        QVERIFY(Helper.render(Path, "# Math\n\n$x^2$\n"));
+        QCOMPARE(Loaded(), QStringList{"katex"});
+        QVERIFY(Helper.render(Path, "# Code\n\n```cpp\nint main() {}\n```\n"));
+        QCOMPARE(Loaded(), QStringList({"highlight", "katex"}));
+        QVERIFY(Helper.render(Path, "# Diagram\n\n```mermaid\ngraph LR\n A-->B\n```\n"));
+        QCOMPARE(Loaded(), QStringList({"highlight", "katex", "mermaid"}));
+    }
+    void rendererServesNextDocument()
+    {
+        MarkdownProcessView::ReleaseIdle();
+        const auto Restore = qScopeGuard([] { MarkdownProcessView::ReleaseIdle(); MarkdownProcessView::SetIdleLifetime(60000); });
+        const auto Renderers = [] {
+            QList<qint64> Ids;
+            for (auto *Process : qApp->findChildren<QProcess *>(Qt::FindDirectChildrenOnly))
+                if (Process->state() != QProcess::NotRunning && QFileInfo(Process->program()).fileName() == "hc-markdown-render.exe")
+                    Ids.append(Process->processId());
+            return Ids;
+        };
+        // As in the viewer, the window stays when a document goes.
+        QWidget Window;
+        Window.resize(1100, 800);
+        auto *Pane = new DocumentViewPane(&Window);
+        Pane->resize(Window.size());
+        // Nothing runs before a Markdown document is opened.
+        QVERIFY(Renderers().isEmpty());
+        QVERIFY(Pane->Load(input(), true, false));
+        Window.show();
+        const auto Rendered = [&] {
+            auto *Md = Pane->findChild<MarkdownDocumentView *>();
+            return Md && hc::tests::MarkdownRendered(Md->State());
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(Rendered(), 30000);
+        QCOMPARE(Renderers().size(), 1);
+        const auto First = Renderers().constFirst();
+        QTRY_COMPARE(shownBy(*Pane), First);
+        Pane->findChild<MarkdownDocumentView *>()->SetPreviewZoom(150);
+
+        auto Next = input();
+        Next.path_ = config_.filePath("next.md");
+        Next.text_ = "# Next\n\n" + SyncProbe::tokenParagraph(7) + '\n';
+        Next.bytes_ = Next.text_.toUtf8();
+        QVERIFY(Pane->Load(Next, true, false));
+        QTRY_VERIFY_WITH_TIMEOUT(Rendered(), 30000);
+        QCOMPARE(Renderers(), QList<qint64>{First});
+        QTRY_COMPARE(shownBy(*Pane), First);
+        SyncProbe Probe(*Pane);
+        QCOMPARE(Probe.md_->Headings().size(), 1);
+        QCOMPARE(Probe.md_->Headings().constFirst().first, QStringLiteral("Next"));
+        const auto Token = Probe.measure({{"tokens", QJsonArray{"q7t3"}}})["tokens"].toObject()["q7t3"].toObject();
+        QVERIFY(Token["visible"].toBool());
+
+        // A second document at the same time has its own renderer. Only one waits afterwards, and not for long.
+        QWidget Second;
+        Second.resize(900, 700);
+        auto *Other = new DocumentViewPane(&Second);
+        Other->resize(Second.size());
+        QVERIFY(Other->Load(input(), true, false));
+        Second.show();
+        QTRY_VERIFY_WITH_TIMEOUT(hc::tests::MarkdownRendered(Other->findChild<MarkdownDocumentView *>()->State()), 30000);
+        QCOMPARE(Renderers().size(), 2);
+        QTRY_VERIFY(shownBy(*Other) != 0 && shownBy(*Other) != First);
+        QCOMPARE(shownBy(*Pane), First);
+        MarkdownProcessView::SetIdleLifetime(3000);
+        delete Pane;
+        QCOMPARE(MarkdownProcessView::IdleProcessId(), First);
+        delete Other;
+        QVERIFY(MarkdownProcessView::IdleProcessId() != 0 && MarkdownProcessView::IdleProcessId() != First);
+        QTRY_COMPARE(Renderers().size(), 1);
+        QTRY_VERIFY_WITH_TIMEOUT(Renderers().isEmpty(), 10000);
+        QCOMPARE(MarkdownProcessView::IdleProcessId(), 0);
     }
     void largeMarkdownShowsSource()
     {

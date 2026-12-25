@@ -132,6 +132,20 @@ void MarkdownDocumentView::SetResourceSource(const QString &Path, const QString 
         return Result;
     }));
 }
+void MarkdownDocumentView::Prepare(const QString &Path, bool Editor)
+{
+    const bool Html = IsHtmlPath(Path);
+    if (!Html && !Path.endsWith(".md", Qt::CaseInsensitive) && !Path.endsWith(".markdown", Qt::CaseInsensitive))
+        return;
+    if (!Html || Editor)
+    {
+        const auto Mode = AppSettings().value(Html ? "html/editorMode" : Editor ? "markdown/editorMode" : "markdown/viewerMode").toString();
+        // Without a stored mode the width of the window decides whether HTML shows a preview.
+        if (Mode == "source" || (Html && Mode.isEmpty()))
+            return;
+    }
+    MarkdownProcessView::Prepare(QStringLiteral("hc-markdown-render"), Html ? QStringList{"--html"} : QStringList{});
+}
 MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Path, bool Editor, QWidget *Parent)
     : QWidget(Parent), source_(Source), path_(Path), html_(IsHtmlPath(Path) && Source->currentLanguage() != "Markdown"), editor_(Editor)
 {

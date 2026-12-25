@@ -18,10 +18,13 @@
 #include <QTimer>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QWinEventNotifier>
+#include <algorithm>
 #include <deque>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <system_error>
 #include <thread>
 #include <mutex>
@@ -48,8 +51,15 @@ namespace hc::document
         bool focusRequested_=false;
         std::atomic<bool> documentReady_ = false;
         std::uintptr_t parent_ = 0;
+        // Before the worker starts: an idle helper to use. After done_: a helper without a document.
+        std::unique_ptr<DocumentWebProcess> owner_;
+        // The runtime whose helper this document may take over and leave behind; empty for neither.
+        QString root_, engine_;
+        QByteArray pin_;
+        std::function<void()> notify_; // Wakes the GUI-side collection from the worker.
         WebProcessSnapshot snapshot_;
         std::atomic<bool> cancel_ = false, done_ = false, ready_ = false, attached_ = false;
+        std::atomic<bool> faulted_ = false; // The GUI side retired this document for a failure.
         QString error_;
         QString retirementError_; // GUI-thread only; worker owns error_.
         std::thread worker_; // GUI-owned handle; registry joins only after native exit proof.
@@ -60,6 +70,8 @@ namespace hc::document
         QPointer<HwpProcessBackend> host_;
         HWND hostWindow_ = nullptr, proxy_ = nullptr;
         std::shared_ptr<Work> work_;
+        std::function<void()> start_; // Set until the worker is started.
+        QDeadlineTimer startBy_;
         bool valid_ = true, retired_ = false, attached_ = false, geometryApplied_ = false;
     };
     class HwpProcessBackend::Registry final : public QObject
@@ -74,9 +86,10 @@ namespace hc::document
         static void ReleaseLifecycle()
         {
             auto& Value = instance();
-            if(Value && Value->Drained()) delete Value.data();
+            if(Value && Value->entries_.empty()) delete Value.data();
         }
-        std::shared_ptr<BindingState> Add(HwpProcessBackend* Host, const std::shared_ptr<Work>& Work)
+        // Start creates the worker. It runs now, or when the helper of a closing document is free.
+        std::shared_ptr<BindingState> Add(HwpProcessBackend* Host, const std::shared_ptr<Work>& Work, std::function<void()> Start)
         {
             if(shutdown_ || !parking_) return {};
             const auto HostWindow = reinterpret_cast<HWND>(Host->winId());
@@ -91,7 +104,12 @@ namespace hc::document
             Entry->proxy_ = parkingThread_.CreateProxy(Host->width(), Host->height(), property_, reinterpret_cast<HANDLE>(Entry.get()));
             if(!Entry->proxy_) return {};
             Work->parent_ = reinterpret_cast<std::uintptr_t>(Entry->proxy_);
-            entries_.push_back(Entry); timer_.start(); return Entry;
+            Work->notify_ = [Wake = wake_] {
+                std::lock_guard Lock(Wake->mutex_);
+                if(Wake->registry_) QMetaObject::invokeMethod(Wake->registry_, [Registry = Wake->registry_] { Registry->collect(true); }, Qt::QueuedConnection);
+            };
+            Entry->start_ = std::move(Start); Entry->startBy_.setRemainingTime(ReuseWaitMs);
+            entries_.push_back(Entry); timer_.start(); begin(Entry); return Entry;
         }
         bool Current(const std::shared_ptr<BindingState>& Entry, HwpNativeBinding Token) const
         {
@@ -102,8 +120,8 @@ namespace hc::document
         void Invalidate(const std::shared_ptr<BindingState>& Entry)
         {
             if(!Entry || !Entry->valid_) return;
-            Entry->valid_ = false; ++Entry->token_.generation_; Entry->work_->cancel_.store(true);
-            Entry->work_->wake_.notify_one();
+            Entry->valid_ = false; ++Entry->token_.generation_;
+            signal(Entry->work_->cancel_, *Entry->work_);
             // This never changes the helper's immediate parent HWND. If external
             // destruction has already removed the proxy, do not touch its reuse.
             if(owns(*Entry)) { ShowWindow(Entry->proxy_, SW_HIDE); SetParent(Entry->proxy_, parking_); }
@@ -112,8 +130,21 @@ namespace hc::document
         {
             shutdown_ = true;
             for(const auto& Entry : entries_) Invalidate(Entry);
+            DiscardIdle();
         }
-        bool Drained() const { return entries_.empty(); }
+        bool Drained() const { return entries_.empty() && !(shutdown_ && (idle_ || !retiring_.empty())); }
+        std::uint32_t IdleHelper() const { return idle_ ? idle_->pid_ : 0; }
+        // The Job retires on a worker. Its proxy stays until that is proved.
+        void DiscardIdle()
+        {
+            if(!idle_) return;
+            idleTimer_.stop(); idleExit_.reset();
+            auto Helper = std::exchange(idle_, nullptr);
+            retire(std::move(Helper->owner_), Helper->proxy_);
+        }
+        // One worker at a time may keep its helper; the others retire theirs.
+        static bool Reserve() { return !reserved_.exchange(true); }
+        static void Unreserve() { reserved_.store(false); }
         void Resize(const std::shared_ptr<BindingState>& Entry)
         {
             if(!Entry || !Entry->valid_ || !Entry->attached_) return;
@@ -143,17 +174,39 @@ namespace hc::document
             // QApplication::exit()/destruction without a drained event loop is a
             // caller contract violation. Never turn it into a successful ACK.
             Q_ASSERT(entries_.empty());
+            { std::lock_guard Lock(wake_->mutex_); wake_->registry_ = nullptr; }
+            // An idle helper holds no document: ending it here loses nothing.
+            DiscardIdle();
+            for(auto& Each : retiring_) { if(Each.worker_.joinable()) Each.worker_.join(); parkingThread_.DestroyProxy(Each.proxy_, property_); }
             parkingThread_.Stop();
         }
     protected:
         bool eventFilter(QObject* Object, QEvent* Event) override
         {
-            if(Object == qApp && Event->type() == QEvent::Quit && !Drained()) {
+            if(Object == qApp && Event->type() == QEvent::Quit && (!entries_.empty() || idle_ || !retiring_.empty())) {
                 quitPending_ = true; Shutdown(); Event->ignore(); return true;
             }
             return QObject::eventFilter(Object, Event);
         }
     private:
+        static constexpr int ReuseWaitMs = 1000, IdleCheckMs = 5000;
+        struct Wake { std::mutex mutex_; Registry* registry_ = nullptr; };
+        // A started helper stays with the proxy it was started against: it checks that parent all its life.
+        struct Helper
+        {
+            std::unique_ptr<DocumentWebProcess> owner_;
+            HWND proxy_ = nullptr;
+            QString root_;
+            QByteArray pin_;
+            std::uint32_t pid_ = 0;
+            QDeadlineTimer until_;
+        };
+        struct Retiring
+        {
+            HWND proxy_ = nullptr;
+            std::shared_ptr<std::atomic<bool>> done_;
+            std::thread worker_;
+        };
         static QPointer<Registry>& instance()
         {
             static QPointer<Registry> Value;
@@ -161,18 +214,86 @@ namespace hc::document
         }
         Registry() : QObject(qApp)
         {
+            wake_->registry_ = this; Unreserve();
             parking_ = parkingThread_.Start();
             qApp->installEventFilter(this); timer_.setInterval(10);
-            connect(&timer_, &QTimer::timeout, this, [this] { collect(); });
+            connect(&timer_, &QTimer::timeout, this, [this] { collect(false); });
+            idleTimer_.setInterval(IdleCheckMs);
+            connect(&idleTimer_, &QTimer::timeout, this, [this] { if(idle_ && (idle_->until_.hasExpired() || !healthy(*idle_))) DiscardIdle(); });
         }
         static bool owns(const BindingState& Entry)
         {
             return Entry.proxy_ && GetPropW(Entry.proxy_, property_) == reinterpret_cast<HANDLE>(const_cast<BindingState*>(&Entry));
         }
-        void collect()
+        static void signal(std::atomic<bool>& Flag, Work& Work)
         {
+            { std::lock_guard Lock(Work.editorMutex_); Flag.store(true); }
+            Work.wake_.notify_one();
+        }
+        bool healthy(const Helper& Idle) const
+        {
+            const auto Snapshot = Idle.owner_->Snapshot(); const auto Bytes = Idle.owner_->PrivateBytes();
+            return Snapshot.running_ && Snapshot.authenticated_ && Bytes && Bytes <= IdleHelperBytes
+                && GetPropW(Idle.proxy_, property_) == reinterpret_cast<HANDLE>(const_cast<Helper*>(&Idle))
+                && GetParent(Idle.proxy_) == parking_;
+        }
+        void begin(const std::shared_ptr<BindingState>& Entry)
+        {
+            if(!Entry->start_) return;
+            auto& Work = *Entry->work_;
+            if(Work.cancel_.load()) { Entry->start_ = nullptr; Work.done_.store(true, std::memory_order_release); return; }
+            if(idle_ && !Work.root_.isEmpty()) {
+                if(idle_->root_ != Work.root_ || idle_->pin_ != Work.pin_ || !healthy(*idle_)) DiscardIdle();
+                else {
+                    idleTimer_.stop(); idleExit_.reset();
+                    const auto Idle = std::exchange(idle_, nullptr); Unreserve();
+                    parkingThread_.DestroyProxy(Entry->proxy_, property_);
+                    Entry->proxy_ = Idle->proxy_; Work.owner_ = std::move(Idle->owner_);
+                    SetPropW(Entry->proxy_, property_, reinterpret_cast<HANDLE>(Entry.get()));
+                    Work.parent_ = reinterpret_cast<std::uintptr_t>(Entry->proxy_);
+                }
+            }
+            // A document that is closing now leaves its helper in a moment. That is faster than a new one.
+            if(!Work.owner_ && !Work.root_.isEmpty() && !Entry->startBy_.hasExpired()
+                && std::ranges::any_of(entries_, [&](const auto& Other) {
+                    const auto& Closing = *Other->work_;
+                    // Done with an owner: its worker thread is about to end and the helper becomes idle then.
+                    return Closing.root_ == Work.root_ && Closing.pin_ == Work.pin_ && Closing.cancel_.load()
+                        && !Closing.faulted_.load() && (!Closing.done_.load(std::memory_order_acquire) || Closing.owner_); })) return;
+            std::exchange(Entry->start_, nullptr)();
+        }
+        void keep(BindingState& Entry)
+        {
+            auto& Work = *Entry.work_;
+            idle_ = std::make_unique<Helper>(Helper{std::move(Work.owner_), std::exchange(Entry.proxy_, nullptr),
+                Work.root_, Work.pin_, Work.snapshot_.processId_, QDeadlineTimer(IdleHelperMs)});
+            SetPropW(idle_->proxy_, property_, reinterpret_cast<HANDLE>(idle_.get()));
+            const std::shared_ptr<void> Process(OpenProcess(SYNCHRONIZE, FALSE, idle_->pid_), [](void* Value) { if(Value) CloseHandle(Value); });
+            if(!Process) { DiscardIdle(); return; }
+            idleExit_.reset(new QWinEventNotifier(Process.get()));
+            connect(idleExit_.get(), &QWinEventNotifier::activated, this, [this, Process] { DiscardIdle(); }, Qt::QueuedConnection);
+            idleTimer_.start();
+        }
+        void retire(std::unique_ptr<DocumentWebProcess> Owner, HWND Proxy)
+        {
+            Unreserve();
+            Retiring Out{Proxy, std::make_shared<std::atomic<bool>>(false), {}};
+            const auto Shared = std::shared_ptr<DocumentWebProcess>(std::move(Owner));
+            const auto Close = [Shared, Done = Out.done_] {
+                while(!Shared->Close(5000)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                Done->store(true, std::memory_order_release);
+            };
+            try { Out.worker_ = std::thread(Close); }
+            catch(const std::system_error&) { Close(); }
+            retiring_.push_back(std::move(Out)); timer_.start();
+        }
+        void collect(bool Deliver)
+        {
+            // Signals of a document may delete it or run a nested loop: deliver after this pass.
+            std::vector<QPointer<HwpProcessBackend>> Hosts;
             for(auto At = entries_.begin(); At != entries_.end();) {
                 const auto Entry = *At;
+                if(Deliver && Entry->host_) Hosts.push_back(Entry->host_);
                 if(!Current(Entry, Entry->token_) || Entry->work_->cancel_.load()) Invalidate(Entry);
                 if(Entry->valid_ && !Entry->attached_ && Entry->work_->ready_.load(std::memory_order_acquire)) {
                     const auto& Snapshot = Entry->work_->snapshot_;
@@ -182,33 +303,58 @@ namespace hc::document
                         || !SetParent(Entry->proxy_, Entry->hostWindow_)) Invalidate(Entry);
                     else {
                         ShowWindow(Entry->proxy_, SW_SHOWNOACTIVATE);
-                        Entry->attached_ = true; Entry->work_->attached_.store(true, std::memory_order_release);
+                        Entry->attached_ = true; signal(Entry->work_->attached_, *Entry->work_);
                     }
                 }
                 Resize(Entry);
                 if(!Entry->work_->done_.load(std::memory_order_acquire)) { ++At; continue; }
                 auto& Worker = Entry->work_->worker_;
                 if(Worker.joinable()) {
-                    if(WaitForSingleObject(Worker.native_handle(), 0) != WAIT_OBJECT_0) { ++At; continue; }
+                    if(WaitForSingleObject(Worker.native_handle(), 0) != WAIT_OBJECT_0) {
+                        QTimer::singleShot(1, this, [this] { collect(true); }); ++At; continue;
+                    }
                     Worker.join(); // Already signalled: no live worker wait on the GUI.
                 }
                 if(Entry->valid_) { Entry->valid_ = false; ++Entry->token_.generation_; }
+                if(Entry->work_->owner_) {
+                    if(!shutdown_ && owns(*Entry) && GetParent(Entry->proxy_) == parking_) keep(*Entry);
+                    else retire(std::move(Entry->work_->owner_), owns(*Entry) ? std::exchange(Entry->proxy_, nullptr) : nullptr);
+                }
                 if(owns(*Entry)) parkingThread_.DestroyProxy(Entry->proxy_, property_);
                 Entry->proxy_ = nullptr; Entry->retired_ = true; At = entries_.erase(At);
             }
-            if(entries_.empty()) {
+            for(const auto& Entry : entries_) begin(Entry);
+            std::erase_if(retiring_, [this](Retiring& Each) {
+                if(!Each.done_->load(std::memory_order_acquire)) return false;
+                if(Each.worker_.joinable()) Each.worker_.join(); // Only its return is left.
+                parkingThread_.DestroyProxy(Each.proxy_, property_); return true;
+            });
+            if(entries_.empty() && retiring_.empty()) {
                 timer_.stop();
                 if(quitPending_) { quitPending_ = false; QTimer::singleShot(0, qApp, &QCoreApplication::quit); }
             }
+            for(const auto& Host : Hosts) if(Host) Host->collect();
         }
         static constexpr const wchar_t* property_ = L"HyperCommander.RhwpProxyOwner";
+        inline static std::atomic<bool> reserved_{false};
+        const std::shared_ptr<Wake> wake_ = std::make_shared<Wake>();
         DocumentParkingThread parkingThread_;
         HWND parking_ = nullptr;
-        QTimer timer_;
+        QTimer timer_, idleTimer_;
         std::vector<std::shared_ptr<BindingState>> entries_;
+        std::vector<Retiring> retiring_;
+        std::unique_ptr<Helper> idle_;
+        std::unique_ptr<QWinEventNotifier> idleExit_;
         quint64 sequence_ = 0;
         bool shutdown_ = false, quitPending_ = false;
     };
+    namespace
+    {
+        QString failure(const WebProcessError& Error)
+        { return Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{}); }
+        QString sourceFormat(const SourceIdentity& Source)
+        { return QFileInfo(QString::fromUtf8(Source.entry_ ? Source.entry_->name_ : Source.localPath_)).suffix().toLower(); }
+    }
     HwpProcessBackend::HwpProcessBackend(WebProcessRuntime Runtime, WebProcessLimits Limits, int LoadTimeoutMs, bool Editable)
         : runtime_(std::move(Runtime)), limits_(Limits), timer_(new QTimer(this)), loadTimeoutMs_(LoadTimeoutMs), editable_(Editable)
     {
@@ -231,6 +377,8 @@ namespace hc::document
     void HwpProcessBackend::ReleaseLifecycle() { Registry::ReleaseLifecycle(); }
     void HwpProcessBackend::RequestShutdown() { Registry::Instance().Shutdown(); }
     bool HwpProcessBackend::IsDrained() { return Registry::Instance().Drained(); }
+    std::uint32_t HwpProcessBackend::IdleHelper() { return Registry::Instance().IdleHelper(); }
+    void HwpProcessBackend::DiscardIdleHelper() { Registry::Instance().DiscardIdle(); }
     bool HwpProcessBackend::event(QEvent* Event)
     {
         if(native_ && (Event->type() == QEvent::ParentAboutToChange || Event->type() == QEvent::WinIdChange))
@@ -246,18 +394,26 @@ namespace hc::document
         work_ = std::make_shared<Work>(); work_->ticket_ = std::move(Ticket); work_->source_ = std::move(Source);
         work_->timeoutMs_ = loadTimeoutMs_; work_->editable_ = editable_;
         work_->compactPreview_ = !editable_ && property("hc.compactPreview").toBool();
-        native_ = Registry::Instance().Add(this, work_);
-        if(!native_) {
-            work_->error_ = "rhwp-native-binding-unavailable"; work_->done_.store(true, std::memory_order_release);
-        } else try {
-            if(startup::Enabled()) startup::Data().SetBinding({{"documentId",QString::fromStdString(work_->ticket_.documentId_)},
-                {"generation",QString::number(work_->ticket_.generation_)},{"token",QString::number(work_->ticket_.token_)},
-                {"bindingOwner",QString::number(work_->native_.owner_)},{"bindingGeneration",QString::number(work_->native_.generation_)},
-                {"epoch",QString::number(work_->native_.owner_)}});
-            work_->worker_ = std::thread([State = work_, Runtime = std::move(runtime_), Limits = limits_] { run(State, Runtime, Limits); });
-        } catch(const std::system_error&) {
-            work_->error_ = "rhwp-worker-start"; work_->done_.store(true, std::memory_order_release);
+        if(runtime_.approvedInventorySha256_) {
+            const auto Engine = IsOfficeDocumentFormat(sourceFormat(work_->source_)) ? QStringLiteral("office") : QStringLiteral("hwp");
+            runtime_.engine_ = editable_ ? Engine + "-edit" : Engine;
+            // Editing never shares a helper: its limits, unsaved changes and recovery state belong to one document.
+            if(!editable_ && !limits_.processes_ && !limits_.memoryBytes_) {
+                work_->root_ = runtime_.root_; work_->pin_ = *runtime_.approvedInventorySha256_; work_->engine_ = Engine;
+            }
         }
+        native_ = Registry::Instance().Add(this, work_, [State = work_, Runtime = runtime_, Limits = limits_] {
+            try {
+                if(startup::Enabled()) startup::Data().SetBinding({{"documentId",QString::fromStdString(State->ticket_.documentId_)},
+                    {"generation",QString::number(State->ticket_.generation_)},{"token",QString::number(State->ticket_.token_)},
+                    {"bindingOwner",QString::number(State->native_.owner_)},{"bindingGeneration",QString::number(State->native_.generation_)},
+                    {"epoch",QString::number(State->native_.owner_)}});
+                State->worker_ = std::thread([State, Runtime, Limits] { run(State, Runtime, Limits); });
+            } catch(const std::system_error&) {
+                State->error_ = "rhwp-worker-start"; State->done_.store(true, std::memory_order_release);
+            }
+        });
+        if(!native_) { work_->error_ = "rhwp-native-binding-unavailable"; work_->done_.store(true, std::memory_order_release); }
         timer_->start();
     }
     bool HwpProcessBackend::OwnsLoad(quint64 Binding, const DocumentOperationTicket& Ticket, HwpNativeBinding Native) const
@@ -272,6 +428,7 @@ namespace hc::document
         if(!FailureCode.isEmpty() && FailureCode != "rhwp-load-timeout"
             && FailureCode != "rhwp-native-load" && FailureCode != "rhwp-renderer-load") return false;
         work_->retirementError_ = FailureCode;
+        if(!FailureCode.isEmpty()) work_->faulted_.store(true);
         Registry::Instance().Invalidate(native_);
         return true;
     }
@@ -328,13 +485,50 @@ namespace hc::document
         work_->wake_.notify_one();
         return true;
     }
+    bool HwpProcessBackend::checkRuntime(DocumentWebProcess& Owner, quint32 TimeoutMs, WebProcessError& Error, QString& Code)
+    {
+        QByteArray Reply;
+        if(!Owner.Exchange(R"({"type":"RuntimeStatus","version":1})", Reply, TimeoutMs, Error)) { Code = failure(Error); return false; }
+        QJsonParseError Parse;
+        const auto Json = QJsonDocument::fromJson(Reply, &Parse);
+        const auto Status = Json.object();
+        if(Reply.size() > 4096 || Parse.error != QJsonParseError::NoError || !Json.isObject()
+            || Status.value("type") != QJsonValue("RuntimeStatus")
+            || Status.value("version") != QJsonValue(1)
+            || Status.value("transportReady") != QJsonValue(true)
+            || !Status.value("packageApproved").isBool()
+            || !Status.value("packageError").isString()
+            // A page can be loaded before the document. It must not have been given one.
+            || Status.value("documentStarted") != QJsonValue(false)
+            || !Status.value("documentCommands").isBool()
+            || !Status.value("inputTransfer").isBool()) Code = "rhwp-runtime-status";
+        else if(!Status.value("packageApproved").toBool()) Code = "rhwp-package-not-approved";
+        else if(Status.value("documentCommands") != QJsonValue(true) || Status.value("inputTransfer") != QJsonValue(true))
+            Code = "rhwp-document-bridge-unavailable";
+        else return true;
+        return false;
+    }
+    bool HwpProcessBackend::recycle(Work& State, DocumentWebProcess& Owner, bool Used)
+    {
+        // Only a document the user left keeps its helper; every failure ends the process with it.
+        if(State.root_.isEmpty() || !State.cancel_.load() || State.faulted_.load()
+            || (!State.error_.isEmpty() && State.error_ != "rhwp-input-cancelled") || !Registry::Reserve()) return false;
+        if(!Used) return true;
+        QByteArray Reply; WebProcessError Error;
+        const QJsonObject Request{{"version", 1}, {"type", "DocumentRecycle"}, {"engine", State.engine_}};
+        if(Owner.Exchange(QJsonDocument(Request).toJson(QJsonDocument::Compact), Reply, 2000, Error)
+            && QJsonDocument::fromJson(Reply).object() == QJsonObject{{"version", 1}, {"type", "DocumentRecycled"}}) return true;
+        Registry::Unreserve(); return false;
+    }
     void HwpProcessBackend::run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits)
     {
         WebProcessError Error;
+        // Usable: a checked helper of the approved runtime. Used: it was sent something of this document.
+        bool Usable = false, Used = false;
         std::unique_ptr<DocumentWebProcess> Pending;
         if(State->timeoutMs_ < 1 || State->timeoutMs_ > 120000) {
             State->error_ = "rhwp-load-timeout-policy";
-            State->done_.store(true, std::memory_order_release); return;
+            Pending = std::move(State->owner_);
         }
         QDeadlineTimer Deadline(State->timeoutMs_, Qt::PreciseTimer);
         const auto Active = [&] {
@@ -348,49 +542,41 @@ namespace hc::document
             return State->documentReady_.load() ? quint32{3000}
                 : static_cast<quint32>(qBound<qint64>(qint64{1}, Deadline.remainingTime(), qint64{3000}));
         };
-        if(Active()) {
+        if(State->error_.isEmpty() && (State->owner_ || Active())) {
+            auto Owner = std::move(State->owner_);
+            // An idle helper can have failed since its last check. The document then starts its own.
+            QString Unusable;
+            if(Owner && !(Usable = checkRuntime(*Owner, Budget(), Error, Unusable))) {
+                while(!Owner->Close(100)) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                Owner.reset(); Error = {};
+            }
             Limits.startupMs_ = qMin(Limits.startupMs_, static_cast<quint32>(qMax<qint64>(1, Deadline.remainingTime())));
-            auto Owner = DocumentWebProcess::Start(Runtime, Limits, State->parent_, Error, &Pending, [&] { return !Active(); });
+            if(!Owner && Active()) Owner = DocumentWebProcess::Start(Runtime, Limits, State->parent_, Error, &Pending, [&] { return !Active(); });
             if(!Owner) {
-                if(State->error_.isEmpty()) State->error_ = Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{});
+                if(State->error_.isEmpty()) State->error_ = failure(Error);
             }
             else {
                 State->snapshot_ = Owner->Snapshot();
-                State->ready_.store(true, std::memory_order_release);
-                startup::Scope Attach("editor.attachWait");
-                while(Active() && !State->attached_.load(std::memory_order_acquire))
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                Attach.End();
-                if(Active()) {
-                    QByteArray Reply;
-                    if(!Owner->Exchange(R"({"type":"RuntimeStatus","version":1})", Reply, Budget(), Error))
-                        State->error_ = Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{});
-                    else if(Active()) {
-                        QJsonParseError Parse;
-                        const auto Json = QJsonDocument::fromJson(Reply, &Parse);
-                        const auto Status = Json.object();
-                        if(Reply.size() > 4096 || Parse.error != QJsonParseError::NoError || !Json.isObject()
-                            || Status.value("type") != QJsonValue("RuntimeStatus")
-                            || Status.value("version") != QJsonValue(1)
-                            || Status.value("transportReady") != QJsonValue(true)
-                            || !Status.value("packageApproved").isBool()
-                            || !Status.value("packageError").isString()
-                            || Status.value("rendererCreated") != QJsonValue(false)
-                            || !Status.value("documentCommands").isBool()
-                            || !Status.value("inputTransfer").isBool())
-                            State->error_ = "rhwp-runtime-status";
-                        else if(!Status.value("packageApproved").toBool())
-                            State->error_ = "rhwp-package-not-approved";
-                        else if(Status.value("documentCommands") != QJsonValue(true)
-                            || Status.value("inputTransfer") != QJsonValue(true))
-                            State->error_ = "rhwp-document-bridge-unavailable";
-                        else {
+                State->ready_.store(true, std::memory_order_release); State->notify_();
+                // Checked even when the user has already left the document: the next one can use the helper.
+                if(!Usable) Usable = checkRuntime(*Owner, Budget(), Error, State->error_);
+                if(Usable) {
+                    startup::Scope Attach("editor.attachWait");
+                    {
+                        std::unique_lock Lock(State->editorMutex_);
+                        while(Active() && !State->attached_.load(std::memory_order_acquire))
+                            State->wake_.wait_for(Lock, std::chrono::milliseconds(100));
+                    }
+                    Attach.End();
+                    if(Active()) {
+                        QByteArray Reply;
+                        {
                             // The GUI registry has authenticated/attached this immutable
                             // owner binding; any subsequent invalidation sets cancel_.
-                            const auto Name = State->source_.entry_ ? State->source_.entry_->name_ : State->source_.localPath_;
-                            const auto Format = QFileInfo(QString::fromUtf8(Name)).suffix().toLower();
+                            const auto Format = sourceFormat(State->source_);
                             if(Active()) State->input_ = HwpAdmittedInput::Read(State->ticket_, State->source_,
                                 State->native_.owner_, State->native_.generation_, State->native_.owner_, Format, State->error_);
+                            Used = bool(State->input_);
                             if(State->input_ && Active() && State->input_->Send(*Owner,
                                 [&] { return State->cancel_.load(); }, State->error_,
                                 static_cast<int>(qMax<qint64>(1, Deadline.remainingTime()))) && Active()) {
@@ -404,7 +590,7 @@ namespace hc::document
                                         {"type", Started ? "DocumentStatus" : State->editable_ ? "DocumentStartEdit" : "DocumentStart"}};
                                     if (!Started && Compact) Request["compactPreview"] = true;
                                     if(!Owner->Exchange(QJsonDocument(Request).toJson(QJsonDocument::Compact), Reply, Budget(), Error)) {
-                                        State->error_ = Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{}); break;
+                                        State->error_ = failure(Error); break;
                                     }
                                     if(!Active()) break;
                                     QJsonParseError StatusParse;
@@ -444,7 +630,7 @@ namespace hc::document
                                           State->model_ = {State->native_.owner_, 0, State->source_.inputSha256_}; }
                                         startup::Data().EndNamed("editor.documentWait");
                                         startup::Data().Begin("editor.publishReady");
-                                        State->documentReady_.store(true, std::memory_order_release);
+                                        State->documentReady_.store(true, std::memory_order_release); State->notify_();
                                     }
                                     if (State->documentReady_.load()) {
                                         const auto ApplyEditor = [&](const QJsonObject& Editor) {
@@ -484,7 +670,7 @@ namespace hc::document
                                             const auto Action = EditorRequest["type"].toString();
                                             EditorRequest["version"] = 1; EditorRequest["identity"] = Identity;
                                             if (!Owner->Exchange(QJsonDocument(EditorRequest).toJson(QJsonDocument::Compact), Reply, Budget(), Error)) {
-                                                State->error_ = Error.code_ + (Error.childExitCode_ ? "-exit-" + QString::number(*Error.childExitCode_) : QString{}); break;
+                                                State->error_ = failure(Error); break;
                                             }
                                             QJsonParseError EditorParse; const auto Response = QJsonDocument::fromJson(Reply, &EditorParse);
                                             if (EditorParse.error != QJsonParseError::NoError || !Response.isObject() || Reply.size() > 300 * 1024) {
@@ -494,7 +680,8 @@ namespace hc::document
                                             // Poll can observe a newer edit than the preceding status.
                                             // Publish it before delivering a save action or export reply.
                                             if (Out["editor"].isObject() && !ApplyEditor(Out["editor"].toObject())) break;
-                                            std::lock_guard Lock(State->editorMutex_); State->reply_ = std::move(Out);
+                                            { std::lock_guard Lock(State->editorMutex_); State->reply_ = std::move(Out); }
+                                            State->notify_();
                                         }
                                     }
                                         // Opt-in diagnostics only, after readiness publication. Bounded
@@ -527,7 +714,8 @@ namespace hc::document
                         }
                     }
                 }
-                Pending = std::move(Owner);
+                if(Usable && recycle(*State, *Owner, Used)) State->owner_ = std::move(Owner);
+                else Pending = std::move(Owner);
             }
         }
         if(startup::Enabled()&&!State->documentReady_.load())
@@ -536,8 +724,8 @@ namespace hc::document
         // translate a timeout into Cancelled/Stopped or release the input lease.
         while(Pending && !Pending->Close(100))
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        Pending.reset();
-        State->done_.store(true, std::memory_order_release);
+        Pending.reset(); State->input_.reset();
+        State->done_.store(true, std::memory_order_release); State->notify_();
     }
     void HwpProcessBackend::collect()
     {

@@ -1,4 +1,5 @@
 ﻿#include "pdf/PDFAnnotationManager.h"
+#include "pdf/PDFRenderSession.h"
 
 #include <QDateTime>
 #include <QPainterPath>
@@ -24,6 +25,7 @@ bool PDFAnnotationManager::addTextMarkup(int pageIndex,
                                          const QColor& color,
                                          qreal thickness)
 {
+    PdfiumLock Hold;
     if (!m_document || pageIndex < 0)
         return false;
 
@@ -77,6 +79,7 @@ bool PDFAnnotationManager::addInkStroke(int pageIndex,
                                         const QColor& color,
                                         qreal thickness)
 {
+    PdfiumLock Hold;
     if (!m_document || pageIndex < 0 || points.size() < 2 || !FPDFAnnot_IsSupportedSubtype(FPDF_ANNOT_INK))
         return false;
 
@@ -136,6 +139,7 @@ bool PDFAnnotationManager::addFreeText(int pageIndex,
                                        qreal fontSize,
                                        const QColor& color)
 {
+    PdfiumLock Hold;
     if (!m_document || pageIndex < 0 || text.trimmed().isEmpty() || !FPDFAnnot_IsSupportedSubtype(FPDF_ANNOT_FREETEXT))
         return false;
 
@@ -204,6 +208,7 @@ bool PDFAnnotationManager::addTextNote(int pageIndex,
                                        const QString& text,
                                        const QColor& color)
 {
+    PdfiumLock Hold;
     if (!m_document || pageIndex < 0 || text.trimmed().isEmpty() || !FPDFAnnot_IsSupportedSubtype(FPDF_ANNOT_TEXT))
         return false;
 

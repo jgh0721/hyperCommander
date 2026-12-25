@@ -40,6 +40,7 @@
 #include <QWidgetAction>
 #include <QApplication>
 #include <QDateTime>
+#include <QDeadlineTimer>
 #include <QInputDialog>
 #include <QClipboard>
 #include <QDialog>
@@ -55,6 +56,7 @@
 #include <QLocale>
 #include <QPainter>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include "UniqueLibs/qtDialogOutline.hpp"
 #include <QProgressDialog>
 #include <QtConcurrent/QtConcurrentRun>
@@ -67,6 +69,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QTabBar>
+#include <QThread>
 #include <QThreadPool>
 #include <QTimer>
 #include <QTreeWidget>
@@ -281,13 +284,33 @@ namespace hc::sqlite
         Retheme();
     }
 
+    struct DocumentView::OpenWork
+    {
+        // 요청
+        QString path_, profile_;
+        OpenOptions options_;
+        ProtectedKey key_;                      // 먼저 시도할 키
+        bool inspect_ = false;                  // 파일 머리부터 본다(아니면 header_ 를 채워 준다)
+        bool storedKey_ = false, foreignKeys_ = false;
+        // 결과. 연결은 스키마까지 읽은 뒤 GUI 스레드로 넘어가며, 그 뒤로는 GUI 스레드만 쓴다.
+        HeaderInfo header_;
+        std::unique_ptr<Connection> db_;
+        bool encrypted_ = false, usedStoredKey_ = false, wrongKey_ = false;
+        QString error_, schemaError_, journalMode_;
+        QStringList functions_, pragmas_, collations_;
+        SchemaInfo schema_;
+    };
+
     DocumentView::~DocumentView()
     {
         // 쿼리 탭 보관(설계 5.5): 탭을 지우기 전에 쓴다.
         SaveTabs();
         stopCounting();
-        // 행 수 세기 작업이 연결을 닫을 때까지 기다린다(탭을 닫은 뒤 탐색기가 곧바로 파일을 옮길 수 있게, 설계 4.6).
+        if (openJob_) { openJob_->Cancel(); retiredJobs_.append(openJob_); }
+        // 열기 · 행 수 세기 작업이 연결을 닫을 때까지 기다린다(탭을 닫은 뒤 탐색기가 곧바로 파일을 옮길 수 있게, 설계 4.6).
         for (const auto& Job : retiredJobs_) Job->Wait(3000);
+        // 열기를 마쳤지만 아직 받지 못한 연결.
+        if (openWork_ && openJob_->Done()) openWork_->db_.reset();
         // 탭(쿼리 실행기 · keyset 작업)이 먼저 연결을 닫고, 그다음 GUI 연결을 닫는다.
         qDeleteAll(works_);
         works_.clear();
@@ -500,13 +523,129 @@ namespace hc::sqlite
         stack_->setCurrentWidget(failure_);
     }
 
+    std::shared_ptr<DocumentView::OpenWork> DocumentView::makeOpenWork() const
+    {
+        auto Work = std::make_shared<OpenWork>();
+        Work->path_ = path_;
+        Work->options_ = options_;
+        Work->header_ = header_;
+        Work->foreignKeys_ = queryPreferences_.foreignKeys_;
+        return Work;
+    }
+
+    void DocumentView::startOpen(const std::shared_ptr<OpenWork>& Work)
+    {
+        auto Job = std::make_shared<WorkerJob>();
+        openJob_ = Job;
+        openWork_ = Work;
+        // 행 수 세기 · 썸네일 같은 뒷일보다 먼저.
+        QThreadPool::globalInstance()->start([Job, Work, Owner = this] {
+            if (!Job->Begin()) return;
+            runOpen(*Work, *Job);
+            // 창이 받지 않을 연결은 여기서 닫는다. 창은 Finish 를 기다린 뒤 파일을 놓은 것으로 본다.
+            const bool Sent = Job->Post([&] {
+                QMetaObject::invokeMethod(Owner, [Owner, Job, Work] {
+                    if (Owner->openJob_ != Job) return;
+                    Owner->openJob_.reset();
+                    Owner->openWork_.reset();
+                    if (Owner->openWait_) Owner->openWait_->quit();
+                    else Owner->finishOpen(*Work);
+                }, Qt::QueuedConnection);
+            });
+            if (!Sent) Work->db_.reset();
+            Job->Finish();
+        }, 1);
+    }
+
+    void DocumentView::runOpen(OpenWork& Work, WorkerJob& Job)
+    {
+        if (Work.inspect_) Work.header_ = InspectFile(Work.path_);
+        const auto Kind = Work.header_.kind_;
+        if (Job.Cancelled() || Kind == FileKind::Unreadable || Kind == FileKind::NotSqlite) return;
+
+        const auto Attempt = [&](const OpenOptions& Options, const ProtectedKey& Key) {
+            Work.error_.clear();
+            auto Db = Connection::Open(Work.path_, Options, &Work.error_);
+            if (!Db || !Job.Attach(Db.get())) return SQLITE_CANTOPEN;
+            // 다른 프로그램의 잠금을 기다리는 동안에도 취소를 본다(sqlite3_interrupt 는 그 기다림을 깨지 않는다).
+            std::pair Busy(&Job, QDeadlineTimer(Options.busyTimeoutMs_));
+            sqlite3_busy_handler(Db->Handle(), [](void* Context, int) {
+                const auto& [Owner, Deadline] = *static_cast<decltype(Busy)*>(Context);
+                if (Owner->Cancelled() || Deadline.hasExpired()) return 0;
+                QThread::msleep(20);
+                return 1;
+            }, &Busy);
+            int Rc = SQLITE_ERROR;
+            if (Key.bytes_.isEmpty() || ApplyProtectedKey(*Db, Key.bytes_, Key.format_, &Work.error_)) Rc = Db->Probe(&Work.error_);
+            sqlite3_busy_timeout(Db->Handle(), Options.busyTimeoutMs_);
+            Job.Detach();
+            if (Rc != SQLITE_OK) return Rc;
+            Work.db_ = std::move(Db);
+            Work.options_ = Options;
+            return Rc;
+        };
+        const auto Connect = [&](const ProtectedKey& Key) {
+            auto Options = Work.options_;
+            int Rc = Attempt(Options, Key);
+            if (Rc != SQLITE_OK && Rc != SQLITE_NOTADB && Work.header_.wal_ && Options.readOnly_ && !Job.Cancelled()) {
+                // 쓸 수 없는 폴더의 WAL 파일은 -shm 을 만들 수 없어 읽기 전용으로도 열리지 않는다. immutable 로 다시 연다.
+                Options.immutable_ = true;
+                Rc = Attempt(Options, Key);
+            }
+            Work.wrongKey_ = Rc == SQLITE_NOTADB;
+            if (Rc != SQLITE_OK && Work.error_.isEmpty()) Work.error_ = QString::fromUtf8(sqlite3_errstr(Rc));
+            if (Rc == SQLITE_OK && !Key.bytes_.isEmpty()) { Work.key_ = Key; Work.encrypted_ = true; }
+            return Rc == SQLITE_OK;
+        };
+        if (Kind != FileKind::SeeEncrypted) Connect({});
+        else {
+            if (Runtime::See() != SeeState::Available) return;
+            if (!Work.key_.bytes_.isEmpty()) Connect(ProtectedKey(Work.key_));
+            if (!Work.db_ && Work.storedKey_ && !Job.Cancelled()) {
+                KeyStore Store(Work.profile_);
+                if (const auto Entry = Store.Find(Work.path_); Entry && !Entry->protected_.isEmpty() && Connect({Entry->protected_, Entry->format_})) {
+                    Work.usedStoredKey_ = true;
+                    Store.Touch(Work.path_);
+                }
+            }
+        }
+        if (!Work.db_ || !Job.Attach(Work.db_.get())) return;
+
+        auto& Db = *Work.db_;
+        const auto Names = [&](const QString& Sql) {
+            QStringList Found;
+            Statement Query(Db, Sql);
+            while (Query.Valid() && Query.Step() == SQLITE_ROW) Found.append(Query.Value(0).toString());
+            return Found;
+        };
+        Work.journalMode_ = Names(QStringLiteral("PRAGMA main.journal_mode")).value(0);
+        if (Work.foreignKeys_ && !Work.options_.readOnly_) Db.Exec(QStringLiteral("PRAGMA foreign_keys = ON"), nullptr);
+        // 자동 완성 자료: 함수 · PRAGMA 이름 · 정렬 규칙(설계 5.2).
+        Work.functions_ = Names(QStringLiteral("SELECT DISTINCT name FROM pragma_function_list ORDER BY name"));
+        Work.pragmas_ = Names(QStringLiteral("SELECT name FROM pragma_pragma_list ORDER BY name"));
+        Work.collations_ = Names(QStringLiteral("SELECT name FROM pragma_collation_list ORDER BY name"));
+        if (!ReadSchema(Db, Work.schema_, &Work.schemaError_, [&Job] { return Job.Cancelled(); }) && Work.schemaError_.isEmpty()) Work.schemaError_ = Db.ErrorMessage();
+        Job.Detach();
+    }
+
     void DocumentView::Open(const ProtectedKey& InitialKey)
     {
         if (opened_) return;
         opened_ = true;
         opening_ = true;
         emit StateChanged();
-        header_ = InspectFile(path_);
+        auto Work = makeOpenWork();
+        Work->inspect_ = true;
+        // 저장한 키를 먼저 시도하고(빠른 보기는 그것만), 안 되면 잠김 화면과 키 대화(설계 8.2).
+        if (mode_ != Mode::QuickPreview) Work->key_ = InitialKey;
+        Work->profile_ = profile_;
+        Work->storedKey_ = !profile_.isEmpty() && (mode_ == Mode::QuickPreview ? queryPreferences_.previewSavedKeys_ : queryPreferences_.trySavedKeys_);
+        startOpen(Work);
+    }
+
+    void DocumentView::finishOpen(OpenWork& Work)
+    {
+        header_ = Work.header_;
         switch (header_.kind_) {
         case FileKind::Unreadable:
             setFailure(tr("파일을 열 수 없습니다: %1").arg(header_.error_));
@@ -515,24 +654,20 @@ namespace hc::sqlite
             setFailure(tr("SQLite 데이터베이스가 아닙니다. 머리 16바이트가 ‘SQLite format 3’ 이 아니고 SEE 암호화 형식으로도 보이지 않습니다."));
             break;
         case FileKind::SeeEncrypted:
-            // 저장한 키를 먼저 시도하고(빠른 보기는 그것만), 안 되면 잠김 화면과 키 대화(설계 8.2).
             locked_ = true;
             stack_->setCurrentWidget(lockedPage_);
             if (schemaPanel_) schemaPanel_->SetLocked(true);
             if (Runtime::See() != SeeState::Available) {
                 if (auto* Text = findChild<QLabel*>(QStringLiteral("sqliteLockText"))) Text->setText(Text->text() + QStringLiteral("\n") + Runtime::SeeText(Runtime::See()));
-            } else {
-                if (!InitialKey.bytes_.isEmpty() && mode_ != Mode::QuickPreview) {
-                    auto Key = RevealKey(InitialKey.bytes_);
-                    if (!Key.isEmpty()) tryKey(Key, InitialKey.format_, false);
-                    WipeKey(Key);
-                }
-                if (locked_ && !tryStoredKey() && mode_ != Mode::QuickPreview) keyButton_->show();
-            }
+            } else if (Work.db_) {
+                usedSavedKey_ = Work.usedStoredKey_;
+                adopt(Work);
+            } else if (mode_ != Mode::QuickPreview) keyButton_->show();
             break;
         case FileKind::Plain:
         case FileKind::Empty:
-            openDatabase();
+            if (Work.db_) adopt(Work);
+            else setFailure(tr("데이터베이스를 열지 못했습니다: %1").arg(Work.error_));
             break;
         }
         opening_ = false;
@@ -558,58 +693,28 @@ namespace hc::sqlite
         });
     }
 
-    bool DocumentView::tryStoredKey()
-    {
-        const bool Allowed = mode_ == Mode::QuickPreview ? queryPreferences_.previewSavedKeys_ : queryPreferences_.trySavedKeys_;
-        if (!Allowed || profile_.isEmpty()) return false;
-        KeyStore Store(profile_);
-        const auto Entry = Store.Find(path_);
-        if (!Entry) return false;
-        auto Key = RevealKey(Entry->protected_);
-        if (Key.isEmpty()) return false;
-        // 빠른 보기는 언제나 읽기 전용(options_).
-        const auto Result = tryKey(Key, Entry->format_, false);
-        WipeKey(Key);
-        if (!Result.ok_) return false;
-        usedSavedKey_ = true;
-        Store.Touch(path_);
-        return true;
-    }
-
     SeeKeyDialog::Outcome DocumentView::tryKey(const QByteArray& Key, KeyFormat Format, bool ReadOnly)
     {
-        auto Options = options_;
-        Options.readOnly_ = Options.readOnly_ || ReadOnly;
-        QString Error;
-        const auto Attempt = [&](const OpenOptions& With, std::unique_ptr<Connection>& Db) {
-            Db = Connection::Open(path_, With, &Error);
-            if (!Db) return SQLITE_CANTOPEN;
-            if (const int Rc = Db->ApplyKey(Key, Format); Rc != SQLITE_OK) { Error = Db->ErrorMessage(); return Rc; }
-            return Db->Probe(&Error);
-        };
-        std::unique_ptr<Connection> Db;
-        int Rc = Attempt(Options, Db);
-        if (Rc != SQLITE_OK && Rc != SQLITE_NOTADB && header_.wal_ && Options.readOnly_) {
-            // 쓸 수 없는 폴더의 WAL 파일(openDatabase 와 같은 처리).
-            Options.immutable_ = true;
-            Rc = Attempt(Options, Db);
-        }
-        if (Rc == SQLITE_NOTADB) return {false, true, {}};
-        if (Rc != SQLITE_OK) return {false, false, Error.isEmpty() ? QString::fromUtf8(sqlite3_errstr(Rc)) : Error};
-        auto Protected = ProtectKey(Key);
-        if (Protected.isEmpty()) return {false, false, tr("작업 연결에 쓸 키를 보호하지 못했습니다(DPAPI).")};
-        {
-            std::lock_guard Lock(keyMutex_);
-            keyProtected_ = Protected;
-            keyFormat_ = Format;
-        }
-        options_ = Options;
-        db_ = std::move(Db);
-        encrypted_ = true;
-        locked_ = false;
-        if (schemaPanel_) schemaPanel_->SetLocked(false);
-        keyButton_->hide();
-        finishOpen();
+        if (openJob_ || Runtime::See() != SeeState::Available) return {};
+        if (Key.isEmpty()) return {false, true, {}};
+        auto Work = makeOpenWork();
+        Work->options_.readOnly_ = Work->options_.readOnly_ || ReadOnly;
+        Work->key_ = {ProtectKey(Key), Format};
+        if (Work->key_.bytes_.isEmpty()) return {false, false, tr("작업 연결에 쓸 키를 보호하지 못했습니다(DPAPI).")};
+        // 기다리는 동안 다른 창은 계속 그려지고, 이 창의 입력은 끝난 뒤에 처리된다.
+        const QPointer<DocumentView> Alive(this);
+        QEventLoop Wait;
+        connect(this, &QObject::destroyed, &Wait, &QEventLoop::quit);
+        openWait_ = &Wait;
+        startOpen(Work);
+        Wait.exec(QEventLoop::ExcludeUserInputEvents);
+        if (!Alive) return {};
+        openWait_ = nullptr;
+        // 프로그램이 끝나는 중이면 결과가 오기 전에 돌아온다.
+        if (openJob_) { openJob_->Cancel(); retiredJobs_.append(std::exchange(openJob_, {})); openWork_.reset(); return {}; }
+        if (Work->wrongKey_) return {false, true, {}};
+        if (!Work->db_) return {false, false, Work->error_};
+        adopt(*Work);
         ready_ = error_.isEmpty();
         emit StateChanged();
         return {true};
@@ -638,44 +743,28 @@ namespace hc::sqlite
         return true;
     }
 
-    void DocumentView::openDatabase()
+    void DocumentView::adopt(OpenWork& Work)
     {
-        QString Error;
-        db_ = Connection::Open(path_, options_, &Error);
-        if (db_ && db_->Probe(&Error) != SQLITE_OK && header_.wal_ && options_.readOnly_) {
-            // 쓸 수 없는 폴더의 WAL 파일은 -shm 을 만들 수 없어 읽기 전용으로도 열리지 않는다. immutable 로 다시 연다.
-            db_.reset();
-            options_.immutable_ = true;
-            db_ = Connection::Open(path_, options_, &Error);
+        options_ = Work.options_;
+        db_ = std::move(Work.db_);
+        if (Work.encrypted_) {
+            {
+                std::lock_guard Lock(keyMutex_);
+                keyProtected_ = Work.key_.bytes_;
+                keyFormat_ = Work.key_.format_;
+            }
+            encrypted_ = true;
+            locked_ = false;
+            if (schemaPanel_) schemaPanel_->SetLocked(false);
+            keyButton_->hide();
         }
-        if (!db_ || db_->Probe(&Error) != SQLITE_OK) {
-            db_.reset();
-            setFailure(tr("데이터베이스를 열지 못했습니다: %1").arg(Error));
-            return;
-        }
-        finishOpen();
-    }
-
-    void DocumentView::finishOpen()
-    {
-        {
-            Statement Journal(*db_, QStringLiteral("PRAGMA main.journal_mode"));
-            if (Journal.Valid() && Journal.Step() == SQLITE_ROW) journalMode_ = Journal.Value(0).toString();
-        }
-        if (queryPreferences_.foreignKeys_ && !options_.readOnly_) db_->Exec(QStringLiteral("PRAGMA foreign_keys = ON"), nullptr);
-        {
-            Statement Functions(*db_, QStringLiteral("SELECT DISTINCT name FROM pragma_function_list ORDER BY name"));
-            while (Functions.Valid() && Functions.Step() == SQLITE_ROW) functions_.append(Functions.Value(0).toString());
-        }
-        // 자동 완성 자료: PRAGMA 이름 · 정렬 규칙(설계 5.2).
-        {
-            Statement Pragmas(*db_, QStringLiteral("SELECT name FROM pragma_pragma_list ORDER BY name"));
-            while (Pragmas.Valid() && Pragmas.Step() == SQLITE_ROW) completion_.pragmas_.append(Pragmas.Value(0).toString());
-            Statement Collations(*db_, QStringLiteral("SELECT name FROM pragma_collation_list ORDER BY name"));
-            while (Collations.Valid() && Collations.Step() == SQLITE_ROW) completion_.collations_.append(Collations.Value(0).toString());
-            completion_.functions_ = functions_;
-        }
-        readSchema();
+        journalMode_ = Work.journalMode_;
+        functions_ = completion_.functions_ = Work.functions_;
+        completion_.pragmas_ = Work.pragmas_;
+        completion_.collations_ = Work.collations_;
+        schema_ = std::move(Work.schema_);
+        if (Work.schemaError_.isEmpty()) showSchema();
+        else setFailure(tr("스키마를 읽지 못했습니다: %1").arg(Work.schemaError_));
         stack_->setCurrentIndex(0);
         startCounting();
         if (mode_ == Mode::QuickPreview && previewList_->count() > 0) previewList_->setCurrentRow(0);
@@ -749,6 +838,11 @@ namespace hc::sqlite
     {
         QString Error;
         if (!ReadSchema(*db_, schema_, &Error)) { setFailure(tr("스키마를 읽지 못했습니다: %1").arg(Error)); return; }
+        showSchema();
+    }
+
+    void DocumentView::showSchema()
+    {
         const QFileInfo Info(path_);
         if (schemaPanel_) {
             SchemaPanel::Header Head;
@@ -769,9 +863,9 @@ namespace hc::sqlite
             int TableCount = 0, ViewCount = 0;
             if (const auto* Main = schema_.Database(QStringLiteral("main"))) {
                 for (const auto Type : {ObjectType::Table, ObjectType::View}) {
+                    const auto Icon = Glyph(Type == ObjectType::Table ? QStringLiteral("table") : QStringLiteral("view"), Colors[T::Ok], 14);
                     for (const auto* Object : Main->Objects(Type)) {
-                        auto* Item = new QListWidgetItem(Glyph(Type == ObjectType::Table ? QStringLiteral("table") : QStringLiteral("view"), Colors[T::Ok], 14),
-                            Object->name_, previewList_);
+                        auto* Item = new QListWidgetItem(Icon, Object->name_, previewList_);
                         Item->setData(Qt::UserRole, Object->database_);
                         Item->setData(Qt::UserRole + 1, Object->name_);
                         ++(Type == ObjectType::Table ? TableCount : ViewCount);
@@ -858,7 +952,7 @@ namespace hc::sqlite
 
     bool DocumentView::IsBusy() const
     {
-        if (opening_) return true;
+        // 여는 중은 넣지 않는다: 바쁜 문서는 닫기가 미뤄지는데, 여는 중에는 지킬 것이 없고 닫으면 취소된다.
         for (auto* Work : works_)
             if (auto* Query = qobject_cast<QueryTab*>(Work); Query && Query->Running()) return true;
         return false;

@@ -348,6 +348,9 @@ int main(int Argc, char** Argv)
     using namespace hc::storage;
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR)) return 2;
+    // Web views and PDF pages own a native window. Without this every sibling in the viewer
+    // (toolbars, status bar, tabs) also got one, and creating and moving them took longer than the document.
+    QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
     QApplication App(Argc, Argv);
     App.setQuitOnLastWindowClosed(false);
     // Keep an explicit STA reference from before DLL load until after service

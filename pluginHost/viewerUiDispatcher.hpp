@@ -42,6 +42,8 @@ namespace hc::plugins
         std::uint64_t BoundarySerial() const { return boundarySerial_.load(); }
         ProbeResult Probe(std::uint64_t Serial) const;
         static void SetInputAttached(bool Attached);
+        // Signalled when the user pressed a key or button or turned the wheel in this process.
+        void SetStateEvent(HANDLE Event) { stateEvent_ = Event; }
         bool InputAttached() const { return inputAttached_.load(); }
     private:
         static LRESULT CALLBACK windowProc(HWND Window, UINT Message, WPARAM WParam, LPARAM LParam);
@@ -50,6 +52,7 @@ namespace hc::plugins
         QAbstractEventDispatcher* dispatcher_ = nullptr;
         HWND window_ = nullptr;
         HHOOK hook_ = nullptr;
+        HANDLE stateEvent_ = nullptr;
         QTimer pulse_;
         DWORD thread_ = 0;
         std::uint32_t generation_ = 0;

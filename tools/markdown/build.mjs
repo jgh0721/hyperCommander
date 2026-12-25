@@ -2,7 +2,12 @@ import {build} from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-await build({entryPoints:['web/renderer.js'],outfile:'web/bundle.js',bundle:true,minify:true,format:'iife',target:'chrome120',legalComments:'linked'});
+// The page loads bundle.js only. Each library below is a script of its own that the first document using it loads
+// (library() in renderer.js); classic scripts, because the page's qrc: origin cannot import modules.
+const common={bundle:true,minify:true,format:'iife',target:'chrome120',legalComments:'linked'};
+await build({...common,entryPoints:['web/renderer.js'],outfile:'web/bundle.js'});
+for(const [name,source] of Object.entries({katex:'katex',mermaid:'mermaid',highlight:'highlight.js/lib/common'}))
+    await build({...common,stdin:{contents:`import library from '${source}';(globalThis.hcMarkdownLibraries??={}).${name}=library;`,resolveDir:process.cwd()},outfile:`web/lib/${name}.js`});
 fs.copyFileSync('node_modules/katex/dist/katex.min.css','web/katex.min.css');
 fs.cpSync('node_modules/katex/dist/fonts','web/fonts',{recursive:true});
 // Start from an empty folder so notices of packages that left the dependency tree do not linger.

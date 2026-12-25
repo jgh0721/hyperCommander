@@ -1,5 +1,7 @@
 ﻿#include "archiveCodec.hpp"
 #include <QJsonArray>
+#include <QtEndian>
+#include <cstring>
 #include "commonLibs/plugins/pluginWire.hpp"
 
 namespace hc::plugins
@@ -46,6 +48,56 @@ namespace hc::plugins
             Header.attributeMask_ = uint32_t(Mask); Header.hasModified_ = Object["hasModified"].toBool();
         }
         return Header;
+    }
+    namespace
+    {
+        constexpr std::uint8_t Directory = 1, Encrypted = 2, RebuildEncrypted = 4, MetadataRename = 8, VirtualRoot = 16, HasMask = 32, HasModified = 64;
+        constexpr qsizetype RecordFixed = ArchiveRecordLimit - 2 * 3 * 1024;
+        template <typename Value> void Put(char*& Out, Value Item) { qToLittleEndian(Item, Out); Out += sizeof(Value); }
+        template <typename Value> Value Take(const char*& In) { const auto Item = qFromLittleEndian<Value>(In); In += sizeof(Value); return Item; }
+        // The same limit as in the JSON form: 1,024 UTF-16 units without a null.
+        bool RecordText(QByteArrayView Value)
+        {
+            return !Value.contains('\0') && QUtf8StringView(Value).isValidUtf8() && (Value.size() <= 1024 || QString::fromUtf8(Value).size() <= 1024);
+        }
+    }
+    Result<Unit> AppendArchiveRecord(const ArchiveHeader& Header, QByteArray& Out)
+    {
+        QByteArray Name = QByteArray::fromStdString(Header.name_), Problem = QByteArray::fromStdString(Header.virtualError_);
+        for (auto* Value : {&Name, &Problem}) if (!QUtf8StringView(*Value).isValidUtf8()) *Value = QString::fromUtf8(*Value).toUtf8();
+        if (Name.isEmpty() || !RecordText(Name) || !RecordText(Problem)) return Invalid();
+        const auto Start = Out.size(), Size = RecordFixed + Name.size() + Problem.size();
+        Out.resizeForOverwrite(Start + Size); char* At = Out.data() + Start;
+        Put(At, quint32(Size)); Put(At, quint64(Header.size_)); Put(At, quint64(Header.packedSize_)); Put(At, quint32(Header.attributes_)); Put(At, quint32(Header.crc_));
+        Put(At, qint64(Header.modifiedUtcMs_));
+        Put(At, quint8((Header.directory_ ? Directory : 0) | (Header.encrypted_ ? Encrypted : 0) | (Header.rebuildEncrypted_ ? RebuildEncrypted : 0)
+            | (Header.metadataRename_ ? MetadataRename : 0) | (Header.virtualRoot_ ? VirtualRoot : 0) | (Header.attributeMask_ ? HasMask : 0) | (Header.hasModified_ ? HasModified : 0)));
+        Put(At, quint8(Header.attributeMask_.value_or(0))); Put(At, quint16(Name.size())); Put(At, quint16(Problem.size()));
+        std::memcpy(At, Name.constData(), std::size_t(Name.size())); std::memcpy(At + Name.size(), Problem.constData(), std::size_t(Problem.size()));
+        return Unit{};
+    }
+    Result<std::vector<ArchiveHeader>> DecodeArchiveRecords(const QByteArray& Bytes)
+    {
+        std::vector<ArchiveHeader> Out;
+        const char* At = Bytes.constData(), * const End = At + Bytes.size();
+        while (At != End)
+        {
+            if (End - At < RecordFixed) return Invalid();
+            const auto Left = End - At; const qsizetype Size = Take<quint32>(At);
+            ArchiveHeader Header;
+            Header.size_ = Take<quint64>(At); Header.packedSize_ = Take<quint64>(At); Header.attributes_ = Take<quint32>(At); Header.crc_ = Take<quint32>(At);
+            Header.modifiedUtcMs_ = Take<qint64>(At);
+            const auto Flags = Take<quint8>(At), Mask = Take<quint8>(At); const qsizetype Name = Take<quint16>(At), Problem = Take<quint16>(At);
+            if (Size > Left || Size != RecordFixed + Name + Problem || !Name || !RecordText({At, Name}) || !RecordText({At + Name, Problem})
+                || ((Flags & VirtualRoot) && !(Flags & Directory)) || (Problem && !(Flags & VirtualRoot)) || (Flags & 128) || (Mask & ~0x27) || (Mask && !(Flags & HasMask)))
+                return Invalid();
+            Header.name_.assign(At, std::size_t(Name)); Header.virtualError_.assign(At + Name, std::size_t(Problem));
+            Header.directory_ = Flags & Directory; Header.encrypted_ = Flags & Encrypted; Header.rebuildEncrypted_ = Flags & RebuildEncrypted;
+            Header.metadataRename_ = Flags & MetadataRename; Header.virtualRoot_ = Flags & VirtualRoot; Header.hasModified_ = Flags & HasModified;
+            if (Flags & HasMask) Header.attributeMask_ = Mask;
+            Out.push_back(std::move(Header)); At += Name + Problem;
+        }
+        return Out;
     }
     QJsonObject EncodeSevenZipSettings(const SevenZipCreateSettings& Settings)
     {

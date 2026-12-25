@@ -89,6 +89,8 @@ int fakeServer()
             const QString text = ( method.endsWith( QLatin1String( "didOpen" ) ) ? document : change ).value( QStringLiteral( "text" ) ).toString();
             if( method.startsWith( QLatin1String( "textDocument/" ) ) )
                 appendLog( QStringLiteral( "%1 %2 %3" ).arg( method.section( '/', 1 ), name ).arg( text.toUtf8().size() ).toUtf8() );
+            if( method == QLatin1String( "initialize" ) )
+                appendLog( "initialize " + QFileInfo( QUrl( params.value( QStringLiteral( "rootUri" ) ).toString() ).path() ).fileName().toUtf8() );
             if( method == QLatin1String( "exit" ) )
                 return 0;
             if( !message.contains( QStringLiteral( "id" ) ) || method.isEmpty() )
@@ -122,20 +124,20 @@ QString body( const int bytes )
     return text + QLatin1Char( '\n' );
 }
 
-/// An editor tab without the window around it.
+/// An editor tab, or the view of the viewer, without the window around it.
 struct Tab
 {
     QWidget          window_;
     QTextView*       text_ = nullptr;
     RstDocumentView* view_ = nullptr;
 
-    Tab( const QString& path, const QString& content )
+    Tab( const QString& path, const QString& content, const bool editor = true )
     {
         window_.resize( 1000, 600 );
         auto* layout = new QVBoxLayout( &window_ );
         text_ = new QTextView( &window_ );
         text_->LoadContent( content, path, QStringLiteral( "UTF-8" ) );
-        view_ = new RstDocumentView( text_, path, true, &window_ );
+        view_ = new RstDocumentView( text_, path, editor, &window_ );
         layout->addWidget( view_ );
         window_.show();
     }
@@ -179,6 +181,7 @@ private slots:
     void initTestCase();
     void cleanupTestCase();
     void init();
+    void viewerStartsServerOnlyWhenEdited();
     void largeDocumentReachesServerOnlyWhenTurnedOn();
     void grownDocumentIsClosedOnServer();
     void wholeTextIsNotSentForEveryKey();
@@ -241,7 +244,7 @@ void TestRstLargeDocuments::initTestCase()
     qputenv( "HC_RST_FAKE_PYTHON_LOG", root_.filePath( QStringLiteral( "log.txt" ) ).toLocal8Bit() );
     qputenv( "PATH", QDir::toNativeSeparators( QApplication::applicationDirPath() ).toLocal8Bit() + ';' + previousPath_ );
 
-    for( const QString& project : { QStringLiteral( "project" ), QStringLiteral( "whole" ) } )
+    for( const QString& project : { QStringLiteral( "project" ), QStringLiteral( "whole" ), QStringLiteral( "viewer" ) } )
     {
         QVERIFY( QDir( root_.path() ).mkpath( project ) );
         QFile conf( root_.filePath( project + QStringLiteral( "/conf.py" ) ) );
@@ -298,6 +301,32 @@ void TestRstLargeDocuments::cleanupTestCase()
 void TestRstLargeDocuments::init()
 {
     QFile::remove( root_.filePath( QStringLiteral( "log.txt" ) ) );
+}
+
+void TestRstLargeDocuments::viewerStartsServerOnlyWhenEdited()
+{
+    const QString text = body( 300 ), path = file( QStringLiteral( "read.rst" ), QStringLiteral( "viewer" ) );
+    {
+        Tab viewer( path, text, false );
+        QTRY_VERIFY( viewer.state().value( QStringLiteral( "active" ) ).toBool() );
+        QTRY_VERIFY_WITH_TIMEOUT( viewer.state().value( QStringLiteral( "previewShown" ) ).toBool(), 20000 );
+        // Reading a changed file again is not an edit.
+        viewer.text_->LoadContent( text + QStringLiteral( "more\n" ), path, QStringLiteral( "UTF-8" ) );
+        QTest::qWait( 1000 );   // Longer than every delay between a change and a request.
+        QCOMPARE( count( QStringLiteral( "didOpen read.rst" ) ), 0 );
+        QCOMPARE( count( QStringLiteral( "initialize viewer" ) ), 0 );
+
+        viewer.type( QStringLiteral( "x" ) );
+        QTRY_COMPARE( count( QStringLiteral( "didOpen read.rst %1" ).arg( viewer.backend()->documentLength() ) ), 1 );
+        QCOMPARE( count( QStringLiteral( "initialize viewer" ) ), 1 );
+        viewer.type( QStringLiteral( "y" ) );
+        // The edit alone, or all of the text when the server has not answered "initialize" yet.
+        QTRY_VERIFY2( count( QStringLiteral( "didChange read.rst" ) ) > 0, qPrintable( log().join( '\n' ) ) );
+    }
+    Tab editor( file( QStringLiteral( "edited.rst" ) ), text );
+    QTRY_COMPARE( count( QStringLiteral( "didOpen edited.rst" ) ), 1 );
+    // A build still running at the end keeps its lock file in the folder that is removed.
+    QTRY_VERIFY_WITH_TIMEOUT( editor.state().value( QStringLiteral( "previewShown" ) ).toBool(), 20000 );
 }
 
 void TestRstLargeDocuments::largeDocumentReachesServerOnlyWhenTurnedOn()

@@ -480,6 +480,7 @@ namespace hc::document
         } );
         preview_->SetBackground( palette().color( QPalette::Base ).name() );
 
+        if( !editorHost_ ) editor_->deferLanguageServices();
         workspace_->attachDocument( editor_ );
         ReloadPreferences();
         hc::rst::Settings Stored;
@@ -810,7 +811,7 @@ namespace hc::document
             if( Ok ) SetPreviewZoom( Percent );
         }
         else if( Id == "rst.fullScreen" ) emit FullScreenToggleRequested();
-        else if( Id == "rst.complete" ) { if( !isActive() ) activate(); focusSource(); workspace_->requestCompletion(); }
+        else if( Id == "rst.complete" ) { if( !isActive() ) activate(); focusSource(); editor_->requestLanguageServices(); workspace_->requestCompletion(); }
         else if( Id == "rst.goToReference" ) { if( !isActive() ) activate(); workspace_->requestReferenceNavigation(); }
         else if( Id == "rst.showInPreview" ) showLineInPreview( editor_->caretLine() );
         else if( Id == "rst.buildProject" ) buildProject();
@@ -832,7 +833,7 @@ namespace hc::document
             Environment->configureEnvironmentAsync( Environment->isReady() );
             refreshEnvironmentCard();
         }
-        else if( Id == "rst.restartServer" ) workspace_->restartLanguageServer( workspace_->projectIdOf( editor_ ) );
+        else if( Id == "rst.restartServer" ) { workspace_->restartLanguageServer( workspace_->projectIdOf( editor_ ) ); editor_->requestLanguageServices(); }
         else if( Id == "rst.openEnvironmentFolder" ) { QDir().mkpath( Environment->runtimeRoot() ); OpenFolder( Environment->runtimeRoot() ); }
         else if( Id == "rst.openInBrowser" ) QDesktopServices::openUrl( preview_->url() );
         emit Changed();

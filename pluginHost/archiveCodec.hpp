@@ -10,6 +10,10 @@ namespace hc::plugins
     storage::Result<storage::OperationContext> DecodeContextV2(const QJsonObject& Object);
     QJsonObject EncodeArchiveHeader(const ArchiveHeader& Header);
     storage::Result<ArchiveHeader> DecodeArchiveHeader(const QJsonObject& Object);
+    // Listings carry many headers. A batch is a row of compact records of at most this size.
+    inline constexpr qsizetype ArchiveRecordLimit = 42 + 2 * 3 * 1024;
+    storage::Result<storage::Unit> AppendArchiveRecord(const ArchiveHeader& Header, QByteArray& Out);
+    storage::Result<std::vector<ArchiveHeader>> DecodeArchiveRecords(const QByteArray& Bytes);
     QJsonObject EncodeArchiveUpdate(const ArchiveUpdate& Update);
     storage::Result<ArchiveUpdate> DecodeArchiveUpdate(const QJsonObject& Object);
     QJsonObject EncodeContext(const storage::OperationContext& Context, unsigned MaximumMilliseconds = 60000);

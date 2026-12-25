@@ -367,7 +367,13 @@ namespace hc::sqlite
     void SchemaPanel::rebuild()
     {
         const auto& Colors = fm::style::themeColorsFor(this);
-        const auto Icon = [&](const char* Name, T Color) { return Glyph(QLatin1String(Name), Colors[Color], 14); };
+        // 아이콘은 종류마다 한 번만 그린다. 열마다 그리면 테이블이 많은 파일에서 창이 멈춘다.
+        QHash<QByteArray, QIcon> Icons;
+        const auto Icon = [&](const char* Name, T Color) {
+            auto& Found = Icons[Name];
+            if (Found.isNull()) Found = Glyph(QLatin1String(Name), Colors[Color], 14);
+            return Found;
+        };
         // 펼침 상태를 지킨다(다시 읽기 · 테마 바꿈 뒤).
         QSet<QString> Expanded;
         bool First = tree_->topLevelItemCount() == 0;

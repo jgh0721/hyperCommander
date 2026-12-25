@@ -9,8 +9,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMutex>
 #include <QSaveFile>
 #include <QSettings>
+#include <chrono>
+#include <filesystem>
+#include <optional>
 
 namespace hc::settings {
 // All product writers share this lock and merge only their changed leaves.
@@ -131,14 +135,41 @@ private:
         if (!Force && Disk != Base && Disk != Desired) { Conflicts.append(Path); return Disk; }
         return Desired;
     }
+    // Opening one document asks for the settings more than ten times. The parsed document is kept while the
+    // file on disk stays the same; every writer replaces the file, which changes its time.
+    struct Stamp
+    {
+        std::uintmax_t size_ = 0; std::filesystem::file_time_type time_;
+        bool operator==(const Stamp&) const = default;
+        // File times advance in steps of up to 16 ms. Once the time lies further back than that, the next
+        // write is certain to change it; until then the same time could still hide another content.
+        bool Settled() const { return std::filesystem::file_time_type::clock::now() - time_ > std::chrono::milliseconds(100); }
+    };
+    struct Parsed { QString path_; Stamp stamp_; QJsonObject object_; };
+    static inline QMutex parsedLock_;
+    static inline std::optional<Parsed> parsed_;
+    static std::optional<Stamp> stampOf(const QString& Path)
+    {
+        const std::filesystem::path File(Path.toStdWString()); std::error_code Failure; Stamp Value;
+        Value.size_ = std::filesystem::file_size(File, Failure); if (Failure) return {};
+        Value.time_ = std::filesystem::last_write_time(File, Failure); if (Failure) return {};
+        return Value;
+    }
     static bool read(const QString& Path, int Version, QJsonObject& Object, QString& Error)
     {
+        const auto Before = Version == 2 ? stampOf(Path) : std::optional<Stamp>{};
+        if (Before) {
+            QMutexLocker Lock(&parsedLock_);
+            if (parsed_ && parsed_->path_ == Path && parsed_->stamp_ == *Before) { Object = parsed_->object_; return true; }
+        }
         QFile File(Path);
         if (!File.open(QIODevice::ReadOnly) || File.size() > MaxBytes) { Error = Path + ": read-failed"; return false; }
         QJsonParseError Parse; const auto Doc = QJsonDocument::fromJson(File.readAll(), &Parse);
         if (File.error() != QFileDevice::NoError || Parse.error != QJsonParseError::NoError || !Doc.isObject()) { Error = Path + ": invalid-json"; return false; }
         Object = Doc.object();
         if (Object.value("schemaVersion") != QJsonValue(Version)) { Error = Path + ": unsupported-schema-version"; return false; }
+        // A write between the two stamps leaves it unknown which content was read.
+        if (Before && Before->Settled() && stampOf(Path) == Before) { QMutexLocker Lock(&parsedLock_); parsed_ = Parsed{Path, *Before, Object}; }
         return true;
     }
     static bool write(const QString& Path, const QJsonObject& Object, QString& Error)

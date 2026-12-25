@@ -3,6 +3,7 @@
 #include "core/QBaseView.h"
 #include "pdf/PDFAnnotationManager.h"
 #include "pdf/PDFFormManager.h"
+#include "pdf/PDFRenderSession.h"
 
 #include <QFont>
 #include <QJsonObject>
@@ -21,12 +22,13 @@
 
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <QSet>
 
 #include <fpdfview.h>
 #include <fpdf_formfill.h>
+#include <fpdf_text.h>
 
-struct PdfRenderTask;
 class QPropertyAnimation;
 class QTimer;
 
@@ -35,7 +37,12 @@ class QPDFView : public QBaseView
     Q_OBJECT
 
 public:
-    bool IsRendering() const {return renderPending_ || bool(renderTask_) || !renderQueue_.isEmpty();}
+    // 지금 보이는 부분을 아직 그리는 중인가. 미리 그리기와 썸네일은 세지 않는다.
+    bool IsRendering() const { return renderPending_ || schedulePending_ || visiblePending_; }
+    // 찾기가 남은 쪽을 훑는 중인가. 그동안 결과 수가 늘어난다.
+    bool IsSearching() const { return searching_; }
+    // 새로 그린 횟수. 캐시로 채운 화면은 세지 않는다.
+    quint64 RenderCount() const { return renderCount_; }
     bool LoadContent(const QByteArray& Bytes, const QString& Path,
         std::shared_ptr<class QTemporaryFile> Backing = {}, const QByteArray& OriginalHash = {});
     QByteArray CleanSessionIdentity() const;
@@ -144,6 +151,8 @@ protected:
     void mouseMoveEvent(QMouseEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
     struct PdfRect {
@@ -177,7 +186,23 @@ private:
         QRectF rect;
     };
 
+    // 그려 둔 조각 하나. pixels 는 회전 전 쪽 전체의 물리 픽셀 크기, tile 은 그 안의 자리다.
+    struct TileKey {
+        int page = -1;
+        int rotation = 0;
+        int revision = 0;
+        QSize pixels;
+        QRect tile;
+
+        friend bool operator==(const TileKey&, const TileKey&) = default;
+        friend size_t qHash(const TileKey& Key, size_t Seed = 0) noexcept
+        {
+            return qHashMulti(Seed, Key.page, Key.rotation, Key.revision, Key.pixels.width(), Key.pixels.height(), Key.tile.x(), Key.tile.y());
+        }
+    };
+
     struct TextHitInfo {
+        bool busy = false;  // PDFium 이 다른 일을 하는 중이라 알 수 없었다.
         bool hit = false;
         int pageIndex = -1;
         int charIndex = -1;
@@ -191,33 +216,55 @@ private:
     void showThumbnailContextMenu(const QPoint& viewportPos);
     void showBookmarkContextMenu(const QPoint& viewportPos);
     bool handleNavigationKey(QKeyEvent* event);
+    // 배치는 바로 하고, 그리기 요청은 이벤트 루프에서 한 번으로 모은다.
+    void relayout();
     void renderCurrentPage();
     void renderCurrentPageNow();
-    QImage requestPageImage(int page,qreal scale);
-    QImage decoratePageImage(QImage image,int page,qreal scale);
-    void continuePageRender();
-    void cancelPageRender();
-    std::shared_ptr<PdfRenderTask> renderTask_;
-    QList<QPair<int,qreal>> renderQueue_;
+    void layoutCurrentPage();
+    void requestSchedule();
+    void scheduleRenders();
+    void storeRendered();
+    void sessionReady();
+    void syncSource();
+    void invalidatePage(int page, bool resized);
+    void collectTiles(const PageViewportInfo& place, qreal scale, const QRectF& area, PDFRenderSession::Rank rank,
+                      QList<PDFRenderSession::Request>& work, qint64& cost);
+    void collectAhead(QList<PDFRenderSession::Request>& work, qint64 room);
+    void collectThumbnails(QList<PDFRenderSession::Request>& work);
+    void paintPages(const QRect& region);
+    void paintStandIns(QPainter& painter, int page, const QSize& pixels, const QRectF& sheet, const QRectF& region);
+    void paintMarks(QPainter& painter, int page, qreal scale) const;
+    void settle();
+    std::unique_ptr<PDFRenderSession> session_;
+    QCache<TileKey, QImage> tiles_{128 * 1024};    // 비용은 KiB
+    QHash<int, int> revisions_;
     QSet<int> renderFailed_;
-    bool renderTickPending_ = false, bookmarksLoaded_ = false;
+    qreal layoutScale_ = 0;
+    quint64 renderCount_ = 0;
+    QTimer* settleTimer_ = nullptr;
+    QTimer* idleTimer_ = nullptr;
+    bool visiblePending_ = false, schedulePending_ = false, layingOut_ = false, forward_ = true;
+    bool sourceStale_ = false, settled_ = false, bookmarksLoaded_ = false, firstPainted_ = false;
     QCache<int, QPixmap> thumbnails_{16 * 1024}; // Cache cost is measured in KiB.
     qreal thumbnailDpr_ = 0;
     QByteArray renderSnapshot_;
     bool renderHasEdits_=false;
     bool renderPending_ = false;
-    void startThumbnailGeneration();
-    void generateNextThumbnail();
     void loadBookmarks();
     void loadBookmarkChildren(FPDF_BOOKMARK parent, QTreeWidgetItem* parentItem);
-    QImage renderPageToImage(int pageIndex, qreal scale);
     QSizeF pageSize(int pageIndex) const;
     QSizeF rotatedPageSize(int pageIndex) const;
-    QImage renderSpreadImage(int firstPageIndex, qreal scale);
+    qreal renderDpr() const;
+    // 회전 전 쪽 전체의 물리 픽셀 크기.
+    QSize pagePixels(int page, qreal scale) const;
+    qreal fittedScale(int page) const;
+    // 쪽들의 자리 (m_pageLabel 의 논리 좌표). 연속 보기는 area 에 걸치는 쪽만 준다.
+    QList<PageViewportInfo> placePages(int firstPage, qreal scale, QSizeF* canvas = nullptr) const;
+    QList<PageViewportInfo> pagesIn(const QRectF& area) const;
+    QRectF visibleArea() const;
     void layoutContinuousPages(qreal scale);
-    void paintContinuousPages(const QRect& region);
     mutable QHash<int, QSizeF> pageSizes_;
-    QSizeF maxPageSize_;
+    mutable QSizeF maxPageSize_;
     QVector<QRectF> continuousPages_;
     qreal continuousWidth_ = 1;
     qreal continuousScale_ = 0, continuousHeight_ = 0, continuousTop_ = 0;
@@ -233,8 +280,13 @@ private:
     QPointF mapImagePointToPdfPoint(const QPointF& imagePoint, int pageIndex, qreal scale) const;
     PdfRect mapImageRectToPdfRect(const QRectF& imageRect, int pageIndex, qreal scale) const;
     bool mapViewPointToPage(const QPoint& viewPos, int* pageIndex, QPointF* pdfPoint = nullptr) const;
-    QVector<SearchResult> findSearchResultsOnPage(int pageIndex) const;
-    const QVector<SearchResult>& findAllSearchResults();
+    void startSearch();
+    void stopSearch();
+    void stepSearch(int direction);
+    void acceptMatches();
+    void resolveSearchSteps();
+    // direction 쪽 다음 결과. 아직 훑지 않은 쪽에 더 가까운 결과가 있을 수 있으면 비어 있고, 결과가 없으면 -1 이다.
+    std::optional<int> searchTarget(int direction) const;
     int searchResultIndexFor(const QVector<SearchResult>& results, int pageIndex, int startIndex) const;
     void applySearchResultSelection(const QVector<SearchResult>& results, int resultIndex);
     void updateSearchHighlights(int pageIndex, int activeStartIndex);
@@ -245,8 +297,10 @@ private:
     void closeFileInternal(bool emitSignals);
     void teardownUiForDestruction();
     void clearSelectionState();
+    // 문(PdfiumLock)을 쥔 채 쓴다.
+    FPDF_TEXTPAGE textPage(int page) const;
+    void closeTextPage() const;
     TextHitInfo textHitTestAtViewPoint(const QPoint& viewPos) const;
-    bool hasTextAtViewPoint(const QPoint& viewPos) const;
     void updateHoverCursor(const QPoint& viewPos, Qt::MouseButtons buttons = Qt::NoButton);
     bool selectImageAtViewPoint(const QPoint& viewPos);
     SelectedImageInfo extractTopmostImageAtPoint(int pageIndex, const QPointF& pdfPoint) const;
@@ -263,7 +317,7 @@ private:
     bool addMarkupAnnotationFromRect(int pageIndex, const PdfRect& rect);
     bool addFreeTextAnnotationFromRect(int pageIndex, const PdfRect& rect);
     bool addNoteAnnotationAt(int pageIndex, const QPointF& pdfPoint);
-    bool commitAnnotationChange(bool success);
+    bool commitAnnotationChange(bool success, int page);
     PDFAnnotationManager::PdfRect toAnnotationRect(const PdfRect& rect) const;
 
     // PDFium
@@ -284,7 +338,6 @@ private:
     QPointer<QLineEdit> m_searchField;
     QPropertyAnimation* m_horizontalScrollAnimation = nullptr;
     QPropertyAnimation* m_verticalScrollAnimation = nullptr;
-    QTimer*             m_thumbnailTimer = nullptr;
 
     // 상태
     int         m_currentPage   = 0;
@@ -315,6 +368,16 @@ private:
     QVector<SearchResult> m_searchHighlights;
     QVector<SearchResult> cachedMatches_;
     bool matchesValid_ = false;
+    // 찾기는 scannedFrom_ 쪽부터 앞으로 scannedPages_ 쪽을 훑었고, wrapped_ 개는 처음으로 돌아가 찾은 결과다.
+    bool searching_ = false;
+    int scannedFrom_ = 0, scannedPages_ = 0;
+    qsizetype wrapped_ = 0;
+    QList<int> pendingSteps_;
+    // 마우스를 움직일 때마다 쪽을 다시 분석하지 않도록 마지막으로 본 쪽의 글자 배치를 열어 둔다.
+    mutable FPDF_PAGE textSheet_ = nullptr;
+    mutable FPDF_TEXTPAGE textPage_ = nullptr;
+    mutable int textPageIndex_ = -1;
+    std::optional<QPoint> hoverRetry_;
     int         m_wheelRemainder = 0;
 
     bool        m_mouseSelecting = false;
@@ -332,11 +395,9 @@ private:
     PdfRect     m_selectedTextBounds;
     SelectedImageInfo m_selectedImage;
 
-    QCache<int, QImage> m_pageCache{20};
     QByteArray  m_fileData;     // FPDF_LoadMemDocument 수명 보장용
     std::shared_ptr<class QTemporaryFile> pdfBacking_;
     QByteArray originalHash_;
     std::atomic_int m_openRequestId{0};
-    int         m_nextThumbnailPage = 0;
     bool        m_closeFileInProgress = false;
 };

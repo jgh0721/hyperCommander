@@ -24,9 +24,11 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QFileInfo>
+#include <QTimer>
 #include <QWidget>
 
 #include <string_view>
+#include <utility>
 #include <vector>
 
 DECLARE_CMNLIBSV2_NAMESPACE
@@ -67,7 +69,12 @@ RstEditor::RstEditor( QTextView* View, QObject* Parent )
     backend_ = View != nullptr ? qobject_cast< ScintillaQtDirectBackend* >( View->Backend() ) : nullptr;
     if( backend_.isNull() ) return;
 
-    connect( backend_, &ScintillaQtDirectBackend::textChanged, this, [ this ] { ++revision_; emit sigTextEdited(); } );
+    connect( backend_, &ScintillaQtDirectBackend::textChanged, this, [ this ] {
+        ++revision_;
+        // Reading the file again changes the text too, but leaves it unmodified once it is done.
+        if( servicesDeferred_ ) QTimer::singleShot( 0, this, [ this ] { if( isModified() ) requestLanguageServices(); } );
+        emit sigTextEdited();
+    } );
     connect( View, &QTextView::SizeFeaturesChanged, this, &RstEditor::sigSizeFeaturesChanged );
     connect( backend_, &ScintillaQtDirectBackend::documentEdited, this, &RstEditor::sigDocumentEdited );
     connect( backend_, &ScintillaQtDirectBackend::charAdded, this, &RstEditor::sigCharAdded );
@@ -132,7 +139,18 @@ bool RstEditor::structureEnabled() const
 bool RstEditor::languageServicesEnabled() const
 {
     // The server would take the shown beginning of a larger file for all of it.
-    return !view_.isNull() && view_->LanguageServicesEnabled() && !view_->isContentTruncated() && !sizeTierPending();
+    return !servicesDeferred_ && !view_.isNull() && view_->LanguageServicesEnabled() && !view_->isContentTruncated() && !sizeTierPending();
+}
+
+void RstEditor::deferLanguageServices()
+{
+    // A large document has them off already, and turning them on there is the user's request.
+    servicesDeferred_ = languageServicesEnabled();
+}
+
+void RstEditor::requestLanguageServices()
+{
+    if( std::exchange( servicesDeferred_, false ) ) emit sigSizeFeaturesChanged();
 }
 
 void RstEditor::setLanguageServicesAvailable( const bool Available )

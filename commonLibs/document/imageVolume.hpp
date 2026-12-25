@@ -146,6 +146,8 @@ public:
         return A == B ? 0 : A < B ? -1 : 1;
     }
     bool HasFolders() const { return !folders_.isEmpty(); }
+    // Orders the files of one folder as Compare does, for sorting many of them.
+    QCollatorSortKey FileKey(const QString& Name) const { return sort_.sortKey(Name); }
 private:
     QCollator sort_;
     QHash<QString, Volume> folders_;

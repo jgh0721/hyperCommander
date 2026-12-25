@@ -19,6 +19,7 @@
 #include <QWidget>
 
 class QAction;
+class QEventLoop;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -64,11 +65,13 @@ namespace hc::sqlite
         DocumentView(const QString& Path, Mode ViewMode, QWidget* Parent = nullptr);
         ~DocumentView() override;
 
-        // 파일 머리를 보고 연결 · 스키마를 연다. 한 번만 부른다(문서 창이 이벤트 루프에서 부른다).
+        // 파일 머리를 보고 연결 · 스키마를 연다. 한 번만 부른다. 읽기는 작업 스레드가 하고, 끝나면 IsOpening 이 false 가
+        // 되며 StateChanged 가 온다. 여는 중에 창을 지우면 그 작업을 취소하고 연결이 닫힐 때까지 기다린다.
         void Open(const ProtectedKey& InitialKey = {});
         Mode ViewMode() const { return mode_; }
         const QString& Path() const { return path_; }
         bool IsBusy() const;
+        bool IsOpening() const { return opening_; }
         bool IsReady() const { return ready_; }
         bool IsLocked() const { return locked_; }
         bool IsReadOnly() const;
@@ -152,11 +155,16 @@ namespace hc::sqlite
     private:
         void buildWorkWindow();
         void buildPreview();
-        void openDatabase();
-        void finishOpen();
-        // SEE: 키를 시도하고, 맞으면 그 연결로 문서를 연다. 저장한 키를 먼저 시도한다(설계 8.2 의 2).
+        // 작업 스레드가 연 문서(연결 · 스키마)와 그 요청. 창을 만지지 않는다.
+        struct OpenWork;
+        std::shared_ptr<OpenWork> makeOpenWork() const;
+        void startOpen(const std::shared_ptr<OpenWork>& Work);
+        static void runOpen(OpenWork& Work, WorkerJob& Job);
+        void finishOpen(OpenWork& Work);
+        // 연 연결과 읽어 온 스키마를 창에 건다.
+        void adopt(OpenWork& Work);
+        // SEE: 입력한 키를 시도하고, 맞으면 그 연결로 문서를 연다. 키 대화가 결과를 기다리므로 작업이 끝날 때까지 돌아오지 않는다.
         SeeKeyDialog::Outcome tryKey(const QByteArray& Key, KeyFormat Format, bool ReadOnly);
-        bool tryStoredKey();
         void schedulePrompt();
         bool showEncryptDialog(QWidget* Parent);
         // 작업 스레드 연결에 문서의 키를 넣는다(키가 없으면 그대로).
@@ -167,6 +175,7 @@ namespace hc::sqlite
         TransferResult runTransfer(const QString& Title, qint64 Total, TransferWork Work);
         bool exportCurrent();
         void readSchema();
+        void showSchema();
         void startCounting();
         void stopCounting();
         void showDdl(const QString& Database, const QString& Name);
@@ -221,7 +230,9 @@ namespace hc::sqlite
         bool encrypted_ = false, usedSavedKey_ = false, promptEnabled_ = true, keyPrompted_ = false;
         QPushButton* keyButton_ = nullptr;
         int queryCounter_ = 0;
-        std::shared_ptr<WorkerJob> counting_;
+        std::shared_ptr<WorkerJob> counting_, openJob_;
+        std::shared_ptr<OpenWork> openWork_;    // openJob_ 의 결과
+        QEventLoop* openWait_ = nullptr;        // tryKey 가 openJob_ 을 기다리는 동안
         QList<std::shared_ptr<WorkerJob>> retiredJobs_;
         ViewFonts fonts_;
         bool hasFonts_ = false;

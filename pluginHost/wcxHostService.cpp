@@ -16,6 +16,30 @@ namespace hc::plugins
         return readStreams_.at(Id.Value())->Read(std::uint32_t(Ordinal.Value()),std::size_t(Count.Value()),std::move(Context));
     }
     WcxHostService::WcxHostService(std::string Binary, bool Write, std::string WriteFailure) : backend_(MakeInProcessWcxBackend(std::move(Binary), false)), write_(Write), writeFailure_(std::move(WriteFailure)) {}
+    Result<QJsonObject> WcxHostService::next(Listing& Cursor, std::size_t Count, OperationContext Context)
+    {
+        // A step fits the reply even with the longest names. A slow archive answers after a
+        // short while, so that the caller sees progress and its time limits keep their meaning.
+        constexpr std::size_t Step = 16; constexpr qsizetype Budget = 512 * 1024;
+        static_assert((Budget + qsizetype(Step) * ArchiveRecordLimit) * 4 / 3 + 1024 < qsizetype(WirePayloadLimit));
+        const auto Started = std::chrono::steady_clock::now();
+        QByteArray Records; std::size_t Listed = 0; bool End = false;
+        while (!End && Listed < Count && Records.size() < Budget)
+        {
+            if (!Cursor.failure_) {
+                auto Page = Cursor.source_->Next(std::min(Count - Listed, Step), Context);
+                if (Page.HasValue()) {
+                    for (const auto& Entry : Page.Value().entries_) if (auto Added = AppendArchiveRecord(Entry, Records); !Added.HasValue()) return Added.Failure();
+                    Listed += Page.Value().entries_.size(); End = Page.Value().end_;
+                }
+                else Cursor.failure_ = Page.Failure();
+            }
+            // Entries read before the damage stay usable. The next call reports it.
+            if (Cursor.failure_) { if (!Listed) return *Cursor.failure_; break; }
+            if (std::chrono::steady_clock::now() - Started > std::chrono::milliseconds(40)) break;
+        }
+        return QJsonObject{{"entries", QString::fromLatin1(Records.toBase64())}, {"end", End}};
+    }
     Result<QJsonObject> WcxHostService::Handle(WireKind Kind, const QJsonObject& Request, PasswordPrompt Prompt, std::optional<OperationContext> SessionContext)
     {
         if (!Request["context"].isObject()) return Invalid(); auto Context = SessionContext ? Result<OperationContext>(*SessionContext) : DecodeContext(Request["context"].toObject()); if (!Context.HasValue()) return Context.Failure();
@@ -26,17 +50,15 @@ namespace hc::plugins
             if (Request.size() != 3 || !Request["archive"].isString() || !Request["test"].isBool()) return Invalid();
             if (listings_.size() >= 16) return Error{ErrorCategory::BudgetExceeded, "host-archive-cursor-budget", {"wcx"}};
             auto Listing = backend_->Enumerate(Request["archive"].toString().toStdString(), Request["test"].toBool(), Context.Value()); if (!Listing.HasValue()) return Listing.Failure();
-            const auto Id = ++serial_; listings_[Id] = std::move(Listing.Value()); return QJsonObject{{"cursor", QString::number(Id)}};
+            const auto Id = ++serial_; listings_[Id].source_ = std::move(Listing.Value()); return QJsonObject{{"cursor", QString::number(Id)}};
         }
         if (Kind == WireKind::ArchiveNext)
         {
             auto Id = WireUnsigned(Request["cursor"]), Count = WireUnsigned(Request["count"]);
-            if (Request.size() != 3 || !Id.HasValue() || !Count.HasValue() || !Count.Value() || Count.Value() > 128 || !listings_.contains(Id.Value())) return Invalid();
-            auto Page = listings_.at(Id.Value())->Next(Count.Value(), Context.Value());
-            if (!Page.HasValue()) { listings_.erase(Id.Value()); return Page.Failure(); }
-            QJsonArray Entries; for (const auto& Entry : Page.Value().entries_) Entries.append(EncodeArchiveHeader(Entry));
-            if (Page.Value().end_) listings_.erase(Id.Value());
-            return QJsonObject{{"entries", Entries}, {"end", Page.Value().end_}};
+            if (Request.size() != 3 || !Id.HasValue() || !Count.HasValue() || !Count.Value() || Count.Value() > 4096 || !listings_.contains(Id.Value())) return Invalid();
+            auto Page = next(listings_.at(Id.Value()), Count.Value(), std::move(Context.Value()));
+            if (!Page.HasValue() || Page.Value()["end"].toBool()) listings_.erase(Id.Value());
+            return Page;
         }
         if (Kind == WireKind::ArchiveRelease)
         {

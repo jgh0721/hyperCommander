@@ -35,7 +35,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
     inline const QByteArray EngineJsSha("bd1c9d50a37eafa33b62b3cd732cdab27539e7c512d591611d3ee369ed11a90e");
     inline const QByteArray EngineWasmSha("f4540b6d5de9fbcf47174ff0ff80dd104e671848c1f71ed32dd2a10c3d22f003");
     // Local adapter updated by c89af026 (comic preview follows the cursor); upstream engine pins stay unchanged.
-    inline const QByteArray AdapterSha("a2a08463dbe7b90cebe09753868aa88f03aa1c2c182515f84bd65120f8174586");
+    inline const QByteArray AdapterSha("3f3a0276e7960d8fd87ff909c2c6fd89562b639faf061041c347922cf542fbeb");
     inline const QByteArray EnginePage("<!doctype html><script type='module' src='app.js'></script>");
     inline const QByteArray EngineScript(R"JS(
 import * as Engine from './rhwp.js';

@@ -34,6 +34,8 @@ class MarkdownDocumentView final : public QWidget
     static constexpr int MinZoomPercent = 50, MaxZoomPercent = 300;
     MarkdownDocumentView(QTextView *Source, const QString &Path, bool Editor, QWidget *Parent = nullptr);
     ~MarkdownDocumentView() override;
+    // Starts the preview's renderer while the document at Path is still being read, when its view will show one.
+    static void Prepare(const QString &Path, bool Editor);
     // The one-row "markdownToolbar"; while the source is shown it also carries the text editor's
     // replace, word wrap and whitespace actions (SetSourceTools).
     QToolBar *Toolbar() const

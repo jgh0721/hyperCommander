@@ -10,8 +10,9 @@
 //
 // 무엇을 바꿨나:
 //   1. 문자 폭을 전부 아는 텍스트는 QTextLayout 을 만들지 않고 곱셈으로 끝낸다
-//      (MonospaceWidths / FillMonospacePositions). 폰트별로 ASCII 폭과 전각 CJK
-//      폭을 한 번 실측해 두고, 그 밖의 문자는 폴백 경로에서 배운다(LearnWidths).
+//      (MonospaceWidths / FillMonospacePositions). 폰트별로 ASCII · 한글 · 한자
+//      폭을 저마다 처음 나올 때 한 번 실측하고, 그 밖의 문자는 폴백 경로에서
+//      배운다(LearnWidths).
 //   2. 두 함수의 `if (!font) return;` 이 positions 배열을 안 채우고 반환했다.
 //      계약 위반이라 호출자가 초기화되지 않은 값을 읽었다. 0 으로 채운다.
 //   3. 호출 횟수 카운터와 켜고 끄는 스위치(PlatQtMetrics.hpp). 지름길이 실제로
@@ -201,9 +202,21 @@ static QFont::Stretch QStretchFromFontStretch(Scintilla::FontStretch stretch)
 //   전각 기호 U+FF01  Consolas·나눔고딕코딩에서 반각으로 나온다
 struct MonospaceWidths {
 	bool probed = false;
-	bool usable = false;
+	bool usable = false;   // ASCII 폭이 고르다. 아니면 이 폰트에서는 지름길을 쓰지 않는다.
 	XYPOSITION ascii = 0;
-	XYPOSITION cjk = 0;
+
+	// 한글과 한자는 그 글자가 처음 나올 때 잰다. 폭이 고르지 않으면 width 는 0 이고,
+	// 그 글자가 든 텍스트는 언제나 원래 경로로 간다.
+	//
+	// 폰트를 만들 때 한꺼번에 재면 안 된다. 코딩 폰트에는 없는 한자가 많고, 없는
+	// 글자를 만난 Qt 는 시스템 폰트를 전부 읽어 폴백 목록을 만든다 — 한자가 한 자도
+	// 없는 문서의 첫 화면이 그 일을 약 0.2 초 기다렸다.
+	struct Range {
+		bool probed = false;
+		XYPOSITION width = 0;
+	};
+	Range hangul;
+	Range hanja;
 
 	// 프로브 범위 밖 문자의 폭을 폴백 경로에서 배워 둔다.
 	//
@@ -821,11 +834,16 @@ void SurfaceImpl::PopClip()
 // 주석에 범위별 편차를 적어 두었다).
 namespace {
 
+constexpr bool IsHanja(unsigned int cp) noexcept
+{
+	return cp >= 0x4E00 && cp <= 0x9FA5;
+}
+
 constexpr bool IsFullWidthCJK(unsigned int cp) noexcept
 {
 	return (cp >= 0xAC00 && cp <= 0xD7A3)    // 한글 음절
 	    || (cp >= 0x3130 && cp <= 0x318E)    // 호환 자모
-	    || (cp >= 0x4E00 && cp <= 0x9FA5);   // 한자
+	    || IsHanja(cp);
 }
 
 /// 문자별 advance 가 전부 같으면 그 폭을 돌려준다. 문턱은 Scintilla 의
@@ -855,6 +873,19 @@ bool UniformAdvance(const QTextLine &tl, int n, XYPOSITION &widthOut)
 	return true;
 }
 
+/// 폭을 재 본 횟수. 쓰지 않는 범위를 재지 않는지 확인할 유일한 방법이다.
+std::atomic<unsigned long long> widthProbes{0};
+
+bool MeasureUniform(const QString &sample, const FontAndCharacterSet *pfcs, QPaintDevice *device, XYPOSITION &out)
+{
+	widthProbes.fetch_add(1, std::memory_order_relaxed);
+	QTextLayout tlay(sample, *pfcs->pfont, device);
+	tlay.beginLayout();
+	const QTextLine tl = tlay.createLine();
+	tlay.endLayout();
+	return UniformAdvance(tl, sample.size(), out);
+}
+
 /// 폰트당 한 번만 잰다. ViewStyle::Refresh 가 폰트를 다시 만들면 캐시도 함께
 /// 사라지므로 무효화 로직이 따로 필요 없다.
 MonospaceWidths &MonospaceWidthsFor(const Font *font, QPaintDevice *device)
@@ -865,37 +896,40 @@ MonospaceWidths &MonospaceWidthsFor(const Font *font, QPaintDevice *device)
 		return w;
 	w.probed = true;
 
-	const auto measure = [&](const QString &sample, XYPOSITION &out) {
-		QTextLayout tlay(sample, *pfcs->pfont, device);
-		tlay.beginLayout();
-		const QTextLine tl = tlay.createLine();
-		tlay.endLayout();
-		return UniformAdvance(tl, sample.size(), out);
-	};
-
 	// "Ay" 는 커닝이, "fi" 는 리가처가 있는 폰트를 걸러내려는 것이다
 	// (Scintilla 의 ViewStyle 프로브와 같은 수법).
 	QString ascii = QStringLiteral("Ayfi");
 	for (int c = 0x20; c <= 0x7E; c++)
 		ascii.append(QChar(c));
-	// 세 범위에서 고르게 뽑는다. 한쪽에 몰리면 폰트 폴백이 범위마다 다를 때
-	// 그것을 놓친다.
-	QString cjk;
-	for (int cp = 0xAC00; cp <= 0xD7A3; cp += 397)
-		cjk.append(QChar(cp));
-	for (int cp = 0x3131; cp <= 0x318E; cp += 11)
-		cjk.append(QChar(cp));
-	for (int cp = 0x4E00; cp <= 0x9FA5; cp += 599)
-		cjk.append(QChar(cp));
-
-	XYPOSITION asciiWidth = 0;
-	XYPOSITION cjkWidth = 0;
-	if (measure(ascii, asciiWidth) && measure(cjk, cjkWidth)) {
-		w.usable = true;
-		w.ascii = asciiWidth;
-		w.cjk = cjkWidth;
-	}
+	w.usable = MeasureUniform(ascii, pfcs, device, w.ascii);
 	return w;
+}
+
+/// 전각 글자 cp 가 속한 범위의 폭. 고르지 않으면 0.
+XYPOSITION FullWidthOf(unsigned int cp, const FontAndCharacterSet *pfcs, QPaintDevice *device)
+{
+	const bool hanja = IsHanja(cp);
+	MonospaceWidths::Range &range = hanja ? pfcs->widths.hanja : pfcs->widths.hangul;
+	if (range.probed)
+		return range.width;
+	range.probed = true;
+
+	// 범위 안에서 고르게 뽑는다. 한쪽에 몰리면 폰트 폴백이 글자마다 다를 때
+	// 그것을 놓친다.
+	QString sample;
+	if (hanja) {
+		for (int c = 0x4E00; c <= 0x9FA5; c += 599)
+			sample.append(QChar(c));
+	} else {
+		for (int c = 0xAC00; c <= 0xD7A3; c += 397)
+			sample.append(QChar(c));
+		for (int c = 0x3131; c <= 0x318E; c += 11)
+			sample.append(QChar(c));
+	}
+	XYPOSITION width = 0;
+	if (MeasureUniform(sample, pfcs, device, width))
+		range.width = width;
+	return range.width;
 }
 
 unsigned int CodePointFromUTF8(const char *s, unsigned int bytes) noexcept
@@ -924,8 +958,10 @@ unsigned int CodePointFromUTF8(const char *s, unsigned int bytes) noexcept
 /// 하나라도 모르면 false — 그때는 호출자가 원래 경로로 간다 (부분적으로 쓴
 /// 값은 그 경로가 덮어쓴다).
 bool FillMonospacePositions(std::string_view text, XYPOSITION *positions,
-			    const MonospaceWidths &w)
+			    const Font *font, QPaintDevice *device)
 {
+	const FontAndCharacterSet *pfcs = AsFontAndCharacterSet(font);
+	const MonospaceWidths &w = pfcs->widths;
 	XYPOSITION x = 0;
 	size_t i = 0;
 	const size_t len = text.length();
@@ -942,7 +978,9 @@ bool FillMonospacePositions(std::string_view text, XYPOSITION *positions,
 		const unsigned int cp = CodePointFromUTF8(&text[i], bytes);
 		XYPOSITION width = 0;
 		if (bytes == 3 && IsFullWidthCJK(cp)) {
-			width = w.cjk;
+			width = FullWidthOf(cp, pfcs, device);
+			if (width <= 0)
+				return false;
 		} else {
 			const auto found = w.learned.constFind(cp);
 			if (found == w.learned.constEnd() || *found < 0)
@@ -977,7 +1015,7 @@ void LearnWidths(std::string_view text, const XYPOSITION *positions, MonospaceWi
 		prev = x;
 		i += bytes;
 
-		// ASCII 와 전각 CJK 는 프로브에서 이미 안다. 서로게이트(4바이트)는
+		// ASCII 와 전각 CJK 는 따로 잰다. 서로게이트(4바이트)는
 		// ZWJ 시퀀스처럼 이웃에 따라 합쳐지므로 배우지 않는다.
 		if (bytes < 2 || bytes > 3)
 			continue;
@@ -1007,6 +1045,7 @@ namespace mrst::scintilla {
 void setMeasuredRunCacheEnabled(bool Enabled) noexcept { Scintilla::Internal::measuredRuns().enabled = Enabled; }
 void clearMeasuredRunCache() noexcept { Scintilla::Internal::measuredRuns().runs.clear(); Scintilla::Internal::measuredRuns().hits = 0; Scintilla::Internal::measuredRuns().shapes = 0; }
 unsigned long long measuredRunCacheHits() noexcept { return Scintilla::Internal::measuredRuns().hits; }
+unsigned long long monospaceWidthProbeCount() noexcept { return Scintilla::Internal::widthProbes.load(std::memory_order_relaxed); }
 unsigned long long measuredRunShapeCount() noexcept { return Scintilla::Internal::measuredRuns().shapes; }
 qsizetype measuredRunCacheCost() noexcept { return Scintilla::Internal::measuredRuns().runs.totalCost(); }
 
@@ -1057,7 +1096,7 @@ void SurfaceImpl::MeasureWidths(const Font *font,
 	MonospaceWidths *mw = nullptr;
 	if (mode.codePage == SC_CP_UTF8 && ::mrst::scintilla::monospaceFastPathEnabled()) {
 		mw = &MonospaceWidthsFor(font, GetPaintDevice());
-		if (mw->usable && FillMonospacePositions(text, positions, *mw))
+		if (mw->usable && FillMonospacePositions(text, positions, font, GetPaintDevice()))
 			return;
 	}
 	MeasuredRun Run(AsFontAndCharacterSet(font), GetPaintDevice(), mode.codePage == SC_CP_UTF8 ? text : std::string_view{}, positions);
@@ -1181,7 +1220,7 @@ void SurfaceImpl::MeasureWidthsUTF8(const Font *font,
 	MonospaceWidths *mw = nullptr;
 	if (::mrst::scintilla::monospaceFastPathEnabled()) {
 		mw = &MonospaceWidthsFor(font, GetPaintDevice());
-		if (mw->usable && FillMonospacePositions(text, positions, *mw))
+		if (mw->usable && FillMonospacePositions(text, positions, font, GetPaintDevice()))
 			return;
 	}
 	MeasuredRun Run(AsFontAndCharacterSet(font), GetPaintDevice(), text, positions);

@@ -57,6 +57,7 @@ private slots:
     void previews_data();
     void previews();
     void previewBehavior();
+    void singleStepDoesNotWait();
     void viewerModes();
     void officePositions();
     void signedViewerRoutes();

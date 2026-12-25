@@ -45,6 +45,8 @@
 #include <QScopeGuard>
 #include "tests/nativeTestInput.hpp"
 #include <algorithm>
+#include <future>
+#include <optional>
 using namespace hc::document;
 namespace
 {
@@ -1327,6 +1329,78 @@ private slots:
         qputenv("QTWEBENGINE_REMOTE_DEBUGGING", "9222");
         QVERIFY(!HwpWebEnvironmentAllowed()); qunsetenv("QTWEBENGINE_REMOTE_DEBUGGING");
     }
+    void filesAreVerifiedOnFirstUse()
+    {
+        QTemporaryDir Dir; QString Error; const QByteArray Large(4 * 1024 * 1024, 'x');
+        for(const auto* Name : {"a.wasm", "b.wasm", "other.js"}) QVERIFY(Write(Dir.filePath(Name), Large));
+        QVERIFY(Write(Dir.filePath("index.html"), Html));
+        QMap<QString, QByteArray> Pins{{"index.html", Hash(Html)}, {"a.wasm", Hash(Large)}, {"b.wasm", Hash(Large)}, {"other.js", Hash("other")}};
+        QVERIFY(!HwpBundle::LoadPinned(Dir.path(), Pins, Error)); QCOMPARE(Error, QString("rhwp-bundle-hash"));
+        const auto Bundle = HwpBundle::OpenPinned(Dir.path(), Pins, Error); QVERIFY2(Bundle, qPrintable(Error));
+        QVERIFY(!Bundle->Cached("a.wasm")); QVERIFY(!Bundle->Verified("missing")); QVERIFY(!Bundle->Verified("../index.html"));
+        HwpBundle::Preload(Bundle, {"a.wasm", "index.html", "missing"});
+        // The same file read by two callers is checked once and shared.
+        std::vector<std::future<std::optional<QByteArray>>> Readers;
+        for(int Index = 0; Index < 4; ++Index) Readers.push_back(std::async(std::launch::async, [&] { return Bundle->Verified("a.wasm"); }));
+        for(auto& Reader : Readers) { const auto Bytes = Reader.get(); QVERIFY(Bytes); QCOMPARE(*Bytes, Large); QVERIFY(Bytes->constData() == Bundle->Cached("a.wasm")->constData()); }
+        QVERIFY2(Bundle->Cached("b.wasm"), "a file with a verified pin needs no second check");
+        QVERIFY(!Bundle->Verified("other.js")); QVERIFY(!Bundle->Cached("other.js"));
+        QTRY_VERIFY(Bundle->Cached("index.html"));
+        QVERIFY(!HwpBundle::OpenPinned(Dir.path(), {{"index.html", Hash(Html)}, {"absent.js", Hash(Html)}}, Error)); QCOMPARE(Error, QString("rhwp-bundle-path"));
+    }
+    void sessionPreparesAndRecyclesWithoutTheOldDocument()
+    {
+        QTemporaryDir Dir; QString Error;
+        // Like the product pages: loaded without a document, then woken by OpenAvailable.
+        const QByteArray Page("<!doctype html><title>loaded</title><canvas width='100' height='80'></canvas><script src='app.js'></script>");
+        const QByteArray Script(R"JS(
+new QWebChannel(qt.webChannelTransport, channel => {
+    const bridge = channel.objects.loadBridge;
+    const open = meta => {
+        if (meta.version === undefined) return;
+        const identity = {...meta};
+        for (const key of ['readOnly','byteLength','chunkSize','sha256','renderMode']) delete identity[key];
+        bridge.ReadChunk(meta.operation, 0, bytes => {
+            document.title = (document.title === 'waiting' ? 'prepared:' : 'direct:') + atob(bytes).length;
+            bridge.Report(JSON.stringify({...identity,type:'Parsed',pageCount:1}), () => requestAnimationFrame(() => requestAnimationFrame(() =>
+                bridge.Report(JSON.stringify({...identity,type:'FirstFrame',page:0,width:100,height:80})))));
+        });
+    };
+    bridge.OpenAvailable.connect(() => bridge.PendingOpen(open));
+    bridge.PendingOpen(meta => { if (meta.version === undefined) document.title = 'waiting'; else open(meta); });
+});
+)JS");
+        QVERIFY(Write(Dir.filePath("index.html"), Page)); QVERIFY(Write(Dir.filePath("app.js"), Script));
+        const auto Bundle = HwpBundle::OpenPinned(Dir.path(), {{"index.html", Hash(Page)}, {"app.js", Hash(Script)}}, Error); QVERIFY2(Bundle, qPrintable(Error));
+        HwpHelperSession Session(Bundle);
+        const auto Open = [&](const QByteArray& Bytes, const char* Id) {
+            const QJsonObject Identity{{"documentId", Id}, {"generation", "2"}, {"token", "3"}, {"bindingOwner", "4"}, {"bindingGeneration", "5"}, {"epoch", "6"}};
+            const auto Command = [&](const char* Type) { return QJsonObject{{"version", 1}, {"type", Type}, {"identity", Identity}}; };
+            auto Begin = Command("InputBegin"); Begin["format"] = "hwp"; Begin["readOnly"] = true; Begin["byteLength"] = Bytes.size(); Begin["sha256"] = QString::fromLatin1(Hash(Bytes));
+            auto Chunk = Command("InputChunk"); Chunk["offset"] = 0; Chunk["data"] = QString::fromLatin1(Bytes.toBase64());
+            if(Session.Handle(Begin)["type"] != "InputAccepted" || Session.Handle(Chunk)["type"] != "InputChunkAccepted"
+                || Session.Handle(Command("InputCommit"))["type"] != "InputVerified" || Session.Handle(Command("DocumentStart"))["state"] != "loading") return QString("start");
+            QJsonObject Status; QElapsedTimer Clock; Clock.start();
+            do { QTest::qWait(10); Status = Session.Handle(Command("DocumentStatus")); } while(Status["state"] != "ready" && Status["state"] != "failed" && Clock.elapsed() < 20000);
+            return Status["state"].toString() + Status["error"].toString();
+        };
+        const auto Title = [] { for(auto* Widget : QApplication::allWidgets()) if(auto* View = qobject_cast<QWebEngineView*>(Widget)) return View->title(); return QString("none"); };
+        const auto First = QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(100, 'a'), Second = QByteArray::fromHex("d0cf11e0a1b11ae1") + QByteArray(200, 'b');
+        Session.Prepare("hwp"); QVERIFY(Session.Document().RendererCreated()); QVERIFY(!Session.Document().Started());
+        QTRY_COMPARE_WITH_TIMEOUT(Title(), QString("waiting"), 20000);
+        const QJsonObject Recycle{{"version", 1}, {"type", "DocumentRecycle"}, {"engine", "hwp"}};
+        for(const auto& [Bytes, Id] : {std::pair{First, "first"}, std::pair{Second, "second"}}) {
+            QCOMPARE(Open(Bytes, Id), QString("ready")); QCOMPARE(Title(), "prepared:" + QString::number(Bytes.size()));
+            const auto Pid = Session.Document().RendererPid(); QVERIFY(Pid);
+            const std::shared_ptr<void> Renderer(OpenProcess(SYNCHRONIZE, FALSE, DWORD(Pid)), CloseHandle); QVERIFY(Renderer);
+            QCOMPARE(Session.Handle({{"version", 1}, {"type", "DocumentRecycle"}, {"engine", "hwp-edit"}})["error"].toString(), QString("rhwp-recycle-schema"));
+            QCOMPARE(Session.Handle(Recycle)["type"].toString(), QString("DocumentRecycled"));
+            QVERIFY(!Session.Document().Started()); QCOMPARE(Session.RetiringRenderers(), 1);
+            QCOMPARE(Session.Handle({{"version", 1}, {"type", "DocumentStatus"}, {"identity", QJsonObject{{"documentId", Id}}}})["error"].toString(), QString("rhwp-document-stale"));
+            QTRY_VERIFY_WITH_TIMEOUT(WaitForSingleObject(Renderer.get(), 0) == WAIT_OBJECT_0, 5000); QTRY_COMPARE(Session.RetiringRenderers(), 0);
+            QTRY_VERIFY_WITH_TIMEOUT(Session.Document().RendererCreated() && Title() == "waiting", 20000); QVERIFY(Session.Document().RendererPid() != Pid);
+        }
+    }
     void releasePackageAdmission()
     {
         QTemporaryDir Dir; QString Error; QVERIFY(Write(Dir.filePath("index.html"), Html));
@@ -1344,11 +1418,16 @@ private slots:
         QVERIFY(Write(Dir.filePath("asset-manifest.json"), Bytes));
         QVERIFY(!LoadApprovedHwpPackage(Dir.path(), OldPin, Error));
         QCOMPARE(Error, QString("rhwp-package-manifest-hash"));
-        QVERIFY(LoadApprovedHwpPackage(Dir.path(), Hash(Bytes), Error));
+        const QUrl Index("rhwp://bundle/index.html");
+        const auto Approved = LoadApprovedHwpPackage(Dir.path(), Hash(Bytes), Error); QVERIFY(Approved);
+        // The manifest is the approval. A file that does not match it is refused on its first use.
+        const auto Tampered = LoadApprovedHwpPackage(Dir.path(), Hash(Bytes), Error); QVERIFY(Tampered);
+        QCOMPARE(Approved->Bytes(Index), Html);
         QVERIFY(Write(Dir.filePath("index.html"), "tampered"));
-        QVERIFY(!LoadApprovedHwpPackage(Dir.path(), Hash(Bytes), Error));
-        QCOMPARE(Error, QString("rhwp-bundle-hash"));
+        QVERIFY(Tampered->Allows(Index)); QVERIFY(Tampered->Bytes(Index).isEmpty());
+        QCOMPARE(Approved->Bytes(Index), Html); // Verified bytes stay in memory.
         QVERIFY(Write(Dir.filePath("index.html"), Html));
+        QVERIFY2(Tampered->Bytes(Index).isEmpty(), "a refused file is not tried again");
         Manifest["sourceCommit"] = "unknown"; Bytes = QJsonDocument(Manifest).toJson(QJsonDocument::Compact);
         QVERIFY(Write(Dir.filePath("asset-manifest.json"), Bytes));
         QVERIFY(!LoadApprovedHwpPackage(Dir.path(), Hash(Bytes), Error));
@@ -1677,7 +1756,14 @@ new QWebChannel(qt.webChannelTransport, channel => {
         Wrong=End;Wrong["page"]=2;QVERIFY(!Send("ViewRenderEnd",Wrong));
         Wrong=End;Wrong["sequence"]="2";QVERIFY(!Send("ViewRenderEnd",Wrong));
         QVERIFY(Send("ViewRenderEnd",End));QVERIFY(!Send("ViewRenderEnd",End));
-        auto Next=Begin;Next["page"]=2;Next["sequence"]="2";QVERIFY(Send("ViewRenderBegin",Next));
+        // Pages whose canvas was released far from the view are painted again, page 0 included.
+        int Sequence=1;
+        for(const int Page:{1,0}) {
+            QJsonObject Again{{"page",Page},{"sequence",QString::number(++Sequence)}};QVERIFY(Send("ViewRenderBegin",Again));
+            Again["width"]=100;Again["height"]=80;QVERIFY(Send("ViewRenderEnd",Again));
+        }
+        for(const int Page:{-1,3})QVERIFY(!Send("ViewRenderBegin",{{"page",Page},{"sequence","4"}}));
+        auto Next=Begin;Next["page"]=2;Next["sequence"]="4";QVERIFY(Send("ViewRenderBegin",Next));
         QVERIFY(!Send("ViewRenderEnd",End)); // Duplicate old End must not disarm page 2.
         QTest::qWait(150);QCOMPARE(Late.size(),1);QCOMPARE(Failed.size(),0);QCOMPARE(Ready.size(),1);QCOMPARE(Retirement.size(),1);
         QCOMPARE(Bridge.CurrentState(),HwpLoadBridge::State::Failed);QVERIFY(!Send("ViewFailed"));

@@ -26,6 +26,8 @@ namespace hc::plugins
     {
         using Clock = std::chrono::steady_clock;
         unsigned ProbePeriod(const HostLimits& Limits) { return std::min(100u, Limits.heartbeatMs_ / 2); }
+        // Without a running command nothing waits for the answer; keep the watchdog, wake up less.
+        unsigned IdlePeriod(const HostLimits& Limits) { return std::min(250u, Limits.heartbeatMs_ / 2); }
         OperationContext Budget(unsigned Ms, std::stop_token Stop)
         { OperationContext Value; Value.stopToken_ = Stop; Value.deadline_ = Clock::now() + std::chrono::milliseconds(Ms); return Value; }
     }
@@ -255,7 +257,8 @@ namespace hc::plugins
                     }
                 }
                 std::unique_lock Lock(mutex_);
-                changed_.wait_for(Lock, std::chrono::milliseconds(ProbePeriod(limits_)), [&] {
+                const bool Idle = !current_ && !closing_ && observation_["workState"] != "Running" && observation_["probeFailures"].toInt() == 0;
+                changed_.wait_for(Lock, std::chrono::milliseconds(Idle ? IdlePeriod(limits_) : ProbePeriod(limits_)), [&] {
                     return stop_.stop_requested() || (closing_ && !StopSent) || (current_ && current_->cancel_);
                 });
             }

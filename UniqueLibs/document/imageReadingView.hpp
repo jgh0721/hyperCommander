@@ -147,7 +147,8 @@ class ImageReadingView final : public QAbstractScrollArea
     bool layoutReady(int Index) const;
     void rememberSize(int Page, QSize Size);
     const ImagePageContent* pageSource(int Page) const;
-    void requestSource(int Page,bool Full=false);
+    // Full replaces a scaled first copy by the original, or by a copy of the given size.
+    void requestSource(int Page, bool Full = false, QSize Decoded = {});
     void startReadingAnalysis();
     QString renderKey(const Placement &Place, const QRect &Tile) const;
     QList<QRect> visibleTiles(const Placement &Place, const QRectF &Region) const;
@@ -158,6 +159,13 @@ class ImageReadingView final : public QAbstractScrollArea
     void request(const Placement &Place, const QRect &Tile);
     void prefetch();
     void expandSubpages();
+    struct RenderWork
+    {
+        int page_;
+        QRect tile_;
+        std::shared_ptr<std::stop_source> stop_;
+    };
+    bool renderCurrent(const QString &Key, const RenderWork &Work) const;
     QHash<int, std::shared_ptr<std::stop_source>> sourceStops_;
     QSet<int> knownSizes_;
     QHash<int, quint64> contentVersions_;
@@ -190,9 +198,8 @@ class ImageReadingView final : public QAbstractScrollArea
     QVector<qreal> webtoonTops_;
     mutable QCache<int, ImagePageContent> sources_{384 * 1024};
     QCache<QString, QImage> tiles_{128 * 1024};
-    QSet<QString> pending_;
+    QHash<QString, RenderWork> pending_;
     QHash<int, QString> pageErrors_, pageWarnings_;
-    std::shared_ptr<std::stop_source> stop_ = std::make_shared<std::stop_source>();
     std::uint64_t generation_ = 0;
     std::uint64_t bookGeneration_ = 0;
     std::shared_ptr<std::stop_source> bookStop_ = std::make_shared<std::stop_source>();
@@ -203,7 +210,7 @@ class ImageReadingView final : public QAbstractScrollArea
     int gap_ = hc::defaults::edit::ImageReading()["gap"].toInt();
     Mode mode_ = Mode(hc::defaults::edit::ImageReading()["mode"].toInt());
     QString modeOrigin_ = "legacy";
-    bool analysisStarted_ = false;
+    bool analysisStarted_ = false, expansionStarted_ = false;
     QString filter_ = hc::defaults::edit::ImageReading()["filter"].toString(), error_;
     bool rtl_ = ComicDirection::Instance().RightToLeft();
     bool cover_ = hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool();

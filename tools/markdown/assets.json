@@ -3,13 +3,13 @@
   "files": [
     {
       "path": "web/bundle.js",
-      "bytes": 5665532,
-      "sha256": "eb9bb19a00c5f567ab7adaa462d44bcdfe5b34d11f5a27a3c20eb990b7ee8ac2"
+      "bytes": 129698,
+      "sha256": "53f75997505f7ea22e5da02eb443b46d918c38289a483ea3a0592f97dc9c6060"
     },
     {
       "path": "web/bundle.js.LEGAL.txt",
-      "bytes": 1919,
-      "sha256": "49d1ef9e900384403be2fcd862f28b910d4b57985d618b3fa8b89ca8100ea412"
+      "bytes": 152,
+      "sha256": "b0d63a2bf16c1e89ff0a43b0fab7ccbf84d2436c8d04ff2e066e03750f6e3f2e"
     },
     {
       "path": "web/fonts/KaTeX_AMS-Regular.ttf",
@@ -317,9 +317,29 @@
       "sha256": "65a8bf6bcad053fc01c469b4cf5849782e0fda5b7bced7c38f47ebc349bab8f8"
     },
     {
+      "path": "web/lib/highlight.js",
+      "bytes": 161722,
+      "sha256": "1a63bd4255b58ce519ee1d1e8e6ce432e7d09ed2b3e4dcf728cf73969f76db99"
+    },
+    {
+      "path": "web/lib/katex.js",
+      "bytes": 267565,
+      "sha256": "c17e8e5ffb228230348ea0f3e032d47d7190f27c638f29956537d6b8805f11ab"
+    },
+    {
+      "path": "web/lib/mermaid.js",
+      "bytes": 5373419,
+      "sha256": "045b1aaece6e18a6428dab822812a64d4c4ab5cdee1212ddc2417e6e0ef7d332"
+    },
+    {
+      "path": "web/lib/mermaid.js.LEGAL.txt",
+      "bytes": 1797,
+      "sha256": "9d9e761ecc308fbe9d4d596055c8779cf4012a0fa0f05899fac9b1481fd88520"
+    },
+    {
       "path": "web/renderer.js",
-      "bytes": 42558,
-      "sha256": "baa2a1e1b4bc78028340ac66baf4cc816a5266382ff86254d14860706fa52178"
+      "bytes": 44229,
+      "sha256": "1dcc34905aefe30d1b0d72aebefd12bd5317e94dc4dccda41b13bff2c2484ffb"
     },
     {
       "path": "web/shell.html",

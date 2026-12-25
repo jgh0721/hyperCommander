@@ -2,12 +2,18 @@
 #include "UniqueLibs/productDefaults.hpp"
 #include "pluginHost/manifestFile.hpp"
 #include "UniqueLibs/builtinPluginCatalog.hpp"
+#include "UniqueLibs/qtViewerChoices.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "commonLibs/layout/productLayout.hpp"
 #include <algorithm>
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QJsonDocument>
+#include <QMap>
+#include <QThread>
 #include "../../commonLibs/Qt/sha256.hpp"
 namespace hc::document {
 DocumentHandlerTarget BuildPluginViewerTarget(const QString& Name, hc::plugins::PluginViewerOptions Options,
@@ -135,5 +141,27 @@ DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Set
         Add(std::move(Target));
     }
     return Result;
+}
+std::shared_ptr<const DocumentHandlerCatalog> SharedHandlerCatalog(hc::settings::Repository& Settings) {
+    Q_ASSERT(QThread::isMainThread());
+    static std::shared_ptr<const DocumentHandlerCatalog> Catalog;
+    static QByteArray Key;
+    static QMap<QString, QPair<qint64, qint64>> Files;
+    const auto Current = Settings.FileName().toUtf8() + '\0' + QJsonDocument(QJsonObject{
+        {"editors", Settings.Read(hc::settings::Section::Editors)}, {"plugins", Settings.Read(hc::settings::Section::Plugins)}}).toJson(QJsonDocument::Compact);
+    const auto Stamp = [](const QString& Path) { const QFileInfo File(Path); return qMakePair(File.size(), File.lastModified().toMSecsSinceEpoch()); };
+    bool Changed = !Catalog || Key != Current;
+    for (auto It = Files.cbegin(); !Changed && It != Files.cend(); ++It) Changed = Stamp(It.key()) != It.value();
+    if (!Changed) return Catalog;
+    const auto Directory = QCoreApplication::applicationDirPath();
+    std::vector<DocumentHandlerTarget> Plugins;
+    for (const auto& Choice : hc::viewer::ViewerChoices(Settings))
+        Plugins.push_back(BuildPluginViewerTarget(Choice.name_, Choice.options_, Choice.extensions_));
+    Catalog = std::make_shared<const DocumentHandlerCatalog>(BuildDocumentHandlerCatalog(Settings, Directory, std::move(Plugins)));
+    Key = Current; Files.clear();
+    for (const auto& [Id, Target] : Catalog->targets_)
+        for (const auto& Path : {Target.plugin_.binaryPath_, Target.plugin_.manifestPath_, Target.plugin_.executable_, Target.executable_})
+            if (!Path.isEmpty()) Files.insert(Path, Stamp(Path));
+    return Catalog;
 }
 }

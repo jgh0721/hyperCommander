@@ -16,7 +16,9 @@ namespace hc::plugins
         std::shared_ptr<IArchiveBackend> backend_;
         bool write_;
         std::string writeFailure_;
-        std::map<std::uint64_t, std::unique_ptr<IArchiveListing>> listings_;
+        struct Listing { std::unique_ptr<IArchiveListing> source_; std::optional<storage::Error> failure_; };
+        storage::Result<QJsonObject> next(Listing& Cursor, std::size_t Count, storage::OperationContext Context);
+        std::map<std::uint64_t, Listing> listings_;
         std::map<std::uint64_t,std::unique_ptr<IArchiveReadSession>> readStreams_;
         std::uint64_t serial_ = 0, upload_ = 0, uploadSize_ = 0;
         QByteArray data_, hash_;

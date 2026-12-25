@@ -9,6 +9,7 @@
 #include "viewer plugins.h"
 #include "viewerHostBridge.hpp"
 #include "UniqueLibs/document/hwpProcessBackend.hpp"
+#include "UniqueLibs/document/markdownProcessView.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include <cwchar>
 #include <algorithm>
@@ -86,7 +87,7 @@ namespace
     }
 }
 extern "C" BOOL DVP_InitEx(LPDVPINITEXDATA Data) { return Data && Data->cbSize >= sizeof(DVPINITEXDATA); }
-extern "C" void DVP_Uninit() { hc::document::HwpProcessBackend::ReleaseLifecycle(); }
+extern "C" void DVP_Uninit() { hc::document::MarkdownProcessView::ReleaseIdle(); hc::document::HwpProcessBackend::ReleaseLifecycle(); }
 extern "C" BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW Info)
 {
     if (!Info || Info->cbSize < sizeof(VIEWERPLUGININFOW)) return FALSE;

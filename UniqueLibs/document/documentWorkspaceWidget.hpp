@@ -55,7 +55,8 @@ namespace hc::document
     {
         Q_OBJECT
     public:
-        explicit DocumentWorkspaceWidget(QString RecoveryRoot, bool Hosted = false, QWidget* Parent = nullptr);
+        // QuickPreview: the Ctrl+Q viewer. Known here, the parts it never shows are not built.
+        explicit DocumentWorkspaceWidget(QString RecoveryRoot, bool Hosted = false, QWidget* Parent = nullptr, bool QuickPreview = false);
         ~DocumentWorkspaceWidget() override;
         QJsonObject Handle(const QJsonObject& Request);
         QJsonObject HandleMessage(const QJsonObject& Envelope);
@@ -69,6 +70,7 @@ namespace hc::document
         // Opens an archive copy (…/archive-drafts/<id>) as a separate document.
         QJsonObject OpenArchiveDraftCopy(const QString& Directory);
         bool RequestViewerClose();
+        bool ViewerCloseRequested() const { return viewerCloseRequested_; }
         bool IsIdle() const;
         bool SetTabbed(bool Enabled);
         bool ApplyChromeSettings(const QJsonObject& Settings);

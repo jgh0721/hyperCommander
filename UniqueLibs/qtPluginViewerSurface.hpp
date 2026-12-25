@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QWidget>
 #include <QElapsedTimer>
+#include <atomic>
 
 class QLabel;
 class QProgressBar;
@@ -22,14 +23,20 @@ public:
         std::vector<hc::plugins::PluginViewerOptions> Candidates, std::shared_ptr<hc::storage::IContentSource> Source,
         hc::plugins::PluginViewerSelectionPolicy Policy);
     void Retire(QWidget* Anchor, const std::shared_ptr<hc::plugins::HostedViewerSession>& Session);
+    // Interacted: the user entered the preview, so it can hold an edit. Then the helper is handed out again
+    // only after it reported that every document closed; otherwise the next document may follow at once.
     bool CachePreview(QWidget* Anchor, const std::shared_ptr<hc::plugins::HostedViewerSession>& Session,
-        const hc::plugins::PluginViewerOptions& Options);
+        const hc::plugins::PluginViewerOptions& Options, bool Interacted = false);
+    // Keeps the cached helper while Owner is on screen: its preview is only waiting for the next selection.
+    void HoldPreview(QWidget* Owner);
     struct CachedPreview { QPointer<QWidget> anchor_; std::shared_ptr<hc::plugins::HostedViewerSession> session_; };
     CachedPreview TakePreview(const hc::plugins::PluginViewerOptions& Options);
     void CloseAll();
     bool IsIdle() const;
 private:
     void collect();
+    void follow();
+    bool held() const;
     struct Record { QPointer<QWidget> anchor_; std::shared_ptr<hc::plugins::HostedViewerSession> session_; };
     std::vector<Record> records_;
     QPointer<QWidget> parking_;
@@ -39,6 +46,8 @@ private:
     QByteArray previewFiles_;
     QElapsedTimer previewIdle_;
     int previewIdleMs_ = 60000;
+    bool previewInteracted_ = false;
+    std::vector<QPointer<QWidget>> holders_;
     std::unique_ptr<hc::plugins::PluginViewerService> service_;
     QTimer* timer_ = nullptr;
 };
@@ -87,6 +96,8 @@ private:
     int previewWheel_ = 0;
     void beginPreparation(const QString& Name);
     void poll();
+    void observe();
+    void showPreparation();
     void resizeNative();
     QPointer<QtPluginViewerController> controller_;
     QPointer<QWidget> anchor_;
@@ -98,9 +109,12 @@ private:
     QElapsedTimer preparationElapsed_;
     QTimer* timer_ = nullptr;
     std::shared_ptr<hc::plugins::HostedViewerSession> session_;
+    std::shared_ptr<std::atomic_bool> notified_;
     std::unique_ptr<hc::document::ImageTraceSpan> presentationTrace_;
     bool appearancePending_ = true;
     bool ready_ = false, preparing_ = false;
+    // The document being prepared is on screen, at least its first part.
+    bool preparedShown_ = false;
     bool markdownPending_ = false;
     bool loadFailureReported_ = false;
     bool preview_ = false, interacted_ = false;

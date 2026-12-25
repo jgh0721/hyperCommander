@@ -53,6 +53,7 @@ namespace hc::document
         // 프로세스가 다시 붙으면 설정, 페이지, 단축키, 배율 순으로 다시 보낸다.
         view_ = new MarkdownProcessView( QStringLiteral( "hc-rst-preview" ), { "settings", "load", "shortcuts", "zoom" }, Parent );
         view_->setObjectName( "rstPreview" );
+        view_->SetReusable( true );
         connect( view_, &MarkdownProcessView::Reported, this, &RstPreviewProcess::report );
     }
 

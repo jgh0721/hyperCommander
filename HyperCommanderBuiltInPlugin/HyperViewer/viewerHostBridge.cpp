@@ -28,7 +28,7 @@ namespace hc::document
         class ViewerWindow final : public DocumentWorkspaceWidget
         {
         public:
-            explicit ViewerWindow(const QString& Root) : DocumentWorkspaceWidget(Root, true) {}
+            ViewerWindow(const QString& Root, bool QuickPreview) : DocumentWorkspaceWidget(Root, true, nullptr, QuickPreview) {}
         protected:
             void closeEvent(QCloseEvent* Event) override
             {
@@ -78,7 +78,7 @@ namespace hc::document
         // HyperEditor and the viewer share <config>/recovery. Only HyperEditor imports older copies: this DLL
         // also loads inside test and host processes whose configuration folder is not the product's.
         const auto Root = hc::defaults::edit::RecoveryDirectory(hc::document::DocumentConfigDirectory());
-        state_->window_ = std::make_unique<ViewerWindow>(Root);
+        state_->window_ = std::make_unique<ViewerWindow>(Root, state_->preview_);
 #ifdef HC_INSPECTOR_ENABLED
         state_->inspector_ = hc::inspector::Install(state_->window_.get(), state_->window_.get());
 #endif
@@ -113,9 +113,12 @@ namespace hc::document
             // Consume the helper's STARTF_USESHOWWINDOW/SW_HIDE without activation.
             ShowWindow(reinterpret_cast<HWND>(state_->window_->winId()), SW_SHOWNOACTIVATE);
         }
+        // The isolated helper owns this event for its whole lifetime; it wakes the session that shows the state.
+        const auto Changed = reinterpret_cast<HANDLE>(quintptr(qApp->property("hc.hostStateEvent").toULongLong()));
         QObject::connect(state_->window_.get(), &DocumentWorkspaceWidget::StateChanged,
-            state_->window_.get(), [this] {
-                if (!state_->window_->Snapshot()["closeRequested"].toBool()) {
+            state_->window_.get(), [this, Changed] {
+                if (Changed) SetEvent(Changed);
+                if (!state_->window_->ViewerCloseRequested()) {
                     // Ctrl+Q retains the closed preview host. Opening the next document
                     // clears its close request, but the embedded workspace is still hidden.
                     // Restore it without activating the full-viewer presentation path.

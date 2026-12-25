@@ -12,6 +12,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QCoreApplication>
 #include <QJsonDocument>
 #include <QThread>
 #include <QLoggingCategory>
@@ -47,7 +48,7 @@ namespace hc::plugins
             HANDLE pipe_, parent_;
             DWORD parentId_;
             QString epoch_, nonce_, controlName_, phase_ = "Negotiating";
-            unsigned probeMs_ = 200;
+            unsigned probeMs_ = 200, idleProbeMs_ = 200;
             std::mutex mutex_;
             std::condition_variable changed_;
             std::shared_ptr<Work> work_;
@@ -58,6 +59,7 @@ namespace hc::plugins
             Clock::time_point lastUi_ = Clock::now();
             bool negotiated_ = false, closing_ = false, stopAcknowledged_ = false, cleaned_ = false, fault_ = false, initialized_ = false, cooperativeViewer_ = false;
             HANDLE armedEvent_ = nullptr;
+            WinHandle stateEvent_;
             std::uint64_t armedSequence_ = 0;
             std::stop_source stop_;
             ResourceQuota quota_{{8 * WirePayloadLimit, 2 * WirePayloadLimit, 1, 0, 0}};
@@ -143,6 +145,25 @@ namespace hc::plugins
                     changed_.notify_all(); ui_.Wake();
                 }
             }
+            // True when the control pipe holds data, false at Until or when the runtime stops.
+            Result<bool> waitForData(HANDLE Pipe, HANDLE Data, HANDLE Stopping, Clock::time_point Until)
+            {
+                // A zero-byte read completes when the first byte arrives and never takes one,
+                // so cancelling it at the next probe cannot tear a frame.
+                ResetEvent(Data); OVERLAPPED Pending{}; Pending.hEvent = Data; BYTE None = 0; DWORD Read = 0;
+                if (ReadFile(Pipe, &None, 0, nullptr, &Pending)) return true;
+                if (const auto Error = GetLastError(); Error != ERROR_IO_PENDING) return HostError("host-control-wait", Error);
+                const HANDLE Handles[]{Data, Stopping, parent_};
+                const auto Left = std::chrono::duration_cast<std::chrono::milliseconds>(Until - Clock::now()).count();
+                const auto Wait = WaitForMultipleObjects(3, Handles, FALSE, DWORD(std::clamp<qint64>(Left, 1, 60000)));
+                if (Wait != WAIT_OBJECT_0) {
+                    CancelIoEx(Pipe, &Pending);
+                    // The kernel writes to Pending until the read has ended.
+                    if (!GetOverlappedResult(Pipe, &Pending, &Read, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED) return false;
+                }
+                if (!GetOverlappedResult(Pipe, &Pending, &Read, TRUE)) return HostError("host-control-wait", GetLastError());
+                return true;
+            }
             void control()
             {
                 SetThreadDescription(GetCurrentThread(), L"HC viewer control I/O");
@@ -156,6 +177,9 @@ namespace hc::plugins
                     || Reply.Value().header_.version_ != ProtocolVersion{1, 0} || Reply.Value().payload_ != RuntimeJson({{"epoch", epoch_}})) { fault(); return; }
                 { std::lock_guard Lock(mutex_); negotiated_ = true; } changed_.notify_all();
                 std::uint64_t Sequence = 1; auto NextProbe = Clock::now();
+                WinHandle Data(CreateEventW(nullptr, TRUE, FALSE, nullptr)), Stopping(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+                if (!Data.Valid() || !Stopping.Valid()) { fault(); return; }
+                std::stop_callback Stopped(stop_.get_token(), [Event = Stopping.Get()] { SetEvent(Event); });
                 while (!stop_.stop_requested()) {
                     if (ui_.QuitRequested()) { fault(); break; }
                     if (WaitForSingleObject(parent_, 0) == WAIT_OBJECT_0) { fault(); break; }
@@ -163,11 +187,14 @@ namespace hc::plugins
                         const auto Probe = ui_.Probe(++probeSerial_);
                         { std::lock_guard Lock(mutex_); probeError_ = Probe.error_;
                             if (Probe.acknowledged_) { lastUi_ = Clock::now(); probeFailures_ = 0; } else ++probeFailures_; }
-                        NextProbe = Clock::now() + std::chrono::milliseconds(probeMs_);
+                        bool Running = false;
+                        { std::lock_guard Lock(mutex_); Running = work_ && !work_->terminal_; }
+                        // An idle viewer answers less often; the parent's allowance is far above either period.
+                        NextProbe = Clock::now() + std::chrono::milliseconds(Running || probeFailures_ ? probeMs_ : idleProbeMs_);
                     }
-                    DWORD Available = 0;
-                    if (!PeekNamedPipe(Pipe.Get(), nullptr, 0, nullptr, &Available, nullptr)) { fault(); break; }
-                    if (!Available) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
+                    const auto Ready = waitForData(Pipe.Get(), Data.Get(), Stopping.Get(), NextProbe);
+                    if (!Ready.HasValue()) { if (!stop_.stop_requested()) fault(); break; }
+                    if (!Ready.Value()) continue;
                     auto Request = ReadFrame(Pipe.Get(), parent_, Budget(500, stop_.get_token()), false, ViewerControlLimit, 500);
                     if (!Request.HasValue()) { if (!stop_.stop_requested()) fault(); break; }
                     const auto& Header = Request.Value().header_;
@@ -217,12 +244,21 @@ namespace hc::plugins
         auto Declaration = RuntimeObject(Hello.payload_);
         if (!Declaration.HasValue() || Hello.header_.sequence_ != 1 || Hello.header_.version_ != ProtocolVersion{1, 0}) return 7;
         const auto Object = Declaration.Value();
-        if (Object.size() != 5 || Object["profile"] != "viewer-ui/1" || !RuntimeIdentity(Object["nonce"].toString())
+        const bool HasEvent = Object.contains("stateEvent");
+        if (Object.size() != (HasEvent ? 6 : 5) || Object["profile"] != "viewer-ui/1" || !RuntimeIdentity(Object["nonce"].toString())
             || !RuntimeIdentity(Object["epoch"].toString()) || !Object["control"].toString().startsWith("\\\\.\\pipe\\hyperCommander-")
             || Object["control"].toString().size() > 200 || Object["heartbeatMs"].toInt() < 100 || Object["heartbeatMs"].toInt() > 60000) return 7;
         Runtime State; State.pipe_ = Pipe; State.parent_ = Parent; State.parentId_ = ParentId;
         State.callbacks_ = std::move(Callbacks); State.epoch_ = Object["epoch"].toString(); State.nonce_ = Object["nonce"].toString();
         State.controlName_ = Object["control"].toString(); State.probeMs_ = std::min(100, Object["heartbeatMs"].toInt() / 2);
+        State.idleProbeMs_ = std::min(250, Object["heartbeatMs"].toInt() / 2);
+        if (HasEvent) {
+            bool Parsed = false; const auto Event = Object["stateEvent"].toString().toULongLong(&Parsed, 16);
+            if (!Parsed || !Event) return 7;
+            State.stateEvent_.Reset(reinterpret_cast<HANDLE>(quintptr(Event)));
+            State.ui_.SetStateEvent(State.stateEvent_.Get());
+            QCoreApplication::instance()->setProperty(HostStateEventProperty, qulonglong(Event));
+        }
         if (!State.ui_.Initialize()) return 12;
         // All threads exist before the first DLL is loaded. Their exits happen
         // after UI cleanup, so ordinary DLL_THREAD_DETACH cannot precede Uninit.

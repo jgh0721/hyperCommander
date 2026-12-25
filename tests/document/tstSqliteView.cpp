@@ -227,7 +227,7 @@ private slots:
         {
             hc::sqlite::DocumentView View(Path, hc::sqlite::DocumentView::Mode::Editor);
             View.Open();
-            QVERIFY(View.IsReady());
+            QTRY_VERIFY(View.IsReady());
             View.OpenObject(QStringLiteral("main"), QStringLiteral("notes"));
             QTRY_COMPARE(View.CurrentModel()->rowCount(), 3);
         }

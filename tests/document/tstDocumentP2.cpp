@@ -13,6 +13,7 @@
 #include <QScreen>
 #include <QScrollArea>
 #include <QLabel>
+#include <QPrinter>
 #include "image/QImageView.h"
 #include <iostream>
 #include <Windows.h>
@@ -37,6 +38,7 @@
 #include <Psapi.h>
 #include <atomic>
 #include <thread>
+#include "pdf/PDFRenderSession.h"
 #include "pdf/QPDFView.h"
 #include <QScrollBar>
 void InitializeDocumentPdfium();
@@ -47,7 +49,7 @@ QByteArray Read(const QString& Path){QFile File(Path);return File.open(QIODevice
 QJsonObject Doc(const DocumentWorkspaceWidget& Workspace,const QString& Id){for(auto Item:Workspace.Snapshot()["documents"].toArray())if(Item.toObject()["documentId"]==Id)return Item.toObject();return {};}
 bool Ready(const DocumentWorkspaceWidget& Workspace,const QString& Id){return Doc(Workspace,Id)["lifecycle"]=="ready";}
 QByteArray PdfFixture(int Pages=2,double Height=400,bool PaintPage=false){
-    InitializeDocumentPdfium();auto Document=FPDF_CreateNewDocument();
+    InitializeDocumentPdfium();PdfiumLock Hold;auto Document=FPDF_CreateNewDocument();
     for(int At=0;At<Pages;++At){auto Page=FPDFPage_New(Document,At,300,Height);FPDFPage_SetRotation(Page,At?2:0);
         if (PaintPage) {
             auto Background = FPDFPageObj_CreateNewRect(0, 0, 300, float(Height));
@@ -69,6 +71,79 @@ QByteArray PdfFixture(int Pages=2,double Height=400,bool PaintPage=false){
 QImage ImageFixture(){QImage Image(24,18,QImage::Format_RGBA8888);for(int Y=0;Y<Image.height();++Y)for(int X=0;X<Image.width();++X)Image.setPixelColor(X,Y,QColor(X*10,Y*14,(X+Y)*6,(X+Y)%5?255:0));return Image;}
 QByteArray Png(const QImage& Image){QByteArray Bytes;QBuffer Buffer(&Bytes);Buffer.open(QIODevice::WriteOnly);Image.save(&Buffer,"PNG");return Bytes;}
 QJsonObject Native(HWND Viewer,HMODULE Module,const QJsonObject& Request){using Call=BOOL(*)(HWND,const char*,UINT,char*,UINT*);auto Fn=reinterpret_cast<Call>(GetProcAddress(Module,"HC_DocumentCommand"));auto Input=QJsonDocument(Request).toJson(QJsonDocument::Compact);QByteArray Output(768*1024,Qt::Uninitialized);UINT Size=Output.size();if(!Fn||!Fn(Viewer,Input.data(),Input.size(),Output.data(),&Size))return {{"error","not-ready"}};Output.resize(Size);return QJsonDocument::fromJson(Output).object();}
+// 쪽 어디를 잘라도 다른 그림이 나온다. 조각이 어긋나거나 빠지면 견준 결과가 달라진다.
+QByteArray PatternPdf(int Pages, const QSizeF& Size) {
+    InitializeDocumentPdfium(); PdfiumLock Hold; auto Document = FPDF_CreateNewDocument();
+    for (int At = 0; At < Pages; ++At) {
+        auto Page = FPDFPage_New(Document, At, Size.width(), Size.height());
+        const double Cell = Size.width() / 24;
+        for (int Y = 0; Y * Cell < Size.height(); ++Y) for (int X = 0; X < 24; ++X) {
+            auto Block = FPDFPageObj_CreateNewRect(float(X * Cell), float(Y * Cell), float(Cell * (0.3 + (X * 7 + Y) % 6 / 10.0)), float(Cell * (0.3 + (Y * 5 + X) % 6 / 10.0)));
+            FPDFPageObj_SetFillColor(Block, (X * 41 + At * 67) % 200, (Y * 29) % 200, (X * Y * 13 + 50) % 200, 255);
+            FPDFPath_SetDrawMode(Block, FPDF_FILLMODE_WINDING, false); FPDFPage_InsertObject(Page, Block);
+        }
+        for (int Line = 1; Line * Cell < Size.height(); ++Line) {
+            auto Text = FPDFPageObj_NewTextObj(Document, "Helvetica", float(Cell / 2)); const auto Body = QString("line %1 of page %2 ").arg(Line).arg(At).repeated(5);
+            FPDFText_SetText(Text, reinterpret_cast<FPDF_WIDESTRING>(Body.utf16())); FPDFPageObj_Transform(Text, 1, 0, 0, 1, Cell / 3, Line * Cell); FPDFPage_InsertObject(Page, Text);
+        }
+        FPDFPage_GenerateContent(Page); FPDF_ClosePage(Page);
+    }
+    struct Writer : FPDF_FILEWRITE { QByteArray bytes_; static int Write(FPDF_FILEWRITE* Self, const void* Data, unsigned long Size) { static_cast<Writer*>(Self)->bytes_.append(static_cast<const char*>(Data), Size); return 1; } } Writer;
+    Writer.version = 1; Writer.WriteBlock = Writer::Write; FPDF_SaveAsCopy(Document, &Writer, 0); FPDF_CloseDocument(Document); return Writer.bytes_;
+}
+// 쪽마다 정한 수만큼 "needle" 이 있는 문서.
+QByteArray WordsPdf(const QList<int>& Counts) {
+    InitializeDocumentPdfium(); PdfiumLock Hold; auto Document = FPDF_CreateNewDocument();
+    for (int At = 0; At < Counts.size(); ++At) {
+        auto Page = FPDFPage_New(Document, At, 300, 400);
+        for (int Line = 0; Line <= Counts[At]; ++Line) {
+            auto Text = FPDFPageObj_NewTextObj(Document, "Helvetica", 12); const QString Body = Line ? "a Needle here" : "plain words";
+            FPDFText_SetText(Text, reinterpret_cast<FPDF_WIDESTRING>(Body.utf16())); FPDFPageObj_Transform(Text, 1, 0, 0, 1, 30, 360 - Line * 20); FPDFPage_InsertObject(Page, Text);
+        }
+        FPDFPage_GenerateContent(Page); FPDF_ClosePage(Page);
+    }
+    struct Writer : FPDF_FILEWRITE { QByteArray bytes_; static int Write(FPDF_FILEWRITE* Self, const void* Data, unsigned long Size) { static_cast<Writer*>(Self)->bytes_.append(static_cast<const char*>(Data), Size); return 1; } } Writer;
+    Writer.version = 1; Writer.WriteBlock = Writer::Write; FPDF_SaveAsCopy(Document, &Writer, 0); FPDF_CloseDocument(Document); return Writer.bytes_;
+}
+QScrollArea* PdfCanvas(QPDFView& View) { return View.findChild<QScrollArea*>("canvasScrollArea"); }
+QImage PdfFrame(QPDFView& View) { return PdfCanvas(View)->viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32); }
+// 화면에 보이는 쪽을, 같은 자리를 PDFium 으로 곧장 그린 그림과 견준다. 같으면 빈 문자열이다.
+// Top 은 쪽의 왼쪽 위가 놓인 자리(바탕 위젯 좌표)이고 Paper 는 저장된 회전까지 적용한 쪽 크기다.
+QString PdfDifference(QPDFView& View, const QByteArray& Bytes, int Page, const QSizeF& Paper, const QPointF& Top = {}) {
+    const auto Frame = PdfFrame(View); auto* Canvas = PdfCanvas(View)->widget(); const qreal Dpr = Canvas->devicePixelRatioF();
+    const auto Physical = Paper * View.zoomLevel() / 100 * Dpr; const QSize Pixels(int(Physical.width() + 0.001), int(Physical.height() + 0.001));
+    const auto Turn = QImage::trueMatrix(QTransform().rotate(View.viewRotation()), Pixels.width(), Pixels.height());
+    const QPoint Origin = ((QPointF(Canvas->pos()) + Top) * Dpr).toPoint();
+    const QRect Shown = (Frame.rect() & QRect(Origin, Turn.mapRect(QRect(QPoint(), Pixels)).size())).adjusted(2, 2, -2, -2);
+    if (Shown.width() < 100 || Shown.height() < 100) return QString("page is off screen: %1x%2").arg(Shown.width()).arg(Shown.height());
+    const QRect Seen = Turn.inverted().mapRect(Shown.translated(-Origin));
+    // 비트맵 끝에 걸린 글자는 PDFium 이 다르게 다듬으므로 넉넉히 그려 가운데만 견준다.
+    const QRect Upright = Seen.adjusted(-80, -80, 80, 80) & QRect(QPoint(), Pixels);
+    QImage Expected(Upright.size(), QImage::Format_ARGB32); Expected.fill(Qt::white);
+    {
+        PdfiumLock Hold; auto Document = FPDF_LoadMemDocument64(Bytes.constData(), Bytes.size(), nullptr); auto Sheet = FPDF_LoadPage(Document, Page);
+        auto Bitmap = FPDFBitmap_CreateEx(Expected.width(), Expected.height(), FPDFBitmap_BGRA, Expected.bits(), int(Expected.bytesPerLine()));
+        FPDF_RenderPageBitmap(Bitmap, Sheet, -Upright.x(), -Upright.y(), Pixels.width(), Pixels.height(), 0, FPDF_ANNOT | FPDF_PRINTING);
+        FPDFBitmap_Destroy(Bitmap); FPDF_ClosePage(Sheet); FPDF_CloseDocument(Document);
+    }
+    Expected = Expected.copy(Seen.translated(-Upright.topLeft())).transformed(QTransform().rotate(View.viewRotation())).convertToFormat(QImage::Format_RGB32);
+    const auto Actual = Frame.copy(Shown); if (Actual == Expected) return {};
+    if (Actual.size() != Expected.size()) return "size";
+    // 자르는 자리가 다르면 PDFium 의 가장자리 다듬기가 256 단계 중 두셋 달라질 수 있다.
+    const auto Far = [](int A, int B) { return std::abs(A - B) > 3; }; qint64 Different = 0;
+    for (int Y = 0; Y < Actual.height(); ++Y) for (int X = 0; X < Actual.width(); ++X) { const QRgb A = Actual.pixel(X, Y), B = Expected.pixel(X, Y); Different += Far(qRed(A), qRed(B)) || Far(qGreen(A), qGreen(B)) || Far(qBlue(A), qBlue(B)); }
+    if (!Different) return {};
+    return QString("%1 of %2 pixels differ at %3,%4 dpr %5").arg(Different).arg(qint64(Actual.width()) * Actual.height()).arg(Upright.x()).arg(Upright.y()).arg(Dpr);
+}
+// 미리 그리기까지 끝나 더 그릴 것이 없을 때까지 기다린다.
+bool PdfSettled(QPDFView& View) {
+    QElapsedTimer Limit, Quiet; Limit.start(); Quiet.start(); auto Seen = View.RenderCount();
+    while (Limit.elapsed() < 15000) {
+        QTest::qWait(10); if (View.IsRendering() || View.RenderCount() != Seen) { Seen = View.RenderCount(); Quiet.restart(); }
+        if (Quiet.elapsed() > 300) return true;
+    }
+    return false;
+}
 }
 // The bytes of a save as the helper hands them out, without holding them.
 QByteArray SavedBytes(qint64 Offset, qint64 Count) {
@@ -263,15 +338,15 @@ void repeatedPdfSearchTracksDocumentAndTerm() {
     QPDFView View;
     QVERIFY(View.LoadContent(PdfFixture(200), "search.pdf"));
     View.searchText("search");
-    QCOMPARE(View.totalSearchResultCount(), 200);
+    QTRY_COMPARE(View.totalSearchResultCount(), 200);
     QElapsedTimer Clock; Clock.start();
     for (int I = 0; I < 20; ++I) View.searchNext();
     qInfo() << "200-page cached next, average ms" << Clock.nsecsElapsed() / 20e6;
     QCOMPARE(View.currentPage(), 20);
     View.searchPrev(); QCOMPARE(View.currentPage(), 19);
-    View.searchText("P2"); QCOMPARE(View.totalSearchResultCount(), 200);
+    View.searchText("P2"); QTRY_COMPARE(View.totalSearchResultCount(), 200);
     QVERIFY(View.LoadContent(PdfFixture(2), "other.pdf"));
-    View.searchText("P2"); QCOMPARE(View.totalSearchResultCount(), 2);
+    View.searchText("P2"); QTRY_COMPARE(View.totalSearchResultCount(), 2);
 }
 void continuousPdfBeyondWidgetLimitReachesLastPage(){
     QPDFView View;View.resize(800,600);View.setSidebarPosition(QPDFView::SidebarHidden);
@@ -360,6 +435,141 @@ void pdfThumbnailsFitAndCenter(){
     View.goToPage(11);
     QTRY_COMPARE(List->currentRow(), 11);
     QTRY_VERIFY(Fits(11, true));
+}
+
+void pdfPixelsMatchReference_data() {
+    QTest::addColumn<QSizeF>("Paper"); QTest::addColumn<int>("Zoom"); QTest::addColumn<int>("Rotation");
+    QTest::newRow("whole page") << QSizeF(612, 792) << 100 << 0;
+    QTest::newRow("turned page") << QSizeF(612, 792) << 130 << 270;
+    QTest::newRow("tiles") << QSizeF(612, 792) << 300 << 0;
+    // 쪽 전체가 16 Mi 픽셀을 넘는 크기다.
+    QTest::newRow("largest zoom") << QSizeF(612, 792) << 800 << 0;
+    QTest::newRow("largest zoom, turned 90") << QSizeF(612, 792) << 800 << 90;
+    QTest::newRow("largest zoom, turned 180") << QSizeF(612, 792) << 800 << 180;
+    QTest::newRow("large paper, turned 270") << QSizeF(2384, 3370) << 200 << 270;
+}
+void pdfPixelsMatchReference() {
+    QFETCH(QSizeF, Paper); QFETCH(int, Zoom); QFETCH(int, Rotation);
+    const auto Bytes = PatternPdf(2, Paper);
+    QPDFView View; View.resize(800, 600); View.setSidebarPosition(QPDFView::SidebarHidden); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+    QVERIFY(View.LoadContent(Bytes, "pattern.pdf")); View.setViewMode(QPDFView::SinglePage); View.setZoomLevel(Zoom); View.setViewRotation(Rotation);
+    QTRY_VERIFY_WITH_TIMEOUT(!View.IsRendering(), 15000);
+    auto* Scroll = PdfCanvas(View);
+    for (const auto Spot : {QPointF(0, 0), QPointF(0.5, 0.5), QPointF(1, 1), QPointF(0.13, 0.77)}) {
+        Scroll->horizontalScrollBar()->setValue(qRound(Scroll->horizontalScrollBar()->maximum() * Spot.x()));
+        Scroll->verticalScrollBar()->setValue(qRound(Scroll->verticalScrollBar()->maximum() * Spot.y()));
+        QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, Bytes, 0, Paper), QString(), 15000);
+    }
+}
+void pdfLayoutsMatchReference() {
+    const QSizeF Paper(612, 792); const auto Bytes = PatternPdf(6, Paper);
+    QPDFView View; View.resize(900, 700); View.setSidebarPosition(QPDFView::SidebarHidden); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+    QVERIFY(View.LoadContent(Bytes, "pattern.pdf"));
+    // 두 쪽 사이의 24 px 는 배율을 따르지 않는다.
+    View.setViewMode(QPDFView::TwoPageSpread); View.setZoomLevel(500); View.goToPage(2);
+    auto* Scroll = PdfCanvas(View); const qreal Dpr = Scroll->widget()->devicePixelRatioF();
+    QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, Bytes, 2, Paper), QString(), 15000);
+    Scroll->horizontalScrollBar()->setValue(Scroll->horizontalScrollBar()->maximum()); Scroll->verticalScrollBar()->setValue(Scroll->verticalScrollBar()->maximum());
+    QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, Bytes, 3, Paper, {int(Paper.width() * 5 * Dpr + 0.001) / Dpr + 24, 0}), QString(), 15000);
+    View.setViewMode(QPDFView::ContinuousScroll); View.setZoomLevel(800);
+    for (const int Page : {0, 4, 1}) {
+        View.goToPage(Page);
+        const qreal Top = Scroll->verticalScrollBar()->value();
+        QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, Bytes, Page, Paper, {0, Top}), QString(), 15000);
+    }
+}
+void pdfRevisitedPagesAreNotRendered() {
+    const QSizeF Paper(612, 792); const auto Bytes = PatternPdf(6, Paper);
+    QPDFView View; View.resize(800, 600); View.setSidebarPosition(QPDFView::SidebarHidden); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+    QVERIFY(View.LoadContent(Bytes, "pattern.pdf")); View.setViewMode(QPDFView::SinglePage); View.setZoomLevel(100); QVERIFY(PdfSettled(View));
+    // 다음 쪽은 미리 그려 두었으므로 넘기자마자 나온다.
+    View.goToPage(1); QCOMPARE(PdfDifference(View, Bytes, 1, Paper), QString());
+    QVERIFY(PdfSettled(View)); auto Count = View.RenderCount();
+    View.goToPage(0); QCOMPARE(PdfDifference(View, Bytes, 0, Paper), QString()); QVERIFY(PdfSettled(View)); QCOMPARE(View.RenderCount(), Count);
+    // 새 배율을 그리는 동안 앞의 그림을 늘려 깐다.
+    View.setZoomLevel(160); QVERIFY(View.IsRendering());
+    { const auto Frame = PdfFrame(View); qint64 Ink = 0; for (int Y = 0; Y < Frame.height(); ++Y) for (int X = 0; X < Frame.width(); ++X) Ink += qGray(Frame.pixel(X, Y)) < 200; QVERIFY2(Ink > qint64(Frame.width()) * Frame.height() / 8, qPrintable(QString::number(Ink))); }
+    QVERIFY(PdfSettled(View)); QCOMPARE(PdfDifference(View, Bytes, 0, Paper), QString()); Count = View.RenderCount();
+    View.setZoomLevel(100); QCOMPARE(PdfDifference(View, Bytes, 0, Paper), QString()); QVERIFY(PdfSettled(View)); QCOMPARE(View.RenderCount(), Count);
+    // 테마와 선택은 쪽 그림을 바꾸지 않는다.
+    View.setTheme(QBaseView::Dark); View.SelectAllText(); QVERIFY(PdfSettled(View)); QCOMPARE(View.RenderCount(), Count);
+}
+void pdfEditsReplaceRenderedPages() {
+    const QSizeF Paper(612, 792);
+    QPDFView View; View.resize(800, 600); View.setSidebarPosition(QPDFView::SidebarHidden); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+    QVERIFY(View.LoadContent(PatternPdf(3, Paper), "pattern.pdf")); View.setViewMode(QPDFView::SinglePage); View.setZoomLevel(100); QVERIFY(PdfSettled(View));
+    View.RotateCurrentPage(QPDFView::Rotate90);
+    // 크기가 달라진 쪽에 옛 그림을 깔면 안 된다.
+    { const auto Frame = PdfFrame(View); const auto Row = Frame.height() / 2; bool Blank = true; for (int X = 10; X < Frame.width() / 2; ++X) Blank &= Frame.pixelColor(X, Row) == Qt::white; QVERIFY(Blank); }
+    QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, View.SerializeContent(), 0, Paper.transposed()), QString(), 15000);
+    View.setViewRotation(90);
+    QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, View.SerializeContent(), 0, Paper.transposed()), QString(), 15000);
+    View.setViewRotation(0); View.goToPage(1); QVERIFY(PdfSettled(View)); const auto Before = PdfFrame(View);
+    QVERIFY(View.AddAnnotation(1, "highlight", QRectF(40, 500, 300, 200), {}));
+    QTRY_COMPARE_WITH_TIMEOUT(View.IsRendering() ? QString("rendering") : PdfDifference(View, View.SerializeContent(), 1, Paper), QString(), 15000);
+    QVERIFY(PdfFrame(View) != Before);
+}
+void pdfSearchMatchesWholeScan_data() {
+    QTest::addColumn<int>("Start"); QTest::addColumn<int>("Direction");
+    for (const int Start : {0, 41, 119}) for (const int Direction : {1, -1}) QTest::newRow(qPrintable(QString("page %1 %2").arg(Start).arg(Direction > 0 ? "next" : "previous"))) << Start << Direction;
+}
+void pdfSearchMatchesWholeScan() {
+    QFETCH(int, Start); QFETCH(int, Direction);
+    QList<int> Counts, Pages; for (int Page = 0; Page < 120; ++Page) { Counts << (Page % 5 == 3 ? 2 : Page % 7 == 6 ? 1 : 0); for (int At = 0; At < Counts.last(); ++At) Pages << Page; }
+    const auto Bytes = WordsPdf(Counts); const int Total = int(Pages.size());
+    QPDFView View; QVERIFY(View.LoadContent(Bytes, "words.pdf")); View.goToPage(Start);
+    int Largest = 0; bool Shrunk = false;
+    connect(&View, &QPDFView::viewStateChanged, &View, [&] { const int Now = View.totalSearchResultCount(); Shrunk |= Now < Largest; Largest = qMax(Largest, Now); });
+    // 다 훑기 전에 누른 '다음'과 '이전'도 차례대로 적용된다. 결과는 문서를 한 번에 훑은 것과 같다.
+    View.searchText("needle"); QVERIFY(View.IsSearching());
+    auto Expected = int(std::lower_bound(Pages.cbegin(), Pages.cend(), Start) - Pages.cbegin()) % Total;
+    for (int Step = 0; Step < 3; ++Step) { if (Direction > 0) View.searchNext(); else View.searchPrev(); Expected = (Expected + Direction + Total) % Total; }
+    QTRY_VERIFY_WITH_TIMEOUT(!View.IsSearching(), 15000); QVERIFY(!Shrunk);
+    for (int Step = 0; Step <= Total; ++Step) {
+        QCOMPARE(View.totalSearchResultCount(), Total); QCOMPARE(View.currentSearchResultIndex(), Expected + 1); QCOMPARE(View.currentPage(), Pages[Expected]);
+        if (Direction > 0) View.searchNext(); else View.searchPrev(); Expected = (Expected + Direction + Total) % Total;
+    }
+    // 새 말로 바꾸면 앞의 찾기는 버려진다.
+    View.goToPage(5); View.searchText("needle"); View.searchText("plain"); QTRY_VERIFY(!View.IsSearching()); QCOMPARE(View.totalSearchResultCount(), 120); QCOMPARE(View.currentPage(), 6);
+}
+void pdfSearchScrollsToResult() {
+    QPDFView View; View.resize(700, 400); View.setSidebarPosition(QPDFView::SidebarHidden); View.show(); QVERIFY(QTest::qWaitForWindowExposed(&View));
+    QVERIFY(View.LoadContent(WordsPdf({15, 15}), "words.pdf")); auto* Bar = PdfCanvas(View)->verticalScrollBar();
+    for (const auto Mode : {QPDFView::SinglePage, QPDFView::ContinuousScroll}) {
+        View.setViewMode(Mode); View.setZoomLevel(500); View.goToPage(0); View.searchText("needle"); QTRY_VERIFY(!View.IsSearching());
+        // 열다섯째 줄은 쪽 위에서 1700 px 쯤 아래라 처음에는 보이지 않는다.
+        for (int Step = 0; Step < 14; ++Step) View.searchNext();
+        QCOMPARE(View.currentSearchResultIndex(), 15); QTRY_VERIFY2(Bar->value() < 1690 && Bar->value() + PdfCanvas(View)->viewport()->height() > 1700, qPrintable(QString::number(Bar->value())));
+    }
+}
+void pdfSearchReportsNothingOnce() {
+    QPDFView View; QVERIFY(View.LoadContent(WordsPdf(QList<int>(40, 1)), "words.pdf")); View.show();
+    int Notices = 0; QTimer Closer; Closer.setInterval(20);
+    connect(&Closer, &QTimer::timeout, &View, [&] { if (auto* Dialog = QApplication::activeModalWidget()) { ++Notices; Dialog->close(); } }); Closer.start();
+    View.searchText("absent"); View.searchNext(); QTRY_VERIFY(!View.IsSearching()); QTRY_COMPARE(Notices, 1); QTest::qWait(100); QCOMPARE(Notices, 1);
+    QCOMPARE(View.totalSearchResultCount(), 0); QVERIFY(!View.hasSearchResults());
+}
+void pdfCloseStopsBackgroundWork() {
+    const auto Words = WordsPdf(QList<int>(300, 1)), Large = PatternPdf(4, {612, 792});
+    for (int Round = 0; Round < 12; ++Round) {
+        auto View = std::make_unique<QPDFView>(); View->resize(800, 600); View->show();
+        QVERIFY(View->LoadContent(Round % 2 ? Words : Large, "round.pdf")); View->setZoomLevel(800); if (Round % 2) View->searchText("needle");
+        QElapsedTimer Clock; Clock.start(); while (Clock.elapsed() < Round * 7) QApplication::processEvents();
+        if (Round % 3 == 0) { QVERIFY(View->LoadContent(WordsPdf({1, 0, 1}), "next.pdf")); View->searchText("needle"); QTRY_VERIFY(!View->IsSearching()); QCOMPARE(View->totalSearchResultCount(), 2); }
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(!PDFRenderSession::WorkerActive(), 10000);
+}
+void pdfPrintsAtHighResolution() {
+    QTemporaryDir Root; const auto Path = Root.filePath("printed.pdf");
+    QPDFView View; QVERIFY(View.LoadContent(PdfFixture(1, 400, true), "print.pdf"));
+    { QPrinter Printer(QPrinter::HighResolution); Printer.setOutputFormat(QPrinter::PdfFormat); Printer.setOutputFileName(Path); View.print(&Printer, {}); }
+    const auto Bytes = Read(Path); PdfiumLock Hold; auto Document = FPDF_LoadMemDocument64(Bytes.constData(), Bytes.size(), nullptr); QVERIFY(Document);
+    QImage Image(210, 297, QImage::Format_ARGB32); Image.fill(Qt::white); auto Page = FPDF_LoadPage(Document, 0);
+    auto Bitmap = FPDFBitmap_CreateEx(210, 297, FPDFBitmap_BGRA, Image.bits(), int(Image.bytesPerLine())); FPDF_RenderPageBitmap(Bitmap, Page, 0, 0, 210, 297, 0, 0);
+    FPDFBitmap_Destroy(Bitmap); FPDF_ClosePage(Page); FPDF_CloseDocument(Document);
+    // 띠의 이음매에도 흰 줄이 없어야 한다.
+    int Painted = 0; for (int Y = 30; Y < 200; ++Y) { const auto Color = Image.pixelColor(150, Y); Painted += qAbs(Color.red() - 210) < 12 && qAbs(Color.green() - 61) < 12 && qAbs(Color.blue() - 37) < 12; }
+    QCOMPARE(Painted, 170);
 }
 
 void imageFitTracksViewportAfterHiddenLoad(){
@@ -459,6 +669,7 @@ void standaloneLargePdf() {
     Window.Handle({{"action", "save"}, {"documentId", Id}});
     QTRY_VERIFY_WITH_TIMEOUT(!Doc(Window, Id)["dirty"].toBool(), 30000);
     const auto Saved = Read(Copy);
+    PdfiumLock Hold;
     auto Document = FPDF_LoadMemDocument64(Saved.constData(), Saved.size(), nullptr);
     QVERIFY(Document);
     auto Page = FPDF_LoadPage(Document, 0);
@@ -480,7 +691,7 @@ void mixedTabsEditSaveReopenAndRecovery(){
     Workspace.Handle({{"action","text.replaceAll"},{"documentId",Ids[0]},{"text","find"},{"replacement","found"}});
     QVERIFY(Doc(Workspace,Ids[0])["dirty"].toBool());
     Workspace.Handle({{"action","pdf.search"},{"documentId",Ids[1]},{"text","search"}});
-    QVERIFY(Doc(Workspace,Ids[1])["view"].toObject()["searchCount"].toInt()>0);
+    QTRY_COMPARE(Doc(Workspace,Ids[1])["view"].toObject()["searchCount"].toInt(),2);QVERIFY(!Doc(Workspace,Ids[1])["view"].toObject()["searching"].toBool());
     Workspace.Handle({{"action","pdf.rotate"},{"documentId",Ids[1]},{"angle",90}});
     for(const auto& Kind:QStringList{"ink","highlight","underline","strikeOut","freeText","note"}) {
         auto Reply=Workspace.Handle({{"action","pdf.annotate"},{"documentId",Ids[1]},{"page",0},{"kind",Kind},{"x",35},{"y",80},{"width",80},{"height",35},{"text","P2 한글 주석"}});
@@ -501,9 +712,9 @@ void mixedTabsEditSaveReopenAndRecovery(){
     QTRY_VERIFY_WITH_TIMEOUT(Workspace.IsIdle(),20000);
     for(auto Id:Ids){QVERIFY(!Doc(Workspace,Id)["dirty"].toBool());QCOMPARE(Doc(Workspace,Id)["error"].toString(),QString{});}
     QCOMPARE(Read(Root.filePath("text.txt")),QString("found found\r\n한글").toUtf8());
-    auto Pdf=Read(Root.filePath("document.pdf"));auto Document=FPDF_LoadMemDocument64(Pdf.constData(),Pdf.size(),nullptr);QVERIFY(Document);
+    auto Pdf=Read(Root.filePath("document.pdf"));{PdfiumLock Hold;auto Document=FPDF_LoadMemDocument64(Pdf.constData(),Pdf.size(),nullptr);QVERIFY(Document);
     auto Page=FPDF_LoadPage(Document,0);QCOMPARE(FPDFPage_GetRotation(Page),1);QCOMPARE(FPDFPage_GetAnnotCount(Page),6);FPDF_ClosePage(Page);
-    Page=FPDF_LoadPage(Document,1);QCOMPARE(FPDFPage_GetRotation(Page),2);FPDF_ClosePage(Page);FPDF_CloseDocument(Document);
+    Page=FPDF_LoadPage(Document,1);QCOMPARE(FPDFPage_GetRotation(Page),2);FPDF_ClosePage(Page);FPDF_CloseDocument(Document);}
     QImage Reopened(Root.filePath("image.png"));QCOMPARE(Reopened.size(),QSize(20,12));
     for(auto Id:Ids)Workspace.Handle({{"action","reload"},{"documentId",Id}});
     QTRY_VERIFY_WITH_TIMEOUT(Workspace.IsIdle(),20000);for(auto Id:Ids)QVERIFY(Ready(Workspace,Id));
@@ -549,7 +760,7 @@ void nativeDllMixedTabsAndCopyOnlySave(){
     const auto Output=Root.filePath("native-saved.pdf");
     Native(Viewer,Module,{{"action","saveAs"},{"documentId",Ids[0]},{"path",Output}});
     QTRY_VERIFY(QFile::exists(Output));QTRY_VERIFY(Native(Viewer,Module,{{"action","state"}})["idle"].toBool());
-    auto Bytes=Read(Output);auto Document=FPDF_LoadMemDocument64(Bytes.constData(),Bytes.size(),nullptr);QVERIFY(Document);
+    auto Bytes=Read(Output);PdfiumLock Hold;auto Document=FPDF_LoadMemDocument64(Bytes.constData(),Bytes.size(),nullptr);QVERIFY(Document);
     auto Page=FPDF_LoadPage(Document,1);QCOMPARE(FPDFPage_GetRotation(Page),2);FPDF_ClosePage(Page);FPDF_CloseDocument(Document);
 }
 };

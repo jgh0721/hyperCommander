@@ -12,6 +12,7 @@
 #include "imageResampler.hpp"
 #include "imageDisplayColor.hpp"
 #include "imageFramePlayer.hpp"
+#include "imagePartialDecoder.hpp"
 #include "imagePerformance.hpp"
 #include "core/AppSettings.h"
 #include <QActionGroup>
@@ -43,6 +44,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <Windows.h>
 
 namespace hc::document
 {
@@ -254,8 +256,10 @@ void ImageReadingView::OpenPath(const QString &Path, const QString &Entry, int R
                 auto Result = Watcher->result();
                 DeleteCompletedImageWork(Watcher);
                 --workers_;
-                if (Generation != bookGeneration_)
+                if (Generation != bookGeneration_) {
+                    viewport()->update();
                     return;
+                }
                 volumePending_ = false;
                 if (!Result.HasValue())
                 {
@@ -368,7 +372,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
                                                                                                  : hc::defaults::edit::ImageReading()["filter"].toString();
         mode_ = Mode(qBound(0, Entry["mode"].toInt(hc::defaults::edit::ImageReading()["mode"].toInt()), 2));
     }
-    analysisStarted_ = false;
+    analysisStarted_ = expansionStarted_ = false;
     if (book_->readingAnalysis_.mode_ < 0)
         book_->readingAnalysis_ = CachedImageBookAnalysis(*book_, Entry["readingAnalysis"].toObject());
     modeOrigin_=Entry["modeOrigin"].toString()=="user"?"user":"legacy";
@@ -382,11 +386,13 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     rebuild(false);
     GoTo(qBound(0, index_, int(book_->pages_.size()) - 1), Restored && !Selected ? Entry["relative"].toDouble() : 0);
     changed();
-    if(book_->subpagesPending_)expandSubpages();
 }
 void ImageReadingView::expandSubpages()
 {
-    const auto Path=book_->path_;const auto Generation=bookGeneration_;const auto Stop=bookStop_;
+    // Counting reads whole files, so it starts after the first page is on screen.
+    if(expansionStarted_ || !book_->subpagesPending_ || (presentedPage_!=index_ && !pageErrors_.contains(index_)))return;
+    expansionStarted_=true;
+    const auto Generation=bookGeneration_;const auto Stop=bookStop_;
     auto* Watcher=new QFutureWatcher<storage::Result<std::shared_ptr<ImageBook>>>(this);
     connect(Watcher,&QFutureWatcherBase::finished,this,[this,Watcher,Generation]{
         auto Result=Watcher->result();DeleteCompletedImageWork(Watcher);
@@ -410,8 +416,9 @@ void ImageReadingView::expandSubpages()
         }
         rebuild(false);GoTo(Index,Relative);changed();
     });
-    Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Path,Stop]{
-        storage::OperationContext C;C.stopToken_=Stop->get_token();return OpenImageBook(Path,C,true);
+    // The count pauses for page reads. It must not hold one of their threads meanwhile.
+    Watcher->setFuture(QtConcurrent::run([Book=book_,Stop]{
+        storage::OperationContext C;C.stopToken_=Stop->get_token();return ExpandImageBook(Book,C);
     }));
 }
 void ImageReadingView::beginTransition()
@@ -420,13 +427,29 @@ void ImageReadingView::beginTransition()
     transitionPending_ = true;
     viewport()->update();
 }
+bool ImageReadingView::renderCurrent(const QString &Key, const RenderWork &Work) const
+{
+    // The key holds everything that decides the pixels. A page that only moved keeps its key.
+    QList<Placement> Places;
+    if (mode_ != Webtoon) Places = placements(Work.page_) + placements(qMax(0, Work.page_ - 1));
+    else if (Work.page_ < webtoonTops_.size())
+        Places = webtoonPlacements(0, webtoonTops_[Work.page_], webtoonTops_[Work.page_], viewport()->width());
+    return std::any_of(Places.cbegin(), Places.cend(), [&](const Placement &P) {
+        return P.page_ == Work.page_ && renderKey(P, Work.tile_) == Key;
+    });
+}
 void ImageReadingView::invalidateRenders()
 {
-    stop_->request_stop();
-    stop_ = std::make_shared<std::stop_source>();
-    ++generation_; previews_.clear(); pending_.clear();
+    for (auto At = pending_.begin(); At != pending_.end();) {
+        if (renderCurrent(At.key(), *At)) { ++At; continue; }
+        At->stop_->request_stop();
+        At = pending_.erase(At);
+    }
+    ++generation_;
     // Keep the last complete group and reusable renders while the next group
     // is prepared. The generation identifies work, not cached pixel identity.
+    // Source previews stay too: they do not depend on the layout, and a hidden
+    // reader reports its first page as presentable as soon as it has one.
     beginTransition();
 }
 void ImageReadingView::trimSourceWork()
@@ -451,6 +474,9 @@ void ImageReadingView::Cancel()
     adjustmentPreview_.reset();
     for (const auto& Stop : sourceStops_) Stop->request_stop();
     sourceStops_.clear();
+    for (const auto& Work : std::as_const(pending_)) Work.stop_->request_stop();
+    pending_.clear();
+    previews_.clear();
     invalidateRenders();
     bookStop_->request_stop();
     bookStop_ = std::make_shared<std::stop_source>();
@@ -667,7 +693,10 @@ QSizeF ImageReadingView::webtoonPageSize(const QSize &SourceSize) const
         Scale = qMin(WidthScale, qreal(viewport()->height()) / qMax(1, SourceSize.height()));
     else if (webtoonFit_ == 2)
         Scale = WidthScale;
-    return QSizeF(SourceSize) * (Scale * zoom_);
+    // Whole device pixels keep the tiles of a page valid when a page before it changes size.
+    const qreal Dpr = devicePixelRatioF();
+    const auto Size = QSizeF(SourceSize) * (Scale * zoom_);
+    return {Size.width(), qMax(1., std::round(Size.height() * Dpr)) / Dpr};
 }
 std::optional<int> ImageReadingView::InitialComicHeightDelta() const
 {
@@ -772,7 +801,7 @@ void ImageReadingView::rebuild(bool KeepAnchor)
             for (const auto &S : sizes_) {
                 webtoonTops_.append(extent_);
                 const auto Size = webtoonPageSize(S);
-                extent_ += Size.height() + gap_;
+                extent_ += Size.height() + std::round(gap_ * devicePixelRatioF()) / devicePixelRatioF();
                 width_ = qMax(width_, Size.width());
             }
         }
@@ -815,7 +844,7 @@ const ImagePageContent* ImageReadingView::pageSource(int Page) const
     if(Page==index_ && !currentSource_.image_.isNull())return &currentSource_;
     return sources_.object(Page);
 }
-void ImageReadingView::requestSource(int Page,bool Full)
+void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
 {
     if (suspended_ || !book_ || Page < 0 || Page >= sizes_.size() || pageErrors_.contains(Page)) return;
     QByteArray Captured;QSize Original;
@@ -824,12 +853,15 @@ void ImageReadingView::requestSource(int Page,bool Full)
         if(!Full || Source->originalSize_.isEmpty())return;
         Captured=Source->bytes_;Original=Source->originalSize_;
     }
-    const bool FitPage = (mode_ == Webtoon ? webtoonFit_ : fit_) == 1;
-    QSize Bounds;
+    QSize Bounds = Decoded;
     if (!Full && zoom_ <= 1) {
         Bounds = (viewport()->size() * devicePixelRatioF()).expandedTo(QSize(512, 512))
             .boundedTo(QSize(4096, 4096));
-        if (!FitPage) Bounds.setHeight(4096);
+        // Only a page fitted into the window is limited by both sides. A strip at
+        // window width needs its full height, however tall it is.
+        const int Fit = mode_ == Webtoon ? webtoonFit_ : fit_;
+        if (Fit == 3) Bounds.setWidth(0);
+        else if (Fit != 1) Bounds.setHeight(0);
     }
     if (sourceStops_.contains(Page) || sourceStops_.size() >= 2) return;
     auto Stop = std::make_shared<std::stop_source>(); sourceStops_.insert(Page, Stop);
@@ -862,12 +894,22 @@ void ImageReadingView::requestSource(int Page,bool Full)
             const auto Cost=(PixelCost+PageData.bytes_.size()+1023)/1024;
             sources_.insert(Page,new ImagePageContent(std::move(PageData)),qMax(qsizetype(1),Cost));
             rememberSize(Page,LogicalSize);
-        } else if (!Stop->stop_requested()) pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
+        } else if (!Stop->stop_requested()) {
+            // The reader did not cancel this page. Another request ended the shared archive worker.
+            if (Result.Failure().code_ == "cancelled") requestSource(Page);
+            else pageErrors_[Page] = QString::fromStdString(Result.Failure().code_);
+        }
         viewport()->update(); emit Changed();
     });
     ++sourceReads_; Timer->start();
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress,Bounds,Captured,Original]() -> storage::Result<ImagePageContent> {
         if(!Captured.isEmpty()) {
+            if(Bounds.isValid()) {
+                ImagePageContent Scaled;
+                Scaled.image_=ImagePartialDecoder::DecodeCompletePreview(Captured,Bounds,&Scaled.originalSize_);
+                // A codec that scales in coarse steps leaves the work to the original.
+                if(Scaled.originalSize_==Original && Scaled.image_.width()*1.05>=Bounds.width()){Scaled.bytes_=Captured;return Scaled;}
+            }
             ImagePageContent FullPage;FullPage.image_=DecodeCapturedOriginal(Captured,Original,&FullPage.fileBacked_);
             if(FullPage.image_.isNull())return storage::Error{storage::ErrorCategory::InvalidRequest,"image-original-decode-failed"};
             return FullPage;
@@ -881,8 +923,7 @@ void ImageReadingView::requestSource(int Page,bool Full)
 void ImageReadingView::request(const Placement &P, const QRect &Tile)
 {
     const auto CacheKey = renderKey(P, Tile);
-    const auto PendingKey = QString::number(generation_) + ':' + CacheKey;
-    if (suspended_ || pending_.contains(PendingKey) || pageErrors_.contains(P.page_) || tiles_.contains(CacheKey)) return;
+    if (suspended_ || pending_.contains(CacheKey) || pageErrors_.contains(P.page_) || tiles_.contains(CacheKey)) return;
     const auto* Page=pageSource(P.page_);
     if(!Page){requestSource(P.page_);return;}
     const QImage Source=watermarks_->Source(P.page_,Page->image_);
@@ -900,27 +941,39 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
         // sides have enough detail for fine lettering after the window opens.
         const bool SmallComic = mode_ == Comic && !Page->bytes_.isEmpty() &&
             qint64(Page->originalSize_.width()) * Page->originalSize_.height() <= 2 * 1024 * 1024;
-        if ((zoom_ > 1 || Fit == 0 || SmallComic) &&
-            (Output.width() > PreviewCrop.width() + 1 || Output.height() > PreviewCrop.height() + 1)) {
-            requestSource(P.page_, true);
-            return;
+        if (zoom_ > 1 || Fit == 0 || SmallComic) {
+            if (Output.width() > PreviewCrop.width() + 1 || Output.height() > PreviewCrop.height() + 1) {
+                requestSource(P.page_, true);
+                return;
+            }
+        } else {
+            // The first copy fits the window of that moment. Follow a wider window,
+            // but not every few pixels of a drag or of an appearing scroll bar.
+            const auto Decoded = PageDecodeSize(Page->originalSize_,
+                QSize(int(std::ceil(qreal(Output.width()) * Page->originalSize_.width() / qMax(1, P.crop_.width()))), 0));
+            if (Decoded.width() > Source.width() * 1.05) {
+                requestSource(P.page_, true, Decoded);
+                return;
+            }
         }
         Crop = PreviewCrop;
     }
     if (workers_ >= 2) return;
-    pending_.insert(PendingKey); ++workers_; ++renderRequests_;
-    const auto Book = book_; const auto Generation = generation_, SourceGeneration = bookGeneration_;
-    const auto Stop = stop_; const auto DisplayColor = displayColor_; const auto Filter = filter_;
+    const auto Stop = std::make_shared<std::stop_source>();
+    pending_.insert(CacheKey, {P.page_, Tile, Stop}); ++workers_; ++renderRequests_;
+    const auto Book = book_; const auto SourceGeneration = bookGeneration_;
+    const auto DisplayColor = displayColor_; const auto Filter = filter_;
     const auto Output = (P.rect_.size() * devicePixelRatioF()).toSize();
     const auto Bright = brightness_, Contrast = contrast_, Gamma = gamma_, Sharp = sharpness_;
     const auto Gray = grayscale_, Invert = invert_;
     auto* Watcher = new QFutureWatcher<ImageRenderResult>(this);
-    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, CacheKey, PendingKey, Generation, SourceGeneration, Page=P.page_] {
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, CacheKey, Stop, SourceGeneration, Page=P.page_] {
         auto Result = Watcher->result(); DeleteCompletedImageWork(Watcher); --workers_;
-        if (SourceGeneration != bookGeneration_) return;
-        pending_.remove(PendingKey);
+        // The new book could not start its own work while this one held the place.
+        if (SourceGeneration != bookGeneration_) { viewport()->update(); return; }
+        if (const auto Work = pending_.constFind(CacheKey); Work != pending_.cend() && Work->stop_ == Stop) pending_.erase(Work);
         if (Result.error_.isEmpty()) tiles_.insert(CacheKey, new QImage(Result.image_), qMax(1, int(Result.image_.sizeInBytes()/1024)));
-        else if (Generation == generation_ && Result.error_ != "image-render-cancelled") pageErrors_[Page] = Result.error_;
+        else if (!Stop->stop_requested() && Result.error_ != "image-render-cancelled") pageErrors_[Page] = Result.error_;
         viewport()->update(); emit Changed();
     });
     Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [=] {
@@ -1065,6 +1118,7 @@ void ImageReadingView::prefetch()
 {
     if (suspended_ || !book_ || animation_->Playing()) return;
     watermarks_->Process();
+    expandSubpages();
     startReadingAnalysis();
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
@@ -1700,8 +1754,14 @@ bool ImageReadingView::IsBusy() const
 {
     // The isolated host waits for idle before presenting its initially hidden window.
     // A hidden viewport cannot paint; its pending frame must not block that handshake.
+    // Qt does not see that the native window above this one is hidden.
+    const auto CanPaint = [this] {
+        if (!isVisible()) return false;
+        const auto* Window = window()->windowHandle();
+        return !Window || !Window->handle() || QGuiApplication::platformName() != "windows" || IsWindowVisible(reinterpret_cast<HWND>(Window->winId()));
+    };
     return (mode_ == Webtoon && workers_ > 0) || sourceStops_.contains(index_) || (groupCount(index_)==2 && sourceStops_.contains(index_+1))
-        || (!suspended_ && book_ && isVisible() && mode_!=Webtoon && transitionPending_)
+        || (!suspended_ && book_ && mode_!=Webtoon && transitionPending_ && CanPaint())
         || volumePending_ || animationPending_ || animation_->IsBusy();
 }
 void ImageReadingView::resetAnimation()

@@ -121,6 +121,8 @@ namespace hc::plugins
         {
             if (failure_) return *failure_;
             if (closed_) return HostError("host-closed");
+            // Nothing was sent yet, so a cancelled caller must not end the host for the others.
+            if (const auto Stop = Context.Check({"plugin-host"})) return *Stop;
             if (runtime_) return runtime_->Call(Kind, ++sequence_, Payload, Context);
             // In-process WCX writers also stream and verify multi-GiB images.
             // The write budget is independent of permission to spawn helpers.
@@ -261,7 +263,7 @@ namespace hc::plugins
     PluginProcess::~PluginProcess() { Close(); }
     Result<std::unique_ptr<PluginProcess>> PluginProcess::Start(const QString& Executable, const QString& ManifestPath,
         const PluginApproval& Approval, HostLimits Limits, OperationContext Context, const QString& DefaultIniPath, const QJsonObject& ImageArchiveEndpoint,
-        const std::optional<QString>& ConfiguredArchiveBinary)
+        const std::optional<QString>& ConfiguredArchiveBinary, HANDLE StateEvent)
     {
         if (Limits.startupMs_ < 100 || Limits.startupMs_ > 60000 || Limits.requestMs_ < 100 || Limits.requestMs_ > 60000
             || Limits.archiveWriteMs_ < 100 || Limits.archiveWriteMs_ > 3600000
@@ -469,8 +471,13 @@ namespace hc::plugins
         }
         ULONG Peer = 0; if (!GetNamedPipeClientProcessId(S.pipe_.Get(), &Peer) || Peer != S.pid_) return HostError("host-pipe-peer");
         if (UiRuntime) {
-            const auto Hello = RuntimeJson({{"profile", "viewer-ui/1"}, {"control", ControlName}, {"epoch", RuntimeEpoch},
-                {"nonce", RuntimeNonce}, {"heartbeatMs", int(Limits.heartbeatMs_)}});
+            QJsonObject Declaration{{"profile", "viewer-ui/1"}, {"control", ControlName}, {"epoch", RuntimeEpoch},
+                {"nonce", RuntimeNonce}, {"heartbeatMs", int(Limits.heartbeatMs_)}};
+            // The helper can only signal it. Without it the session falls back to its slow poll.
+            HANDLE Remote = nullptr;
+            if (StateEvent && S.documentViewer_ && DuplicateHandle(GetCurrentProcess(), StateEvent, S.process_.Get(), &Remote,
+                EVENT_MODIFY_STATE, FALSE, 0)) Declaration["stateEvent"] = QString::number(quintptr(Remote), 16);
+            const auto Hello = RuntimeJson(Declaration);
             auto Sent = WriteFrame(S.pipe_.Get(), S.process_.Get(), WireKind::RuntimeHello, 1, Hello, Context);
             if (!Sent.HasValue()) return HostError("host-runtime-unsupported");
             ResetEvent(Event.Get()); OVERLAPPED Connect{}; Connect.hEvent = Event.Get();
@@ -487,11 +494,11 @@ namespace hc::plugins
             if (!GetNamedPipeClientProcessId(S.control_.Get(), &Peer) || Peer != S.pid_) return HostError("host-control-peer");
             auto ControlHello = ReadFrame(S.control_.Get(), S.process_.Get(), Context, false, ViewerControlLimit, 1000);
             if (!ControlHello.HasValue()) return ControlHello.Failure();
-            auto Declaration = RuntimeObject(ControlHello.Value().payload_);
-            if (!Declaration.HasValue() || ControlHello.Value().header_.kind_ != WireKind::ControlHello || ControlHello.Value().header_.sequence_ != 1
-                || ControlHello.Value().header_.version_ != ProtocolVersion{1, 0} || Declaration.Value().size() != 4
-                || Declaration.Value()["epoch"] != RuntimeEpoch || Declaration.Value()["nonce"] != RuntimeNonce
-                || Declaration.Value()["profile"] != "viewer-ui/1" || Declaration.Value()["processId"].toInteger() != S.pid_) return HostError("host-control-hello");
+            auto Answer = RuntimeObject(ControlHello.Value().payload_);
+            if (!Answer.HasValue() || ControlHello.Value().header_.kind_ != WireKind::ControlHello || ControlHello.Value().header_.sequence_ != 1
+                || ControlHello.Value().header_.version_ != ProtocolVersion{1, 0} || Answer.Value().size() != 4
+                || Answer.Value()["epoch"] != RuntimeEpoch || Answer.Value()["nonce"] != RuntimeNonce
+                || Answer.Value()["profile"] != "viewer-ui/1" || Answer.Value()["processId"].toInteger() != S.pid_) return HostError("host-control-hello");
             Sent = WriteFrame(S.control_.Get(), S.process_.Get(), WireKind::Response, 1, RuntimeJson({{"epoch", RuntimeEpoch}}), Context);
             if (!Sent.HasValue()) return Sent.Failure();
             auto Reply = ReadFrame(S.pipe_.Get(), S.process_.Get(), Context, false, ViewerControlLimit, 1000);

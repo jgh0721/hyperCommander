@@ -2000,6 +2000,32 @@ private slots:
         QCOMPARE(ConfigPaths::Resolve({"app"}, "D:/bin", "D:/legacy").directory_, QString("D:/bin"));
         QCOMPARE(ConfigPaths::Resolve({"app", "--portable"}, "D:/bin", "D:/legacy").directory_, QString("D:/bin"));
     }
+    void repeatedLoadsFollowEveryWrite()
+    {
+        QTemporaryDir Temp; const auto Path = UnifiedConfig::FileName(Temp.path());
+        QJsonObject Base, Saved, Read; QString Error;
+        QVERIFY(UnifiedConfig::Load(Path, Base, Error));
+        const QStringList Width{"documentViews", "textView", "tabWidth"};
+        for (int I = 1; I < 20; ++I) {
+            auto Next = Base; UnifiedConfig::Set(Next, Width, I);
+            QVERIFY2(UnifiedConfig::Save(Path, Base, Next, Saved, Error), qPrintable(Error)); Base = Saved;
+            QVERIFY(UnifiedConfig::Load(Path, Read, Error)); QCOMPARE(UnifiedConfig::Value(Read, Width).toInt(), I);
+            // A caller's own copy does not reach the shared document.
+            UnifiedConfig::Set(Read, Width, -1);
+            QVERIFY(UnifiedConfig::Load(Path, Read, Error)); QCOMPARE(UnifiedConfig::Value(Read, Width).toInt(), I);
+        }
+        // Kept from here on. Another program's file, also with the same size, and a removed file.
+        QTest::qWait(150); QVERIFY(UnifiedConfig::Load(Path, Read, Error)); QCOMPARE(UnifiedConfig::Value(Read, Width).toInt(), 19);
+        auto Bytes = [&] { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray{}; }();
+        QVERIFY(Bytes.contains("\"tabWidth\": 19")); Bytes.replace("\"tabWidth\": 19", "\"tabWidth\": 14");
+        { QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly | QIODevice::Truncate)); QCOMPARE(File.write(Bytes), Bytes.size()); }
+        QVERIFY(UnifiedConfig::Load(Path, Read, Error)); QCOMPARE(UnifiedConfig::Value(Read, Width).toInt(), 14);
+        QTest::qWait(150); QVERIFY(UnifiedConfig::Load(Path, Read, Error));
+        { QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly | QIODevice::Truncate)); QCOMPARE(File.write("{"), 1); }
+        QVERIFY(!UnifiedConfig::Load(Path, Read, Error)); QVERIFY(Error.contains("invalid-json"));
+        QVERIFY(QFile::remove(Path));
+        QVERIFY(UnifiedConfig::Load(Path, Read, Error)); QVERIFY(UnifiedConfig::Value(Read, Width).toInt() != 14);
+    }
     void invalidAndFutureFilesArePreserved()
     {
         for (const auto& Bytes : {QByteArray("broken"), QByteArray("{\"schemaVersion\":99}")}) {

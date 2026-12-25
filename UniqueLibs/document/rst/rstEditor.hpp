@@ -69,6 +69,10 @@ public:
     [[nodiscard]] bool                  structureEnabled() const;
     /// False while the text must not reach the language server.
     [[nodiscard]] bool                  languageServicesEnabled() const;
+    /// A document that is only read asks nothing of the language server, whose start loads Python and the whole
+    /// Sphinx project. Keeps the text from it until the first edit or requestLanguageServices(). Before attachDocument().
+    void                                deferLanguageServices();
+    void                                requestLanguageServices();
     /// Tells the editor's size notice whether it may offer to turn the language server on.
     void                                setLanguageServicesAvailable( bool Available );
     [[nodiscard]] hc::document::PreviewUpdate previewUpdate() const;
@@ -133,6 +137,7 @@ private:
     QVector< DiagnosticEntry >          diagnostics_;
     bool                                marksReady_ = false;
     bool                                servicesAvailable_ = false;
+    bool                                servicesDeferred_ = false;
     quint64                             revision_ = 0;
 };
 

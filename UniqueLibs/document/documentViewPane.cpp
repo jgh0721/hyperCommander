@@ -1270,7 +1270,7 @@ namespace hc::document
             if(!text_->isReadOnly())Add("insert",Backend->Send(SCI_GETOVERTYPE)?tr("덮어쓰기"):tr("삽입"),false);
         } else if(pdf_) {
             Pick("page",tr("쪽 %1 / %2").arg(pdf_->currentPage()+1).arg(pdf_->totalPageCount()));
-            if(pdf_->totalSearchResultCount()>0)Add("search",tr("찾기 %1 / %2").arg(pdf_->currentSearchResultIndex()+1).arg(pdf_->totalSearchResultCount()));
+            if(pdf_->totalSearchResultCount()>0)Add("search",tr("찾기 %1 / %2").arg(pdf_->currentSearchResultIndex()).arg(pdf_->totalSearchResultCount()));
             const auto Fit=pdf_->zoomMode();
             const auto FitText=Fit==QPDFView::FitWidth?tr("너비 맞춤"):Fit==QPDFView::FitHeight?tr("높이 맞춤"):Fit==QPDFView::FitPage?tr("쪽 맞춤"):QString{};
             const auto ZoomText=QString::number(pdf_->zoomLevel(),'f',0)+" %";
@@ -1390,7 +1390,7 @@ namespace hc::document
         if(markdown_)State["markdown"]=markdown_->State();
         if(rst_)State["rst"]=rst_->State();
         if(text_){State["encoding"]=encoding_;State["bom"]=bom_;State["language"]=text_->currentLanguage();State["readOnly"]=text_->isReadOnly();State["lineCount"]=text_->lineCount();}
-        if(pdf_){State["page"]=pdf_->currentPage();State["pageCount"]=pdf_->totalPageCount();State["formsSupported"]=false;State["searchCount"]=pdf_->totalSearchResultCount();}
+        if(pdf_){State["page"]=pdf_->currentPage();State["pageCount"]=pdf_->totalPageCount();State["formsSupported"]=false;State["searchCount"]=pdf_->totalSearchResultCount();State["searching"]=pdf_->IsSearching();}
         if(image_){State["filter"]=image_->DisplayFilter();State["width"]=image_->ContentSize().width();State["height"]=image_->ContentSize().height();State["rendering"]=image_->IsRendering();State["renderError"]=image_->RenderError();}
         if (image_) State["imageFormat"] = image_->imageFormatName();
         if (property("hc.compactPreview").toBool()) {

@@ -10,7 +10,12 @@ namespace hc::document
         bool operator==(const HwpNativeBinding&) const = default;
     };
     // One-shot read-only adapter. Native runtime pins and leased input are required.
-    // Loaded success follows helper FirstFrame; Stop retains leases through Job retirement.
+    // Loaded success follows helper FirstFrame. Stop retains the input lease until the helper has
+    // confirmed that it holds nothing of the document any more, or until its Job has retired.
+    //
+    // One helper of an approved runtime stays started after a read-only document closes. It holds no
+    // document and serves the next one. It ends after IdleHelperMs, on any failure, above
+    // IdleHelperBytes, and with this lifecycle. No helper is ever started ahead of a document.
     class HwpProcessBackend final : public HwpSdiBackend
     {
     public:
@@ -33,7 +38,13 @@ namespace hc::document
         // Release the drained QApplication-owned registry before a plugin unload.
         static void ReleaseLifecycle();
         static void RequestShutdown();
+        // True without live documents. An idle helper does not count until RequestShutdown ends it.
         static bool IsDrained();
+        static constexpr int IdleHelperMs = 90000;
+        static constexpr std::uint64_t IdleHelperBytes = 1024ULL * 1024 * 1024;
+        // Process id of the idle helper, 0 without one.
+        static std::uint32_t IdleHelper();
+        static void DiscardIdleHelper();
     protected:
         bool event(QEvent* Event) override;
         void keyPressEvent(QKeyEvent* Event) override;
@@ -43,6 +54,8 @@ namespace hc::document
         class Registry;
         std::shared_ptr<BindingState> native_;
         static void run(const std::shared_ptr<Work>& State, WebProcessRuntime Runtime, WebProcessLimits Limits);
+        static bool checkRuntime(DocumentWebProcess& Owner, quint32 TimeoutMs, WebProcessError& Error, QString& Code);
+        static bool recycle(Work& State, DocumentWebProcess& Owner, bool Used);
         void collect();
         WebProcessRuntime runtime_;
         WebProcessLimits limits_;

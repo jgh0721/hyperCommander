@@ -7,7 +7,7 @@
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/packageVerification.hpp"
-#include "UniqueLibs/document/documentWebProcess.hpp"
+#include "UniqueLibs/viewerVerification.hpp"
 #include "qtMessageDialog.hpp"
 #include "builtinPluginCatalog.hpp"
 #include "HyperCommander/UIs/dialogShell.hpp"
@@ -18,7 +18,6 @@
 #include "archive/creationDialog.hpp"
 #include "archive/creationJob.hpp"
 #include "commonLibs/plugins/archiveVolumeNames.hpp"
-#include "commonLibs/layout/productLayout.hpp"
 #include "pluginHost/manifestFile.hpp"
 #include <QCheckBox>
 #include "commandUiBridge.hpp"
@@ -317,8 +316,8 @@ namespace
         while (const auto Proxy = qobject_cast<const QAbstractProxyModel*>(Index.model())) Index = Proxy->mapToSource(Index);
         return Index;
     }
-    // A single move needs just enough time to catch a second 40 ms tap.
-    // Once a burst starts, keep the longer quiet period until it settles.
+    // A single move opens its document on the next event turn, after the cursor has been painted.
+    // Once moves follow each other, wait until they settle: a held key must not open every file on its way.
     constexpr int PreviewQuietMs = 50;
     constexpr int PreviewBurstMs = 80;
 
@@ -542,11 +541,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         if (Found != Catalog.targets_.end() && Found->second.descriptor_.available_) viewers_->PreparePlugin(Found->second.plugin_);
     });
     documents_ = new hc::document::DocumentOpenController(Main, [] {
-        std::vector<hc::document::DocumentHandlerTarget> Plugins;
-        for (const auto& Choice : QPluginHostSettings::ViewerChoices(hc::settings::AppSettings())) {
-            Plugins.push_back(hc::document::BuildPluginViewerTarget(Choice.name_, Choice.options_, Choice.extensions_));
-        }
-        return hc::document::BuildDocumentHandlerCatalog(hc::settings::AppSettings(), QCoreApplication::applicationDirPath(), std::move(Plugins));
+        return *hc::document::SharedHandlerCatalog(hc::settings::AppSettings());
     }, [this](const auto& Target, auto Inputs, auto Completion) {
         if (Target.automaticViewers_)
             return viewers_->OpenPlugin(Target.plugin_, std::move(Inputs), QString::fromStdString(Target.descriptor_.name_),
@@ -715,26 +710,7 @@ void CommandUiBridge::ApplyPackageVerification()
     const bool Strict = Settings.CommittedObject()["options"].toObject()["verifyPackagesOnOpen"].toBool();
     if (verifyPackagesOnOpen_ == Strict) return;
     verifyPackagesOnOpen_ = Strict;
-    hc::packages::ConfigureVerification(this, Strict, [Directory = QCoreApplication::applicationDirPath(),
-        Choices = Strict ? std::vector<QtViewerSurface::PluginViewerChoice>{} : QPluginHostSettings::ViewerChoices(Settings)] {
-        using namespace hc::plugins;
-        QList<hc::packages::VerificationRequest> Requests;
-        const auto ViewerManifest = QDir(Directory).filePath(QString::fromLatin1(hc::layout::HyperViewerPackage) + "/hyperviewer.json");
-        const auto Viewer = InspectManifestFile(ViewerManifest, {}, ManifestInspection::Paths);
-        if (Viewer.HasValue() && Viewer.Value().manifest_.id_ == "builtin.hyperviewer"
-            && Viewer.Value().manifest_.compatibility_ == "hyperviewer-v1") {
-            Requests.append(hc::packages::ForPlugin(Viewer.Value()));
-        }
-        Requests.append(hc::document::ProductWebVerificationRequests(Directory));
-        for (const auto& Choice : Choices) {
-            const auto& Options = Choice.options_;
-            if (!Options.approval_.approved_) continue;
-            const auto Plugin = InspectManifestFile(Options.manifestPath_, {}, ManifestInspection::Paths);
-            if (Plugin.HasValue() && Plugin.Value().manifest_ == Options.approval_.reviewed_)
-                Requests.append(hc::packages::ForPlugin(Plugin.Value()));
-        }
-        return Requests;
-    });
+    hc::packages::ConfigureViewerVerification(this, Settings, Strict);
 }
 
 std::function<void()> CommandUiBridge::captureSelectionRemoval(const CommandContext& Context) const
@@ -3087,7 +3063,7 @@ void CommandUiBridge::refreshPreview()
 {
     // Both selection changes and the 500 ms polling fallback reach this path.
     // Neither may replace an embedded viewer while navigation is still active.
-    if (hc::ui::InputGate::Busy(PreviewQuietMs)) return;
+    if (hc::ui::InputGate::Settling(PreviewQuietMs)) return;
     if (!quick_ || !quickSource_ || !quickPanel_ || !quick_->isVisible()) return;
     if (quick_->IsPinned()) return;
     if (quickPanel_->GetFocusView(quickPanel_->CurrentTabIndex()) != quick_) return;
@@ -3201,11 +3177,11 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
             SelectionTimer->setSingleShot(true);
             SelectionTimer->setTimerType(Qt::PreciseTimer);
             connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer] {
-                SelectionTimer->start(SelectionTimer->isActive() ? PreviewBurstMs :
-                    hc::ui::InputGate::Busy(PreviewQuietMs) ? PreviewQuietMs : 16);
+                const bool Settling = hc::ui::InputGate::Settling(PreviewQuietMs);
+                SelectionTimer->start(!Settling ? 1 : SelectionTimer->isActive() ? PreviewBurstMs : PreviewQuietMs);
             });
             connect(SelectionTimer, &QTimer::timeout, this, [this, SelectionTimer] {
-                if (hc::ui::InputGate::Busy(PreviewQuietMs)) {
+                if (hc::ui::InputGate::Settling(PreviewQuietMs)) {
                     const auto Elapsed = hc::ui::InputGate::SinceInput();
                     const int Remaining = Elapsed < 0 ? 0 : PreviewQuietMs - int(qMin<qint64>(Elapsed, PreviewQuietMs));
                     SelectionTimer->start(Remaining > 0 ? Remaining : 10);

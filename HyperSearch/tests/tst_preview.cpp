@@ -864,6 +864,31 @@ void WindowTests::verifyContent(const QString& Pipe, const QString& Root)
     }
 }
 
+void WindowTests::singleStepDoesNotWait()
+{
+    using Gate = hc::ui::InputGate;
+    // 앞선 시험의 입력과 떨어진 첫 이동만 기다리지 않는다.
+    (void)Gate::SinceInput();
+    QTest::qWait(Gate::RunMs + 50);
+    Gate::NoteNavigation();
+    QVERIFY(Gate::Busy(120));
+    QVERIFY(!Gate::Settling(120));
+    QTest::qWait(40);
+    Gate::NoteNavigation();
+    QVERIFY(Gate::Settling(120));
+    QTRY_VERIFY(!Gate::Settling(120));
+    // 떨어져서 다시 누른 키는 새로운 첫 이동이다.
+    QTest::qWait(Gate::RunMs + 50);
+    Gate::NoteNavigation();
+    QVERIFY(!Gate::Settling(120));
+    // 누르고 있는 키는 첫 반복부터 이어진 이동이다.
+    QWidget Target;
+    QTest::qWait(Gate::RunMs + 50);
+    QKeyEvent Repeat(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier,QString{},true);
+    QCoreApplication::sendEvent(&Target,&Repeat);
+    QVERIFY(Gate::Settling(120));
+}
+
 void WindowTests::previewBehavior()
 {
     if (QGuiApplication::platformName() != "windows") QSKIP("Native viewer requires a Windows desktop");
@@ -959,6 +984,8 @@ void WindowTests::previewBehavior()
     Ready.clear();
     QElapsedTimer Start;
     Start.start();
+    // 연속 이동은 묶어서 마지막 항목만 연다.
+    for (int I = 0; I < 3; ++I) { hc::ui::InputGate::NoteNavigation(); QTest::qWait(30); }
     hc::ui::InputGate::NoteNavigation();
     for (int I = 0; I < 18; ++I) Window.Select(I%3);
     QTest::qWait(40);
@@ -1003,8 +1030,18 @@ void WindowTests::previewBehavior()
     QTRY_VERIFY(!Pane->isVisible());
     QTRY_VERIFY_WITH_TIMEOUT(Controller->Idle(),15000);
     QVERIFY(!previewChild(Window));
+    // 숨긴 미리 보기는 문서만 닫는다. 다시 켜면 같은 뷰어 프로세스가 연다.
     QTest::keyClick(&Window,Qt::Key_Q,Qt::ControlModifier);
     QTRY_VERIFY_WITH_TIMEOUT(Controller->Ready() && previewChild(Window),15000);
+    const auto HelperPid = [&] { DWORD Id = 0; GetWindowThreadProcessId(previewChild(Window),&Id); return Id; };
+    const auto Kept = HelperPid();
+    QVERIFY(Kept && Kept != GetCurrentProcessId());
+    QTest::keyClick(Anchor,Qt::Key_Q,Qt::ControlModifier);
+    QTRY_VERIFY(!Pane->isVisible());
+    QTRY_VERIFY_WITH_TIMEOUT(Controller->Idle(),15000);
+    QTest::keyClick(&Window,Qt::Key_Q,Qt::ControlModifier);
+    QTRY_VERIFY_WITH_TIMEOUT(Controller->Ready() && previewChild(Window),15000);
+    QCOMPARE(HelperPid(),Kept);
 
     Opens.clear();
     for (const auto& Message : QStringList{"폴더 정보","64 MB 초과 · 파일 정보만 표시","미리 볼 수 없습니다"}) {
@@ -1023,6 +1060,20 @@ void WindowTests::previewBehavior()
     QCOMPARE(Pane->findChild<QLabel*>("pvValue0")->accessibleName(),"unsupported.unknown");
     QVERIFY(!Controller->Ready());
     QCOMPARE(Opens.size(),0);
+    // 폴더와 지원하지 않는 파일을 지나도 프로세스를 유지하고, 준비 중에 바뀐 선택은 마지막 것만 남긴다.
+    Window.Select(0);
+    QTRY_VERIFY_WITH_TIMEOUT(Controller->Ready() && previewChild(Window),15000);
+    QCOMPARE(HelperPid(),Kept);
+    Ready.clear();
+    for (const int I : {1,2,0,2,1}) {
+        Opens.clear();
+        Window.Select(I);
+        QTRY_COMPARE_WITH_TIMEOUT(Opens.size(),1,5000);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(Controller->Ready(),15000);
+    QCOMPARE(Ready.last().first().toString(),QString("1 / 12 쪽 · PDF"));
+    QCOMPARE(Surface->CurrentDocument().kind_,"pdf");
+    QCOMPARE(HelperPid(),Kept);
     Opens.clear();
     Window.Select(0);
     Window.hide();

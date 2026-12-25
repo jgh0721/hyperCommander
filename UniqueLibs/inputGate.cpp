@@ -39,7 +39,9 @@ namespace hc::ui
                 return *Clock;
             }
             qint64 Since() const { return last_.isValid() ? last_.elapsed() : -1; }
-            void Note() { last_.start(); }
+            // Time between the last two steps, or -1 while there was only one.
+            qint64 Gap() const { return gap_; }
+            void Note() { step(false); }
         private:
             InputClock() {
                 paintDeadline_.setSingleShot(true); paintDeadline_.setInterval(16);
@@ -60,23 +62,30 @@ namespace hc::ui
                     if ((Native->lParam & (LPARAM(1) << 30)) || Key == VK_UP || Key == VK_DOWN
                         || Key == VK_LEFT || Key == VK_RIGHT || Key == VK_PRIOR || Key == VK_NEXT
                         || Key == VK_HOME || Key == VK_END || Key == VK_TAB) {
-                        last_.start(); nativeWaiting_.start(); awaitingQt_ = true;
+                        step(Native->lParam & (LPARAM(1) << 30)); counted_ = true;
+                        nativeWaiting_.start(); awaitingQt_ = true;
                     }
                 }
-                else if (Native->message == WM_MOUSEWHEEL || Native->message == WM_MOUSEHWHEEL) last_.start();
+                else if (Native->message == WM_MOUSEWHEEL || Native->message == WM_MOUSEHWHEEL) { step(false); counted_ = true; }
                 return false;
             }
             bool eventFilter(QObject* Watched, QEvent* Event) override
             {
-                bool Navigation = false;
+                bool Navigation = false, Repeat = false;
                 if (Event->type() == QEvent::KeyPress) {
-                    const auto* Key = static_cast<QKeyEvent*>(Event);
+                    const auto* Key = static_cast<QKeyEvent*>(Event); Repeat = Key->isAutoRepeat();
                     Navigation = Key->isAutoRepeat() || Key->key() == Qt::Key_Up || Key->key() == Qt::Key_Down
                         || Key->key() == Qt::Key_Left || Key->key() == Qt::Key_Right || Key->key() == Qt::Key_PageUp
                         || Key->key() == Qt::Key_PageDown || Key->key() == Qt::Key_Home || Key->key() == Qt::Key_End
                         || Key->key() == Qt::Key_Tab || Key->key() == Qt::Key_Backtab;
                 }
-                if (Navigation || Event->type() == QEvent::Wheel) last_.start();
+                if (Navigation || Event->type() == QEvent::Wheel) {
+                    // The native message already counted this step, and an ignored event visits every parent.
+                    const auto Stamp = static_cast<QInputEvent*>(Event)->timestamp();
+                    if (counted_ || (Stamp && Stamp == stamp_)) last_.start();
+                    else step(Repeat);
+                    counted_ = false; stamp_ = Stamp;
+                }
                 if (Event->type() == QEvent::KeyPress) releasePaints();
                 if (Event->type() == QEvent::UpdateRequest && awaitingQt_
                     && Watched->property("hc.navigationWindow").toBool()) {
@@ -93,6 +102,15 @@ namespace hc::ui
                 }
                 return false;
             }
+            void step(bool Repeat)
+            {
+                // Closer than any key repeat: the same step, seen by another filter or its command.
+                constexpr qint64 SameStepMs = 10;
+                if (Repeat) gap_ = 0;
+                else if (!last_.isValid()) gap_ = -1;
+                else if (const auto Elapsed = last_.elapsed(); Elapsed >= SameStepMs) gap_ = Elapsed;
+                last_.start();
+            }
             void releasePaints()
             {
                 awaitingQt_ = false; paintDeadline_.stop();
@@ -103,7 +121,9 @@ namespace hc::ui
             QElapsedTimer last_, nativeWaiting_;
             QTimer paintDeadline_;
             QList<QPointer<QWidget>> deferredPaints_;
-            bool awaitingQt_ = false;
+            bool awaitingQt_ = false, counted_ = false;
+            qint64 gap_ = -1;
+            quint64 stamp_ = 0;
         };
     }
 
@@ -126,5 +146,13 @@ namespace hc::ui
         if (HIWORD(GetQueueStatus(QS_KEY | QS_MOUSEBUTTON)) != 0) return true;
         const auto Since = InputClock::Instance().Since();
         return Since >= 0 && Since < QuietMs;
+    }
+
+    bool InputGate::Settling(int QuietMs)
+    {
+        Q_ASSERT(QThread::isMainThread());
+        const auto Gap = InputClock::Instance().Gap();
+        if (HIWORD(GetQueueStatus(QS_KEY | QS_MOUSEBUTTON)) != 0) return true;
+        return Gap >= 0 && Gap < RunMs && Busy(QuietMs);
     }
 }

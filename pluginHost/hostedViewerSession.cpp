@@ -3,6 +3,7 @@
 #include "UniqueLibs/nativeStorageRevision.hpp"
 #include "documentViewerClient.hpp"
 #include "imageArchiveBroker.hpp"
+#include "pipeChannel.hpp"
 #include "commonLibs/document/documentHostProtocol.hpp"
 #include "commonLibs/document/documentStateProgress.hpp"
 #include "commonLibs/storage/progressReporting.hpp"
@@ -27,7 +28,6 @@
 #include <qt_windows.h>
 #include "externalLibs/TotalCommander/tc_listplug.h"
 #include <QUuid>
-#include <condition_variable>
 #include <deque>
 #include <thread>
 #include <future>
@@ -198,8 +198,14 @@ namespace hc::plugins
     struct HostedViewerSession::State
     {
         mutable std::mutex mutex_;
-        std::condition_variable changed_;
+        // One waiter, the session worker. The isolated document viewer signals the same event.
+        WinHandle wake_{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
         std::stop_source stop_;
+        // The input being prepared. A newer selection stops only this, never the helper.
+        std::optional<std::stop_source> input_;
+        std::function<void()> observer_;
+        // Fixed before the worker starts: an unambiguous built-in preview.
+        bool replaceable_ = false;
         PluginViewerDetails details_;
         std::function<HostSnapshot()> observation_;
         std::function<void()> forceStop_;
@@ -210,10 +216,38 @@ namespace hc::plugins
         struct Command { std::uint64_t sequence_; int command_, parameter_; QString text_; QJsonObject document_; std::vector<HostedViewerSession::DocumentInput> inputs_; };
         std::deque<Command> queue_;
         std::uint64_t nextCommand_ = 1;
+        void wake() { SetEvent(wake_.Get()); }
+        // The following helpers without a lock expect mutex_ to be held.
+        void publish() { if (observer_) observer_(); }
+        bool working() const
+        { return stop_.stop_requested() || size_ || focus_ || inputBinding_ || !queue_.empty(); }
+        static bool Replaces(const Command& Item) { return Item.command_ == 7 && Item.parameter_ == 1; }
+        bool replaced() const { return replaceable_ && std::any_of(queue_.begin(), queue_.end(), Replaces); }
+        bool canReplace() const
+        {
+            return replaceable_ && !stop_.stop_requested() && !details_.idle_
+                && (details_.viewer_.status_ == ViewerStatus::Loading || details_.viewer_.status_ == ViewerStatus::Ready);
+        }
+        std::stop_token BeginInput()
+        {
+            std::lock_guard Lock(mutex_); input_.emplace();
+            if (stop_.stop_requested() || replaced()) input_->request_stop();
+            return input_->get_token();
+        }
+        void EndInput() { std::lock_guard Lock(mutex_); input_.reset(); }
+        bool Replaced() const { std::lock_guard Lock(mutex_); return replaced(); }
+        std::optional<Command> TakeReplacement()
+        {
+            std::lock_guard Lock(mutex_);
+            const auto Found = std::find_if(queue_.begin(), queue_.end(), Replaces);
+            if (Found == queue_.end()) return {};
+            auto Item = std::move(*Found); queue_.erase(Found); return Item;
+        }
         void stop(bool Close)
         {
-            { std::lock_guard Lock(mutex_); closed_ |= Close; cancelled_ |= !Close; }
-            stop_.request_stop(); changed_.notify_all();
+            std::optional<std::stop_source> Input;
+            { std::lock_guard Lock(mutex_); closed_ |= Close; cancelled_ |= !Close; Input = input_; }
+            stop_.request_stop(); if (Input) Input->request_stop(); wake();
         }
     };
     struct PluginViewerService::Task
@@ -255,7 +289,7 @@ namespace hc::plugins
         if (Decision < 0 || Decision > 2 || !state_->details_.externalArchive_ || state_->stop_.stop_requested()
             || state_->queue_.size() >= 16) return Invalid("archive-close-unavailable");
         const auto Sequence = state_->nextCommand_++;
-        state_->queue_.push_back({Sequence, 8, Decision}); state_->changed_.notify_one(); return Sequence;
+        state_->queue_.push_back({Sequence, 8, Decision}); state_->wake(); return Sequence;
     }
     Result<Unit> HostedViewerSession::Resize(std::uint32_t Width, std::uint32_t Height, const QString& MonoFamily, int MonoPx)
     {
@@ -264,13 +298,13 @@ namespace hc::plugins
         if (state_->stop_.stop_requested() || state_->details_.idle_) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
         if (!MonoFamily.isEmpty() && MonoPx >= 8 && MonoPx <= 32)
             state_->textFont_ = {{"family", MonoFamily.left(128)}, {"px", MonoPx}};
-        state_->size_ = {Width, Height}; state_->changed_.notify_one(); return Unit{};
+        state_->size_ = {Width, Height}; state_->wake(); return Unit{};
     }
     Result<Unit> HostedViewerSession::Focus()
     {
         std::lock_guard Lock(state_->mutex_);
         if (state_->stop_.stop_requested() || state_->details_.idle_) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
-        state_->focus_ = true; state_->changed_.notify_one(); return Unit{};
+        state_->focus_ = true; state_->wake(); return Unit{};
     }
     Result<Unit> HostedViewerSession::SetReturnKey(unsigned Key, unsigned Modifiers, unsigned ReturnMessage, unsigned InteractionMessage)
     {
@@ -280,7 +314,7 @@ namespace hc::plugins
         if (state_->stop_.stop_requested()) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
         state_->inputBinding_ = QJsonObject{{"configureOnly", true}, {"returnKey", int(Key)}, {"returnModifiers", int(Modifiers)},
             {"returnMessage", int(ReturnMessage)}, {"interactionMessage", int(InteractionMessage)}};
-        state_->changed_.notify_one(); return Unit{};
+        state_->wake(); return Unit{};
     }
     Result<std::uint64_t> HostedViewerSession::SendCommand(int Command, int Parameter)
     {
@@ -290,7 +324,7 @@ namespace hc::plugins
         if (!state_->commands_) return Error{ErrorCategory::Unsupported, "host-viewer-command-unsupported", {"wlx"}};
         if (state_->queue_.size() >= 16) return Error{ErrorCategory::BudgetExceeded, "viewer-command-budget", {"wlx"}};
         const auto Sequence = state_->nextCommand_++; state_->queue_.push_back({Sequence, Command, Parameter});
-        state_->changed_.notify_one(); return Sequence;
+        state_->wake(); return Sequence;
     }
     Result<std::uint64_t> HostedViewerSession::Search(QString Text, int Flags)
     {
@@ -299,7 +333,7 @@ namespace hc::plugins
         if (state_->stop_.stop_requested() || state_->details_.viewer_.status_ != ViewerStatus::Ready) return Error{ErrorCategory::Unavailable, "viewer-not-ready", {"wlx"}};
         if (!state_->search_) return Error{ErrorCategory::Unsupported, "host-viewer-search-unavailable", {"wlx"}};
         if (state_->queue_.size() >= 16) return Error{ErrorCategory::BudgetExceeded, "viewer-command-budget", {"wlx"}};
-        const auto Sequence = state_->nextCommand_++; state_->queue_.push_back({Sequence, 5, Flags, std::move(Text)}); state_->changed_.notify_one(); return Sequence;
+        const auto Sequence = state_->nextCommand_++; state_->queue_.push_back({Sequence, 5, Flags, std::move(Text)}); state_->wake(); return Sequence;
     }
     Result<std::uint64_t> HostedViewerSession::SendDocument(QJsonObject Request)
     {
@@ -309,19 +343,46 @@ namespace hc::plugins
         if (Request.isEmpty() || QJsonDocument(Request).toJson(QJsonDocument::Compact).size() > document::HostPayloadLimit / 2 || state_->queue_.size() >= 16)
             return Error{ErrorCategory::BudgetExceeded, "document-command-budget"};
         const auto Sequence = state_->nextCommand_++;
-        state_->queue_.push_back({Sequence, 6, 0, {}, std::move(Request)}); state_->changed_.notify_one(); return Sequence;
+        state_->queue_.push_back({Sequence, 6, 0, {}, std::move(Request)}); state_->wake(); return Sequence;
     }
     Result<std::uint64_t> HostedViewerSession::OpenDocuments(std::vector<DocumentInput> Inputs, bool ReplacePrepared)
     {
-        std::lock_guard Lock(state_->mutex_);
-        if (!state_->details_.documentChannel_ || state_->stop_.stop_requested() || state_->details_.viewer_.status_ != ViewerStatus::Ready)
-            return Error{ErrorCategory::Unavailable, "document-channel-not-ready"};
-        if (Inputs.empty() || state_->queue_.size() >= 16
-            || std::any_of(Inputs.begin(), Inputs.end(), [](const auto& Item) { return !Item.source_; }))
+        if (Inputs.empty() || std::any_of(Inputs.begin(), Inputs.end(), [](const auto& Item) { return !Item.source_; }))
             return Invalid("document-open-inputs");
-        const auto Sequence = state_->nextCommand_++;
-        state_->queue_.push_back({Sequence, 7, ReplacePrepared ? 1 : 0, {}, {}, std::move(Inputs)}); state_->changed_.notify_one(); return Sequence;
+        {
+            std::lock_guard Lock(state_->mutex_);
+            const bool Ready = state_->details_.documentChannel_ && !state_->stop_.stop_requested() && state_->details_.viewer_.status_ == ViewerStatus::Ready;
+            if (!ReplacePrepared || !state_->replaceable_) {
+                if (!Ready) return Error{ErrorCategory::Unavailable, "document-channel-not-ready"};
+                if (state_->queue_.size() >= 16) return Invalid("document-open-inputs");
+                const auto Sequence = state_->nextCommand_++;
+                state_->queue_.push_back({Sequence, 7, ReplacePrepared ? 1 : 0, {}, {}, std::move(Inputs)}); state_->wake(); return Sequence;
+            }
+        }
+        if (Inputs.size() != 1) return Invalid("document-open-inputs");
+        return replace(std::move(Inputs));
     }
+    bool HostedViewerSession::CanReplace() const { std::lock_guard Lock(state_->mutex_); return state_->canReplace(); }
+    Result<std::uint64_t> HostedViewerSession::ClearPreview() { return replace({}); }
+    Result<std::uint64_t> HostedViewerSession::replace(std::vector<DocumentInput> Inputs)
+    {
+        std::optional<std::stop_source> Input; std::uint64_t Sequence = 0;
+        {
+            std::lock_guard Lock(state_->mutex_);
+            if (!state_->canReplace()) return Error{ErrorCategory::Unavailable, "document-channel-not-ready"};
+            // Only the newest selection is wanted. An older one that has not started is never opened.
+            std::erase_if(state_->queue_, State::Replaces);
+            if (state_->queue_.size() >= 16) return Error{ErrorCategory::BudgetExceeded, "document-command-budget"};
+            Sequence = state_->nextCommand_++;
+            state_->queue_.push_back({Sequence, 7, 1, {}, {}, std::move(Inputs)});
+            Input = state_->input_;
+        }
+        // Outside the lock: a reader's stop callback may report progress.
+        if (Input) Input->request_stop();
+        state_->wake(); return Sequence;
+    }
+    void HostedViewerSession::SetObserver(std::function<void()> Observer)
+    { std::lock_guard Lock(state_->mutex_); state_->observer_ = std::move(Observer); state_->publish(); }
     PluginViewerService::PluginViewerService(MaterializerFactory Factory, std::size_t MaxSessions)
         : factory_(std::move(Factory)), maxSessions_(MaxSessions) {}
     PluginViewerService::~PluginViewerService() { CancelAll(); tasks_.clear(); }
@@ -348,6 +409,8 @@ namespace hc::plugins
         if (Preparing && (!BuiltinViewer || Source || Policy)) return Invalid("viewer-prepare-builtin-required");
         Collect(); if (!BuiltinViewer&&tasks_.size() >= maxSessions_) return Error{ErrorCategory::BudgetExceeded, "viewer-session-budget", {"wlx"}};
         auto State = std::make_shared<HostedViewerSession::State>(); State->size_ = {Width, Height};
+        if (!State->wake_.Valid()) return Error{ErrorCategory::Unavailable, "viewer-worker-event", {"wlx"}};
+        State->replaceable_ = BuiltinViewer && !Policy && !Preparing && Candidates.front().purpose_ == ViewerPurpose::QuickPreview;
         State->details_.viewer_.id_ = QUuid::createUuid().toString(QUuid::Id128).toStdString();
         State->details_.viewer_.provider_ = Policy ? "plugin-viewer.automatic"
             : std::string(Candidates.front().approval_.reviewed_.format_ == PluginFormat::DopusViewer ? "dopus-viewer." : "wlx.") + Candidates.front().approval_.reviewed_.id_;
@@ -360,7 +423,7 @@ namespace hc::plugins
         {
             tasks_.back()->worker_ = std::jthread([State, Candidates = std::move(Candidates), Policy, Source = std::move(Source), ParentWindow = std::move(ParentWindow), Factory = factory_, Context]() mutable {
                 run(State, std::move(Candidates), Policy, std::move(Source), std::move(ParentWindow), std::move(Factory), Context);
-                std::lock_guard Lock(State->mutex_); State->details_.idle_ = true;
+                std::lock_guard Lock(State->mutex_); State->details_.idle_ = true; State->publish();
             });
         }
         catch (const std::system_error&) { tasks_.pop_back(); return Error{ErrorCategory::Unavailable, "viewer-worker-unavailable", {"wlx"}}; }
@@ -383,7 +446,7 @@ namespace hc::plugins
         std::stop_callback External(Context.stopToken_, [&] { State->stop(false); });
         Context.stopToken_ = State->stop_.get_token();
         const auto UiContext = Context;
-        const auto PreparationStage=[State](const QString& Stage){std::lock_guard Lock(State->mutex_);State->details_.preparationStage_=Stage;State->details_.preparationProgress_.reset();};
+        const auto PreparationStage=[State](const QString& Stage){std::lock_guard Lock(State->mutex_);State->details_.preparationStage_=Stage;State->details_.preparationProgress_.reset();State->publish();};
         // Progress belongs to one input preparation, never to renderer startup.
         const auto PreparationContext = [State](OperationContext Calls, const EntrySnapshot& Entry) {
             Calls.progress_ = [State, Entry, Observer = Calls.progress_](std::uint64_t Done) {
@@ -401,7 +464,7 @@ namespace hc::plugins
             std::lock_guard Lock(State->mutex_); State->details_.preparationProgress_.reset();
         };
         std::shared_ptr<IMaterializer> Materializer;
-        std::shared_ptr<IMaterializedFileLease> Lease;
+        std::shared_ptr<IMaterializedFileLease> Lease, ReplacedLease;
         std::unique_ptr<ImageArchiveBroker> ArchiveBroker;
         std::unique_ptr<PluginProcess> Host;
         std::unique_ptr<DocumentViewerClient> Document;
@@ -483,7 +546,7 @@ namespace hc::plugins
                     auto Borrowed=BorrowNative(Source,WorkContext);if(!Borrowed.HasValue())return Borrowed.Failure();
                     Lease=std::move(Borrowed.Value());return Unit{};
                 }
-                auto Created = Factory(); if (!Created.HasValue()) return Created.Failure(); Materializer = std::move(Created.Value());
+                if (!Materializer) { auto Created = Factory(); if (!Created.HasValue()) return Created.Failure(); Materializer = std::move(Created.Value()); }
                 if (!Materializer) return Invalid("viewer-materializer-required");
                 MaterializationRequest Input{Source, {}, {}};
                 QByteArray PrivatePrefix = Detection.prefix_;
@@ -528,7 +591,7 @@ namespace hc::plugins
                     ArchiveBroker = std::move(Broker.Value());
                     PreparationStage("host");
                     auto Started = PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, Options.limits_,
-                        Context, Options.defaultIniPath_, ArchiveBroker->Endpoint());
+                        Context, Options.defaultIniPath_, ArchiveBroker->Endpoint(), {}, State->wake_.Get());
                     if (!Started.HasValue()) return Started.Failure(); Host = std::move(Started.Value());
                     ArchiveBroker->BindClient(Host->Snapshot().processId_);
                     auto Probe = UiCall([&](OperationContext Calls) { return Host->Probe(Calls); }); if (!Probe.HasValue()) return Probe.Failure();
@@ -555,7 +618,7 @@ namespace hc::plugins
                     State->details_.documentChannel_ = true;
                     State->details_.documentState_ = Current.Value();
                     State->details_.viewer_.status_ = ViewerStatus::Ready;
-                    State->details_.selectedCandidate_ = Index;
+                    State->details_.selectedCandidate_ = Index; State->publish();
                     return true;
                 }
                 if (!Entry)
@@ -625,6 +688,7 @@ namespace hc::plugins
                     InputContext.progressClock_ = std::make_shared<ProgressClock>(InputContext.progressClock_->Limit());
                     InputContext = AdvanceOnProgress(std::move(InputContext));
                 }
+                if (State->replaceable_) InputContext.stopToken_ = State->BeginInput();
                 if (DirectInputAllowed) InputPreparation = std::async(std::launch::async, [&, WorkContext = std::move(InputContext)]() -> Result<Unit> {
                     const auto Extension = QFileInfo(QString::fromUtf8(Entry->name_)).suffix().toLower();
                     const bool ColdImage = !Policy && Entry->size_ > 8192 && IsDirectNative(*Entry)
@@ -649,7 +713,7 @@ namespace hc::plugins
                 auto Started = UiCall([&](OperationContext Calls) {
                     hc::document::ImageTraceSpan Stage("viewer.host-start");
                     return PluginProcess::Start(Options.executable_, Options.manifestPath_, Options.approval_, Limits, Calls,
-                        Options.defaultIniPath_, ArchiveBroker ? ArchiveBroker->Endpoint() : QJsonObject{});
+                        Options.defaultIniPath_, ArchiveBroker ? ArchiveBroker->Endpoint() : QJsonObject{}, {}, State->wake_.Get());
                 });
                 if (!Started.HasValue()) return Started.Failure(); Host = std::move(Started.Value());
                 const auto StartedState = Host->Snapshot();if(ArchiveBroker)ArchiveBroker->BindClient(StartedState.processId_);
@@ -708,6 +772,36 @@ namespace hc::plugins
                         auto Prepared = PreparedInput(); if (!Prepared.HasValue()) { FatalContent = true; return Prepared.Failure(); }
                     }
                 }
+                // The selection can move on while the helper starts. Its process is the expensive part:
+                // give up the old input and prepare the newest one for the same helper.
+                while (State->replaceable_) {
+                    const auto Prepared = InputPreparation.valid() ? PreparedInput() : Result<Unit>(Unit{});
+                    State->EndInput();
+                    auto Next = State->TakeReplacement();
+                    if (!Next) { if (!Prepared.HasValue()) return Prepared.Failure(); break; }
+                    while (Next->inputs_.empty()) {
+                        // Closed before anything was shown. Wait with the ready helper for the next selection.
+                        { std::lock_guard Lock(State->mutex_); State->details_.commandSequence_ = Next->sequence_; State->details_.documentState_ = {}; State->publish(); }
+                        Lease.reset(); Source.reset(); Next.reset();
+                        while (!Next) {
+                            if (const auto Stop = Context.Check({"wlx"})) return *Stop;
+                            WaitForSingleObject(State->wake_.Get(), 250);
+                            if (!Host->Snapshot().running_) return Error{ErrorCategory::Unavailable, "host-exited", {"wlx"}};
+                            Next = State->TakeReplacement();
+                        }
+                    }
+                    Lease.reset(); NativePrefix.clear(); Detection = {}; PrefixReady = ExtensionReady = false;
+                    Source = Next->inputs_.front().source_; Options.writer_ = Next->inputs_.front().writer_; Entry = Source->Describe();
+                    Detection.size_ = Entry->size_;
+                    {
+                        std::lock_guard Lock(State->mutex_); auto& Details = State->details_;
+                        Details.viewer_.source_ = *Entry; Details.commandSequence_ = Next->sequence_; Details.documentState_ = {}; State->publish();
+                    }
+                    if (Entry->directory_) return Error{ErrorCategory::Unsupported, "viewer-directory", {"wlx"}};
+                    if (const auto Origin = ReadingSource(*Entry); !Origin.isEmpty()) ArchiveBroker->Allow(Origin["path"].toString());
+                    auto NextContext = Context; NextContext.stopToken_ = State->BeginInput();
+                    InputPreparation = std::async(std::launch::async, [&, NextContext] { return Materialize(NextContext); });
+                }
                 if (InputPreparation.valid()) { auto Prepared = PreparedInput(); if (!Prepared.HasValue()) return Prepared.Failure(); }
                 const auto ArchiveSource = std::dynamic_pointer_cast<ProviderContentSource>(Source);
                 if (!DirectInputAllowed && ArchiveSource && ArchiveSource->GetArchiveWriteback()
@@ -764,12 +858,12 @@ namespace hc::plugins
                     // can still be parsing. Bind only after its slot is stable.
                     hc::document::DocumentProgressWatch Watch(Options.initialContentStall_);
                     auto WaitTrace=std::make_unique<hc::document::ImageTraceSpan>("viewer.initial-content");
-                    QByteArray Hash;
+                    QByteArray Hash; bool Replaced = false;
                     for (;;) {
                         const auto PollStarted = std::chrono::steady_clock::now();
                         auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); }); if (!Current.HasValue()) return Current.Failure();
                         const auto PollTime = std::chrono::steady_clock::now() - PollStarted;
-                        { std::lock_guard Lock(State->mutex_); State->details_.documentState_=Current.Value(); }
+                        { std::lock_guard Lock(State->mutex_); State->details_.documentState_=Current.Value(); State->publish(); }
                         const auto Slots = Current.Value()["documents"].toArray();
                         // An empty helper is idle before the queued SDK load starts.
                         // Wait for that specific slot, otherwise its delayed load can
@@ -778,6 +872,8 @@ namespace hc::plugins
                             const auto Slot = Slots[0].toObject();
                             if (Slot["hostSlot"].toBool() && QFileInfo(Slot["path"].toString()).absoluteFilePath().compare(
                                 QFileInfo(QString::fromStdString(Lease->LocalPath())).absoluteFilePath(), Qt::CaseInsensitive) == 0) {
+                                // The selection moved on. The slot exists, so its replacement can close it even while it loads.
+                                if (State->Replaced()) { Replaced = true; break; }
                                 if (!Slot["error"].toString().isEmpty()) return Error{ErrorCategory::Unavailable, Slot["error"].toString().toStdString()};
                                 // EPUB needs the presented native surface to finish its first frame.
                                 // Its immutable input and matching hash are stable before rendering.
@@ -797,9 +893,12 @@ namespace hc::plugins
                         }
                         if (auto Stop = Context.Check({"document"})) return *Stop;
                         if (Watch.Stalled(Current.Value(), {}, PollTime)) return Error{ErrorCategory::Unavailable, "document-initial-slot-timeout"};
-                        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                        // The helper signals a changed document. The time limit covers what it does not announce.
+                        WaitForSingleObject(State->wake_.Get(), 20);
                     }
                     WaitTrace.reset();
+                    if (Replaced) ReplacedLease = Lease;
+                    else {
                     const bool ReadOnlyBook = DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry));
                     auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Options.writer_;
                     if (!ReadOnlyBook && !Writer && (Entry->locator_.kind_ == LocatorKind::Local || Entry->locator_.kind_ == LocatorKind::Smb) && !(Entry->attributes_ & 1u))
@@ -815,6 +914,7 @@ namespace hc::plugins
                     auto Bound = UiCall([&](OperationContext Calls) { return Document->Call("OpenDocuments", {{"documents", QJsonArray{QJsonObject{{"path", QString::fromStdString(Lease->LocalPath())},
                         {"displayName", QString::fromUtf8(Entry->name_)}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",ReadOnlyBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
                     if (!Bound.HasValue()) return Bound.Failure();
+                    }
                     std::lock_guard Lock(State->mutex_); State->details_.documentChannel_ = true;
                 }
                 const auto HostState = Host->Snapshot();
@@ -826,7 +926,7 @@ namespace hc::plugins
                     State->details_.viewer_.provider_ = std::string(Dopus ? "dopus-viewer." : "wlx.") + Options.approval_.reviewed_.id_;
                     State->details_.selectedCandidate_ = Index; State->commands_ = Probe.Value()["commands"].toBool();
                     State->details_.directOriginal_ = DirectOriginal;
-                    State->search_ = Probe.Value()["search"].toBool();
+                    State->search_ = Probe.Value()["search"].toBool(); State->publish();
                 }
                 return true;
             };
@@ -866,16 +966,36 @@ namespace hc::plugins
             // Limit the faster poll to the first few frames of each open.
             auto FastUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
             OperationContext Calls; Calls.stopToken_ = Context.stopToken_;
+            // The viewer signals changes and input, so an idle document needs no steady poll. Scrolling and
+            // similar view changes are not announced: follow them for a moment after the last signal.
+            using Clock = std::chrono::steady_clock;
+            auto FollowUntil = Clock::now() + std::chrono::milliseconds(500), Polled = Clock::time_point{};
+            bool Working = true;
+            const auto WaitForWork = [&] {
+                const auto Now = Clock::now();
+                const bool Opening = Document && Now < FastUntil;
+                const auto Period = std::chrono::milliseconds(Opening ? 10 : !Document || Working || Now < FollowUntil ? 50 : 250);
+                // A document that changes continuously must not turn every change into a full state copy.
+                const auto Earliest = Polled + std::chrono::milliseconds(Opening || Working ? 8 : 30);
+                auto Until = Now + Period;
+                for (;;) {
+                    { std::lock_guard Lock(State->mutex_); if (State->working()) return; }
+                    const auto Left = std::chrono::ceil<std::chrono::milliseconds>(Until - Clock::now()).count();
+                    if (Left <= 0 || WaitForSingleObject(State->wake_.Get(), DWORD(Left)) != WAIT_OBJECT_0) return;
+                    if (!Document) continue;
+                    FollowUntil = Clock::now() + std::chrono::milliseconds(500);
+                    Until = std::min(Until, Earliest);
+                }
+            };
             while (!State->stop_.stop_requested())
             {
+                WaitForWork();
                 std::optional<std::pair<std::uint32_t, std::uint32_t>> Resize;
                 QJsonObject TextFont;
                 std::optional<QJsonObject> InputBinding;
                 std::optional<HostedViewerSession::State::Command> Command; bool Focus = false;
                 {
-                    std::unique_lock Lock(State->mutex_);
-                    const bool Opening = Document && std::chrono::steady_clock::now() < FastUntil;
-                    State->changed_.wait_for(Lock, std::chrono::milliseconds(Opening ? 10 : 50), [&] { return State->stop_.stop_requested() || State->size_ || State->focus_ || State->inputBinding_ || !State->queue_.empty(); });
+                    std::lock_guard Lock(State->mutex_);
                     if (State->stop_.stop_requested()) break;
                     Resize = std::exchange(State->size_, {}); Focus = std::exchange(State->focus_, false);
                     if (Resize && Selected->approval_.reviewed_.format_ == PluginFormat::DopusViewer) TextFont = State->textFont_;
@@ -901,7 +1021,7 @@ namespace hc::plugins
                     if (Done) ExternalDraft->setAutoRemove(true);
                     std::lock_guard Lock(State->mutex_);
                     State->details_.externalArchiveClosed_ = true; State->details_.externalArchiveDone_ = Done;
-                    State->details_.commandSequence_ = Command->sequence_; State->details_.commandError_ = Error;
+                    State->details_.commandSequence_ = Command->sequence_; State->details_.commandError_ = Error; State->publish();
                     continue;
                 }
                 if (!Host) continue;
@@ -918,14 +1038,15 @@ namespace hc::plugins
                     Result<QJsonObject> Result = QJsonObject{};
                     if (Command->command_ == 6) Result = Document->Execute(Command->document_, Calls);
                     else {
-                        QJsonArray Inputs;
+                        QJsonArray Inputs; const bool Replacing = HostedViewerSession::State::Replaces(*Command);
+                        auto Reading = Calls; if (Replacing && State->replaceable_) Reading.stopToken_ = State->BeginInput();
                         for (const auto& Input : Command->inputs_) {
                             PreparationStage("materialize");
                             const bool DirectBook=bool(ArchiveBroker) && IsDirectBook(Input.source_->Describe());
                             const bool DirectImage=bool(ArchiveBroker) && IsDirectNative(Input.source_->Describe());
                             if(!DirectBook && !DirectImage && !Materializer){auto Created=Factory();if(!Created.HasValue()){Result=Created.Failure();break;}Materializer=std::move(Created.Value());}
                             hc::document::ImageTraceSpan PrepareTrace("viewer.prepare-input",QString::fromUtf8(Input.source_->Describe().locator_.root_));
-                            auto Materialized = DirectBook?BorrowBook(Input.source_,Calls):DirectImage?BorrowNative(Input.source_,Calls):Materializer->Materialize({Input.source_, {}, {}}, PreparationContext(Calls, Input.source_->Describe())).get();
+                            auto Materialized = DirectBook?BorrowBook(Input.source_,Reading):DirectImage?BorrowNative(Input.source_,Reading):Materializer->Materialize({Input.source_, {}, {}}, PreparationContext(Reading, Input.source_->Describe())).get();
                             ClearPreparation();
                             if (!Materialized.HasValue()) { Result = Materialized.Failure(); break; }
                             const auto Entry = Input.source_->Describe();
@@ -942,21 +1063,26 @@ namespace hc::plugins
                                 {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", ReadPrefix(Input.source_)}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
                                 {"archiveFolder", Document->HasArchiveFolder(Token)}});
                         }
-                        if (Result.HasValue() && Command->parameter_ == 1) {
-                            const auto Current = Document->Call("DocumentState", {}, {}, {}, Calls);
-                            if (!Current.HasValue()) Result = Current.Failure();
-                            else for (const auto& Item : Current.Value()["documents"].toArray()) {
-                                auto Closed = Document->Execute({{"action", "close"}, {"documentId", Item.toObject()["documentId"]}}, Calls);
-                                if (!Closed.HasValue()) { Result = Closed.Failure(); break; }
+                        // A newer selection is already queued. Nothing of this one was opened and its end is not an error.
+                        const bool Superseded = Replacing && State->Replaced();
+                        if (Superseded) Result = QJsonObject{};
+                        else {
+                            PreparationStage("content");
+                            // The viewer closes the previous documents and opens the new ones in one step:
+                            // no empty window is painted between them.
+                            if (Result.HasValue()) Result = Document->Call("OpenDocuments", Replacing
+                                ? QJsonObject{{"documents", Inputs}, {"replace", true}} : QJsonObject{{"documents", Inputs}}, {}, {}, Calls);
+                            if (Result.HasValue() && Replacing) {
+                                // The first document was never bound; its input was only kept until it closed.
+                                ReplacedLease.reset();
+                                if (!Command->inputs_.empty()) {
+                                    std::lock_guard Lock(State->mutex_);
+                                    State->details_.viewer_.source_ = Command->inputs_.front().source_->Describe();
+                                    State->details_.viewer_.bytesRead_ = State->details_.viewer_.source_.size_;
+                                }
                             }
                         }
-                        PreparationStage("content");
-                        if (Result.HasValue()) Result = Document->Call("OpenDocuments", {{"documents", Inputs}}, {}, {}, Calls);
-                        if (Result.HasValue() && Command->parameter_ == 1) {
-                            std::lock_guard Lock(State->mutex_);
-                            State->details_.viewer_.source_ = Command->inputs_.front().source_->Describe();
-                            State->details_.viewer_.bytesRead_ = State->details_.viewer_.source_.size_;
-                        }
+                        if (Replacing && State->replaceable_) State->EndInput();
                     }
                     std::lock_guard Lock(State->mutex_); State->details_.commandSequence_ = Command->sequence_;
                     // Publish no old bootstrap state with the new completion
@@ -966,7 +1092,7 @@ namespace hc::plugins
                         FastUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
                     }
                     State->details_.commandError_ = Result.HasValue() ? std::optional<Error>{} : Result.Failure();
-                    State->details_.documentReply_ = Result.HasValue() ? Result.Value() : QJsonObject{};
+                    State->details_.documentReply_ = Result.HasValue() ? Result.Value() : QJsonObject{}; State->publish();
                 }
                 else if (Command)
                 {
@@ -981,11 +1107,18 @@ namespace hc::plugins
                     auto Current = Document->Poll(Calls, Materializer.get(), ArchiveBroker.get()); if (!Current.HasValue()) return Current.Failure();
                     const bool Empty = Current.Value()["documents"].toArray().isEmpty();
                     if (Empty && !ArchiveIdle && ArchiveBroker) ArchiveBroker->Clear();
-                    ArchiveIdle = Empty;
-                    std::lock_guard Lock(State->mutex_); State->details_.documentState_ = Current.Value();
+                    ArchiveIdle = Empty; Polled = Clock::now();
+                    const auto& Value = Current.Value();
+                    Working = !Value["idle"].toBool() || !Value["pendingSaves"].toArray().isEmpty()
+                        || !Value["clipboard"].toObject().isEmpty() || !Value["editRequest"].toObject().isEmpty();
+                    for (const auto& Item : Value["documents"].toArray()) {
+                        const auto Tab = Item.toObject();
+                        Working |= Tab["loading"].toBool() || Tab["saving"].toBool() || !Tab["archiveImageStep"].toObject().isEmpty();
+                    }
+                    std::lock_guard Lock(State->mutex_); State->details_.documentState_ = Value;
                 }
                 HostState = Host->Snapshot();
-                { std::lock_guard Lock(State->mutex_); State->details_.host_ = HostState; }
+                { std::lock_guard Lock(State->mutex_); State->details_.host_ = HostState; State->publish(); }
                 if (!HostState.running_) return HostState.failure_.value_or(Error{ErrorCategory::Unavailable, "host-exited", {"wlx"}});
             }
             return Unit{};
@@ -1001,7 +1134,7 @@ namespace hc::plugins
               { std::lock_guard Lock(State->mutex_); State->details_.host_ = FinalHost; State->observation_ = {}; }
             Host.reset();
         }
-        ArchiveBroker.reset(); Document.reset(); Lease.reset(); Source.reset();
+        ArchiveBroker.reset(); Document.reset(); Lease.reset(); ReplacedLease.reset(); Source.reset();
         if (Materializer)
         {
             try

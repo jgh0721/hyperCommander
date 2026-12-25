@@ -160,7 +160,20 @@ async function connect(channel) {
         });
         return;
     }
-    const meta=await call(load,'PendingOpen');
+    // The page can be loaded before a document exists. Connect before the first query so that
+    // an input admitted in between is not missed.
+    async function pending() {
+        let wake;
+        const admission = new Promise(resolve => { wake = resolve; });
+        load.OpenAvailable.connect(wake);
+        try {
+            const meta = await call(load,'PendingOpen');
+            if (meta.version !== undefined) return meta;
+            await admission;
+            return await call(load,'PendingOpen');
+        } finally { load.OpenAvailable.disconnect(wake); }
+    }
+    const meta=await pending();
     const keys=['version','format','documentId','documentGeneration','bindingOwner','bindingGeneration','epoch','operation'];
     const identity=Object.fromEntries(keys.map(key=>[key,meta[key]]));
     const report=(type,fields={})=>call(load,'Report',JSON.stringify({...identity,type,...fields}));

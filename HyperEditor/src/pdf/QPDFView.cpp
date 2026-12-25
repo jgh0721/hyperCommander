@@ -10,8 +10,6 @@
 #include <fmstyle/ThemeManager.h>
 
 #include <fpdfview.h>
-#include <fpdf_progressive.h>
-#include <QElapsedTimer>
 #include <fpdf_annot.h>
 #include <fpdf_formfill.h>
 #include <fpdf_save.h>
@@ -56,21 +54,11 @@
 #include <algorithm>
 #include <QTemporaryFile>
 #include <climits>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <utility>
-
-// Progressive PDFium calls execute on the GUI/owner thread. Each render owns
-// an immutable document snapshot, so edits or close cannot invalidate a paused page.
-struct PdfRenderTask {
-    QByteArray bytes;
-    std::shared_ptr<QTemporaryFile> backing;
-    FPDF_DOCUMENT document=nullptr;FPDF_PAGE page=nullptr;FPDF_BITMAP bitmap=nullptr;
-    QImage image;QElapsedTimer budget;IFSDK_PAUSE pause{};int index=-1,status=FPDF_RENDER_FAILED;qreal scale=1;
-    PdfRenderTask(){pause.version=1;pause.user=this;pause.NeedToPauseNow=[](IFSDK_PAUSE* p)->FPDF_BOOL{return static_cast<PdfRenderTask*>(p->user)->budget.elapsed()>=8;};}
-    ~PdfRenderTask(){if(page)FPDF_RenderPage_Close(page);if(bitmap)FPDFBitmap_Destroy(bitmap);if(page)FPDF_ClosePage(page);if(document)FPDF_CloseDocument(document);}
-};
 
 void InitializeDocumentPdfium();
 namespace {
@@ -104,13 +92,56 @@ namespace
 {
     constexpr QSize ThumbnailSize(180, 160);
 
+    // 이보다 작은 쪽은 통째로, 큰 쪽은 격자로 나눠 보이는 조각만 그린다.
+    constexpr qint64 WholePagePixels = 4ll * 1024 * 1024;
+    constexpr int TileSide = 512;
+    // 한 번에 그리는 비트맵의 상한.
+    constexpr qint64 JobPixels = 16ll * 1024 * 1024;
+    // 문서 하나가 붙드는 조각의 상한(KiB). 보이지 않는 문서는 적게 남긴다.
+    constexpr qsizetype TileCacheKiB = 128 * 1024, HiddenCacheKiB = 24 * 1024;
+    // 이만큼 쉬면 열어 둔 쪽과 그 안의 풀린 이미지를 놓는다.
+    constexpr int IdleReleaseMs = 10000;
+    // 첫 쪽이 나온 뒤 이만큼 머물러야 나머지를 준비한다. 파일을 빠르게 넘길 때 앞 문서의 일이 다음 문서를 막지 않게 한다.
+    constexpr int SettleMs = 80;
+    constexpr int HoverRetryMs = 30;
+    constexpr qreal PageGap = 24.0;
+    // 인쇄는 이 해상도까지 그린다. 그 위로는 비트맵만 커지고 차이가 보이지 않는다.
+    constexpr double PrintDpi = 600.0;
+
+    qint64 area(const QSize& Size) { return qint64(Size.width()) * Size.height(); }
+    QSize turned(const QSize& Size, int Rotation) { return Rotation % 180 ? Size.transposed() : Size; }
+    // 크기가 Size 인 그림을 시계 방향으로 돌렸을 때 Rect 가 가는 자리.
+    QRect turned(const QRect& Rect, const QSize& Size, int Rotation)
+    {
+        switch (Rotation) {
+            case 90:  return {Size.height() - Rect.y() - Rect.height(), Rect.x(), Rect.height(), Rect.width()};
+            case 180: return {Size.width() - Rect.x() - Rect.width(), Size.height() - Rect.y() - Rect.height(), Rect.width(), Rect.height()};
+            case 270: return {Rect.y(), Size.width() - Rect.x() - Rect.width(), Rect.height(), Rect.width()};
+            default:  return Rect;
+        }
+    }
+    // Shown(돌린 좌표)에 걸치는 조각들. 돌리기 전 좌표로 돌려준다.
+    QList<QRect> tilesUnder(const QRect& Shown, const QSize& Pixels, int Rotation)
+    {
+        const QRect Page(QPoint(), Pixels);
+        const QRect Wanted = turned(Shown, turned(Pixels, Rotation), (360 - Rotation) % 360) & Page;
+        if (Wanted.isEmpty()) return {};
+        if (area(Pixels) <= WholePagePixels) return {Page};
+        QList<QRect> Tiles;
+        for (int Y = Wanted.top() / TileSide; Y <= Wanted.bottom() / TileSide; ++Y)
+            for (int X = Wanted.left() / TileSide; X <= Wanted.right() / TileSide; ++X)
+                Tiles.append(QRect(X * TileSide, Y * TileSide, TileSide, TileSide) & Page);
+        return Tiles;
+    }
+    qint64 kib(const QRect& Tile) { return 1 + area(Tile.size()) * 4 / 1024; }
+
     // Marks the page on screen with an accent frame on the selection colour. It follows the
     // view's current page rather than the list selection, which a click can clear.
     class ThumbnailDelegate final : public QStyledItemDelegate
     {
     public:
-        ThumbnailDelegate(const int& CurrentPage, const QCache<int, QPixmap>& Thumbnails, QObject* Parent)
-            : QStyledItemDelegate(Parent), currentPage_(CurrentPage), thumbnails_(Thumbnails) {}
+        ThumbnailDelegate(const int& CurrentPage, const QCache<int, QPixmap>& Thumbnails, std::function<void()> Missing, QObject* Parent)
+            : QStyledItemDelegate(Parent), currentPage_(CurrentPage), thumbnails_(Thumbnails), missing_(std::move(Missing)) {}
 
         QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex&) const override
         {
@@ -135,6 +166,7 @@ namespace
             QRect LabelRect(Content.left(), Content.top() + (Content.height() - LabelHeight) / 2,
                             Content.width(), LabelHeight);
             const auto* Thumbnail = thumbnails_.object(Index.row());
+            if (!Thumbnail) missing_();
             if (Thumbnail && !Thumbnail->isNull() && Content.width() > 0) {
                 const QSizeF Bounds(qMin(Content.width(), ThumbnailSize.width()), ThumbnailSize.height());
                 const QSize Size = Thumbnail->deviceIndependentSize().scaled(Bounds, Qt::KeepAspectRatio)
@@ -159,6 +191,7 @@ namespace
         static constexpr int PadX = 8, PadY = 6, LabelGap = 4;
         const int& currentPage_;
         const QCache<int, QPixmap>& thumbnails_;
+        const std::function<void()> missing_;
     };
 }
 
@@ -205,9 +238,12 @@ void QPDFView::setupUI()
     connect(m_scrollArea->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{
         if(m_viewMode!=ContinuousScroll || continuousScrolling_ || continuousPages_.isEmpty())return;
         auto* bar=m_scrollArea->verticalScrollBar();
-        continuousTop_=bar->maximum()>0?double(bar->value())/bar->maximum()*qMax(0.,continuousHeight_-m_scrollArea->viewport()->height()):0;
+        const qreal top=bar->maximum()>0?double(bar->value())/bar->maximum()*qMax(0.,continuousHeight_-m_scrollArea->viewport()->height()):0;
+        forward_=top>=continuousTop_;continuousTop_=top;
         continuousScrollChanged();
     });
+    for (auto* Bar : {m_scrollArea->verticalScrollBar(), m_scrollArea->horizontalScrollBar()})
+        connect(Bar, &QScrollBar::valueChanged, this, &QPDFView::requestSchedule);
 
     // 사이드바 탭 (썸네일 + 목차)
     // List mode gives each page a full row for centring, hit testing and keyboard navigation.
@@ -215,12 +251,13 @@ void QPDFView::setupUI()
     m_thumbList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_thumbList->setUniformItemSizes(true);
     m_thumbList->setObjectName(QStringLiteral("pdfThumbnails"));
-    m_thumbList->setItemDelegate(new ThumbnailDelegate(m_currentPage, thumbnails_, m_thumbList));
+    m_thumbList->setItemDelegate(new ThumbnailDelegate(m_currentPage, thumbnails_, [this] { requestSchedule(); }, m_thumbList));
     m_thumbList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_thumbList, &QWidget::customContextMenuRequested, this, &QPDFView::showThumbnailContextMenu);
     m_bookmarkTree->setHeaderHidden(true);
     m_bookmarkTree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_bookmarkTree, &QWidget::customContextMenuRequested, this, &QPDFView::showBookmarkContextMenu);
+    m_bookmarkTree->installEventFilter(this);
     m_sidebarTabs->addTab(m_thumbList, tr("썸네일"));
     m_sidebarTabs->addTab(m_bookmarkTree, tr("목차"));
     // The styles answer AlignLeft for SH_TabBar_Alignment; a sheet rule is the supported override.
@@ -245,10 +282,17 @@ void QPDFView::setupUI()
     m_textSelectionBand->hide();
     m_horizontalScrollAnimation = new QPropertyAnimation(m_scrollArea->horizontalScrollBar(), "value", this);
     m_verticalScrollAnimation = new QPropertyAnimation(m_scrollArea->verticalScrollBar(), "value", this);
-    m_thumbnailTimer = new QTimer(this);
-    m_thumbnailTimer->setSingleShot(false);
-    connect(m_thumbnailTimer, &QTimer::timeout, this, &QPDFView::generateNextThumbnail);
-
+    settleTimer_ = new QTimer(this);
+    settleTimer_->setSingleShot(true);
+    settleTimer_->setInterval(SettleMs);
+    connect(settleTimer_, &QTimer::timeout, this, &QPDFView::settle);
+    idleTimer_ = new QTimer(this);
+    idleTimer_->setSingleShot(true);
+    idleTimer_->setInterval(IdleReleaseMs);
+    connect(idleTimer_, &QTimer::timeout, this, [this] {
+        if (session_) session_->ReleasePages();
+        if (PdfiumLock Hold(PdfiumLock::Try); Hold) closeTextPage();
+    });
 
     m_splitter->addWidget(m_sidebarTabs);
     m_splitter->addWidget(m_scrollArea);
@@ -306,7 +350,6 @@ void QPDFView::closeFile()
 
 void QPDFView::closeFileInternal(bool emitSignals)
 {
-    cancelPageRender();
     if (m_closeFileInProgress) {
         qDebug().noquote() << "[QPDFView] closeFile reentry ignored" << this << "file=" << m_filePath;
         return;
@@ -333,22 +376,23 @@ void QPDFView::closeFileInternal(bool emitSignals)
                        << "doc=" << m_document
                        << "pages=" << m_pageCount;
 
-    if (m_horizontalScrollAnimation) {
-        m_horizontalScrollAnimation->stop();
-        m_horizontalScrollAnimation->setTargetObject(nullptr);
-    }
-    if (m_verticalScrollAnimation) {
-        m_verticalScrollAnimation->stop();
-        m_verticalScrollAnimation->setTargetObject(nullptr);
-    }
-    if (m_thumbnailTimer)
-        m_thumbnailTimer->stop();
-    m_pageCache.clear();
+    // 대상은 떼지 않는다. 새 문서를 열 때도 여기를 지나므로 떼면 찾은 곳으로 스크롤하지 못한다.
+    for (auto* Animation : {m_horizontalScrollAnimation, m_verticalScrollAnimation})
+        if (Animation) Animation->stop();
+    for (auto* Timer : {settleTimer_, idleTimer_})
+        if (Timer) Timer->stop();
+    hoverRetry_.reset();
+    // 하던 그리기와 찾기는 여기서 끝난다. 작업 스레드는 제 문서를 스스로 닫으므로 기다리지 않는다.
+    session_.reset();
+    tiles_.clear(); revisions_.clear(); renderFailed_.clear();
+    layoutScale_ = 0; visiblePending_ = false; forward_ = true;
+    sourceStale_ = settled_ = firstPainted_ = false;
+    searching_ = false; pendingSteps_.clear();
     clearSearchHighlights();
     clearSelectionState();
     m_formManager->closeForm();
     m_annotationManager.setDocument(nullptr);
-    if (m_document) { FPDF_CloseDocument(m_document); m_document = nullptr; }
+    if (m_document) { PdfiumLock Hold; closeTextPage(); FPDF_CloseDocument(m_document); m_document = nullptr; }
     m_fileData.clear();
     pdfBacking_.reset();
     originalHash_.clear();
@@ -359,13 +403,12 @@ void QPDFView::closeFileInternal(bool emitSignals)
     m_viewRotation = 0; m_previousLocation = -1;
     m_searchPage = 0; m_searchMatchStart = -1; m_searchMatchCount = 0;
     m_searchResultIndex = -1; m_searchResultTotal = 0;
-    m_nextThumbnailPage = 0;
     m_annotationTool = AnnotationNone;
     m_annotationDragging = false;
     m_annotationAnchorPage = -1;
     m_annotationInkPoints.clear();
     m_filePath.clear();
-    if (m_pageLabel)    m_pageLabel->clear();
+    if (m_pageLabel)    m_pageLabel->update();
     if (m_thumbList)    m_thumbList->clear();
     if (m_bookmarkTree) m_bookmarkTree->clear();
     if (emitSignals)
@@ -453,9 +496,8 @@ bool QPDFView::opensFileAsynchronously() const
 void QPDFView::setTheme(Theme theme)
 {
     QBaseView::setTheme(theme);
-    m_pageCache.clear();
-    if (m_document && m_pageCount > 0)
-        renderCurrentPage();
+    // 쪽 그림은 테마와 무관하다. 바탕과 표시만 다시 칠한다.
+    m_pageLabel->update();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -474,14 +516,13 @@ void QPDFView::showPage(int page, bool jump)
     const int Step = m_viewMode == TwoPageSpread ? 2 : 1;
     if (jump && page != m_currentPage && (qAbs(page - m_currentPage) > Step || page == 0 || page == m_pageCount - 1))
         m_previousLocation = m_currentPage;
+    if (page != m_currentPage) forward_ = page > m_currentPage;
     m_currentPage = page;
     if(m_viewMode==ContinuousScroll && page<continuousPages_.size()){
-        cancelPageRender();requestPageImage(page,continuousScale_);
-        setContinuousOffset(continuousPages_[page].top());
+        renderFailed_.clear();setContinuousOffset(continuousPages_[page].top());requestSchedule();
         emit pageChanged(page+1,m_pageCount);emit viewStateChanged();return;
     }
-    m_pageCache.clear();
-    renderCurrentPage();
+    relayout();
     emit pageChanged(m_currentPage + 1, m_pageCount);
     emit viewStateChanged();
 }
@@ -491,8 +532,7 @@ void QPDFView::previousPage() { showPage(m_currentPage - (m_viewMode == TwoPageS
 void QPDFView::setZoomMode(ZoomMode mode)
 {
     m_zoomMode = mode;
-    m_pageCache.clear();
-    renderCurrentPage();
+    relayout();
     emit viewStateChanged();
 }
 
@@ -501,8 +541,7 @@ void QPDFView::setZoomLevel(qreal pct)
     // Product zoom range is 10–800 %; menus, popups and the wheel all pass through here.
     m_zoomLevel = qBound(10.0, pct, 800.0);
     m_zoomMode = CustomZoom;
-    m_pageCache.clear();
-    renderCurrentPage();
+    relayout();
     emit viewStateChanged();
 }
 QPDFView::ZoomMode QPDFView::zoomMode() const { return m_zoomMode; }
@@ -535,8 +574,7 @@ void QPDFView::setViewMode(ViewMode mode)
     if (m_viewMode == TwoPageSpread && (m_currentPage % 2) != 0)
         --m_currentPage;
 
-    m_pageCache.clear();
-    renderCurrentPage();
+    relayout();
     emit pageChanged(m_currentPage + 1, m_pageCount);
     emit viewStateChanged();
 }
@@ -548,8 +586,7 @@ void QPDFView::setSpreadReadingDirection(SpreadReadingDirection direction)
         return;
 
     m_spreadReadingDirection = direction;
-    m_pageCache.clear();
-    renderCurrentPage();
+    relayout();
     emit viewStateChanged();
 }
 
@@ -565,10 +602,9 @@ void QPDFView::setViewRotation(int Degrees)
     if (Rotation == m_viewRotation)
         return;
     m_viewRotation = Rotation;
-    m_pageCache.clear();
     thumbnails_.clear();
     m_thumbList->viewport()->update();
-    renderCurrentPage();
+    relayout();
     emit viewStateChanged();
 }
 
@@ -580,13 +616,13 @@ int QPDFView::viewRotation() const
 void QPDFView::RotateCurrentPage(RotationAngle Angle)
 {
     if (!m_document) return;
-    auto Page=FPDF_LoadPage(m_document,m_currentPage); if (!Page) return;
-    FPDFPage_SetRotation(Page,(int(Angle)/90)%4); FPDF_ClosePage(Page);
-    // The page size changed, so the continuous layout and this page's thumbnail are stale.
-    pageSizes_.remove(m_currentPage);
-    maxPageSize_ = {};
-    continuousRotation_=-1; thumbnails_.remove(m_currentPage);
-    m_pageCache.clear(); setModifiedState(true); renderCurrentPage(); emit viewStateChanged();
+    {
+        PdfiumLock Hold; closeTextPage();
+        auto Page=FPDF_LoadPage(m_document,m_currentPage); if (!Page) return;
+        FPDFPage_SetRotation(Page,(int(Angle)/90)%4); FPDF_ClosePage(Page);
+    }
+    invalidatePage(m_currentPage, true);
+    setModifiedState(true); relayout(); emit viewStateChanged();
 }
 
 QPDFView::RotationAngle QPDFView::currentPageRotation() const
@@ -597,9 +633,10 @@ QPDFView::RotationAngle QPDFView::currentPageRotation() const
 
 void QPDFView::setModifiedState(bool modified)
 {
-    if(modified){renderSnapshot_.clear();renderHasEdits_=true;}
+    if(modified){renderSnapshot_.clear();renderHasEdits_=true;sourceStale_=true;}
     matchesValid_ = false;
     cachedMatches_.clear();
+    if (searching_) startSearch();
     m_modified=modified; emit modifiedChanged(modified); emit ContentChanged();
 }
 
@@ -636,7 +673,7 @@ PDFAnnotationManager::PdfRect QPDFView::toAnnotationRect(const PdfRect& rect) co
     return {rect.left, rect.right, rect.bottom, rect.top};
 }
 
-bool QPDFView::commitAnnotationChange(bool success)
+bool QPDFView::commitAnnotationChange(bool success, int page)
 {
     if (!success)
         return false;
@@ -647,9 +684,9 @@ bool QPDFView::commitAnnotationChange(bool success)
     m_annotationInkPoints.clear();
     if (m_textSelectionBand)
         m_textSelectionBand->hide();
-    m_pageCache.clear();
-    renderCurrentPage();
+    invalidatePage(page, false);
     setModifiedState(true);
+    renderCurrentPage();
     updateCopyAvailability();
     return true;
 }
@@ -677,7 +714,7 @@ bool QPDFView::addMarkupAnnotationFromRect(int pageIndex, const PdfRect& rect)
                                                                     subtype,
                                                                     toAnnotationRect(rect),
                                                                     m_annotationColor,
-                                                                    m_annotationThickness));
+                                                                    m_annotationThickness), pageIndex);
 }
 
 bool QPDFView::addFreeTextAnnotationFromRect(int pageIndex, const PdfRect& rect)
@@ -699,7 +736,7 @@ bool QPDFView::addFreeTextAnnotationFromRect(int pageIndex, const PdfRect& rect)
                                                                   text,
                                                                   m_annotationFont,
                                                                   m_annotationFontSize,
-                                                                  m_annotationColor));
+                                                                  m_annotationColor), pageIndex);
 }
 
 bool QPDFView::addNoteAnnotationAt(int pageIndex, const QPointF& pdfPoint)
@@ -716,7 +753,7 @@ bool QPDFView::addNoteAnnotationAt(int pageIndex, const QPointF& pdfPoint)
     return commitAnnotationChange(m_annotationManager.addTextNote(pageIndex,
                                                                   pdfPoint,
                                                                   text,
-                                                                  m_annotationColor));
+                                                                  m_annotationColor), pageIndex);
 }
 
 bool QPDFView::hasTextSelection() const
@@ -757,49 +794,11 @@ bool QPDFView::hasImageSelection() const
 // ═══════════════════════════════════════════════════════════
 // 렌더링
 // ═══════════════════════════════════════════════════════════
-QImage QPDFView::renderPageToImage(int pageIndex, qreal scale)
+// 찾은 곳과 선택은 쪽 그림에 굽지 않고 그 위에 그린다. 표시가 바뀌어도 쪽을 다시 그리지 않는다.
+// painter 의 원점은 쪽의 왼쪽 위이고 scale 은 그 좌표계의 배율이다.
+void QPDFView::paintMarks(QPainter& painter, int pageIndex, qreal scale) const
 {
-    if (!m_document || pageIndex < 0 || pageIndex >= m_pageCount) return {};
-    FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-    if (!page) return {};
-
-    if (!qIsFinite(scale) || scale <= 0.0)
-        scale = 1.0;
-
-    const double Width=FPDF_GetPageWidth(page)*scale,Height=FPDF_GetPageHeight(page)*scale;
-    if(!qIsFinite(Width)||!qIsFinite(Height)||Width<=0||Height<=0||Width>16384||Height>16384){FPDF_ClosePage(page);return {};}
-    int w = qMax(1, static_cast<int>(Width));
-    int h = qMax(1, static_cast<int>(FPDF_GetPageHeight(page) * scale));
-
-    if(std::uint64_t(w)*h>16*1024*1024){FPDF_ClosePage(page);return {};}
-    QImage img(w, h, QImage::Format_ARGB32);
-    if(img.isNull()){FPDF_ClosePage(page);return {};}
-    img.fill(Qt::white);
-
-    FPDF_BITMAP bitmap = FPDFBitmap_CreateEx(w, h, FPDFBitmap_BGRA, img.bits(), static_cast<int>(img.bytesPerLine()));
-    if(!bitmap){FPDF_ClosePage(page);return {};}
-    FPDF_RenderPageBitmap(bitmap, page, 0, 0, w, h, 0, FPDF_ANNOT | FPDF_PRINTING);
-
-    if (m_formManager->handle())
-        FPDF_FFLDraw(m_formManager->handle(), bitmap, page, 0, 0, w, h, 0, FPDF_ANNOT);
-
-    FPDFBitmap_Destroy(bitmap);
-
-    FPDF_ClosePage(page);
-    return decoratePageImage(std::move(img),pageIndex,scale);
-}
-QImage QPDFView::decoratePageImage(QImage img,int pageIndex,qreal scale)
-{
-    // Pages render upright; the view rotation turns the bitmap (quarter turns take QImage's
-    // lossless fast path) and the overlay mapping below follows the same rotation.
-    if (m_viewRotation != 0) {
-        QTransform transform;
-        transform.rotate(m_viewRotation);
-        img = img.transformed(transform, Qt::SmoothTransformation);
-    }
-
-    QPainter overlayPainter(&img);
-    overlayPainter.setRenderHint(QPainter::Antialiasing);
+    painter.setRenderHint(QPainter::Antialiasing);
 
     for (const SearchResult& result : m_searchHighlights) {
         if (result.pageIndex != pageIndex)
@@ -810,29 +809,26 @@ QImage QPDFView::decoratePageImage(QImage img,int pageIndex,qreal scale)
             : ThemeManager::instance().color(QStringLiteral("pdf.searchHighlight"));
         QColor borderColor = fillColor;
         borderColor.setAlpha(qMin(255, qMax(160, fillColor.alpha() + 90)));
-        overlayPainter.setPen(QPen(borderColor, 2));
-        overlayPainter.setBrush(fillColor);
+        painter.setPen(QPen(borderColor, 2));
+        painter.setBrush(fillColor);
         for (const PdfRect& rect : result.rects)
-            overlayPainter.drawRect(mapPdfRectToImageRect(rect, pageIndex, scale));
+            painter.drawRect(mapPdfRectToImageRect(rect, pageIndex, scale));
     }
 
     if (m_selectedTextPage == pageIndex && m_selectedTextBounds.isValid()) {
         QColor textSelection = ThemeManager::instance().color(QStringLiteral("pdf.textSelection"));
         QColor textSelectionBorder = textSelection;
         textSelectionBorder.setAlpha(qMin(255, qMax(180, textSelection.alpha() + 120)));
-        overlayPainter.setPen(QPen(textSelectionBorder, 2));
-        overlayPainter.setBrush(textSelection);
-        overlayPainter.drawRect(mapPdfRectToImageRect(m_selectedTextBounds, pageIndex, scale));
+        painter.setPen(QPen(textSelectionBorder, 2));
+        painter.setBrush(textSelection);
+        painter.drawRect(mapPdfRectToImageRect(m_selectedTextBounds, pageIndex, scale));
     }
 
     if (m_selectedImage.pageIndex == pageIndex && m_selectedImage.bounds.isValid()) {
-        overlayPainter.setPen(QPen(ThemeManager::instance().color(QStringLiteral("pdf.imageSelection")), 3));
-        overlayPainter.setBrush(Qt::NoBrush);
-        overlayPainter.drawRect(mapPdfRectToImageRect(m_selectedImage.bounds, pageIndex, scale));
+        painter.setPen(QPen(ThemeManager::instance().color(QStringLiteral("pdf.imageSelection")), 3));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(mapPdfRectToImageRect(m_selectedImage.bounds, pageIndex, scale));
     }
-    overlayPainter.end();
-
-    return img;
 }
 
 QSizeF QPDFView::pageSize(int pageIndex) const
@@ -844,6 +840,7 @@ QSizeF QPDFView::pageSize(int pageIndex) const
     if (Cached != pageSizes_.cend()) return Cached.value();
 
     FS_SIZEF Size{};
+    PdfiumLock Hold;
     if (!FPDF_GetPageSizeByIndexF(m_document, pageIndex, &Size)) return {};
     const QSizeF Result(Size.width, Size.height);
     pageSizes_.insert(pageIndex, Result);
@@ -881,7 +878,7 @@ QPointF QPDFView::mapPdfPointToImagePoint(const QPointF& pdfPoint, int pageIndex
     const qreal width = baseSize.width();
     const qreal height = baseSize.height();
 
-    // Clockwise view rotation, matching QTransform::rotate in decoratePageImage.
+    // Clockwise view rotation, matching how PDFRenderSession turns the rendered tiles.
     switch (m_viewRotation) {
         case 90:
             return {pdfPoint.y() * scale, pdfPoint.x() * scale};
@@ -952,60 +949,70 @@ QPDFView::PdfRect QPDFView::mapImageRectToPdfRect(const QRectF& imageRect, int p
 QList<QPDFView::PageViewportInfo> QPDFView::currentViewportPages(qreal& scaleRatio) const
 {
     QList<PageViewportInfo> pages;
-    scaleRatio = m_zoomLevel / 100.0;
-
-    if (!m_document || !m_pageLabel || !m_scrollArea) {
-        scaleRatio = 1.0;
+    scaleRatio = 1.0;
+    if (!m_document || !m_pageLabel || !m_scrollArea || layoutScale_ <= 0.0)
         return pages;
-    }
 
-    const QPixmap pixmap = m_pageLabel->pixmap();
-    if (m_viewMode != ContinuousScroll && pixmap.isNull()) {
-        scaleRatio = 1.0;
-        return pages;
-    }
-
-    const auto mapLabelRectToView = [this](const QRectF& labelRect) {
-        const QPoint topLeft = m_pageLabel->mapTo(this, labelRect.topLeft().toPoint());
-        return QRectF(topLeft, labelRect.size());
-    };
-
-    if (m_viewMode == ContinuousScroll) {
-        scaleRatio=continuousScale_;
-        for(int i=0;i<continuousPages_.size();++i)
-            if(continuousPages_[i].bottom()>=continuousTop_ && continuousPages_[i].top()<=continuousTop_+m_scrollArea->viewport()->height())
-                pages.append({i,mapLabelRectToView(continuousDisplayRect(i))});
-        return pages;
-    }
-
-    if (m_viewMode == TwoPageSpread) {
-        const int gap = 24;
-        const auto [leftPageIndex, rightPageIndex] = spreadPagePair(m_currentPage);
-        const QSizeF leftSize = rotatedPageSize(leftPageIndex) * scaleRatio;
-        const QSizeF rightSize = rotatedPageSize(rightPageIndex) * scaleRatio;
-        const qreal totalHeight = qMax(leftSize.height(), rightSize.height());
-        if (leftPageIndex >= 0 && leftSize.isValid() && !leftSize.isEmpty()) {
-            pages.append({leftPageIndex,
-                          mapLabelRectToView(QRectF(0.0, (totalHeight - leftSize.height()) / 2.0,
-                                                     leftSize.width(), leftSize.height()))});
-        }
-        if (rightPageIndex >= 0 && rightSize.isValid() && !rightSize.isEmpty()) {
-            const qreal leftWidth = leftSize.isValid() ? leftSize.width() : 0.0;
-            pages.append({rightPageIndex,
-                          mapLabelRectToView(QRectF(leftWidth + gap,
-                                                     (totalHeight - rightSize.height()) / 2.0,
-                                                     rightSize.width(), rightSize.height()))});
-        }
-        return pages;
-    }
-
-    const QSizeF size = rotatedPageSize(m_currentPage) * scaleRatio;
-    if (!size.isValid() || size.isEmpty()) {
-        scaleRatio = 1.0;
-        return pages;
-    }
-    pages.append({m_currentPage, mapLabelRectToView(QRectF(QPointF(0.0, 0.0), size))});
+    scaleRatio = layoutScale_;
+    pages = pagesIn(visibleArea());
+    for (PageViewportInfo& page : pages)
+        page.rect.moveTopLeft(m_pageLabel->mapTo(this, page.rect.topLeft().toPoint()));
     return pages;
+}
+
+qreal QPDFView::renderDpr() const { return m_pageLabel->devicePixelRatioF(); }
+
+QSize QPDFView::pagePixels(int page, qreal scale) const
+{
+    const QSizeF size = pageSize(page) * scale * renderDpr();
+    if (!qIsFinite(size.width()) || !qIsFinite(size.height()) || size.width() <= 0.0 || size.height() <= 0.0
+        || size.width() > INT_MAX / 2 || size.height() > INT_MAX / 2)
+        return {};
+    // 맞춤 배율로 되돌린 크기가 반올림 오차로 한 픽셀 줄지 않게 한다.
+    return {qMax(1, static_cast<int>(size.width() + 0.001)), qMax(1, static_cast<int>(size.height() + 0.001))};
+}
+
+QList<QPDFView::PageViewportInfo> QPDFView::placePages(int firstPage, qreal scale, QSizeF* canvas) const
+{
+    const qreal dpr = renderDpr();
+    const auto extent = [&](int page) {
+        return page < 0 ? QSizeF(0.0, 0.0) : QSizeF(turned(pagePixels(page, scale), m_viewRotation)) / dpr;
+    };
+    if (m_viewMode != TwoPageSpread) {
+        const QSizeF size = extent(firstPage);
+        if (canvas) *canvas = size;
+        return size.isEmpty() ? QList<PageViewportInfo>{} : QList<PageViewportInfo>{{firstPage, QRectF(QPointF(), size)}};
+    }
+
+    const auto [leftPage, rightPage] = spreadPagePair(firstPage);
+    const QSizeF left = extent(leftPage), right = extent(rightPage);
+    const qreal height = qMax(left.height(), right.height());
+    if (canvas) *canvas = QSizeF(left.width() + (rightPage >= 0 ? PageGap + right.width() : 0.0), height);
+    QList<PageViewportInfo> pages;
+    if (!left.isEmpty())
+        pages.append({leftPage, QRectF(QPointF(0.0, (height - left.height()) / 2.0), left)});
+    if (!right.isEmpty())
+        pages.append({rightPage, QRectF(QPointF(left.width() + PageGap, (height - right.height()) / 2.0), right)});
+    return pages;
+}
+
+QList<QPDFView::PageViewportInfo> QPDFView::pagesIn(const QRectF& area) const
+{
+    if (m_viewMode != ContinuousScroll)
+        return placePages(m_currentPage, layoutScale_);
+    QList<PageViewportInfo> pages;
+    const qreal shift = m_scrollArea->verticalScrollBar()->value() - continuousTop_;
+    auto at = std::lower_bound(continuousPages_.cbegin(), continuousPages_.cend(), area.top() - shift,
+        [](const QRectF& rect, qreal top) { return rect.bottom() < top; });
+    for (; at != continuousPages_.cend() && at->top() + shift <= area.bottom(); ++at)
+        pages.append({int(at - continuousPages_.cbegin()), at->translated(0, shift)});
+    return pages;
+}
+
+QRectF QPDFView::visibleArea() const
+{
+    const QRect view(m_pageLabel->mapFrom(m_scrollArea->viewport(), QPoint()), m_scrollArea->viewport()->size());
+    return QRectF(view & m_pageLabel->rect());
 }
 
 bool QPDFView::mapViewPointToPage(const QPoint& viewPos, int* pageIndex, QPointF* pdfPoint) const
@@ -1025,42 +1032,6 @@ bool QPDFView::mapViewPointToPage(const QPoint& viewPos, int* pageIndex, QPointF
     return false;
 }
 
-QImage QPDFView::renderSpreadImage(int firstPageIndex, qreal scale)
-{
-    if (!m_document || firstPageIndex < 0 || firstPageIndex >= m_pageCount)
-        return {};
-
-    const int gap = 24;
-    const auto [leftPageIndex, rightPageIndex] = spreadPagePair(firstPageIndex);
-    const QImage left = leftPageIndex >= 0 ? requestPageImage(leftPageIndex, scale) : QImage();
-    if (left.isNull())
-        return {};
-
-    const bool hasRightPage = rightPageIndex >= 0 && rightPageIndex < m_pageCount;
-    const QImage right = hasRightPage ? requestPageImage(rightPageIndex, scale) : QImage();
-
-    const int width = left.width() + (hasRightPage ? gap + right.width() : 0);
-    const int height = qMax(left.height(), right.height());
-    if(std::uint64_t(qMax(1,width))*qMax(1,height)>16*1024*1024)return {};
-    QImage canvas(qMax(1, width), qMax(1, height), QImage::Format_ARGB32);
-    canvas.fill(ThemeManager::instance().color(QStringLiteral("pdf.pageGap")));
-
-    QPainter painter(&canvas);
-    const int leftY = (height - left.height()) / 2;
-    painter.drawImage(0, leftY, left);
-    if (hasRightPage) {
-        const int rightX = left.width() + gap;
-        const int rightY = (height - right.height()) / 2;
-        painter.drawImage(rightX, rightY, right);
-    }
-    painter.end();
-    return canvas;
-}
-
-QRectF QPDFView::continuousDisplayRect(int page) const
-{
-    return continuousPages_[page].translated(0,m_scrollArea->verticalScrollBar()->value()-continuousTop_);
-}
 void QPDFView::setContinuousOffset(qreal offset)
 {
     const auto span=qMax(0.,continuousHeight_-m_scrollArea->viewport()->height());
@@ -1077,9 +1048,9 @@ void QPDFView::continuousScrollChanged()
         [](const QRectF& rect,qreal top){return rect.bottom()<top;});
     if(it!=continuousPages_.cend()){
         const int page=int(it-continuousPages_.cbegin());
-        if(page!=m_currentPage){cancelPageRender();m_currentPage=page;emit pageChanged(page+1,m_pageCount);}
-        requestPageImage(page,continuousScale_);
+        if(page!=m_currentPage){m_currentPage=page;emit pageChanged(page+1,m_pageCount);}
     }
+    requestSchedule();
     m_pageLabel->update();emit viewStateChanged();
 }
 void QPDFView::layoutContinuousPages(qreal scale)
@@ -1091,7 +1062,7 @@ void QPDFView::layoutContinuousPages(qreal scale)
         const int anchor=m_currentPage;
         const bool anchored=continuousScale_>0 && anchor>=0 && anchor<continuousPages_.size();
         const qreal fraction=anchored?qBound(0.,(continuousTop_-continuousPages_[anchor].top())/qMax(1.,continuousPages_[anchor].height()),1.):0.;
-        m_pageCache.clear();continuousScale_=scale;continuousRotation_=m_viewRotation;continuousPages_.clear();
+        continuousScale_=scale;continuousRotation_=m_viewRotation;continuousPages_.clear();
         qreal width=1,y=0;
         for(int i=0;i<m_pageCount;++i){
             const auto size=rotatedPageSize(i)*scale;
@@ -1103,125 +1074,297 @@ void QPDFView::layoutContinuousPages(qreal scale)
         continuousHeight_=qMax(1.,y-24);
         if(anchor>=0 && anchor<continuousPages_.size())continuousTop_=continuousPages_[anchor].top()+fraction*continuousPages_[anchor].height();
     }
-    continuousScrolling_=true;m_pageLabel->clear();
+    continuousScrolling_=true;
     m_pageLabel->resize(qBound(1,qCeil(continuousWidth_),QWIDGETSIZE_MAX),qMax(1,int(qMin(qreal(QWIDGETSIZE_MAX),continuousHeight_))));
     setContinuousOffset(continuousTop_);continuousScrolling_=false;
     m_pageLabel->update();
 }
-void QPDFView::paintContinuousPages(const QRect& region)
+void QPDFView::paintPages(const QRect& region)
 {
     QPainter painter(m_pageLabel);
-    painter.fillRect(region,ThemeManager::instance().color(QStringLiteral("pdf.pageGap")));
-    const auto Offset = m_scrollArea->verticalScrollBar()->value() - continuousTop_;
-    const auto First = std::lower_bound(continuousPages_.cbegin(), continuousPages_.cend(), region.top() - Offset,
-        [](const QRectF& Rect, qreal Top) { return Rect.bottom() < Top; });
-    for (auto At = First; At != continuousPages_.cend() && At->top() + Offset <= region.bottom(); ++At) {
-        const int i = int(At - continuousPages_.cbegin());
-        const auto rect = At->translated(0, Offset);
-        if (!rect.intersects(region)) continue;
-        auto* cached=m_pageCache.object(i);
-        QImage page=cached?*cached:requestPageImage(i,continuousScale_);
-        if(page.isNull())continue;
-        if(!cached)m_pageCache.insert(i,new QImage(page),qMax(1,int(page.sizeInBytes()/1024)));
-        painter.drawImage(rect,page);
+    if (m_viewMode != SinglePage)
+        painter.fillRect(region, ThemeManager::instance().color(QStringLiteral("pdf.pageGap")));
+    if (layoutScale_ <= 0.0)
+        return;
+
+    // 배율이 정수가 아닌 화면에서도 조각이 픽셀에 딱 맞도록 장치 좌표에서 자리를 정한다.
+    const QTransform toDevice = painter.deviceTransform(), toLogical = toDevice.inverted();
+    bool missing = false;
+    for (const PageViewportInfo& page : pagesIn(region)) {
+        const QSize pixels = pagePixels(page.pageIndex, layoutScale_);
+        if (pixels.isEmpty() || !page.rect.intersects(region))
+            continue;
+        const QPoint origin = toDevice.map(page.rect.topLeft()).toPoint();
+        const QRect display(QPoint(), turned(pixels, m_viewRotation));
+        const auto logical = [&](const QRect& rect) { return toLogical.mapRect(QRectF(rect.translated(origin))); };
+        const QRectF sheet = logical(display);
+        const QRect shown = toDevice.mapRect(QRectF(region)).toAlignedRect().translated(-origin) & display;
+
+        QList<std::pair<QRect, const QImage*>> ready;
+        const auto wanted = tilesUnder(shown, pixels, m_viewRotation);
+        for (const QRect& tile : wanted)
+            if (const auto* image = tiles_.object({page.pageIndex, m_viewRotation, revisions_.value(page.pageIndex), pixels, tile}))
+                ready.append({tile, image});
+        if (ready.size() < wanted.size()) {
+            missing = missing || !renderFailed_.contains(page.pageIndex);
+            painter.fillRect(sheet, Qt::white);
+            paintStandIns(painter, page.pageIndex, pixels, sheet, region);
+        }
+        for (const auto& [tile, image] : std::as_const(ready))
+            painter.drawImage(logical(turned(tile, pixels, m_viewRotation)), *image, QRectF(image->rect()));
+
+        painter.save();
+        painter.setClipRect(sheet, Qt::IntersectClip);
+        painter.translate(sheet.topLeft());
+        paintMarks(painter, page.pageIndex, layoutScale_);
+        painter.restore();
     }
+
+    if (missing) requestSchedule();
+    else if (!firstPainted_) { firstPainted_ = true; hc::document::ImageTraceSpan PaintTrace("pdf.firstPaint", m_filePath); }
+}
+
+// 새 조각이 그려지는 동안 다른 배율이나 고치기 전에 그려 둔 그림을 맞춰 깐다. 빈 화면 대신 흐린 화면이 잠깐 보인다.
+void QPDFView::paintStandIns(QPainter& painter, int page, const QSize& pixels, const QRectF& sheet, const QRectF& region)
+{
+    const auto distance = [&](const TileKey& key) { return std::abs(std::log(double(key.pixels.width()) / pixels.width())); };
+    QList<TileKey> keys;
+    for (const TileKey& key : tiles_.keys())
+        if (key.page == page && key.rotation == m_viewRotation && (key.pixels != pixels || key.revision != revisions_.value(page)))
+            keys.append(key);
+    if (keys.isEmpty())
+        return;
+    const auto closer = [&](const TileKey& a, const TileKey& b) { return std::pair(distance(a), -a.revision) < std::pair(distance(b), -b.revision); };
+    const TileKey best = *std::ranges::min_element(keys, closer);
+    // 가장 가까운 배율이 화면을 다 덮지 못할 수 있으니 통째로 그려 둔 쪽을 먼저 깐다.
+    QList<TileKey> layers, whole;
+    for (const TileKey& key : std::as_const(keys)) {
+        if (key.pixels == best.pixels && key.revision == best.revision) layers.append(key);
+        else if (key.tile.size() == key.pixels) whole.append(key);
+    }
+    if (best.tile.size() != best.pixels && !whole.isEmpty()) layers.prepend(*std::ranges::min_element(whole, closer));
+
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.setClipRect(sheet & region, Qt::IntersectClip);
+    for (const TileKey& key : std::as_const(layers)) {
+        const QRectF from = turned(key.tile, key.pixels, m_viewRotation);
+        const QSizeF full = turned(key.pixels, m_viewRotation);
+        const qreal x = sheet.width() / full.width(), y = sheet.height() / full.height();
+        const QRectF target(sheet.x() + from.x() * x, sheet.y() + from.y() * y, from.width() * x, from.height() * y);
+        if (!target.intersects(region))
+            continue;
+        if (const auto* image = tiles_.object(key))
+            painter.drawImage(target, *image, QRectF(image->rect()));
+    }
+    painter.restore();
+}
+
+qreal QPDFView::fittedScale(int page) const
+{
+    if (m_zoomMode == CustomZoom)
+        return m_zoomLevel / 100.0;
+
+    const qreal viewW = qMax(1, m_scrollArea->viewport()->width());
+    const qreal viewH = qMax(1, m_scrollArea->viewport()->height());
+    qreal targetWidth = 0.0;
+    qreal targetHeight = 0.0;
+
+    if (m_viewMode == ContinuousScroll) {
+        if (maxPageSize_.isEmpty()) {
+            PdfiumLock Hold;
+            for (int Page = 0; Page < m_pageCount; ++Page)
+                maxPageSize_ = maxPageSize_.expandedTo(pageSize(Page));
+        }
+        const auto Size = m_viewRotation == 90 || m_viewRotation == 270 ? maxPageSize_.transposed() : maxPageSize_;
+        targetWidth = Size.width();
+        targetHeight = Size.height();
+    } else if (m_viewMode == TwoPageSpread) {
+        const auto [leftPageIndex, rightPageIndex] = spreadPagePair(page);
+        const QSizeF leftSize = rotatedPageSize(leftPageIndex);
+        const QSizeF rightSize = rotatedPageSize(rightPageIndex);
+        targetWidth = leftSize.width();
+        targetHeight = leftSize.height();
+        if (!rightSize.isEmpty()) {
+            targetWidth += PageGap + rightSize.width();
+            targetHeight = qMax(targetHeight, rightSize.height());
+        }
+    } else {
+        const QSizeF size = rotatedPageSize(page);
+        targetWidth = size.width();
+        targetHeight = size.height();
+    }
+
+    if (targetWidth <= 0.0 || targetHeight <= 0.0)
+        return 0.0;
+    if (m_zoomMode == FitWidth)
+        return viewW / targetWidth;
+    if (m_zoomMode == FitHeight)
+        return viewH / targetHeight;
+    return qMin(viewW / targetWidth, viewH / targetHeight);
+}
+
+void QPDFView::layoutCurrentPage()
+{
+    if (!m_document || m_pageCount <= 0 || m_currentPage < 0 || m_currentPage >= m_pageCount || layingOut_)
+        return;
+
+    layingOut_ = true;
+    // 간결 보기의 너비 맞춤은 세로 스크롤 막대가 생겨 좁아진 폭에 바로 한 번 더 맞춘다.
+    const bool refit = m_zoomMode == FitWidth && property("hc.compactPreview").toBool();
+    for (int pass = 0; pass < (refit ? 2 : 1); ++pass) {
+        const int width = m_scrollArea->viewport()->width();
+        const qreal scale = fittedScale(m_currentPage);
+        if (!qIsFinite(scale) || scale <= 0.0)
+            break;
+        layoutScale_ = scale;
+        if (m_zoomMode != CustomZoom)
+            m_zoomLevel = scale * 100.0;
+        if (m_viewMode == ContinuousScroll) {
+            layoutContinuousPages(scale);
+        } else {
+            QSizeF canvas;
+            placePages(m_currentPage, scale, &canvas);
+            m_pageLabel->resize(qBound(1, qCeil(canvas.width()), QWIDGETSIZE_MAX), qBound(1, qCeil(canvas.height()), QWIDGETSIZE_MAX));
+        }
+        if (m_scrollArea->viewport()->width() == width)
+            break;
+    }
+    layingOut_ = false;
+    m_pageLabel->update();
+}
+
+void QPDFView::relayout()
+{
+    layoutCurrentPage();
+    renderCurrentPage();
+}
+
+void QPDFView::renderCurrentPage()
+{
+    renderFailed_.clear();
+    if (renderPending_)
+        return;
+    renderPending_ = true;
+    // 크기 조절과 이동이 몰려도 요청은 한 번만 만든다.
+    QTimer::singleShot(0, this, [this] { renderPending_ = false; renderCurrentPageNow(); });
 }
 
 void QPDFView::renderCurrentPageNow()
 {
-    hc::document::ImageTraceSpan RenderTrace("pdf.render",m_filePath);
     if (!m_document || m_pageCount <= 0 || m_currentPage < 0 || m_currentPage >= m_pageCount)
         return;
-
-    qreal scale = m_zoomLevel / 100.0;
-    if (m_zoomMode != CustomZoom) {
-        const qreal viewW = qMax(1, m_scrollArea->viewport()->width());
-        const qreal viewH = qMax(1, m_scrollArea->viewport()->height());
-        qreal targetWidth = 0.0;
-        qreal targetHeight = 0.0;
-
-        if (m_viewMode == ContinuousScroll) {
-            if (maxPageSize_.isEmpty()) {
-                for (int Page = 0; Page < m_pageCount; ++Page)
-                    maxPageSize_ = maxPageSize_.expandedTo(pageSize(Page));
-            }
-            const auto Size = m_viewRotation == 90 || m_viewRotation == 270 ? maxPageSize_.transposed() : maxPageSize_;
-            targetWidth = Size.width();
-            targetHeight = Size.height();
-
-        } else if (m_viewMode == TwoPageSpread) {
-            const auto [leftPageIndex, rightPageIndex] = spreadPagePair(m_currentPage);
-            const QSizeF leftSize = rotatedPageSize(leftPageIndex);
-            const QSizeF rightSize = rotatedPageSize(rightPageIndex);
-            targetWidth = leftSize.width();
-            targetHeight = leftSize.height();
-            if (!rightSize.isEmpty()) {
-                targetWidth += 24.0 + rightSize.width();
-                targetHeight = qMax(targetHeight, rightSize.height());
-            }
-        } else {
-            const QSizeF size = rotatedPageSize(m_currentPage);
-            targetWidth = size.width();
-            targetHeight = size.height();
-        }
-
-        if (targetWidth <= 0.0 || targetHeight <= 0.0)
-            return;
-
-        if (m_zoomMode == FitWidth)       scale = viewW / targetWidth;
-        else if (m_zoomMode == FitHeight) scale = viewH / targetHeight;
-        else if (m_zoomMode == FitPage)   scale = qMin(viewW / targetWidth, viewH / targetHeight);
-
-        m_zoomLevel = scale * 100.0;
-    }
-
-    if (!qIsFinite(scale) || scale <= 0.0)
-        scale = 1.0;
-
-    QImage img;
-    if (m_viewMode == TwoPageSpread) {
-        img = renderSpreadImage(m_currentPage, scale);
-    } else if (m_viewMode == ContinuousScroll) {
-        layoutContinuousPages(scale);
-        requestPageImage(m_currentPage,scale);
-        emit viewStateChanged();return;
-    } else {
-        QImage* cached = m_pageCache.object(m_currentPage);
-        img = cached ? *cached : requestPageImage(m_currentPage, scale);
-        if (!cached && !img.isNull())
-            m_pageCache.insert(m_currentPage,new QImage(img),qMax(1,int(img.sizeInBytes()/1024)));
-    }
-
-    if (img.isNull()) {
-        m_pageLabel->clear();
-        return;
-    }
-
-    m_pageLabel->setPixmap(QPixmap::fromImage(img));
-    m_pageLabel->resize(img.size());
-
+    layoutCurrentPage();
+    scheduleRenders();
     emit viewStateChanged();
 }
 
-void QPDFView::startThumbnailGeneration()
+void QPDFView::requestSchedule()
 {
-    m_thumbList->clear();
-    thumbnails_.clear();
-    for (int Page = 0; Page < m_pageCount; ++Page)
-        m_thumbList->addItem(tr("%1쪽").arg(Page + 1));
-    m_thumbnailTimer->start(30);
+    if (schedulePending_ || !session_)
+        return;
+    schedulePending_ = true;
+    QTimer::singleShot(0, this, [this] { schedulePending_ = false; scheduleRenders(); });
 }
 
-void QPDFView::generateNextThumbnail()
+void QPDFView::invalidatePage(int page, bool resized)
 {
-    if (!m_document || IsRendering() || !m_sidebarTabs->isVisible())
+    ++revisions_[page];
+    thumbnails_.remove(page);
+    if (m_thumbList)
+        m_thumbList->viewport()->update();
+    if (!resized)
         return;
-    if (m_sidebarTabs->currentWidget() == m_bookmarkTree) {
-        if (!bookmarksLoaded_)
-            loadBookmarks();
+    // 크기가 달라진 쪽의 옛 그림은 잠깐 깔아 둘 수도 없다.
+    for (const TileKey& key : tiles_.keys())
+        if (key.page == page)
+            tiles_.remove(key);
+    pageSizes_.remove(page);
+    maxPageSize_ = {};
+    continuousRotation_ = -1;
+    pageSize(page);
+}
+
+void QPDFView::syncSource()
+{
+    if (!sourceStale_ || !session_)
+        return;
+    sourceStale_ = false;
+    if (renderSnapshot_.isEmpty())
+        renderSnapshot_ = SerializeContent();
+    session_->SetSource(renderSnapshot_, {});
+}
+
+void QPDFView::collectTiles(const PageViewportInfo& place, qreal scale, const QRectF& area, PDFRenderSession::Rank rank,
+                            QList<PDFRenderSession::Request>& work, qint64& cost)
+{
+    const QSize pixels = pagePixels(place.pageIndex, scale);
+    const QRectF local = area.intersected(place.rect).translated(-place.rect.topLeft());
+    if (pixels.isEmpty() || local.isEmpty() || renderFailed_.contains(place.pageIndex))
+        return;
+    const qreal dpr = renderDpr();
+    PDFRenderSession::Request request{place.pageIndex, pixels, m_viewRotation, revisions_.value(place.pageIndex), rank, {}};
+    QRect bounds;
+    // 그릴 때는 쪽의 자리를 장치 픽셀로 반올림하므로 한 픽셀 넉넉히 잡는다.
+    const QRect shown = QRectF(local.topLeft() * dpr, local.size() * dpr).toAlignedRect().adjusted(-1, -1, 1, 1);
+    for (const QRect& tile : tilesUnder(shown, pixels, m_viewRotation)) {
+        cost += kib(tile);
+        const TileKey key{place.pageIndex, m_viewRotation, request.revision_, pixels, tile};
+        // 보이는 조각만 최근 것으로 올린다. 미리 그린 조각이 보이는 조각을 밀어내면 안 된다.
+        if (rank == PDFRenderSession::Rank::Visible ? tiles_.object(key) != nullptr : tiles_.contains(key))
+            continue;
+        if (!request.tiles_.isEmpty() && ::area((bounds | tile).size()) > JobPixels) {
+            work.append(request);
+            request.tiles_.clear();
+            bounds = {};
+        }
+        request.tiles_.append(tile);
+        bounds |= tile;
+    }
+    if (!request.tiles_.isEmpty())
+        work.append(request);
+}
+
+void QPDFView::collectAhead(QList<PDFRenderSession::Request>& work, qint64 room)
+{
+    using Rank = PDFRenderSession::Rank;
+    const QRectF view = visibleArea();
+    if (view.isEmpty())
+        return;
+    qint64 cost = 0;
+    const auto around = [&](const QRectF& area) {
+        for (const PageViewportInfo& page : pagesIn(area))
+            if (cost < room) collectTiles(page, layoutScale_, area, Rank::Ahead, work, cost);
+    };
+    const qreal ahead = forward_ ? view.height() : -view.height();
+    // 읽는 방향의 다음 화면, 둘레, 지나온 화면 순서로 그려 둔다.
+    if (m_viewMode == ContinuousScroll) {
+        around(view.translated(0, ahead));
+        around(view.adjusted(-view.width() / 4, 0, view.width() / 4, 0));
+        around(view.translated(0, -ahead / 2));
         return;
     }
+    around(view.translated(0, ahead / 2));
+    around(view.adjusted(-view.width() / 4, 0, view.width() / 4, 0));
+    const int step = m_viewMode == TwoPageSpread ? 2 : 1;
+    for (const int page : {m_currentPage + (forward_ ? step : -step), m_currentPage - (forward_ ? step : -step)}) {
+        if (page < 0 || page >= m_pageCount)
+            continue;
+        const qreal scale = fittedScale(page);
+        QSizeF canvas;
+        const auto places = placePages(page, scale, &canvas);
+        // 쪽을 넘겨도 스크롤 위치는 남으므로 같은 자리가 보인다.
+        const QRectF next(QPointF(qBound(0.0, view.x(), qMax(0.0, canvas.width() - view.width())),
+                                  qBound(0.0, view.y(), qMax(0.0, canvas.height() - view.height()))),
+                          QSizeF(m_scrollArea->viewport()->size()));
+        for (const PageViewportInfo& place : places)
+            if (cost < room) collectTiles(place, scale, next, Rank::Ahead, work, cost);
+    }
+    around(view.translated(0, -ahead / 2));
+}
 
+void QPDFView::collectThumbnails(QList<PDFRenderSession::Request>& work)
+{
     auto* Viewport = m_thumbList->viewport();
     const qreal Dpr = Viewport->devicePixelRatioF();
     if (thumbnailDpr_ != Dpr) {
@@ -1234,32 +1377,139 @@ void QPDFView::generateNextThumbnail()
     if (!First.isValid())
         return;
     for (int Page = First.row(); Page < m_thumbList->count(); ++Page) {
-        const QRect Row = m_thumbList->visualItemRect(m_thumbList->item(Page));
-        if (Row.top() >= Viewport->height())
+        if (m_thumbList->visualItemRect(m_thumbList->item(Page)).top() >= Viewport->height())
             break;
         if (thumbnails_.contains(Page))
             continue;
 
-        const QSizeF PageSize = rotatedPageSize(Page);
-        QImage Image;
-        if (PageSize.width() > 0 && PageSize.height() > 0) {
-            const qreal Scale = Dpr * qMin(ThumbnailSize.width() / PageSize.width(),
-                                           ThumbnailSize.height() / PageSize.height());
-            Image = renderPageToImage(Page, Scale);
+        const QSizeF Shown = rotatedPageSize(Page);
+        if (Shown.isEmpty()) {
+            thumbnails_.insert(Page, new QPixmap, 1);
+            continue;
         }
-        Image.setDevicePixelRatio(Dpr);
-        thumbnails_.insert(Page, new QPixmap(QPixmap::fromImage(Image)), 1 + Image.sizeInBytes() / 1024);
-        Viewport->update(Row);
-        return;
+        const QSizeF Size = pageSize(Page) * Dpr * qMin(ThumbnailSize.width() / Shown.width(), ThumbnailSize.height() / Shown.height());
+        const QSize Pixels(qMax(1, int(Size.width())), qMax(1, int(Size.height())));
+        work.append({Page, Pixels, m_viewRotation, revisions_.value(Page), PDFRenderSession::Rank::Thumbnail, {QRect(QPoint(), Pixels)}});
     }
+}
+
+// 지금 필요한 일을 급한 순서로 다시 적어 작업 스레드에 넘긴다. 이동하거나 배율을 바꾸면 목록에서 빠진 일은 저절로 버려진다.
+void QPDFView::scheduleRenders()
+{
+    if (!session_ || layoutScale_ <= 0.0)
+        return;
+    // 방금 끝난 조각을 먼저 받아야 같은 조각을 또 부탁하지 않는다.
+    storeRendered();
+
+    QList<PDFRenderSession::Request> work;
+    qint64 cost = 0;
+    const QRectF view = visibleArea();
+    for (const PageViewportInfo& page : pagesIn(view))
+        collectTiles(page, layoutScale_, view, PDFRenderSession::Rank::Visible, work, cost);
+    const bool finished = visiblePending_ && work.isEmpty();
+    visiblePending_ = !work.isEmpty();
+    // 보이는 조각끼리 서로 밀어내면 끝없이 다시 그린다. 아주 큰 화면에서만 상한이 올라간다.
+    tiles_.setMaxCost(qMax<qint64>(TileCacheKiB, cost * 2));
+
+    if (!visiblePending_) {
+        if (settled_ && isVisible())
+            collectAhead(work, (tiles_.maxCost() - cost) / 2);
+        if (settled_ && m_thumbList->isVisible())
+            collectThumbnails(work);
+        if (!settled_ && !settleTimer_->isActive())
+            settleTimer_->start();
+    }
+    if (!work.isEmpty()) {
+        syncSource();
+        idleTimer_->start();
+    }
+    session_->SetRenders(std::move(work));
+    if (finished)
+        emit viewStateChanged();
+}
+
+void QPDFView::storeRendered()
+{
+    bool repaint = false;
+    for (auto& Done : session_->TakeRendered()) {
+        const auto& Job = Done.request_;
+        if (Job.revision_ != revisions_.value(Job.page_) || Job.rotation_ != m_viewRotation)
+            continue;
+        if (Job.rank_ == PDFRenderSession::Rank::Thumbnail) {
+            QImage Image = Done.images_.value(0);
+            Image.setDevicePixelRatio(thumbnailDpr_);
+            thumbnails_.insert(Job.page_, new QPixmap(QPixmap::fromImage(Image)), 1 + Image.sizeInBytes() / 1024);
+            m_thumbList->viewport()->update();
+            continue;
+        }
+        ++renderCount_;
+        repaint = true;
+        if (Done.images_.isEmpty())
+            renderFailed_.insert(Job.page_);
+        for (qsizetype At = 0; At < Done.images_.size(); ++At) {
+            auto& Image = Done.images_[At];
+            Image.setDevicePixelRatio(renderDpr());
+            const auto& Tile = Job.tiles_[At];
+            tiles_.insert({Job.page_, Job.rotation_, Job.revision_, Job.pixels_, Tile}, new QImage(std::move(Image)), kib(Tile));
+        }
+    }
+    if (repaint)
+        m_pageLabel->update();
+}
+
+void QPDFView::sessionReady()
+{
+    if (!session_)
+        return;
+    const auto Sizes = session_->TakePageSizes();
+    for (int Page = 0; Page < Sizes.size(); ++Page)
+        if (Sizes[Page].isValid() && !pageSizes_.contains(Page))
+            pageSizes_.insert(Page, Sizes[Page]);
+    scheduleRenders();
+    // 마지막에 한다. 결과가 없다는 알림이 이벤트를 돌리는 동안 문서가 닫힐 수 있다.
+    acceptMatches();
+}
+
+// 첫 쪽이 나온 뒤로 미룬 일: 쪽 목록, 목차, 쪽 크기, 미리 그리기.
+void QPDFView::settle()
+{
+    if (!m_document || settled_)
+        return;
+    settled_ = true;
+    session_->RequestPageSizes(m_pageCount);
+    QStringList Labels;
+    Labels.reserve(m_pageCount);
+    for (int Page = 0; Page < m_pageCount; ++Page)
+        Labels.append(tr("%1쪽").arg(Page + 1));
+    m_thumbList->addItems(Labels);
+    syncThumbnailSelection(m_currentPage);
+    if (m_bookmarkTree->isVisible())
+        loadBookmarks();
+    scheduleRenders();
+}
+
+void QPDFView::showEvent(QShowEvent* event)
+{
+    QBaseView::showEvent(event);
+    requestSchedule();
+}
+
+void QPDFView::hideEvent(QHideEvent* event)
+{
+    QBaseView::hideEvent(event);
+    // 뒤에 가린 탭이 화면만큼의 조각만 남기게 한다. 다시 보이면 상한이 돌아온다.
+    tiles_.setMaxCost(HiddenCacheKiB);
+    if (session_)
+        session_->ReleasePages();
 }
 
 // ── 목차/북마크 ──
 void QPDFView::loadBookmarks()
 {
+    if (!m_document || bookmarksLoaded_) return;
     bookmarksLoaded_=true;
     m_bookmarkTree->clear();
-    if (!m_document) return;
+    PdfiumLock Hold;
     FPDF_BOOKMARK root = FPDFBookmark_GetFirstChild(m_document, nullptr);
     if (!root) return;
     loadBookmarkChildren(nullptr, nullptr);
@@ -1305,155 +1555,163 @@ void QPDFView::loadBookmarkChildren(FPDF_BOOKMARK parent, QTreeWidgetItem* paren
 // ═══════════════════════════════════════════════════════════
 void QPDFView::searchText(const QString& text)
 {
-    if (m_searchText != text) matchesValid_ = false;
+    if (m_searchText != text) {
+        stopSearch();
+        clearSearchHighlights();
+        m_pageLabel->update();
+    }
     m_searchText = text;
     m_searchPage = m_currentPage;
     m_searchMatchStart = -1;
     m_searchMatchCount = 0;
     m_searchResultIndex = -1;
     m_searchResultTotal = 0;
+    pendingSteps_.clear();
     if (m_searchText.trimmed().isEmpty()) {
+        stopSearch();
         clearSearchHighlights();
-        m_pageCache.clear();
-        renderCurrentPage();
+        m_pageLabel->update();
         emit viewStateChanged();
         return;
     }
     searchNext();
 }
 
-void QPDFView::searchNext()
-{
-    if (m_searchText.isEmpty() || !m_document) return;
+void QPDFView::searchNext() { stepSearch(1); }
+void QPDFView::searchPrev() { stepSearch(-1); }
 
-    const auto& allResults = findAllSearchResults();
-    if (allResults.isEmpty()) {
-        clearSearchHighlights();
-        m_searchMatchStart = -1;
-        m_searchMatchCount = 0;
-        m_searchResultIndex = -1;
-        m_searchResultTotal = 0;
-        m_pageCache.clear();
-        renderCurrentPage();
-        emit viewStateChanged();
-        hc::ui::MessageDialog::information(this, tr("검색"), tr("'%1'을(를) 찾을 수 없습니다.").arg(m_searchText));
+void QPDFView::stopSearch()
+{
+    if (session_)
+        session_->CancelSearch();
+    searching_ = false;
+    matchesValid_ = false;
+    cachedMatches_.clear();
+    pendingSteps_.clear();
+}
+
+// 지금 쪽부터 훑으므로 가까운 결과가 먼저 나온다. 모아 둔 결과는 늘 쪽 순서다.
+void QPDFView::startSearch()
+{
+    if (!session_)
         return;
-    }
-
-    const int currentIndex = searchResultIndexFor(allResults, m_searchPage, m_searchMatchStart);
-    int nextIndex = -1;
-    if (currentIndex >= 0) {
-        nextIndex = (currentIndex + 1) % allResults.size();
-    } else {
-        for (int i = 0; i < allResults.size(); ++i) {
-            const SearchResult& result = allResults.at(i);
-            if (result.pageIndex >= m_searchPage) {
-                nextIndex = i;
-                break;
-            }
-        }
-        if (nextIndex < 0)
-            nextIndex = 0;
-    }
-
-    applySearchResultSelection(allResults, nextIndex);
+    syncSource();
+    cachedMatches_.clear();
+    wrapped_ = 0;
+    matchesValid_ = false;
+    searching_ = true;
+    scannedFrom_ = qBound(0, m_searchPage, m_pageCount - 1);
+    scannedPages_ = 0;
+    session_->StartSearch(m_searchText, scannedFrom_, m_pageCount);
 }
 
-void QPDFView::searchPrev()
+void QPDFView::stepSearch(int direction)
 {
-    if (m_searchText.isEmpty() || !m_document) return;
-
-    const auto& allResults = findAllSearchResults();
-    if (allResults.isEmpty()) {
-        clearSearchHighlights();
-        m_searchMatchStart = -1;
-        m_searchMatchCount = 0;
-        m_searchResultIndex = -1;
-        m_searchResultTotal = 0;
-        m_pageCache.clear();
-        renderCurrentPage();
-        emit viewStateChanged();
-        hc::ui::MessageDialog::information(this, tr("검색"), tr("'%1'을(를) 찾을 수 없습니다.").arg(m_searchText));
+    if (m_searchText.isEmpty() || !m_document)
         return;
-    }
-
-    const int currentIndex = searchResultIndexFor(allResults, m_searchPage, m_searchMatchStart);
-    int prevIndex = -1;
-    if (currentIndex >= 0) {
-        prevIndex = (currentIndex - 1 + allResults.size()) % allResults.size();
-    } else {
-        for (int i = allResults.size() - 1; i >= 0; --i) {
-            const SearchResult& result = allResults.at(i);
-            if (result.pageIndex <= m_searchPage) {
-                prevIndex = i;
-                break;
-            }
-        }
-        if (prevIndex < 0)
-            prevIndex = allResults.size() - 1;
-    }
-
-    applySearchResultSelection(allResults, prevIndex);
+    if (!matchesValid_ && !searching_)
+        startSearch();
+    pendingSteps_.append(direction);
+    resolveSearchSteps();
 }
 
-QVector<QPDFView::SearchResult> QPDFView::findSearchResultsOnPage(int pageIndex) const
+void QPDFView::acceptMatches()
 {
-    QVector<SearchResult> results;
-    if (!m_document || m_searchText.isEmpty() || pageIndex < 0 || pageIndex >= m_pageCount)
-        return results;
+    if (!searching_)
+        return;
+    const auto Found = session_->TakeFound();
+    if (Found.pages_ == scannedPages_)
+        return;
+    scannedPages_ = Found.pages_;
 
-    FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-    if (!page)
-        return results;
-
-    FPDF_TEXTPAGE textPage = FPDFText_LoadPage(page);
-    if (!textPage) {
-        FPDF_ClosePage(page);
-        return results;
+    const auto Convert = [](const PDFRenderSession::Match& Match) {
+        SearchResult Result{Match.page_, Match.start_, Match.count_, {}};
+        for (const QRectF& Rect : Match.rects_)
+            Result.rects.append({Rect.left(), Rect.right(), Rect.top(), Rect.bottom()});
+        return Result;
+    };
+    // 처음으로 돌아간 뒤의 결과는 앞쪽에 한 덩어리로 끼운다.
+    const auto Wrap = std::ranges::find_if(Found.matches_, [this](const auto& Match) { return Match.page_ < scannedFrom_; });
+    for (auto At = Found.matches_.cbegin(); At != Wrap; ++At)
+        cachedMatches_.append(Convert(*At));
+    if (const auto Count = Found.matches_.cend() - Wrap; Count > 0) {
+        cachedMatches_.insert(wrapped_, Count, SearchResult{});
+        std::transform(Wrap, Found.matches_.cend(), cachedMatches_.begin() + wrapped_, Convert);
+        wrapped_ += Count;
     }
-
-    FPDF_SCHHANDLE search = FPDFText_FindStart(
-        textPage,
-        reinterpret_cast<const FPDF_WIDESTRING>(m_searchText.utf16()),
-        0,
-        0);
-    while (search && FPDFText_FindNext(search)) {
-        SearchResult result;
-        result.pageIndex = pageIndex;
-        result.startIndex = FPDFText_GetSchResultIndex(search);
-        result.count = FPDFText_GetSchCount(search);
-
-        const int rectCount = FPDFText_CountRects(textPage, result.startIndex, result.count);
-        for (int rectIndex = 0; rectIndex < rectCount; ++rectIndex) {
-            double left = 0.0;
-            double top = 0.0;
-            double right = 0.0;
-            double bottom = 0.0;
-            if (FPDFText_GetRect(textPage, rectIndex, &left, &top, &right, &bottom))
-                result.rects.append({left, right, bottom, top});
-        }
-
-        if (result.isValid())
-            results.append(result);
-    }
-
-    if (search)
-        FPDFText_FindClose(search);
-    FPDFText_ClosePage(textPage);
-    FPDF_ClosePage(page);
-    return results;
-}
-
-const QVector<QPDFView::SearchResult>& QPDFView::findAllSearchResults()
-{
-    if (!matchesValid_) {
-        cachedMatches_.clear();
-        if (m_document && !m_searchText.isEmpty())
-            for (int Page = 0; Page < m_pageCount; ++Page)
-                cachedMatches_.append(findSearchResultsOnPage(Page));
+    bool changed = Found.done_;
+    if (Found.done_) {
+        searching_ = false;
         matchesValid_ = true;
     }
-    return cachedMatches_;
+
+    // 앞쪽 결과가 늘면 지금 결과의 순번도 밀린다.
+    const int Total = int(cachedMatches_.size());
+    if (m_searchResultTotal > 0 && m_searchResultTotal != Total) {
+        m_searchResultIndex = searchResultIndexFor(cachedMatches_, m_searchPage, m_searchMatchStart) + 1;
+        m_searchResultTotal = Total;
+        changed = true;
+    }
+    if (changed)
+        emit viewStateChanged();
+    resolveSearchSteps();
+}
+
+std::optional<int> QPDFView::searchTarget(int direction) const
+{
+    if (cachedMatches_.isEmpty())
+        return searching_ ? std::nullopt : std::optional(-1);
+    const int size = int(cachedMatches_.size());
+    const int current = searchResultIndexFor(cachedMatches_, m_searchPage, m_searchMatchStart);
+    int target = -1;
+    if (current >= 0) {
+        target = (current + direction + size) % size;
+    } else if (direction > 0) {
+        const auto at = std::ranges::lower_bound(cachedMatches_, m_searchPage, {}, &SearchResult::pageIndex);
+        target = at == cachedMatches_.cend() ? 0 : int(at - cachedMatches_.cbegin());
+    } else {
+        const auto at = std::ranges::upper_bound(cachedMatches_, m_searchPage, {}, &SearchResult::pageIndex);
+        target = at == cachedMatches_.cbegin() ? size - 1 : int(at - cachedMatches_.cbegin()) - 1;
+    }
+    if (!searching_)
+        return target;
+
+    // 훑은 쪽은 scannedFrom_ 부터 이어진 구간이다. 그 안에서 방향대로 곧장 닿으면 더 가까운 결과가 나중에 나올 수 없다.
+    const auto offset = [this](int page) { return (page - scannedFrom_ + m_pageCount) % m_pageCount; };
+    const int from = offset(m_searchPage), to = offset(cachedMatches_[target].pageIndex);
+    const bool straight = from != to ? (direction > 0) == (to > from)
+        : current < 0 || (direction > 0 ? target > current : target < current);
+    return from < scannedPages_ && straight ? std::optional(target) : std::nullopt;
+}
+
+void QPDFView::resolveSearchSteps()
+{
+    int target = -1;
+    while (!pendingSteps_.isEmpty()) {
+        const auto next = searchTarget(pendingSteps_.first());
+        if (!next)
+            break;
+        if (*next < 0) {
+            pendingSteps_.clear();
+            clearSearchHighlights();
+            m_searchMatchStart = -1;
+            m_searchMatchCount = 0;
+            m_searchResultIndex = -1;
+            m_searchResultTotal = 0;
+            m_pageLabel->update();
+            emit viewStateChanged();
+            // 찾는 동안 다른 탭으로 갔으면 묻지 않은 창을 띄우지 않는다.
+            if (isVisible())
+                hc::ui::MessageDialog::information(this, tr("검색"), tr("'%1'을(를) 찾을 수 없습니다.").arg(m_searchText));
+            return;
+        }
+        pendingSteps_.removeFirst();
+        target = *next;
+        m_searchPage = cachedMatches_[target].pageIndex;
+        m_searchMatchStart = cachedMatches_[target].startIndex;
+    }
+    if (target >= 0)
+        applySearchResultSelection(cachedMatches_, target);
 }
 
 int QPDFView::searchResultIndexFor(const QVector<SearchResult>& results, int pageIndex, int startIndex) const
@@ -1485,8 +1743,9 @@ void QPDFView::applySearchResultSelection(const QVector<SearchResult>& results, 
     m_searchMatchCount = result.count;
     m_searchResultIndex = resultIndex + 1;
     m_searchResultTotal = results.size();
-    m_pageCache.clear();
-    renderCurrentPage();
+    if (layoutScale_ <= 0.0)
+        layoutCurrentPage();
+    m_pageLabel->update();
     revealSearchResult(result);
     emit viewStateChanged();
 }
@@ -1596,6 +1855,26 @@ void QPDFView::clearSelectionState()
     m_selectionAnchorPage = -1;
 }
 
+FPDF_TEXTPAGE QPDFView::textPage(int page) const
+{
+    if (textPageIndex_ == page)
+        return textPage_;
+    closeTextPage();
+    textSheet_ = FPDF_LoadPage(m_document, page);
+    textPage_ = textSheet_ ? FPDFText_LoadPage(textSheet_) : nullptr;
+    textPageIndex_ = page;
+    return textPage_;
+}
+
+void QPDFView::closeTextPage() const
+{
+    if (textPage_) FPDFText_ClosePage(textPage_);
+    if (textSheet_) FPDF_ClosePage(textSheet_);
+    textPage_ = nullptr;
+    textSheet_ = nullptr;
+    textPageIndex_ = -1;
+}
+
 QPDFView::TextHitInfo QPDFView::textHitTestAtViewPoint(const QPoint& viewPos) const
 {
     TextHitInfo hitInfo;
@@ -1613,15 +1892,12 @@ QPDFView::TextHitInfo QPDFView::textHitTestAtViewPoint(const QPoint& viewPos) co
     if (!qIsFinite(scaleRatio) || scaleRatio <= 0.0)
         scaleRatio = 1.0;
 
-    FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-    if (!page)
+    // 마우스가 지나갈 때마다 부른다. 작업 스레드가 PDFium 을 쓰는 중이면 기다리지 않는다.
+    PdfiumLock Hold(PdfiumLock::Try);
+    hitInfo.busy = !Hold;
+    const FPDF_TEXTPAGE textPage = Hold ? this->textPage(pageIndex) : nullptr;
+    if (!textPage)
         return hitInfo;
-
-    FPDF_TEXTPAGE textPage = FPDFText_LoadPage(page);
-    if (!textPage) {
-        FPDF_ClosePage(page);
-        return hitInfo;
-    }
 
     const double pdfTolerance = qBound(0.15, 0.85 / scaleRatio, 0.6);
     const int charIndex = FPDFText_GetCharIndexAtPos(textPage,
@@ -1662,22 +1938,26 @@ QPDFView::TextHitInfo QPDFView::textHitTestAtViewPoint(const QPoint& viewPos) co
             }
         }
     }
-
-    FPDFText_ClosePage(textPage);
-    FPDF_ClosePage(page);
     return hitInfo;
-}
-
-bool QPDFView::hasTextAtViewPoint(const QPoint& viewPos) const
-{
-    return textHitTestAtViewPoint(viewPos).hit;
 }
 
 void QPDFView::updateHoverCursor(const QPoint& viewPos, Qt::MouseButtons buttons)
 {
+    const bool selecting = m_dragSelectingText || (buttons & Qt::LeftButton);
+    const TextHitInfo hit = m_annotationTool == AnnotationNone && !selecting ? textHitTestAtViewPoint(viewPos) : TextHitInfo{};
+    if (hit.busy) {
+        // 모양을 그대로 두고 잠시 뒤 다시 본다. 마우스가 그 자리에 멈춰 있을 수 있다.
+        if (!hoverRetry_)
+            QTimer::singleShot(HoverRetryMs, this, [this] {
+                if (const auto at = std::exchange(hoverRetry_, {})) updateHoverCursor(*at, QApplication::mouseButtons());
+            });
+        hoverRetry_ = viewPos;
+        return;
+    }
+    hoverRetry_.reset();
     const Qt::CursorShape cursorShape = (m_annotationTool != AnnotationNone)
         ? Qt::CrossCursor
-        : (m_dragSelectingText || (buttons & Qt::LeftButton) || hasTextAtViewPoint(viewPos))
+        : (selecting || hit.hit)
         ? Qt::IBeamCursor
         : Qt::ArrowCursor;
 
@@ -1750,6 +2030,7 @@ QPDFView::SelectedImageInfo QPDFView::extractTopmostImageAtPoint(int pageIndex, 
     if (!m_document || pageIndex < 0 || pageIndex >= m_pageCount)
         return selection;
 
+    PdfiumLock Hold;
     FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
     if (!page)
         return selection;
@@ -1810,13 +2091,37 @@ bool QPDFView::selectImageAtViewPoint(const QPoint& viewPos)
 // ═══════════════════════════════════════════════════════════
 void QPDFView::renderPage(QPainter* painter, int pageIndex, const QRectF& rect)
 {
+    if (!m_document || !painter || rect.isEmpty()) return;
+    PdfiumLock Hold;
     FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
     if (!page) return;
-    // Print the document as stored; the view rotation is a screen-only preference.
-    const int savedRotation = std::exchange(m_viewRotation, 0);
-    QImage img = renderPageToImage(pageIndex, rect.width() / FPDF_GetPageWidth(page));
-    m_viewRotation = savedRotation;
-    painter->drawImage(rect, img);
+    const double pageWidth = FPDF_GetPageWidth(page), pageHeight = FPDF_GetPageHeight(page);
+    const double scale = qMin(rect.width() / pageWidth, PrintDpi / 72.0);
+    const double fullWidth = pageWidth * scale, fullHeight = pageHeight * scale;
+    if (qIsFinite(fullWidth) && qIsFinite(fullHeight) && fullWidth > 0.0 && fullHeight > 0.0 && fullWidth <= JobPixels && fullHeight <= INT_MAX / 2) {
+        const int width = qMax(1, int(fullWidth)), height = qMax(1, int(fullHeight));
+        // Print the document as stored; the view rotation is a screen-only preference.
+        const int savedRotation = std::exchange(m_viewRotation, 0);
+        // 고해상도 인쇄의 쪽은 비트맵 하나로 담을 수 없다. 띠로 나눠 그리고 띠의 경계는 장치 픽셀에 맞춘다.
+        const int band = int(qMin<qint64>(height, JobPixels / width));
+        const auto edge = [&](int y) { return y == 0 ? rect.top() : y >= height ? rect.bottom() : rect.top() + std::round(rect.height() * y / height); };
+        for (int y = 0; y < height; y += band) {
+            const int rows = qMin(band, height - y), top = qMax(0, y - PDFRenderSession::Bleed);
+            QImage image(width, qMin(height, y + rows + PDFRenderSession::Bleed) - top, QImage::Format_ARGB32);
+            if (image.isNull()) break;
+            image.fill(Qt::white);
+            FPDF_BITMAP bitmap = FPDFBitmap_CreateEx(image.width(), image.height(), FPDFBitmap_BGRA, image.bits(), int(image.bytesPerLine()));
+            if (!bitmap) break;
+            FPDF_RenderPageBitmap(bitmap, page, 0, -top, width, height, 0, FPDF_ANNOT | FPDF_PRINTING);
+            if (m_formManager->handle())
+                FPDF_FFLDraw(m_formManager->handle(), bitmap, page, 0, -top, width, height, 0, FPDF_ANNOT);
+            FPDFBitmap_Destroy(bitmap);
+            { QPainter marks(&image); marks.translate(0, -top); paintMarks(marks, pageIndex, scale); }
+            painter->drawImage(QRectF(QPointF(rect.left(), edge(y)), QPointF(rect.right(), edge(y + rows))),
+                               image.height() == rows ? image : image.copy(0, y - top, width, rows));
+        }
+        m_viewRotation = savedRotation;
+    }
     FPDF_ClosePage(page);
 }
 
@@ -2096,7 +2401,7 @@ void QPDFView::wheelEvent(QWheelEvent* event)
 void QPDFView::resizeEvent(QResizeEvent* event)
 {
     QBaseView::resizeEvent(event);
-    if (m_zoomMode != CustomZoom) { m_pageCache.clear(); renderCurrentPage(); }
+    if (m_zoomMode != CustomZoom) renderCurrentPage();
 }
 
 bool QPDFView::canCopy() const
@@ -2127,18 +2432,11 @@ bool QPDFView::SelectAllText()
 {
     if (!m_document || m_currentPage < 0 || m_currentPage >= m_pageCount)
         return false;
-    FPDF_PAGE page = FPDF_LoadPage(m_document, m_currentPage);
-    if (!page)
-        return false;
-    FPDF_TEXTPAGE textPage = FPDFText_LoadPage(page);
-    if (!textPage) {
-        FPDF_ClosePage(page);
-        return false;
-    }
-
     QString text;
     PdfRect bounds;
-    const int charCount = FPDFText_CountChars(textPage);
+    PdfiumLock Hold;
+    const FPDF_TEXTPAGE textPage = this->textPage(m_currentPage);
+    const int charCount = textPage ? FPDFText_CountChars(textPage) : 0;
     if (charCount > 0) {
         QVector<char16_t> buffer(charCount + 1, 0);
         // The count written includes the terminator.
@@ -2158,8 +2456,6 @@ bool QPDFView::SelectAllText()
                 : rect;
         }
     }
-    FPDFText_ClosePage(textPage);
-    FPDF_ClosePage(page);
     if (text.isEmpty())
         return false;
 
@@ -2167,8 +2463,7 @@ bool QPDFView::SelectAllText()
     m_selectedTextPage = m_currentPage;
     m_selectedTextBounds = bounds;
     m_selectedImage = {};
-    m_pageCache.clear();
-    renderCurrentPage();
+    m_pageLabel->update();
     updateCopyAvailability();
     return true;
 }
@@ -2271,15 +2566,18 @@ bool QPDFView::eventFilter(QObject* watched, QEvent* event)
 {
     // 간결 보기에서는 세로 스크롤 막대가 생긴 뒤의 실제 본문 폭으로 한 번 더 맞춘다.
     if (event->type() == QEvent::Resize && m_scrollArea && watched == m_scrollArea->viewport()
-        && m_zoomMode == FitWidth && property("hc.compactPreview").toBool()) {
-        m_pageCache.clear();
+        && m_zoomMode == FitWidth && !layingOut_ && property("hc.compactPreview").toBool())
         renderCurrentPage();
-    }
+    if (watched == m_pageLabel && event->type() == QEvent::DevicePixelRatioChange)
+        renderCurrentPage();
+    // 목차는 처음 보일 때 읽는다. 첫 쪽보다 먼저 보이면 쪽 목록을 채울 때 함께 읽는다.
+    if (m_bookmarkTree && watched == m_bookmarkTree && event->type() == QEvent::Show && settled_)
+        QTimer::singleShot(0, this, [this] { if (m_bookmarkTree->isVisible()) loadBookmarks(); });
     if(m_viewMode==ContinuousScroll && m_scrollArea && watched==m_scrollArea->viewport() && event->type()==QEvent::Wheel){
         wheelEvent(static_cast<QWheelEvent*>(event));return event->isAccepted();
     }
-    if(watched==m_pageLabel && event->type()==QEvent::Paint && m_viewMode==ContinuousScroll && m_document){
-        paintContinuousPages(static_cast<QPaintEvent*>(event)->rect());return true;
+    if(watched==m_pageLabel && event->type()==QEvent::Paint && m_document){
+        paintPages(static_cast<QPaintEvent*>(event)->rect());return true;
     }
     if (m_scrollArea && (watched == m_scrollArea || watched == m_pageLabel
         || watched == m_scrollArea->viewport() || watched == m_scrollArea->verticalScrollBar()
@@ -2398,7 +2696,7 @@ bool QPDFView::handleAnnotationMouseRelease(const QPoint& viewPos, const QPoint&
         return commitAnnotationChange(m_annotationManager.addInkStroke(pageIndex,
                                                                        m_annotationInkPoints,
                                                                        m_annotationColor,
-                                                                       m_annotationThickness));
+                                                                       m_annotationThickness), pageIndex);
     }
 
     PdfRect pdfRect;
@@ -2470,10 +2768,12 @@ bool QPDFView::handleMousePress(const QPoint& viewPos, const QPoint& viewportPos
     if (m_textSelectionBand)
         m_textSelectionBand->hide();
 
-    FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-    if (page) {
-        m_formManager->handleMousePress(page, pdfPoint);
-        FPDF_ClosePage(page);
+    if (m_formManager->handle()) {
+        PdfiumLock Hold;
+        if (FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex)) {
+            m_formManager->handleMousePress(page, pdfPoint);
+            FPDF_ClosePage(page);
+        }
     }
     return true;
 }
@@ -2508,9 +2808,9 @@ bool QPDFView::handleMouseMove(const QPoint& viewPos, const QPoint& viewportPos,
 
     int pageIndex = -1;
     QPointF pdfPoint;
-    if (mapViewPointToPage(viewPos, &pageIndex, &pdfPoint)) {
-        FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-        if (page) {
+    if (m_formManager->handle() && mapViewPointToPage(viewPos, &pageIndex, &pdfPoint)) {
+        PdfiumLock Hold;
+        if (FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex)) {
             m_formManager->handleMouseMove(page, pdfPoint);
             FPDF_ClosePage(page);
         }
@@ -2549,15 +2849,10 @@ bool QPDFView::handleMouseRelease(const QPoint& viewPos, const QPoint& viewportP
             if (!pdfRect.isValid())
                 continue;
 
-            FPDF_PAGE page = FPDF_LoadPage(m_document, pageInfo.pageIndex);
-            if (!page)
+            PdfiumLock Hold;
+            const FPDF_TEXTPAGE textPage = this->textPage(pageInfo.pageIndex);
+            if (!textPage)
                 continue;
-
-            FPDF_TEXTPAGE textPage = FPDFText_LoadPage(page);
-            if (!textPage) {
-                FPDF_ClosePage(page);
-                continue;
-            }
 
             const int textLength = FPDFText_GetBoundedText(textPage,
                                                            pdfRect.left,
@@ -2579,30 +2874,22 @@ bool QPDFView::handleMouseRelease(const QPoint& viewPos, const QPoint& viewportP
                 m_selectedTextPage = pageInfo.pageIndex;
                 m_selectedTextBounds = pdfRect;
                 m_selectedImage = {};
-                FPDFText_ClosePage(textPage);
-                FPDF_ClosePage(page);
-                m_pageCache.clear();
-                renderCurrentPage();
+                m_pageLabel->update();
                 updateCopyAvailability();
                 updateHoverCursor(viewPos, Qt::NoButton);
                 return true;
             }
-
-            FPDFText_ClosePage(textPage);
-            FPDF_ClosePage(page);
         }
 
         clearSelectionState();
-        m_pageCache.clear();
-        renderCurrentPage();
+        m_pageLabel->update();
         updateCopyAvailability();
         updateHoverCursor(viewPos, Qt::NoButton);
         return true;
     }
 
     if (selectImageAtViewPoint(viewPos)) {
-        m_pageCache.clear();
-        renderCurrentPage();
+        m_pageLabel->update();
         updateCopyAvailability();
         updateHoverCursor(viewPos, Qt::NoButton);
         return true;
@@ -2610,17 +2897,16 @@ bool QPDFView::handleMouseRelease(const QPoint& viewPos, const QPoint& viewportP
 
     int pageIndex = -1;
     QPointF pdfPoint;
-    if (mapViewPointToPage(viewPos, &pageIndex, &pdfPoint)) {
-        FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex);
-        if (page) {
+    if (m_formManager->handle() && mapViewPointToPage(viewPos, &pageIndex, &pdfPoint)) {
+        PdfiumLock Hold;
+        if (FPDF_PAGE page = FPDF_LoadPage(m_document, pageIndex)) {
             m_formManager->handleMouseRelease(page, pdfPoint);
             FPDF_ClosePage(page);
         }
     }
 
     clearSelectionState();
-    m_pageCache.clear();
-    renderCurrentPage();
+    m_pageLabel->update();
     updateCopyAvailability();
     updateHoverCursor(viewPos, Qt::NoButton);
     return true;
@@ -2661,6 +2947,7 @@ void QPDFView::keyPressEvent(QKeyEvent* event)
     }
 
     if (m_document && m_formManager->handle()) {
+        PdfiumLock Hold;
         FPDF_PAGE page = FPDF_LoadPage(m_document, m_currentPage);
         if (page) {
             const bool handled = !event->text().isEmpty()
@@ -2699,68 +2986,4 @@ bool QPDFView::handleNavigationKey(QKeyEvent* event)
         case Qt::Key_Right: m_scrollArea->horizontalScrollBar()->triggerAction(QAbstractSlider::SliderSingleStepAdd); break;
     }
     return true;
-}
-
-
-void QPDFView::renderCurrentPage()
-{
-    cancelPageRender();
-    if(renderPending_)return;renderPending_=true;
-    // PDFium handles remain on their owner thread. Coalesce resize/navigation
-    // requests instead of sharing non-thread-safe handles with worker threads.
-    QTimer::singleShot(0,this,[this]{renderPending_=false;renderCurrentPageNow();});
-}
-
-QImage QPDFView::requestPageImage(int page,qreal scale)
-{
-    if(auto* image=m_pageCache.object(page))return *image;
-    if(renderFailed_.contains(page))return {};
-    if(!(renderTask_ && renderTask_->index==page)){
-        bool queued=false;for(const auto& item:renderQueue_)queued|=item.first==page;
-        if(!queued && renderQueue_.size()<8)renderQueue_.append({page,scale});
-    }
-    if(!renderTickPending_){renderTickPending_=true;QTimer::singleShot(0,this,&QPDFView::continuePageRender);}
-    return {};
-}
-void QPDFView::cancelPageRender()
-{
-    renderTask_.reset();renderQueue_.clear();renderFailed_.clear();
-}
-void QPDFView::continuePageRender()
-{
-    renderTickPending_=false;
-    if(!m_document)return;
-    if(!renderTask_){
-        if(renderQueue_.isEmpty())return;
-        const auto next=renderQueue_.takeFirst();auto task=std::make_shared<PdfRenderTask>();task->index=next.first;task->scale=next.second;
-        if (pdfBacking_ && !renderHasEdits_) {
-            task->backing = pdfBacking_;
-            task->document = FPDF_LoadDocument(task->backing->fileName().toUtf8().constData(), nullptr);
-        } else {
-            if(renderSnapshot_.isEmpty())renderSnapshot_=renderHasEdits_?SerializeContent():m_fileData;
-            task->bytes=renderSnapshot_;
-            task->document=FPDF_LoadMemDocument64(task->bytes.constData(),task->bytes.size(),nullptr);
-        }
-        if(task->document)task->page=FPDF_LoadPage(task->document,task->index);
-        if(task->page){
-            const double w=FPDF_GetPageWidth(task->page)*task->scale,h=FPDF_GetPageHeight(task->page)*task->scale;
-            if(qIsFinite(w)&&qIsFinite(h)&&w>0&&h>0&&w<=16384&&h<=16384&&w*h<=16*1024*1024){
-                task->image=QImage(qMax(1,int(w)),qMax(1,int(h)),QImage::Format_ARGB32);task->image.fill(Qt::white);
-                if(!task->image.isNull())task->bitmap=FPDFBitmap_CreateEx(task->image.width(),task->image.height(),FPDFBitmap_BGRA,task->image.bits(),int(task->image.bytesPerLine()));
-                if(task->bitmap){task->budget.start();task->status=FPDF_RenderPageBitmap_Start(task->bitmap,task->page,0,0,task->image.width(),task->image.height(),0,FPDF_ANNOT|FPDF_PRINTING,&task->pause);}
-            }
-        }
-        renderTask_=std::move(task);
-    }else if(renderTask_->status==FPDF_RENDER_TOBECONTINUED){
-        renderTask_->budget.restart();renderTask_->status=FPDF_RenderPage_Continue(renderTask_->page,&renderTask_->pause);
-    }
-    if(renderTask_->status!=FPDF_RENDER_TOBECONTINUED){
-        const int page=renderTask_->index;
-        if(renderTask_->status==FPDF_RENDER_DONE){
-            auto image=decoratePageImage(renderTask_->image,page,renderTask_->scale);
-            m_pageCache.insert(page,new QImage(image),qMax(1,int(image.sizeInBytes()/1024)));
-        }else renderFailed_.insert(page);
-        renderTask_.reset();renderCurrentPageNow();m_pageLabel->update();emit viewStateChanged();
-    }
-    if((renderTask_ || !renderQueue_.isEmpty()) && !renderTickPending_){renderTickPending_=true;QTimer::singleShot(0,this,&QPDFView::continuePageRender);}
 }

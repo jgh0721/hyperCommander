@@ -14,6 +14,7 @@ namespace hc::document
         : QObject(Parent), bridge_(Bridge)
     {
         connect(Bridge, &HwpLoadBridge::CancelRequested, this, &HwpLoadEndpoint::CancelRequested);
+        connect(Bridge, &HwpLoadBridge::OpenAvailable, this, &HwpLoadEndpoint::OpenAvailable);
         // QObject's inherited deleteLater can still be invoked remotely. Deleting
         // the facade is a load failure, never native retirement or successful load.
         connect(this, &QObject::destroyed, Bridge, &HwpLoadBridge::FailLoad);
@@ -90,7 +91,7 @@ namespace hc::document
         deferredPages_=DeferredPages;renderTimeoutMs_=TimeoutMs;
         sha256_ = Request.sha256_; bytes_ = std::move(Bytes); state_ = State::Loading;
         deadline_ = QDeadlineTimer(TimeoutMs, Qt::PreciseTimer);
-        timer_.start(TimeoutMs); return true;
+        timer_.start(TimeoutMs); emit OpenAvailable(); return true;
     }
     QVariantMap HwpLoadBridge::PendingOpen() const
     {
@@ -155,7 +156,7 @@ namespace hc::document
             const auto Page = Report.take("page");
             if (!Page.isDouble() || Page.toDouble(-1) != 0 || !Positive("width", std::numeric_limits<int>::max())
                 || !Positive("height", std::numeric_limits<int>::max()) || !Report.isEmpty()) return false;
-            timer_.stop(); rendered_.insert(0); state_ = State::Ready; bytes_.clear();
+            timer_.stop(); state_ = State::Ready; bytes_.clear();
             startup::Data().EndNamed("helper.bridgeToFirstFrame");
             emit Ready(); return true;
         }
@@ -171,13 +172,14 @@ namespace hc::document
             if(Type=="ViewFailed" && Report.isEmpty()){failView("rhwp-view-renderer");return true;}
             const auto PageValue=Report.take("page");const auto Page=PageValue.toInt(-1);
             const auto SequenceText=Report.take("sequence").toString();bool Ok=false;const auto Sequence=SequenceText.toULongLong(&Ok);
-            if(!Ok||!Sequence||QString::number(Sequence)!=SequenceText||PageValue!=QJsonValue(Page)||Page<1||Page>=pageCount_)return false;
-            if(Type=="ViewRenderBegin"&&!rendering_&&Sequence==renderSequence_+1&&!rendered_.contains(Page)&&Report.isEmpty()) {
+            if(!Ok||!Sequence||QString::number(Sequence)!=SequenceText||PageValue!=QJsonValue(Page)||Page<0||Page>=pageCount_)return false;
+            // A page can be rendered again after its canvas was released far from the view.
+            if(Type=="ViewRenderBegin"&&!rendering_&&Sequence==renderSequence_+1&&Report.isEmpty()) {
                 renderSequence_=Sequence;activePage_=Page;rendering_=true;renderDeadline_=QDeadlineTimer(renderTimeoutMs_,Qt::PreciseTimer);timer_.start(renderTimeoutMs_);return true;
             }
             if(Type=="ViewRenderEnd"&&rendering_&&Sequence==renderSequence_&&Page==activePage_
                 &&Positive("width",std::numeric_limits<int>::max())&&Positive("height",std::numeric_limits<int>::max())&&Report.isEmpty()) {
-                timer_.stop();rendering_=false;rendered_.insert(Page);activePage_=-1;return true;
+                timer_.stop();rendering_=false;activePage_=-1;return true;
             }
             return false;
         }
@@ -201,7 +203,7 @@ namespace hc::document
     {
         const auto Previous = state_;
         if (Previous == State::Retired) return;
-        rendering_=false;rendered_.clear();timer_.stop(); state_ = State::Retired; bytes_.clear();
+        rendering_=false;timer_.stop(); state_ = State::Retired; bytes_.clear();
         if (Previous == State::CancelPending) emit Cancelled();
         else if (Previous == State::Loading || Previous == State::Parsed) emit Failed("rhwp-native-retired");
     }

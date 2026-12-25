@@ -81,6 +81,11 @@ namespace hc::plugins
         {
             const auto* Message = reinterpret_cast<const MSG*>(LParam);
             if (Message->message == WM_QUIT) Self->quit_ = true;
+            if (Self->stateEvent_) switch (Message->message) {
+            case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+            case WM_NCLBUTTONUP: case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: SetEvent(Self->stateEvent_); break;
+            default: break;
+            }
             // interrupt() wakes the dispatcher. Repeating it for its own wake
             // messages can fill a modal loop's queue. Interrupt only once per
             // outer cycle, and leave a nested Qt exec() to its own dispatcher.

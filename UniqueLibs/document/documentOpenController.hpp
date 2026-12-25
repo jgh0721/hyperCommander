@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <functional>
+#include <memory>
 namespace hc::document {
 // Worker-only bounded content probe shared by full-window and panel selection.
 bool ProbeDocumentText(storage::IContentSource& Source, storage::OperationContext Context);
@@ -27,6 +28,9 @@ struct DocumentHandlerCatalog {
     bool preferBuiltinView_ = true, preferBuiltinEdit_ = true;
 };
 DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Settings, const QString& Directory, std::vector<DocumentHandlerTarget> Plugins = {});
+// The registered viewers together with the built-in handlers. Building it reads every manifest, so Ctrl+Q, F3
+// and the search window share the last one while the settings and the viewer files stay the same. GUI thread only.
+std::shared_ptr<const DocumentHandlerCatalog> SharedHandlerCatalog(hc::settings::Repository& Settings);
 DocumentHandlerTarget BuildPluginViewerTarget(const QString& Name, hc::plugins::PluginViewerOptions Options,
     const QStringList& RegisteredExtensions);
 struct DocumentOpenRequest {

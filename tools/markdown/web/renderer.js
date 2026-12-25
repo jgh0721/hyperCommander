@@ -1,9 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import tasks from 'markdown-it-task-lists';
-import katex from 'katex';
-import mermaid from 'mermaid';
-import hljs from 'highlight.js/lib/common';
 // What moved the page (the user, a request, the page settling): the rule shared with the reST and EPUB previews.
 import '../../epub/web/previewScrollIntent.js';
 
@@ -17,14 +14,38 @@ let sourceAnchor = null, pinned = null, appliedAnchor = null, appliedSerial = 0,
 const root = document.getElementById('content');
 root.classList.add('markdown-content');
 const report = value => bridge?.report(JSON.stringify({ ...value, revision }));
+// KaTeX, Mermaid (with ELK) and highlight.js together are 98 % of the script bytes, and most documents use none of
+// them. build.mjs makes each a script beside this one; the first document that needs one loads it.
+const scriptFolder = document.currentScript.src.replace(/[^/]*$/, ''), libraries = {}, loading = {};
+function library(name) {
+    return loading[name] ??= new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = `${scriptFolder}lib/${name}.js`;
+        script.onload = () => { libraries[name] = globalThis.hcMarkdownLibraries[name]; resolve(); };
+        script.onerror = () => { delete loading[name]; script.remove(); reject(Error(`Preview library did not load: ${name}`)); };
+        document.head.append(script);
+    });
+}
+// Names of the libraries that rendering these tokens uses.
+function librariesOf(tokens, names = new Set()) {
+    for (const t of tokens) {
+        const lang = t.type === 'fence' ? t.info.trim().split(/\s/)[0] : '';
+        if (t.type === 'math_inline' || t.type === 'math_block' || (lang === 'math' && options.math !== false)) names.add('katex');
+        else if (lang === 'mermaid' && options.mermaid !== false) names.add('mermaid');
+        else if (lang && options.codeHighlight !== false) names.add('highlight');
+        if (t.children) librariesOf(t.children, names);
+    }
+    return names;
+}
 const escaped = s => s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function math(source, display) {
-    try { return katex.renderToString(source, { displayMode: display, throwOnError: true, trust: false, maxExpand: 1000, output: 'htmlAndMathml' }); }
+    try { return libraries.katex.renderToString(source, { displayMode: display, throwOnError: true, trust: false, maxExpand: 1000, output: 'htmlAndMathml' }); }
     catch (e) { return `<span class="problem" title="${escaped(e.message)}">${escaped(source)}</span>`; }
 }
 function parser() {
     const md = new MarkdownIt({ html: false, linkify: true, typographer: false, highlight(code, lang) {
-        return options.codeHighlight !== false && hljs.getLanguage(lang) ? hljs.highlight(code, { language: lang, ignoreIllegals: true }).value : escaped(code);
+        const hljs = libraries.highlight;
+        return options.codeHighlight !== false && hljs?.getLanguage(lang) ? hljs.highlight(code, { language: lang, ignoreIllegals: true }).value : escaped(code);
     }}).use(footnote).use(tasks);
     md.block.ruler.before('hr','frontmatter',(state,start,end,silent)=>{
         if(start!==0||state.src.slice(state.bMarks[0],state.eMarks[0]).trim()!=='---')return false;
@@ -401,6 +422,7 @@ function pageCheck() {
 }
 function diagnostics(request) {
     const result = {type: 'diagnostics', id: request.id ?? 0, viewportHeight: innerHeight, documentHeight: document.documentElement.scrollHeight,
+        libraries: Object.keys(libraries),
         viewportWidth: document.documentElement.clientWidth, scrollY, tokens: {}, images: {}};
     if (request.page) result.page = pageCheck();
     if (request.textRows) {
@@ -422,7 +444,8 @@ function diagnostics(request) {
     }
     for (const name of request.images || []) {
         const image = [...root.querySelectorAll('img')].find(i => (i.getAttribute('src') || '').endsWith(name)); if (!image) continue;
-        const box = image.getBoundingClientRect(); result.images[name] = {top: box.top, bottom: box.bottom, visible: box.bottom > 0 && box.top < innerHeight};
+        const box = image.getBoundingClientRect(); result.images[name] = {top: box.top, bottom: box.bottom, visible: box.bottom > 0 && box.top < innerHeight,
+            loaded: image.complete && image.naturalWidth > 0};
     }
     report(result);
 }
@@ -463,7 +486,7 @@ let deferredDiagramObserver;
 async function renderDiagram(element, generation) {
     const line = element.dataset.line;
     try {
-        const result = await mermaid.render(`diagram-${generation}-${line}`, element.dataset.source);
+        const result = await libraries.mermaid.render(`diagram-${generation}-${line}`, element.dataset.source);
         if (generation === serial) element.innerHTML = result.svg;
     } catch (error) {
         if (generation === serial) {
@@ -503,6 +526,8 @@ async function render(request) {
     document.getElementById('base').href=request.baseUrl||'qrc:/markdown/';
     const md=parser(),env={},tokens=md.parse(text,env),outline=[],slugs=new Map();
     for(let i=0;i<tokens.length;i++){const t=tokens[i];if(t.map){t.attrSet('data-line',String(t.map[0]+1));t.attrSet('data-end',String(t.map[1]+1))}if(t.type==='heading_open'){const title=(tokens[i+1].children||[]).filter(x=>['text','code_inline'].includes(x.type)).map(x=>x.content).join('');const slug=title.trim().toLowerCase().replace(/[^\p{L}\p{N}_ -]/gu,'').replace(/\s+/g,'-')||'heading';const count=slugs.get(slug)||0;slugs.set(slug,count+1);const id=slug+(count?'-'+count:'');t.attrSet('id',id);outline.push({text:title,level:Number(t.tag[1]),line:t.map[0]+1,id});}}
+    const missing=[...librariesOf(tokens)].filter(name=>!libraries[name]);
+    if(missing.length){await Promise.all(missing.map(library));if(generation!==serial)return;}
     // Rendering block by block gives the same HTML as the whole stream: every rule reads only tokens of its own block.
     const optionsKey=JSON.stringify(options),reuse=optionsKey===committedOptions?committed:[];
     const parts=topBlocks(tokens).map(([from,to])=>{
@@ -536,7 +561,7 @@ async function render(request) {
         fonts(options.previewFonts,next);
         // Mermaid 12 appearance: ELK layout and the neo look stay at their defaults; the redux palettes are the
         // themes drawn for them. A diagram's front matter can still choose layout, look and theme.
-        mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:options.dark?'redux-dark-color':'redux-color',maxTextSize:50000,maxEdges:500,secure:['securityLevel','maxTextSize','maxEdges','startOnLoad']});
+        libraries.mermaid?.initialize({startOnLoad:false,securityLevel:'strict',theme:options.dark?'redux-dark-color':'redux-color',maxTextSize:50000,maxEdges:500,secure:['securityLevel','maxTextSize','maxEdges','startOnLoad']});
         for (const e of next.querySelectorAll('.mermaid')) {
             if (generation !== serial) return;
             const source = e.textContent;

@@ -21,12 +21,13 @@ namespace hc::plugins
             {
                 if (!Count || !Context.maxPageItems_) return Error{ErrorCategory::InvalidRequest, "zero-page-size", {"wcx"}};
                 if (end_) return ArchivePage{{}, true};
-                auto Result = process_->ArchiveCall(WireKind::ArchiveNext, {{"cursor", QString::number(id_)}, {"count", QString::number(std::min({Count, Context.maxPageItems_, std::size_t{128}}))}, {"context", EncodeContext(Context)}}, Context);
+                auto Result = process_->ArchiveCall(WireKind::ArchiveNext, {{"cursor", QString::number(id_)}, {"count", QString::number(std::min({Count, Context.maxPageItems_, std::size_t{4096}}))}, {"context", EncodeContext(Context)}}, Context);
                 if (!Result.HasValue()) return Result.Failure(); const auto& Object = Result.Value();
-                if (Object.size() != 2 || !Object["entries"].isArray() || !Object["end"].isBool() || Object["entries"].toArray().size() > 128) return Invalid();
-                ArchivePage Page; Page.end_ = Object["end"].toBool();
-                for (const auto Value : Object["entries"].toArray()) { if (!Value.isObject()) return Invalid(); auto Header = DecodeArchiveHeader(Value.toObject()); if (!Header.HasValue()) return Header.Failure(); Page.entries_.push_back(std::move(Header.Value())); }
-                if (Page.entries_.empty() && !Page.end_) return Invalid(); end_ = Page.end_; return Page;
+                if (Object.size() != 2 || !Object["entries"].isString() || !Object["end"].isBool()) return Invalid();
+                const auto Records = QByteArray::fromBase64Encoding(Object["entries"].toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors); if (!Records) return Invalid();
+                auto Entries = DecodeArchiveRecords(*Records); if (!Entries.HasValue()) return Entries.Failure();
+                ArchivePage Page{std::move(Entries.Value()), Object["end"].toBool()};
+                if (Page.entries_.size() > std::min(Count, Context.maxPageItems_) || (Page.entries_.empty() && !Page.end_)) return Invalid(); end_ = Page.end_; return Page;
             }
         private:
             std::shared_ptr<PluginProcess> process_;

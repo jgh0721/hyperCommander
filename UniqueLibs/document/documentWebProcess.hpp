@@ -29,6 +29,9 @@ namespace hc::document
         // EpubPrototype uses its own diagnostic manifest/profile and independent
         // pin. It cannot consume an RHWP inventory or authorize a product release.
         WebProcessKind kind_ = WebProcessKind::Rhwp;
+        // RHWP helpers only: the page to prepare while the first document is admitted ("hwp", "office",
+        // "hwp-edit" or "office-edit"). A hint without authority; empty prepares nothing.
+        QString engine_;
     };
     // Trusted native policy supplies the pin. Never reads adjacent metadata to grant approval.
     // Empty pin remains an explicit denial; the runtime lives outside shared RHWP/Qt paths.
@@ -78,6 +81,8 @@ namespace hc::document
         bool Exchange(const QByteArray& Request, QByteArray& Reply, std::uint32_t TimeoutMs, WebProcessError& Error,
             const WebProcessIdentity* Identity = nullptr);
         WebProcessSnapshot Snapshot() const;
+        // Private bytes of every process in the Job now, 0 when they cannot be read.
+        std::uint64_t PrivateBytes() const;
         // One read-only EPUB snapshot, duplicated only into this authenticated
         // child. The returned decimal handle is meaningful only in that child.
         QString ShareEpubInput(const QByteArray& Bytes, WebProcessError& Error);

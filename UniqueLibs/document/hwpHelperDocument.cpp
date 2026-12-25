@@ -9,6 +9,9 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QTimer>
+#include <QWinEventNotifier>
+#include <algorithm>
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -84,8 +87,86 @@ namespace hc::document
     }
     void HwpHelperDocument::fail(const QString& Code)
     {
+        // A prepared page has no document to report about; DocumentStart creates a new one.
+        // This can be a signal of that page, so it is destroyed after the signal has returned.
+        if(!Started()) {
+            if(!view_) return;
+            auto Failed = std::shared_ptr<HwpBundleView>(std::move(view_));
+            disconnect(Failed->LoadBridge(), nullptr, this, nullptr);
+            disconnect(Failed->View()->page(), nullptr, this, nullptr);
+            Failed->hide(); child_ = 0;
+            QTimer::singleShot(0, this, [Failed] {});
+            return;
+        }
         state_ = "failed"; error_ = Code;
         // The native owner will terminate the entire Job. No local Retire ACK.
+    }
+    namespace {
+        std::shared_ptr<const HwpBundle> OfficeBundle(QString& Error)
+        {
+            // Verified files stay in memory for every document of this process.
+            static std::shared_ptr<const HwpBundle> Bundle;
+            if(!Bundle) Bundle = HwpBundle::OpenPinned(QCoreApplication::applicationDirPath()+"/Libs/Office", OfficeAssetHashes(), Error, true);
+            return Bundle;
+        }
+    }
+    qint64 HwpHelperDocument::RendererPid() const { return view_ ? view_->View()->page()->renderProcessPid() : 0; }
+    void HwpHelperDocument::discardView()
+    {
+        if(!view_) return;
+        disconnect(view_->LoadBridge(), nullptr, this, nullptr);
+        disconnect(view_->View()->page(), nullptr, this, nullptr);
+        view_.reset(); child_ = 0;
+    }
+    void HwpHelperDocument::Prepare(bool Office)
+    {
+        if(!bundle_ || Started() || (view_ && viewOffice_ == Office)) return;
+        discardView();
+        QString Error;
+        if(!createView(Office, Error)) discardView();
+    }
+    bool HwpHelperDocument::createView(bool Office, QString& Error)
+    {
+        const auto Bundle = Office ? OfficeBundle(Error) : bundle_;
+        if(!Bundle) return false;
+        view_ = HwpBundleView::Create(Bundle, Error, editing_ ? &editor_ : nullptr, Office ? nullptr : &print_);
+        if(!view_) return false;
+        viewOffice_ = Office;
+        qApp->installEventFilter(this);
+        auto* Bridge = view_->LoadBridge();
+        connect(Bridge, &HwpLoadBridge::Ready, this, [this] { if(state_ != "failed") state_ = "ready"; });
+        connect(Bridge, &HwpLoadBridge::ViewFailed, this, [this](const QString& Code) { fail(Code); });
+        connect(Bridge, &HwpLoadBridge::Failed, this, [this](const QString& Code) { fail(Code); });
+        view_->SetDeniedHandler([this] { fail("rhwp-bundle-hash"); });
+        // Bridge load failure is intentionally terminal before Ready; process
+        // health after Ready also belongs to this native controller.
+        connect(view_->View()->page(), &QWebEnginePage::renderProcessTerminated, this,
+            [this] { fail("rhwp-renderer-load"); });
+        connect(view_->View()->page(), &QWebEnginePage::loadFinished, this,
+            [this](bool Ok) { if(!Ok) fail("rhwp-renderer-load"); });
+        return attachView(Error);
+    }
+    bool HwpHelperDocument::attachView(QString& Error)
+    {
+        view_->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
+        if(parent_) {
+            Error = "rhwp-renderer-surface";
+            const auto Parent = reinterpret_cast<HWND>(parent_);
+            DWORD Pid = 0; GetWindowThreadProcessId(Parent, &Pid);
+            if(Pid != GetCurrentProcessId()) return false;
+            // Keep Qt's native parent model in sync. Raw SetParent alone can
+            // be undone by QWidget::show when it restores its QWindow state.
+            parentWindow_.reset(QWindow::fromWinId(static_cast<WId>(parent_)));
+            if(!parentWindow_) return false;
+            viewDpi_ = GetDpiForWindow(Parent);
+            child_ = static_cast<std::uintptr_t>(view_->winId());
+            view_->windowHandle()->setParent(parentWindow_.get());
+            Refresh();
+            if(!view_ || state_ == "failed") return false;
+            ShowWindow(Parent, SW_SHOWNOACTIVATE);
+        } else view_->resize(900, 800); // Standalone native tests.
+        Error.clear(); view_->show(); Refresh();
+        return view_ && state_ != "failed";
     }
     QJsonObject HwpHelperDocument::status() const
     {
@@ -209,6 +290,7 @@ namespace hc::document
         QString Error;
         office_ = IsOfficeDocumentFormat(Input->format_);
         if (Compact && !office_) return Reject("rhwp-document-schema");
+        state_ = "loading";
         if (office_ || Type == "DocumentStartEdit") {
             const auto Inspection = InspectHwpInput(Input->bytes_, Input->format_);
             if (!Inspection.accepted_ || (Type == "DocumentStartEdit" && Inspection.restricted_)) {
@@ -230,46 +312,73 @@ namespace hc::document
         }
         print_.Activate({{"documentId",identity_["documentId"]},{"generation",identity_["generation"]},
             {"bindingOwner",identity_["bindingOwner"]},{"bindingGeneration",identity_["bindingGeneration"]},{"epoch",identity_["epoch"]}});
-        auto DocumentBundle = bundle_;
-        if (office_) {
-            DocumentBundle = HwpBundle::LoadPinned(QCoreApplication::applicationDirPath()+"/Libs/Office",
-                OfficeAssetHashes(), Error, true);
-            if (!DocumentBundle) { fail(Error); return status(); }
-        }
-        view_ = HwpBundleView::Create(DocumentBundle, Error, editing_ ? &editor_ : nullptr, office_ ? nullptr : &print_);
-        if(!view_) { fail(Error); return status(); }
-        qApp->installEventFilter(this);
+        // A prepared page is read-only, belongs to one engine and to the scale of the window it was created in.
+        if(view_ && (editing_ || viewOffice_ != office_ || (parent_ && viewDpi_ != GetDpiForWindow(reinterpret_cast<HWND>(parent_))))) discardView();
+        if(!view_ && !createView(office_, Error)) { if(state_ != "failed") fail(Error); return status(); }
         auto* Bridge = view_->LoadBridge();
-        connect(Bridge, &HwpLoadBridge::Ready, this, [this] { if(state_ != "failed") state_ = "ready"; });
-        connect(Bridge, &HwpLoadBridge::ViewFailed, this, [this](const QString& Code) { fail(Code); });
-        connect(Bridge, &HwpLoadBridge::Failed, this, [this](const QString& Code) { fail(Code); });
-        // Bridge load failure is intentionally terminal before Ready; process
-        // health after Ready also belongs to this native controller.
-        connect(view_->View()->page(), &QWebEnginePage::renderProcessTerminated, this,
-            [this] { fail("rhwp-renderer-load"); });
-        connect(view_->View()->page(), &QWebEnginePage::loadFinished, this,
-            [this](bool Ok) { if(!Ok) fail("rhwp-renderer-load"); });
         HwpNativeLoad Load{identity_["documentId"].toString(),
             identity_["generation"].toString().toULongLong(), identity_["bindingOwner"].toString().toULongLong(),
             identity_["bindingGeneration"].toString().toULongLong(), identity_["epoch"].toString().toULongLong(),
             Input->format_, Input->sha256_, Compact};
-        state_ = "loading";
-        if(!Bridge->Begin(Load, std::move(Input->bytes_), Error, timeoutMs_, !editing_ && !office_)) { fail(Error); return status(); }
-        view_->setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
-        if(parent_) {
-            const auto Parent = reinterpret_cast<HWND>(parent_);
-            DWORD Pid = 0; GetWindowThreadProcessId(Parent, &Pid);
-            if(Pid != GetCurrentProcessId()) { fail("rhwp-renderer-surface"); return status(); }
-            // Keep Qt's native parent model in sync. Raw SetParent alone can
-            // be undone by QWidget::show when it restores its QWindow state.
-            parentWindow_.reset(QWindow::fromWinId(static_cast<WId>(parent_)));
-            if(!parentWindow_) { fail("rhwp-renderer-surface"); return status(); }
-            child_ = static_cast<std::uintptr_t>(view_->winId());
-            view_->windowHandle()->setParent(parentWindow_.get());
-            Refresh();
-            ShowWindow(Parent, SW_SHOWNOACTIVATE);
-        } else view_->resize(900, 800); // Standalone native tests.
-        if(state_ != "failed") { view_->show(); Refresh(); }
+        if(!Bridge->Begin(Load, std::move(Input->bytes_), Error, timeoutMs_, !editing_ && !office_)) fail(Error);
+        else Refresh();
         return status();
+    }
+
+    HwpHelperSession::HwpHelperSession(std::shared_ptr<const HwpBundle> Bundle, std::uintptr_t ParentWindow, int LoadTimeoutMs, bool AllowEdit)
+        : bundle_(std::move(Bundle)), parent_(ParentWindow), timeoutMs_(LoadTimeoutMs), allowEdit_(AllowEdit) { create(); }
+    HwpHelperSession::~HwpHelperSession() = default;
+    void HwpHelperSession::create() { document_ = std::make_unique<HwpHelperDocument>(bundle_, parent_, timeoutMs_, allowEdit_); }
+    bool HwpHelperSession::IsEngine(const QString& Engine)
+    { return QStringList{"hwp", "office", "hwp-edit", "office-edit"}.contains(Engine); }
+    void HwpHelperSession::Prepare(const QString& Engine)
+    {
+        if(!bundle_ || !IsEngine(Engine) || document_->Started()) return;
+        const bool Office = Engine.startsWith("office");
+        QString Error;
+        if(Office) HwpBundle::Preload(OfficeBundle(Error), {"office-engine.embed.js", "office.js", "editorAdapter.js", "index.html"});
+        else HwpBundle::Preload(bundle_, {"rhwp_bg.wasm", "rhwp.js", "readOnlyAdapter.js", "viewer.js", "hostPrint.js", "printSnapshot.js", "viewer.css", "index.html"});
+        if(!Engine.endsWith("-edit")) document_->Prepare(Office);
+    }
+    bool HwpHelperSession::recycle(const QString& Engine)
+    {
+        // Unsaved edits and their recovery state never pass through here, nor does a failed document.
+        if(document_->Editing() || document_->Failed()) return false;
+        std::shared_ptr<void> Renderer;
+        if(const auto Pid = document_->RendererPid())
+            if(const auto Handle = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, DWORD(Pid)))
+                Renderer.reset(Handle, [](void* Value) { CloseHandle(Value); });
+        document_.reset(); create();
+        if(Renderer) {
+            retiring_.push_back(Renderer);
+            const auto Exited = [this, Raw = Renderer.get()] {
+                std::erase_if(retiring_, [Raw](const auto& Each) { return Each.get() == Raw; });
+            };
+            auto* Exit = new QWinEventNotifier(Renderer.get(), this);
+            connect(Exit, &QWinEventNotifier::activated, this, [Exit, Exited, Keep = Renderer] { Exit->setEnabled(false); Exit->deleteLater(); Exited(); });
+            // The closed document lives on in its renderer until that process has exited.
+            QTimer::singleShot(3000, this, [this, Raw = Renderer.get()] {
+                if(std::any_of(retiring_.begin(), retiring_.end(), [Raw](const auto& Each) { return Each.get() == Raw; })
+                    && !TerminateProcess(Raw, 0) && WaitForSingleObject(Raw, 0) != WAIT_OBJECT_0) emit RetirementFailed();
+            });
+        }
+        // The reply goes first: starting the next page takes this thread for a while.
+        QTimer::singleShot(0, this, [this, Engine] { Prepare(Engine); });
+        return true;
+    }
+    QJsonObject HwpHelperSession::Handle(const QJsonObject& Request)
+    {
+        if(Request["type"] == QJsonValue("DocumentRecycle")) {
+            const auto Engine = Request["engine"].toString();
+            if(Request.size() != 3 || Request["version"] != QJsonValue(1) || !IsEngine(Engine) || Engine.endsWith("-edit"))
+                return {{"version", 1}, {"error", "rhwp-recycle-schema"}};
+            if(!recycle(Engine)) return {{"version", 1}, {"error", "rhwp-recycle-state"}};
+            return {{"version", 1}, {"type", "DocumentRecycled"}};
+        }
+        auto Reply = document_->Handle(Request);
+        // The format is known here for the first time. Replace a page of the other engine while the input arrives.
+        if(Reply["type"] == QJsonValue("InputAccepted") && document_->RendererCreated())
+            Prepare(IsOfficeDocumentFormat(Request["format"].toString()) ? "office" : "hwp");
+        return Reply;
     }
 }

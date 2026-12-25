@@ -24,6 +24,7 @@
 #include "thirdparty/scintilla-qt/AsciiPositions.hpp"
 #endif
 #include "thirdparty/scintilla-qt/PlatQtTextRendering.hpp"
+#include "../../UniqueLibs/bundledFonts.hpp"
 #include <QScopeGuard>
 
 #include <algorithm>
@@ -75,6 +76,7 @@ private slots:
     void asciiPositionsMatchScalar();
     void wholeSelectionIndentBeyondSample();
     void measuredRunCacheExact();
+    void monospaceWidthsAreMeasuredOnDemand();
     void measuredRunCacheBounded();
     void measuredRunCacheFontRefresh();
     void hiddenUnwrapUsesCurrentMode();
@@ -642,6 +644,45 @@ void ScintillaTextMetricsTest::measuredRunCacheExact()
             Surface.Release();
         }
     }
+}
+
+void ScintillaTextMetricsTest::monospaceWidthsAreMeasuredOnDemand()
+{
+    using namespace Scintilla;
+    using namespace Scintilla::Internal;
+    using namespace mrst::scintilla;
+    const bool Fast = monospaceFastPathEnabled();
+    const auto Restore = qScopeGuard([Fast] {
+        setMonospaceFastPathEnabled(Fast); setMeasuredRunCacheEnabled(true); clearMeasuredRunCache();
+    });
+    setMeasuredRunCacheEnabled(false);
+    // 코딩 폰트에는 없는 한자가 많다. 문서에 없는 글자까지 재면 Qt 가 시스템 폰트를 전부 읽는다.
+    const std::vector<std::pair<QString, unsigned long long>> Steps{
+        {QStringLiteral("plain ascii only"), 1}, {QStringLiteral("return 0;"), 0},
+        {QStringLiteral("한글 and ascii"), 1}, {QStringLiteral("ㄱㄴ 다시 한글"), 0},
+        {QStringLiteral("漢字 and 한글"), 1}, {QStringLiteral("人口 100"), 0}};
+    hc::fonts::RegisterBundledFonts("D2Coding ligature");
+    int Compared = 0;
+    for (const auto* Family : {"Consolas", "D2Coding ligature"}) {
+        if (!QFontDatabase::hasFamily(Family)) continue;
+        ++Compared;
+        const auto Font = Font::Allocate(FontParameters(Family, 17, FontWeight::Normal,
+            false, FontQuality::QualityAntialiased, Technology::Default, CharacterSet::Ansi, "en", FontStretch::Normal));
+        QImage Device(400, 200, QImage::Format_ARGB32_Premultiplied);
+        SurfaceImpl Surface; Surface.Init(&Device, nullptr); Surface.SetMode(SurfaceMode(SC_CP_UTF8, false));
+        for (const auto& [Sample, Probes] : Steps) {
+            const auto Bytes = Sample.toUtf8(); const std::string_view Text(Bytes.constData(), Bytes.size());
+            std::vector<XYPOSITION> Expected(Bytes.size()), Actual(Bytes.size());
+            setMonospaceFastPathEnabled(false); Surface.MeasureWidthsUTF8(Font.get(), Text, Expected.data());
+            setMonospaceFastPathEnabled(true); const auto Before = monospaceWidthProbeCount();
+            Surface.MeasureWidthsUTF8(Font.get(), Text, Actual.data());
+            QVERIFY2(monospaceWidthProbeCount() - Before == Probes, qPrintable(QString("%1: %2").arg(Family, Sample)));
+            for (size_t At = 0; At < Expected.size(); ++At)
+                QVERIFY2(qAbs(Expected[At] - Actual[At]) < 0.1, qPrintable(QString("%1: %2 byte %3").arg(Family, Sample).arg(At)));
+        }
+        Surface.Release();
+    }
+    if (!Compared) QSKIP("비교할 등폭 글꼴이 없습니다.");
 }
 
 void ScintillaTextMetricsTest::longStyledAsciiCaretPositions()

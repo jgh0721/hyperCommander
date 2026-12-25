@@ -8,6 +8,8 @@
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <QMimeDatabase>
 #include <QRegularExpression>
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
@@ -196,6 +198,22 @@ class MarkdownPage final : public QWebEnginePage
         return !Main || Url == QUrl("qrc:/markdown/shell.html");
     }
 };
+// Everything that belongs to the document shown. "reset" replaces all of it, so the next document finds a page,
+// a renderer process, caches and cookies that never saw the previous one, and no folder it may read. Only the
+// process and what Chromium shares between profiles stay. The page goes before its profile.
+struct DocumentSession
+{
+    ResourcePolicy policy_;
+    HtmlDocument document_;
+    QWebEngineProfile profile_;   // off the record
+    MarkdownBridge bridge_;
+    QWebChannel channel_;
+    std::unique_ptr<MarkdownPage> page_;
+    QPointF htmlScroll_;
+    QList<int> headingLines_;
+    QJsonObject pending_;
+    bool ready_ = false;
+};
 int main(int Argc, char **Argv)
 {
     hc::fonts::StartupFontWarmup FontWarmup(Argc, Argv);
@@ -215,21 +233,10 @@ int main(int Argc, char **Argv)
         return 2;
     QLocalSocket Socket;
     QByteArray Input;
-    bool Ready = false;
-    QJsonObject Pending;
+    // The session number of the last "reset" (none before the first one); the "ready" that follows carries it.
+    QJsonValue SessionId;
+    std::unique_ptr<DocumentSession> Session;
     auto Send = [&](QJsonObject Value) { Socket.write(QJsonDocument(Value).toJson(QJsonDocument::Compact) + '\n'); };
-    HtmlDocument Document;
-    QWebEngineProfile Profile;
-    if (Html) Profile.installUrlSchemeHandler("hc-html", &Document);
-    Profile.setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
-    Profile.setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-    ResourcePolicy Policy;
-    Policy.html_ = Html;
-    Profile.setUrlRequestInterceptor(&Policy);
-    QObject::connect(&Profile, &QWebEngineProfile::downloadRequested,
-                     [](QWebEngineDownloadRequest *Download) { Download->cancel(); });
-    QPointF HtmlScroll;
-    QList<int> HeadingLines;
     QElapsedTimer LastSourceScroll;
     QTimer ScrollReport;
     ScrollReport.setSingleShot(true);
@@ -244,11 +251,6 @@ int main(int Argc, char **Argv)
     QObject::connect(Escape, &QShortcut::activated, &App, [&] { Send({{"type", "escape"}}); });
     View.setWindowFlags(Qt::FramelessWindowHint | Qt::Tool);
     View.setAttribute(Qt::WA_ShowWithoutActivating);
-    auto *Page = new MarkdownPage(&Profile, &View);
-    Page->html_ = Html;
-    Page->externalLink_ = [&](const QUrl &Url) { Send({{"type", "link"}, {"revision", Pending["revision"]}, {"url", Url.toString()}}); };
-    View.setPage(Page);
-    Page->settings()->setDefaultTextEncoding("UTF-8");
     // The host draws the menu. The page reports its own right clicks; Chromium asks for a menu only
     // before the script is ready or outside the document, and that request becomes the same report.
     View.setContextMenuPolicy(Qt::CustomContextMenu);
@@ -262,64 +264,130 @@ int main(int Argc, char **Argv)
               {"link", Request ? Request->linkUrl().toString() : QString()},
               {"line", 0}});
     });
-    // Loading or refreshing a passive preview must not take source-editor input.
-    Page->settings()->setAttribute(QWebEngineSettings::FocusOnNavigationEnabled, false);
-    Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
-    Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, true);
-    Page->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
-    Page->settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, false);
-    QWebChannel Channel;
-    MarkdownBridge Bridge;
-    Channel.registerObject("markdown", &Bridge);
-    if (!Html) Page->setWebChannel(&Channel);
-    else {
-        Page->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, false);
-        Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
-        Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
-    }
     if (Html) {
-        QObject::connect(Page, &QWebEnginePage::loadingChanged, &App, [&](const QWebEngineLoadingInfo &Info) {
-            if (Info.status() == QWebEngineLoadingInfo::LoadFailedStatus && Info.url() == Document.url_)
-                Send({{"type", "error"}, {"message", QObject::tr("HTML 미리보기를 열 수 없습니다. %1").arg(Info.errorString())}});
-        });
-        QObject::connect(Page, &QWebEnginePage::scrollPositionChanged, &ScrollReport, [&] { ScrollReport.start(); });
         QObject::connect(&ScrollReport, &QTimer::timeout, &App, [&] {
-            const auto Revision = Pending["revision"];
-            Page->runJavaScript(QStringLiteral(R"JS((() => {
+            auto *Shown = Session.get();
+            const auto Revision = Shown->pending_["revision"];
+            Shown->page_->runJavaScript(QStringLiteral(R"JS((() => {
                 const headings = Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'));
                 const index = headings.findLastIndex(h => h.getBoundingClientRect().top <= 1);
                 const extent = Math.max(0, document.documentElement.scrollHeight - innerHeight);
                 return {index, heading:headings[index]?.textContent.trim() || '', top:scrollY <= 1,
                         bottom:scrollY >= extent - 1, progress:extent ? Math.round(scrollY * 100 / extent) : 0};
-            })())JS"), QWebEngineScript::ApplicationWorld, [&, Revision](const QVariant &Value) {
-                if (!Value.isValid() || Revision != Pending["revision"]) return;
+            })())JS"), QWebEngineScript::ApplicationWorld, [&, Shown, Revision](const QVariant &Value) {
+                if (!Value.isValid() || Shown != Session.get() || Revision != Shown->pending_["revision"]) return;
                 auto State = QJsonObject::fromVariantMap(Value.toMap());
                 State["type"] = "scroll";
                 State["revision"] = Revision;
-                State["headingLine"] = HeadingLines.value(State["index"].toInt(-1), 1);
+                State["headingLine"] = Shown->headingLines_.value(State["index"].toInt(-1), 1);
                 State["line"] = State["headingLine"];
                 State["user"] = View.hasFocus() && (!LastSourceScroll.isValid() || LastSourceScroll.elapsed() > 200);
                 Send(State);
             });
         });
     }
-    if (Html) QObject::connect(Page, &QWebEnginePage::loadFinished, &App, [&](bool Ok) {
-        const auto Url = Document.url_;
-        if (!Ok || Page->url().adjusted(QUrl::RemoveFragment) != Url) return;
-        const auto Revision = Pending["revision"];
-        Page->runJavaScript(QStringLiteral("window.scrollTo(%1,%2); Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'), h => ({text:h.textContent.trim(),level:Number(h.tagName[1])}))")
-            .arg(HtmlScroll.x()).arg(HtmlScroll.y()), QWebEngineScript::ApplicationWorld,
-            [&, Url, Revision](const QVariant &Value) {
-                if (!Value.isValid() || Document.url_ != Url) return;
-                auto Headings = QJsonArray::fromVariantList(Value.toList());
-                for (qsizetype I = 0; I < Headings.size(); ++I) {
-                    auto Row = Headings[I].toObject(); Row["line"] = HeadingLines.value(I, 1); Headings[I] = Row;
-                }
-                Send({{"type", "rendered"}, {"revision", Revision}, {"headings", Headings}});
+    const auto SendReady = [&] {
+        Session->ready_ = true;
+        Send({{"type", "ready"}, {"window", QString::number(quintptr(View.winId()))}, {"token", Args[2]}, {"session", SessionId}});
+    };
+    // Defined below; the page's first report dispatches the request that waited for it.
+    std::function<void(const QJsonObject &)> Dispatch;
+    const auto OpenSession = [&] {
+        auto Next = std::make_unique<DocumentSession>();
+        auto *Own = Next.get();
+        auto &Profile = Own->profile_;
+        if (Html) Profile.installUrlSchemeHandler("hc-html", &Own->document_);
+        Profile.setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
+        Profile.setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
+        Own->policy_.html_ = Html;
+        Profile.setUrlRequestInterceptor(&Own->policy_);
+        QObject::connect(&Profile, &QWebEngineProfile::downloadRequested,
+                         [](QWebEngineDownloadRequest *Download) { Download->cancel(); });
+        Own->page_ = std::make_unique<MarkdownPage>(&Profile, nullptr);
+        auto *Page = Own->page_.get();
+        Page->html_ = Html;
+        Page->externalLink_ = [&, Own](const QUrl &Url) { Send({{"type", "link"}, {"revision", Own->pending_["revision"]}, {"url", Url.toString()}}); };
+        Page->settings()->setDefaultTextEncoding("UTF-8");
+        // Loading or refreshing a passive preview must not take source-editor input.
+        Page->settings()->setAttribute(QWebEngineSettings::FocusOnNavigationEnabled, false);
+        Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, true);
+        Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, true);
+        Page->settings()->setAttribute(QWebEngineSettings::JavascriptCanOpenWindows, false);
+        Page->settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard, false);
+        Own->channel_.registerObject("markdown", &Own->bridge_);
+        if (!Html) Page->setWebChannel(&Own->channel_);
+        else {
+            Page->settings()->setAttribute(QWebEngineSettings::JavascriptEnabled, false);
+            Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls, false);
+            Page->settings()->setAttribute(QWebEngineSettings::LocalContentCanAccessFileUrls, false);
+        }
+        if (Html) {
+            QObject::connect(Page, &QWebEnginePage::loadingChanged, Page, [&, Own](const QWebEngineLoadingInfo &Info) {
+                if (Info.status() == QWebEngineLoadingInfo::LoadFailedStatus && Info.url() == Own->document_.url_)
+                    Send({{"type", "error"}, {"message", QObject::tr("HTML 미리보기를 열 수 없습니다. %1").arg(Info.errorString())}});
             });
-    });
-    auto Dispatch = [&](const QJsonObject &Message) {
+            QObject::connect(Page, &QWebEnginePage::scrollPositionChanged, &ScrollReport, [&] { ScrollReport.start(); });
+            QObject::connect(Page, &QWebEnginePage::loadFinished, Page, [&, Own, Page](bool Ok) {
+                if (!Own->ready_)
+                {
+                    SendReady();
+                    return;
+                }
+                const auto Url = Own->document_.url_;
+                if (!Ok || Page->url().adjusted(QUrl::RemoveFragment) != Url) return;
+                const auto Revision = Own->pending_["revision"];
+                Page->runJavaScript(QStringLiteral("window.scrollTo(%1,%2); Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6'), h => ({text:h.textContent.trim(),level:Number(h.tagName[1])}))")
+                    .arg(Own->htmlScroll_.x()).arg(Own->htmlScroll_.y()), QWebEngineScript::ApplicationWorld,
+                    [&, Own, Url, Revision](const QVariant &Value) {
+                        if (!Value.isValid() || Own != Session.get() || Own->document_.url_ != Url) return;
+                        auto Headings = QJsonArray::fromVariantList(Value.toList());
+                        for (qsizetype I = 0; I < Headings.size(); ++I) {
+                            auto Row = Headings[I].toObject(); Row["line"] = Own->headingLines_.value(I, 1); Headings[I] = Row;
+                        }
+                        Send({{"type", "rendered"}, {"revision", Revision}, {"headings", Headings}});
+                    });
+            });
+        }
+        QObject::connect(&Own->bridge_, &MarkdownBridge::reported, Page, [&, Own](const QJsonObject &Message) {
+            if (!qEnvironmentVariableIsEmpty("HC_MARKDOWN_DIAGNOSTICS"))
+            {
+                QFile Log(qEnvironmentVariable("HC_MARKDOWN_DIAGNOSTICS"));
+                if (Log.open(QIODevice::Append))
+                    Log.write(("report " + Message["type"].toString() + '\n').toUtf8());
+            }
+            if (Message["type"] == "ready")
+            {
+                SendReady();
+                if (!Own->pending_.isEmpty())
+                    Dispatch(Own->pending_);
+            }
+            else
+                Send(Message);
+        });
+        QObject::connect(Page, &QWebEnginePage::renderProcessTerminated, Page, [&] {
+            Send({{"type", "error"},
+                  {"message", QObject::tr("미리보기 프로세스가 종료되었습니다. 새로고침으로 다시 시도하세요.")}});
+        });
+        View.setPage(Page);
+        ScrollReport.stop();
+        LastSourceScroll.invalidate();
+        Session = std::move(Next);
+        // The first page shown makes Qt create the window again: its handle is final, and reported, once a page is loaded.
+        // An HTML document has no shell of its own, so an empty page goes first.
+        if (Html)
+        {
+            Own->document_.url_ = Page->documentUrl_ = QUrl("hc-html://document/empty.html");
+            Page->load(Own->document_.url_);
+        }
+        else
+            View.load(QUrl("qrc:/markdown/shell.html"));
+    };
+    Dispatch = [&](const QJsonObject &Message) {
         const auto Type = Message["type"].toString();
+        auto *Page = Session->page_.get();
+        auto &Document = Session->document_;
+        auto &Pending = Session->pending_;
+        auto &HeadingLines = Session->headingLines_;
         if (!qEnvironmentVariableIsEmpty("HC_MARKDOWN_DIAGNOSTICS"))
         {
             QFile Log(qEnvironmentVariable("HC_MARKDOWN_DIAGNOSTICS"));
@@ -329,6 +397,16 @@ int main(int Argc, char **Argv)
         if (Type == "attached")
         {
             View.show();
+            return;
+        }
+        if (Type == "reset")
+        {
+            // The host has hidden this window and taken it out of its own.
+            View.hide();
+            for (auto *Shortcut : View.findChildren<QShortcut *>())
+                if (Shortcut != Escape) delete Shortcut;
+            SessionId = Message["session"];
+            OpenSession();
             return;
         }
         if (Type == "shortcuts")
@@ -356,7 +434,7 @@ int main(int Argc, char **Argv)
             return;
         }
         if (Html && Type == "render") {
-            HtmlScroll = Page->scrollPosition();
+            Session->htmlScroll_ = Page->scrollPosition();
             Pending = Message;
             const auto Text = Message["text"].toString();
             Document.source_ = QByteArray::fromHex("efbbbf") + Text.toUtf8();
@@ -390,6 +468,7 @@ int main(int Argc, char **Argv)
         }
         if (Type == "render")
         {
+            auto &Policy = Session->policy_;
             QWriteLocker Lock(&Policy.mutex_);
             Policy.directory_ = QFileInfo(Message["path"].toString()).dir().canonicalPath();
             Policy.remote_ = Message["options"].toObject()["remoteImages"].toBool();
@@ -421,26 +500,9 @@ int main(int Argc, char **Argv)
             View.setFocus(Qt::OtherFocusReason);
             return;
         }
-        if (Ready)
-            emit Bridge.request(QString::fromUtf8(QJsonDocument(Message).toJson(QJsonDocument::Compact)));
+        if (Session->ready_)
+            emit Session->bridge_.request(QString::fromUtf8(QJsonDocument(Message).toJson(QJsonDocument::Compact)));
     };
-    QObject::connect(&Bridge, &MarkdownBridge::reported, &App, [&](const QJsonObject &Message) {
-        if (!qEnvironmentVariableIsEmpty("HC_MARKDOWN_DIAGNOSTICS"))
-        {
-            QFile Log(qEnvironmentVariable("HC_MARKDOWN_DIAGNOSTICS"));
-            if (Log.open(QIODevice::Append))
-                Log.write(("report " + Message["type"].toString() + '\n').toUtf8());
-        }
-        if (Message["type"] == "ready")
-        {
-            Ready = true;
-            Send({{"type", "ready"}, {"window", QString::number(quintptr(View.winId()))}, {"token", Args[2]}});
-            if (!Pending.isEmpty())
-                Dispatch(Pending);
-        }
-        else
-            Send(Message);
-    });
     QObject::connect(&Socket, &QLocalSocket::disconnected, &App, &QApplication::quit);
     QObject::connect(&Socket, &QLocalSocket::errorOccurred, &App, [&] { App.exit(3); });
     QObject::connect(&Socket, &QLocalSocket::readyRead, &App, [&] {
@@ -463,17 +525,10 @@ int main(int Argc, char **Argv)
             Dispatch(Message);
         }
     });
-    QObject::connect(Page, &QWebEnginePage::renderProcessTerminated, &App, [&] {
-        Send({{"type", "error"},
-              {"message", QObject::tr("미리보기 프로세스가 종료되었습니다. 새로고침으로 다시 시도하세요.")}});
-    });
-    if (Html) QObject::connect(&Socket, &QLocalSocket::connected, &App, [&] {
-        Ready = true; Send({{"type", "ready"}, {"window", QString::number(quintptr(View.winId()))}, {"token", Args[2]}});
-    });
+    OpenSession();
     Socket.connectToServer(Args[1]);
-    if (!Html) View.load(QUrl("qrc:/markdown/shell.html"));
     QTimer::singleShot(15000, &App, [&] {
-        if (!Ready)
+        if (SessionId.isNull() && !Session->ready_)
             App.exit(5);
     });
     return App.exec();

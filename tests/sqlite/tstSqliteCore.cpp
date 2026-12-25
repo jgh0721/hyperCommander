@@ -93,6 +93,13 @@ namespace
         return Names;
     }
 
+    // 여는 일은 작업 스레드가 한다. 끝날 때까지 기다린다.
+    bool Opened(DocumentView& View)
+    {
+        View.Open();
+        return QTest::qWaitFor([&] { return !View.IsOpening(); }, 10000);
+    }
+
     const CompletionCandidate* Candidate(const CompletionResult& Result, const QString& Label)
     {
         for (const auto& Item : Result.candidates_) if (Item.label_ == Label) return &Item;
@@ -467,7 +474,7 @@ private slots:
             View.SetProfileDirectory(Profile);
             View.resize(1100, 700);
             View.show();
-            View.Open();
+            QVERIFY(Opened(View));
             QVERIFY(View.IsLocked());
             QVERIFY(View.findChild<QPushButton*>(QStringLiteral("sqliteKeyButton"))->isVisible());
             QVERIFY(!View.CanRunCommand(QStringLiteral("sqlite.newQuery")));
@@ -499,7 +506,7 @@ private slots:
             {
                 DocumentView Preview(Path, DocumentView::Mode::QuickPreview);
                 Preview.SetProfileDirectory(Profile);
-                Preview.Open();
+                QVERIFY(Opened(Preview));
                 QVERIFY(!Preview.IsLocked());
                 QVERIFY(Preview.UsedSavedKey());
                 QVERIFY(Preview.IsReadOnly());
@@ -511,7 +518,7 @@ private slots:
                 QueryPreferences Off;
                 Off.previewSavedKeys_ = false;
                 Preview.ApplyQueryPreferences(Off);
-                Preview.Open();
+                QVERIFY(Opened(Preview));
                 QVERIFY(Preview.IsLocked());
                 QVERIFY(!Preview.RequestKey());
             }
@@ -554,7 +561,7 @@ private slots:
         DocumentView Again(Path, DocumentView::Mode::Editor);
         Again.SetKeyPromptEnabled(false);
         Again.SetProfileDirectory(Profile);
-        Again.Open();
+        QVERIFY(Opened(Again));
         QVERIFY(Again.IsLocked());
         QVERIFY(Again.Unlock(QByteArrayLiteral("00112233"), KeyFormat::Hex, true, false));
         QVERIFY(Again.IsReadOnly());
@@ -740,7 +747,7 @@ private slots:
         DocumentView View(Path, DocumentView::Mode::Editor);
         View.resize(1100, 700);
         View.show();
-        View.Open();
+        QVERIFY(Opened(View));
         QVERIFY(View.IsReady());
         auto Request = View.ExportRequestFor(QStringLiteral("main"), QStringLiteral("people"));
         QVERIFY(Request.createSql_.startsWith(QStringLiteral("CREATE TABLE people")));
@@ -1014,7 +1021,7 @@ private slots:
         View.resize(1320, 760);
         View.show();
         QSignalSpy State(&View, &DocumentView::StateChanged);
-        View.Open();
+        QVERIFY(Opened(View));
         QVERIFY(View.IsReady());
         QVERIFY(View.Error().isEmpty());
         QCOMPARE(View.Schema().Database(QStringLiteral("main"))->Objects(ObjectType::Table).size(), 4);
@@ -1039,7 +1046,7 @@ private slots:
         DocumentView Preview(Path, DocumentView::Mode::QuickPreview);
         Preview.resize(900, 520);
         Preview.show();
-        Preview.Open();
+        QVERIFY(Opened(Preview));
         QVERIFY(Preview.IsReady());
         QVERIFY(Preview.IsReadOnly());
         auto* PreviewModel = Preview.CurrentModel();
@@ -1059,9 +1066,89 @@ private slots:
         File.write(QByteArray::fromHex("D0CF11E0A1B11AE1") + QByteArray(504, '\0'));
         File.close();
         DocumentView View(Path, DocumentView::Mode::Editor);
-        View.Open();
+        QVERIFY(Opened(View));
         QVERIFY(!View.IsReady());
         QVERIFY(View.Error().contains(QStringLiteral("SQLite 데이터베이스가 아닙니다")));
+    }
+
+    void openLeavesEventLoopRunning()
+    {
+        // 다른 프로그램이 파일을 잠그고 있으면 첫 읽기가 busyTimeoutMs_ 까지 기다린다. 그동안 창은 계속 움직이고 닫을 수 있다.
+        QTemporaryDir Dir;
+        const auto Path = Dir.filePath(QStringLiteral("locked.db"));
+        auto Holder = Create(Path);
+        QVERIFY(Run(*Holder, QString::fromLatin1(MusicSchema)));
+        QVERIFY(Run(*Holder, QStringLiteral("BEGIN EXCLUSIVE;")));
+        {
+            DocumentView View(Path, DocumentView::Mode::Editor);
+            QSignalSpy State(&View, &DocumentView::StateChanged);
+            View.show();
+            QElapsedTimer Clock;
+            Clock.start();
+            View.Open();
+            QVERIFY(Clock.elapsed() < 500);
+            QVERIFY(View.IsOpening());
+            QVERIFY(!View.IsReady());
+            QVERIFY(!View.IsBusy());    // 바쁘면 닫기가 미뤄진다.
+            QVERIFY(!View.CanRunCommand(QStringLiteral("sqlite.newQuery")));
+            QCOMPARE(State.size(), 1);
+            int Ticks = 0;
+            QTimer Tick;
+            QObject::connect(&Tick, &QTimer::timeout, &View, [&] { ++Ticks; });
+            Tick.start(10);
+            QTest::qWait(500);
+            QVERIFY(Ticks > 10);
+            QVERIFY(View.IsOpening());
+            QVERIFY(Run(*Holder, QStringLiteral("COMMIT;")));
+            QTRY_VERIFY(View.IsReady());
+            QVERIFY(View.Error().isEmpty());
+            QVERIFY(View.CanRunCommand(QStringLiteral("sqlite.newQuery")));
+            QCOMPARE(View.Schema().Database(QStringLiteral("main"))->Objects(ObjectType::Table).size(), 4);
+        }
+        QVERIFY(Run(*Holder, QStringLiteral("BEGIN EXCLUSIVE;")));
+        for (const int Delay : {0, 5, 200}) {
+            auto View = std::make_unique<DocumentView>(Path, DocumentView::Mode::Editor);
+            View->Open();
+            if (Delay) QTest::qWait(Delay);
+            QVERIFY(View->IsOpening());
+            QElapsedTimer Clock;
+            Clock.start();
+            View.reset();
+            QVERIFY2(Clock.elapsed() < 1000, qPrintable(QString::number(Clock.elapsed())));
+        }
+        QVERIFY(Run(*Holder, QStringLiteral("COMMIT;")));
+        // 열기를 마친 결과가 오기 전후 어디에서 닫아도 연결이 남지 않는다.
+        Holder.reset();
+        for (int Round = 0; Round < 40; ++Round) {
+            auto View = std::make_unique<DocumentView>(Path, DocumentView::Mode::Editor);
+            View->Open();
+            if (Round % 2) QThread::msleep(Round);
+            else QTest::qWait(Round / 2);
+            View.reset();
+            const auto Moved = Path + QStringLiteral(".moved");
+            QVERIFY2(QFile::rename(Path, Moved) && QFile::rename(Moved, Path), qPrintable(QString::number(Round)));
+        }
+    }
+
+    void firstPageArrivesWithRows()
+    {
+        // 열 너비 맞춤과 첫 화면이 읽는 페이지를 GUI 스레드가 다시 읽지 않는다.
+        QTemporaryDir Dir;
+        const auto Path = Dir.filePath(QStringLiteral("page.db"));
+        auto Db = Create(Path);
+        QVERIFY(Run(*Db, QString::fromLatin1(MusicSchema) + QStringLiteral("CREATE TABLE pairs(a, b, PRIMARY KEY(a, b)) WITHOUT ROWID; INSERT INTO pairs VALUES (2, 'y'), (1, 'x');")));
+        SchemaInfo Schema;
+        QVERIFY(ReadSchema(*Db, Schema, nullptr));
+        TableModel Model(*Db, [Path](QString* Error) { return Connection::Open(Path, OpenOptions{}, Error); });
+        for (const auto& [Table, Column, First] : {std::tuple("tracks", 1, "Three"), std::tuple("pairs", 1, "x")}) {
+            QSignalSpy Loaded(&Model, &TableModel::Loaded);
+            Model.SetSource(*Schema.Find(QStringLiteral("main"), QString::fromLatin1(Table)));
+            if (Model.KeysetMode()) Model.SetFilter({}, QStringLiteral("Milliseconds DESC"));
+            Model.Reload();
+            QVERIFY(Loaded.wait(10000));
+            QVERIFY(Model.PrepareVisibleRow(0));
+            QCOMPARE(Model.index(0, Column).data().toString(), QString::fromLatin1(First));
+        }
     }
 
     void tableModelCancelOnDestroy()
@@ -1225,7 +1312,7 @@ private slots:
             DocumentView View(Path, DocumentView::Mode::Editor);
             View.resize(1200, 720);
             View.show();
-            View.Open();
+            QVERIFY(Opened(View));
             QVERIFY(View.IsReady());
             View.OpenObject(QStringLiteral("main"), QStringLiteral("notes"));
             QTRY_COMPARE(View.CurrentModel()->rowCount(), 3);
@@ -1421,7 +1508,7 @@ private slots:
             DocumentView View(Path, DocumentView::Mode::Editor);
             View.SetProfileDirectory(Profile.path());
             View.show();
-            View.Open();
+            QVERIFY(Opened(View));
             QVERIFY(View.IsReady());
             auto* Query = View.NewQuery(QStringLiteral("SELECT count(*) FROM tracks;\nSELECT 'file:x.db?key=secret';\nUPDATE albums SET Title = Title WHERE AlbumId = 1;"));
             Query->RunAll();
@@ -1468,7 +1555,7 @@ private slots:
             DocumentView View(Path, DocumentView::Mode::Editor);
             View.SetProfileDirectory(Profile.path());
             View.show();
-            View.Open();
+            QVERIFY(Opened(View));
             QCOMPARE(View.TabCount(), 3);
             QCOMPARE(View.OpenTables(), QStringList{QStringLiteral("albums")});
             QVERIFY(qobject_cast<QueryTab*>(View.CurrentTab()));
@@ -1488,7 +1575,7 @@ private slots:
         QTemporaryDir Empty;
         DocumentView Fresh(Path, DocumentView::Mode::Editor);
         Fresh.SetProfileDirectory(Empty.path());
-        Fresh.Open();
+        QVERIFY(Opened(Fresh));
         QCOMPARE(Fresh.TabCount(), 0);
     }
 
@@ -1513,7 +1600,7 @@ private slots:
         DocumentView View(Path, DocumentView::Mode::Editor);
         View.resize(1200, 720);
         View.show();
-        View.Open();
+        QVERIFY(Opened(View));
         QVERIFY(View.IsReady());
         View.OpenObject(QStringLiteral("main"), QStringLiteral("notes"));
         auto* Table = qobject_cast<TableTab*>(View.CurrentTab());
@@ -1672,7 +1759,7 @@ private slots:
         };
         DocumentView View(Path, DocumentView::Mode::Editor);
         View.show();
-        View.Open();
+        QVERIFY(Opened(View));
         auto* Query = View.NewQuery();
         QVERIFY(!Query->ManualCommit());
         QVERIFY(View.RunCommand(QStringLiteral("sqlite.toggleCommitMode")));
@@ -1848,7 +1935,7 @@ private slots:
         // 작업 창의 이름 바꾸기(F2) · 삭제(Delete).
         DocumentView View(Path, DocumentView::Mode::Editor);
         View.show();
-        View.Open();
+        QVERIFY(Opened(View));
         QVERIFY(View.IsReady());
         auto* Tree = View.findChild<QTreeWidget*>(QStringLiteral("sqliteSchemaTree"));
         const auto Select = [&](const QString& Name) {
@@ -2021,7 +2108,7 @@ private slots:
             DocumentView View(Path, DocumentView::Mode::Editor);
             View.resize(1200, 720);
             View.show();
-            View.Open();
+            QVERIFY(Opened(View));
             QVERIFY(View.IsReady());
             auto* Query = View.NewQuery();
             QVERIFY(Query);

@@ -542,10 +542,8 @@ private:
     QAction*                        closeAction_ = nullptr;
     std::stop_source                probeStop_;
     std::uint64_t                   probeGeneration_ = 0;
-    std::shared_ptr<hc::document::DocumentHandlerCatalog> handlerCatalog_;
-    QByteArray handlerSettings_;
-    QMap<QString, QPair<qint64, qint64>> handlerFiles_;
     void                            cancelProbe();
+    void                            showInformation(const QString& Information);
     void                            openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
                                         std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent);
     void                            refreshKeys();

@@ -20,6 +20,8 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <functional>
+#include <memory>
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalSocket>
@@ -44,7 +46,7 @@
 // 창은 호스트의 창에 자식으로 붙는다. 틀은 Markdown 미리보기( tools/markdown/render )와 같다.
 //
 // 호스트 → 여기: attached · focus · copy · selectAll · find · zoom · shortcuts · settings · load ·
-//                scrollTo · suppress · hotSwap · close
+//                scrollTo · suppress · hotSwap · reset · close
 // 여기 → 호스트: ready · loadProgress · loadFinished · url · bridgeReady · scrolled · clicked ·
 //                hotSwapResult · context · link · escape · command · error
 //
@@ -183,6 +185,17 @@ QString widthScript( const bool Enabled )
 })();)JS" ).arg( Enabled ? QStringLiteral( "true" ) : QStringLiteral( "false" ) );
 }
 
+/// 문서 하나의 미리보기에 딸린 것 전부. reset 이 통째로 갈아 끼운다. 다음 문서는 앞 문서의 페이지 · 렌더러 프로세스 ·
+/// 캐시 · 쿠키 · 주입한 스크립트가 없는 자리에서 시작하고, 읽을 수 있는 폴더도 없다. 페이지가 프로필보다 먼저 지워진다.
+struct Session
+{
+    ResourcePolicy policy_;
+    QWebEngineProfile profile_;   // 디스크에 남기지 않는 프로필
+    hc::rst::PreviewBridge bridge_;
+    std::unique_ptr<PreviewPage> page_;
+    bool loaded_ = false;
+};
+
 }  // namespace
 
 int main( int Argc, char** Argv )
@@ -207,13 +220,7 @@ int main( int Argc, char** Argv )
         if( Socket.state() == QLocalSocket::ConnectedState ) Socket.write( QJsonDocument( Value ).toJson( QJsonDocument::Compact ) + '\n' );
     };
 
-    QWebEngineProfile Profile;
-    Profile.setHttpCacheType( QWebEngineProfile::MemoryHttpCache );
-    Profile.setPersistentCookiesPolicy( QWebEngineProfile::NoPersistentCookies );
-    ResourcePolicy Policy;
-    Profile.setUrlRequestInterceptor( &Policy );
-    QObject::connect( &Profile, &QWebEngineProfile::downloadRequested, []( QWebEngineDownloadRequest* Download ) { Download->cancel(); } );
-
+    std::unique_ptr<Session> Current;
     QWebEngineView View;
     View.resize( 800, 600 );
     SurfaceResize Resize( View );
@@ -224,54 +231,66 @@ int main( int Argc, char** Argv )
     View.setWindowFlags( Qt::FramelessWindowHint | Qt::Tool );
     View.setAttribute( Qt::WA_ShowWithoutActivating );
 
-    auto* Page = new PreviewPage( &Profile, &Policy, &View );
-    View.setPage( Page );
-    auto* Settings = Page->settings();
-    // 미리보기를 다시 읽어도 소스 편집기의 입력을 가져가지 않는다.
-    Settings->setAttribute( QWebEngineSettings::FocusOnNavigationEnabled, false );
-    Settings->setAttribute( QWebEngineSettings::LocalContentCanAccessFileUrls, true );
-    Settings->setAttribute( QWebEngineSettings::LocalContentCanAccessRemoteUrls, false );
-    Settings->setAttribute( QWebEngineSettings::JavascriptCanOpenWindows, false );
-    Settings->setAttribute( QWebEngineSettings::JavascriptCanAccessClipboard, false );
-    Settings->setAttribute( QWebEngineSettings::PluginsEnabled, false );
-
-    hc::rst::PreviewBridge Bridge;
-    Bridge.AttachTo( Page );
-
     // ── 페이지 → 호스트 ──
-    QObject::connect( &Bridge, &hc::rst::PreviewBridge::BridgeReady, &App, [ & ] { Send( { { "type", "bridgeReady" } } ); } );
-    QObject::connect( &Bridge, &hc::rst::PreviewBridge::PreviewScrollChanged, &App,
-        [ & ]( const int Source, const double Line, const double Ratio, const bool User, const int Edge ) {
-            Send( { { "type", "scrolled" }, { "src", Source }, { "line", Line }, { "ratio", Ratio }, { "user", User }, { "edge", Edge } } );
+    // Ready 는 첫 빈 페이지가 뜬 뒤 한 번 불린다. 그 페이지의 보고는 문서의 것이 아니라 보내지 않는다.
+    const auto OpenSession = [ & ]( const std::function<void()>& Ready ) {
+        auto Next = std::make_unique<Session>();
+        auto* Own = Next.get();
+        Own->profile_.setHttpCacheType( QWebEngineProfile::MemoryHttpCache );
+        Own->profile_.setPersistentCookiesPolicy( QWebEngineProfile::NoPersistentCookies );
+        Own->profile_.setUrlRequestInterceptor( &Own->policy_ );
+        QObject::connect( &Own->profile_, &QWebEngineProfile::downloadRequested, []( QWebEngineDownloadRequest* Download ) { Download->cancel(); } );
+        Own->page_ = std::make_unique<PreviewPage>( &Own->profile_, &Own->policy_, nullptr );
+        auto* Page = Own->page_.get();
+        auto* Settings = Page->settings();
+        // 미리보기를 다시 읽어도 소스 편집기의 입력을 가져가지 않는다.
+        Settings->setAttribute( QWebEngineSettings::FocusOnNavigationEnabled, false );
+        Settings->setAttribute( QWebEngineSettings::LocalContentCanAccessFileUrls, true );
+        Settings->setAttribute( QWebEngineSettings::LocalContentCanAccessRemoteUrls, false );
+        Settings->setAttribute( QWebEngineSettings::JavascriptCanOpenWindows, false );
+        Settings->setAttribute( QWebEngineSettings::JavascriptCanAccessClipboard, false );
+        Settings->setAttribute( QWebEngineSettings::PluginsEnabled, false );
+
+        auto* Bridge = &Own->bridge_;
+        Bridge->AttachTo( Page );
+        QObject::connect( Bridge, &hc::rst::PreviewBridge::BridgeReady, Page, [ &, Own ] { if( Own->loaded_ ) Send( { { "type", "bridgeReady" } } ); } );
+        QObject::connect( Bridge, &hc::rst::PreviewBridge::PreviewScrollChanged, Page,
+            [ & ]( const int Source, const double Line, const double Ratio, const bool User, const int Edge ) {
+                Send( { { "type", "scrolled" }, { "src", Source }, { "line", Line }, { "ratio", Ratio }, { "user", User }, { "edge", Edge } } );
+            } );
+        QObject::connect( Bridge, &hc::rst::PreviewBridge::EditorNavigationRequested, Page,
+            [ & ]( const int Source, const double Line, const double Ratio ) {
+                Send( { { "type", "clicked" }, { "src", Source }, { "line", Line }, { "ratio", Ratio } } );
+            } );
+        QObject::connect( Bridge, &hc::rst::PreviewBridge::HotSwapCompleted, Page,
+            [ & ]( const int Token, const bool Ok, const QString& Message ) {
+                Send( { { "type", "hotSwapResult" }, { "token", Token }, { "ok", Ok }, { "message", Message } } );
+            } );
+        QObject::connect( Page, &PreviewPage::LinkActivated, Page, [ & ]( const QUrl& Url ) {
+            Send( { { "type", "link" }, { "url", Url.toString() } } );
         } );
-    QObject::connect( &Bridge, &hc::rst::PreviewBridge::EditorNavigationRequested, &App,
-        [ & ]( const int Source, const double Line, const double Ratio ) {
-            Send( { { "type", "clicked" }, { "src", Source }, { "line", Line }, { "ratio", Ratio } } );
+        // target=_blank 와 window.open: 새 창을 만들지 않고 주소만 넘긴다.
+        QObject::connect( Page, &QWebEnginePage::newWindowRequested, Page, [ & ]( QWebEngineNewWindowRequest& Request ) {
+            Send( { { "type", "link" }, { "url", Request.requestedUrl().toString() } } );
         } );
-    QObject::connect( &Bridge, &hc::rst::PreviewBridge::HotSwapCompleted, &App,
-        [ & ]( const int Token, const bool Ok, const QString& Message ) {
-            Send( { { "type", "hotSwapResult" }, { "token", Token }, { "ok", Ok }, { "message", Message } } );
+        QObject::connect( Page, &QWebEnginePage::loadStarted, Page, [ Bridge ] { Bridge->ResetReady(); } );
+        QObject::connect( Page, &QWebEnginePage::loadProgress, Page, [ &, Own ]( const int Percent ) {
+            if( Own->loaded_ ) Send( { { "type", "loadProgress" }, { "percent", Percent } } );
         } );
-    QObject::connect( Page, &PreviewPage::LinkActivated, &App, [ & ]( const QUrl& Url ) {
-        Send( { { "type", "link" }, { "url", Url.toString() } } );
-    } );
-    // target=_blank 와 window.open: 새 창을 만들지 않고 주소만 넘긴다.
-    QObject::connect( Page, &QWebEnginePage::newWindowRequested, &App, [ & ]( QWebEngineNewWindowRequest& Request ) {
-        Send( { { "type", "link" }, { "url", Request.requestedUrl().toString() } } );
-    } );
-    QObject::connect( Page, &QWebEnginePage::loadStarted, &App, [ & ] { Bridge.ResetReady(); } );
-    QObject::connect( Page, &QWebEnginePage::loadProgress, &App, [ & ]( const int Percent ) {
-        Send( { { "type", "loadProgress" }, { "percent", Percent } } );
-    } );
-    QObject::connect( Page, &QWebEnginePage::loadFinished, &App, [ & ]( const bool Ok ) {
-        Send( { { "type", "loadFinished" }, { "ok", Ok }, { "url", Page->url().toString() } } );
-    } );
-    QObject::connect( Page, &QWebEnginePage::urlChanged, &App, [ & ]( const QUrl& Url ) {
-        Send( { { "type", "url" }, { "url", Url.toString() } } );
-    } );
-    QObject::connect( Page, &QWebEnginePage::renderProcessTerminated, &App, [ & ] {
-        Send( { { "type", "error" }, { "message", QObject::tr( "미리보기 프로세스가 종료되었습니다. 다시 빌드로 다시 시도하세요." ) } } );
-    } );
+        QObject::connect( Page, &QWebEnginePage::loadFinished, Page, [ &, Own, Page, Ready ]( const bool Ok ) {
+            if( !std::exchange( Own->loaded_, true ) ) Ready();
+            else Send( { { "type", "loadFinished" }, { "ok", Ok }, { "url", Page->url().toString() } } );
+        } );
+        QObject::connect( Page, &QWebEnginePage::urlChanged, Page, [ &, Own ]( const QUrl& Url ) {
+            if( Own->loaded_ ) Send( { { "type", "url" }, { "url", Url.toString() } } );
+        } );
+        QObject::connect( Page, &QWebEnginePage::renderProcessTerminated, Page, [ & ] {
+            Send( { { "type", "error" }, { "message", QObject::tr( "미리보기 프로세스가 종료되었습니다. 다시 빌드로 다시 시도하세요." ) } } );
+        } );
+        View.setPage( Page );
+        Current = std::move( Next );
+        Page->setHtml( QStringLiteral( "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>" ), QUrl( QStringLiteral( "about:blank" ) ) );
+    };
 
     // 메뉴는 호스트가 그린다. 누른 자리의 원본 줄을 페이지에 물어 함께 보낸다.
     View.setContextMenuPolicy( Qt::CustomContextMenu );
@@ -285,7 +304,7 @@ int main( int Argc, char** Argv )
                             { "link", Request ? Request->linkUrl().toString() : QString() },
                             { "src", -1 },
                             { "line", 0 } };
-        Page->runJavaScript( QStringLiteral( "window.__mrrHitAt ? window.__mrrHitAt(%1) : null" ).arg( Position.y() / Zoom ),
+        Current->page_->runJavaScript( QStringLiteral( "window.__mrrHitAt ? window.__mrrHitAt(%1) : null" ).arg( Position.y() / Zoom ),
             QWebEngineScript::MainWorld, [ &, Report ]( const QVariant& Hit ) mutable {
                 const auto Map = Hit.toMap();
                 if( !Map.isEmpty() ) { Report[ "src" ] = Map.value( "src" ).toInt(); Report[ "line" ] = Map.value( "line" ).toDouble(); }
@@ -295,9 +314,24 @@ int main( int Argc, char** Argv )
 
     // ── 호스트 → 페이지 ──
     const QString FontSource = resourceText( QStringLiteral( ":/rst/mrr_fonts.js" ) );
+    const auto SendReady = [ & ]( const QJsonValue& Id ) {
+        Send( { { "type", "ready" }, { "window", QString::number( quintptr( View.winId() ) ) }, { "token", Args[ 2 ] }, { "session", Id } } );
+    };
     auto Dispatch = [ & ]( const QJsonObject& Message ) {
         const auto Type = Message[ "type" ].toString();
+        auto* Page = Current->page_.get();
+        auto* Settings = Page->settings();
+        auto& Policy = Current->policy_;
+        auto& Bridge = Current->bridge_;
         if( Type == "attached" ) { Attached = true; View.show(); return; }
+        if( Type == "reset" ) {
+            // 호스트가 이 창을 숨기고 자기 창에서 떼어 냈다. 다음 문서의 창에 다시 붙는다.
+            View.hide();
+            for( auto* Shortcut : View.findChildren< QShortcut* >() )
+                if( Shortcut != Escape ) delete Shortcut;
+            OpenSession( [ &, Id = Message[ "session" ] ] { SendReady( Id ); } );
+            return;
+        }
         if( Type == "shortcuts" ) {
             for( auto* Shortcut : View.findChildren< QShortcut* >() )
                 if( Shortcut != Escape ) delete Shortcut;
@@ -365,9 +399,7 @@ int main( int Argc, char** Argv )
         if( Type == "focus" ) { View.activateWindow(); View.setFocus( Qt::OtherFocusReason ); return; }
     };
 
-    QObject::connect( &Socket, &QLocalSocket::connected, &App, [ & ] {
-        Send( { { "type", "ready" }, { "window", QString::number( quintptr( View.winId() ) ) }, { "token", Args[ 2 ] } } );
-    } );
+    QObject::connect( &Socket, &QLocalSocket::connected, &App, [ & ] { SendReady( {} ); } );
     QObject::connect( &Socket, &QLocalSocket::disconnected, &App, &QApplication::quit );
     QObject::connect( &Socket, &QLocalSocket::errorOccurred, &App, [ & ] { App.exit( 3 ); } );
     QObject::connect( &Socket, &QLocalSocket::readyRead, &App, [ & ] {
@@ -384,13 +416,7 @@ int main( int Argc, char** Argv )
     } );
     // 창 핸들은 첫 페이지가 뜬 뒤에 알린다. 페이지의 렌더 위젯이 처음 붙을 때 Qt 가 최상위 창을 다시
     // 만들기 때문이다 — 그 전에 알린 핸들을 호스트가 자기 창에 붙여도, 곧 없어지고 새 창이 따로 뜬다.
-    bool Started = false;
-    QObject::connect( Page, &QWebEnginePage::loadFinished, &App, [ & ] {
-        if( Started ) return;
-        Started = true;
-        Socket.connectToServer( Args[ 1 ] );
-    } );
-    Page->setHtml( QStringLiteral( "<!doctype html><html><head><meta charset=\"utf-8\"></head><body></body></html>" ), QUrl( QStringLiteral( "about:blank" ) ) );
+    OpenSession( [ & ] { Socket.connectToServer( Args[ 1 ] ); } );
     // 호스트가 창을 받아 가지 않으면 남지 않는다.
     QTimer::singleShot( 15000, &App, [ & ] { if( !Attached ) App.exit( 5 ); } );
     return App.exec();

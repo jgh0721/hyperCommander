@@ -11,7 +11,7 @@
 
 namespace hc::sqlite
 {
-    // 작업 스레드 하나(keyset 읽기 · 행 수 세기)가 연 연결의 수명을 GUI 쪽과 맞춘다.
+    // 작업 스레드 하나(문서 열기 · keyset 읽기 · 행 수 세기)가 연 연결의 수명을 GUI 쪽과 맞춘다.
     // - 취소된 뒤에 시작한 작업은 연결을 열지 않는다(Begin 이 false).
     // - GUI 는 Cancel 로 중단을 보내고, 창을 닫을 때 Wait 로 시작한 작업이 연결을 닫을 때까지 기다린다.
     //   탐색기는 열린 문서를 닫고 곧바로 이름을 바꾸므로, 닫힌 뒤 남은 연결이 파일을 쥐면 안 된다(설계 4.6).
@@ -71,6 +71,12 @@ namespace hc::sqlite
             const bool Finished = finished_.wait_for(Lock, std::chrono::milliseconds(TimeoutMs), [this] { return !started_ || done_; });
             if (!Finished) qWarning("sqlite worker still running after %d ms (cancelled=%d attached=%d)", TimeoutMs, int(cancelled_), int(db_ != nullptr));
             return Finished;
+        }
+        // 작업 스레드: 여러 단계로 된 작업이 단계 사이에 그만둘지 본다.
+        bool Cancelled() const
+        {
+            std::lock_guard Lock(mutex_);
+            return cancelled_;
         }
         bool Done() const
         {

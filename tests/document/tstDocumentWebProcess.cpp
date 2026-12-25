@@ -216,14 +216,34 @@ private slots:
             }
             QVERIFY(!Write(Directory.filePath(Inventory), "changed"));
             QVERIFY(!Write(Directory.filePath(BundlePath), "changed"));
-            if (ProductEpub) {
+            if (!Epub || ProductEpub) {
+                const auto Hashed = [&](const std::unique_ptr<DocumentWebProcess>& Started) { return Started->Snapshot().startupMetrics_["hashFiles"].toInt(-1); };
                 QVERIFY(!Owner->Snapshot().startupMetrics_["reusedRuntime"].toBool());
+                QCOMPARE(Hashed(Owner), Files.size() + 1);
                 auto Second = DocumentWebProcess::Start(Runtime, limits(), 0, Error);
                 QVERIFY2(Second, qPrintable(Error.code_));
                 QVERIFY(Second->Snapshot().startupMetrics_["reusedRuntime"].toBool());
                 QVERIFY(Owner->Close());
                 QVERIFY(!Write(Directory.filePath(BundlePath), "changed"));
                 QVERIFY(Second->Close());
+                // Without a live lease the files are leased again; unchanged ones are not read again.
+                Second = DocumentWebProcess::Start(Runtime, limits(), 0, Error); QVERIFY2(Second, qPrintable(Error.code_));
+                QVERIFY(!Second->Snapshot().startupMetrics_["reusedRuntime"].toBool()); QCOMPARE(Hashed(Second), 0);
+                QVERIFY(!Write(Directory.filePath(BundlePath), "changed")); QVERIFY(Second->Close());
+                {
+                    qputenv(hc::packages::VerifyEachOpen, "1");
+                    const auto Restore = qScopeGuard([] { qunsetenv(hc::packages::VerifyEachOpen); });
+                    Second = DocumentWebProcess::Start(Runtime, limits(), 0, Error); QVERIFY2(Second, qPrintable(Error.code_));
+                    QCOMPARE(Hashed(Second), Files.size() + 1); QVERIFY(Second->Close());
+                }
+                // The same size and modification time do not hide a change.
+                const auto Written = QFileInfo(Directory.filePath(BundlePath)).lastModified();
+                QVERIFY(Write(Directory.filePath(BundlePath), "Fixture bundle"));
+                { QFile File(Directory.filePath(BundlePath)); QVERIFY(File.open(QIODevice::ReadWrite)); QVERIFY(File.setFileTime(Written, QFileDevice::FileModificationTime)); }
+                QVERIFY(!DocumentWebProcess::Start(Runtime, limits(), 0, Error)); QCOMPARE(Error.code_, QString("web-owner-runtime-hash"));
+                QVERIFY(Write(Directory.filePath(BundlePath), "fixture bundle"));
+                Second = DocumentWebProcess::Start(Runtime, limits(), 0, Error); QVERIFY2(Second, qPrintable(Error.code_));
+                QCOMPARE(Hashed(Second), 1); QVERIFY(Second->Close());
             } else {
                 QVERIFY(Owner->Close());
             }

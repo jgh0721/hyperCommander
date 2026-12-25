@@ -81,8 +81,17 @@ namespace hc::plugins
         storage::Result<std::uint64_t> CloseArchive(int Decision = 0);
         struct DocumentInput { std::shared_ptr<storage::IContentSource> source_; std::shared_ptr<storage::IWritableStorage> writer_; };
         storage::Result<std::uint64_t> OpenDocuments(std::vector<DocumentInput> Inputs, bool ReplacePrepared = false);
+        // A built-in preview accepts another document at any time, also while its first one is still being
+        // prepared: the started helper stays and only the input that is no longer wanted is given up.
+        bool CanReplace() const;
+        // Closes the previewed documents and keeps the helper for the next selection.
+        storage::Result<std::uint64_t> ClearPreview();
+        // Called on the worker with the session locked whenever Details changed; it may only post an event.
+        // Setting it (or clearing it) returns after a running call has ended.
+        void SetObserver(std::function<void()> Observer);
     private:
         struct State;
+        storage::Result<std::uint64_t> replace(std::vector<DocumentInput> Inputs);
         explicit HostedViewerSession(std::shared_ptr<State> State);
         std::shared_ptr<State> state_;
         friend class PluginViewerService;

@@ -493,6 +493,9 @@ void statusBarPdfAndImage(){
     auto Pdf=ReadDocumentFile(Fixture("basic.pdf"));QVERIFY(Pdf.HasValue());DocumentViewPane Pane;QVERIFY(Pane.Load(Pdf.Value(),false));
     auto Fields=Pane.StatusFields();auto Text=[&](const QString& Key){for(const auto& Field:Fields)if(Field.id_==Key)return Field.text_;return QString{};};
     QVERIFY(Text("page").contains("1 / 2"));Pane.Execute({{"action","pdf.page"},{"page",1}});Fields=Pane.StatusFields();QVERIFY(Text("page").contains("2 / 2"));
+    // 첫 결과가 1번이다. 찾기는 뒤에서 돌고 다 훑으면 searching 이 꺼진다.
+    Pane.Execute({{"action","pdf.page"},{"page",0}});Pane.Execute({{"action","pdf.search"},{"text","search"}});QTRY_VERIFY(!Pane.ViewState()["searching"].toBool());
+    const int Found=Pane.ViewState()["searchCount"].toInt();QVERIFY(Found>0);Fields=Pane.StatusFields();QCOMPARE(Text("search"),QString("찾기 1 / %1").arg(Found));
     TextInput Input;Input.viewId_="image";Input.path_="sample.png";Input.image_=QImage(320,200,QImage::Format_ARGB32);Input.image_.fill(Qt::blue);DocumentViewPane Image;QVERIFY(Image.Load(Input,false));Fields=Image.StatusFields();QVERIFY(Text("dimensions").contains("320"));QVERIFY(Text("fit").contains("%"));
 }
 
@@ -1186,7 +1189,7 @@ void mixedExeAndDllEquivalence(){
     }
     QCOMPARE(Read(Root.filePath("0-sample.cpp")),Read(Root.filePath("1-sample.cpp")));
     for(int Mode=0;Mode<2;++Mode){
-        const auto Bytes=Read(Root.filePath(QString::number(Mode)+"-basic.pdf"));auto Document=FPDF_LoadMemDocument64(Bytes.constData(),Bytes.size(),nullptr);QVERIFY(Document);QCOMPARE(FPDF_GetPageCount(Document),2);
+        PdfiumLock Hold; const auto Bytes=Read(Root.filePath(QString::number(Mode)+"-basic.pdf"));auto Document=FPDF_LoadMemDocument64(Bytes.constData(),Bytes.size(),nullptr);QVERIFY(Document);QCOMPARE(FPDF_GetPageCount(Document),2);
         auto Page=FPDF_LoadPage(Document,0);QCOMPARE(FPDFPage_GetRotation(Page),1);auto Text=FPDFText_LoadPage(Page);QVERIFY(FPDFText_CountChars(Text)>0);FPDFText_ClosePage(Text);FPDF_ClosePage(Page);
         Page=FPDF_LoadPage(Document,1);QCOMPARE(FPDFPage_GetRotation(Page),2);FPDF_ClosePage(Page);FPDF_CloseDocument(Document);
     }

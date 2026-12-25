@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <functional>
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -47,7 +48,8 @@ namespace hc::sqlite
     };
 
     // 연결이 붙은 모든 데이터베이스(main · temp · ATTACH)의 개체와 열을 읽는다. 행 수는 읽지 않는다(CountRows).
-    bool ReadSchema(Connection& Db, SchemaInfo& Out, QString* Error);
+    // Stop 이 true 를 돌려주면 개체 사이에서 그만두고 false(테이블이 많으면 열 정보를 읽는 데 오래 걸린다).
+    bool ReadSchema(Connection& Db, SchemaInfo& Out, QString* Error, const std::function<bool()>& Stop = {});
     int SchemaVersion(Connection& Db);
     // 행 수(count(*)). 큰 테이블은 오래 걸리므로 별도 연결 · 작업 스레드에서 부른다. 실패하면 -1.
     qint64 CountRows(Connection& Db, const QString& Database, const QString& Table);

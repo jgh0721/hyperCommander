@@ -64,7 +64,7 @@ int main(int Argc, char** Argv)
         QJsonObject Reply;
         if(Type == "RuntimeStatus")
             Reply = {{"type", Type}, {"version", 1}, {"transportReady", true}, {"packageApproved", true},
-                {"packageError", ""}, {"rendererCreated", false}, {"documentCommands", true}, {"inputTransfer", true}};
+                {"packageError", ""}, {"rendererCreated", false}, {"documentStarted", false}, {"documentCommands", true}, {"inputTransfer", true}};
         else if(Type == "DocumentStart" && Mode == "hang-start") { Sleep(60000); }
         else {
             Reply = Document.Handle(Request);

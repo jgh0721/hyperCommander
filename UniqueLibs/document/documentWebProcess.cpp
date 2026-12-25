@@ -4,6 +4,7 @@
 #include "hwpStartupTrace.hpp"
 #include "hwpRuntimeSha256.hpp"
 #include <Windows.h>
+#include <Psapi.h>
 #include <Sddl.h>
 #include "documentWebProcess.hpp"
 #include <QElapsedTimer>
@@ -23,7 +24,13 @@
 #include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstring>
+#include <functional>
+#include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 namespace hc::document
@@ -53,6 +60,85 @@ namespace hc::document
         std::mutex RuntimeMutex;
         std::weak_ptr<const VerifiedRuntime> LiveEpubRuntime, LiveHwpRuntime;
 
+        // What a file was when this process hashed it under a lease. The next start opens a new lease
+        // and reads the file again only when it is no longer the same unchanged file.
+        struct FileStamp
+        {
+            QByteArray sha256_;
+            FILE_ID_INFO id_{};
+            LONGLONG size_ = 0, written_ = 0, changed_ = 0;
+            bool operator==(const FileStamp& Other) const
+            {
+                return sha256_ == Other.sha256_ && size_ == Other.size_ && written_ == Other.written_ && changed_ == Other.changed_
+                    && std::memcmp(&id_, &Other.id_, sizeof(id_)) == 0;
+            }
+        };
+        std::map<QString, FileStamp> VerifiedStamps; // Guarded by RuntimeMutex.
+        std::optional<FileStamp> Stamp(HANDLE File, const QByteArray& Sha256, LONGLONG Size)
+        {
+            FileStamp Out; FILE_BASIC_INFO Basic{};
+            if(!GetFileInformationByHandleEx(File,FileIdInfo,&Out.id_,sizeof(Out.id_))
+                || !GetFileInformationByHandleEx(File,FileBasicInfo,&Basic,sizeof(Basic))) return {};
+            Out.sha256_=Sha256; Out.size_=Size; Out.written_=Basic.LastWriteTime.QuadPart; Out.changed_=Basic.ChangeTime.QuadPart;
+            return Out;
+        }
+
+        struct HashJob { HANDLE file_ = nullptr; qint64 bytes_ = 0; QByteArray sha256_; };
+        // Hashes leased files on a few threads and returns the first failure, or null when every file matches.
+        // Only the calling thread asks Cancelled.
+        const char* HashAll(const std::vector<HashJob>& Jobs, bool Measure, const std::function<bool()>& Cancelled,
+            RuntimeHashMetrics& Metrics, bool& Cng)
+        {
+            constexpr size_t MaxThreads=4;
+            // The largest file decides the total time: start with it.
+            std::vector<const HashJob*> Order; for(const auto& Job:Jobs) Order.push_back(&Job);
+            std::ranges::stable_sort(Order,std::greater{},&HashJob::bytes_);
+            std::mutex Mutex; std::condition_variable Finished; const char* Failure=nullptr; bool AllCng=true;
+            std::atomic<size_t> Next=0, Matched=0; std::atomic<bool> Stop=false; size_t Running=0;
+            const auto Work=[&](const std::function<bool()>& Stopped) {
+                HwpRuntimeSha256 Hash(RuntimeHashBackend::PreferCng,RuntimeSha256Api::System(),Measure);
+                const bool UsesCng=Hash.UsesCng(); const char* Code=nullptr;
+                for(size_t At; !Code && !Stop.load() && (At=Next.fetch_add(1))<Order.size();) {
+                    QByteArray Digest; const auto& Job=*Order[At];
+                    const auto Result=Hash.Read(Job.file_,Job.bytes_,Digest,Stopped);
+                    if(Result==RuntimeHashResult::ReadFailed) Code="web-owner-runtime-read";
+                    else if(Result==RuntimeHashResult::LengthMismatch) Code="web-owner-runtime-size";
+                    else if(Result==RuntimeHashResult::Cancelled) Code="web-owner-runtime-cancelled";
+                    else if(Result!=RuntimeHashResult::Success || Digest!=Job.sha256_) Code="web-owner-runtime-hash";
+                    else ++Matched;
+                }
+                if(!Hash.Close() && !Code) Code="web-owner-runtime-hash";
+                const auto Part=Hash.Metrics();
+                std::lock_guard Lock(Mutex);
+                Metrics.readMs_+=Part.readMs_; Metrics.updateMs_+=Part.updateMs_; AllCng=AllCng && UsesCng;
+                // A thread stopped by another failure reports a cancellation: keep the cause.
+                if(Code && !Failure) { Failure=Code; Stop=true; }
+            };
+            std::vector<std::jthread> Threads;
+            const auto Count=std::min({Order.size(),MaxThreads,size_t(std::max(1u,std::thread::hardware_concurrency()))});
+            for(size_t I=1;I<Count;++I) {
+                { std::lock_guard Lock(Mutex); ++Running; }
+                const auto Run=[&] {
+                    try { Work([&] { return Stop.load(); }); }
+                    catch(const std::bad_alloc&) { std::lock_guard Lock(Mutex); if(!Failure) Failure="web-owner-runtime-hash"; Stop=true; }
+                    std::lock_guard Lock(Mutex); --Running; Finished.notify_one();
+                };
+                try { Threads.emplace_back(Run); }
+                catch(const std::system_error&) { std::lock_guard Lock(Mutex); --Running; break; } // Fewer threads do the same work.
+            }
+            // The other threads use the locals above: they end before anything leaves this function.
+            const auto Join=qScopeGuard([&] { Stop=true; Threads.clear(); });
+            Work([&] { return Stop.load() || (Cancelled && Cancelled()); });
+            std::unique_lock Lock(Mutex);
+            while(Running && !Stop.load()) {
+                Finished.wait_for(Lock,std::chrono::milliseconds(10));
+                Lock.unlock(); const bool Abandoned=Cancelled && Cancelled(); Lock.lock();
+                if(Abandoned && !Failure) { Failure="web-owner-runtime-cancelled"; Stop=true; }
+            }
+            Lock.unlock(); Threads.clear(); // Joined: every part of the result is written.
+            if(!Failure && Matched!=Order.size()) Failure="web-owner-runtime-hash";
+            Cng=AllCng; return Failure;
+        }
         std::wstring Quote(const QString& Value)
         {
             std::wstring Out=L"\""; unsigned Slashes=0;
@@ -219,8 +305,11 @@ namespace hc::document
                     &Accounting,sizeof(Accounting),nullptr)) return false;
                 const bool ProcessDone=!process_.Valid() || WaitForSingleObject(process_.value_,0)==WAIT_OBJECT_0;
                 if(!Accounting.ActiveProcesses && ProcessDone) break;
-                if(GetTickCount64()>=Deadline) return false;
-                Sleep(10);
+                const auto Now=GetTickCount64();
+                if(Now>=Deadline) return false;
+                // Descendants leave the Job shortly after the helper itself has ended.
+                if(ProcessDone) Sleep(2);
+                else WaitForSingleObject(process_.value_,DWORD(Deadline-Now));
             }
             if(job_.Valid()) { CloseHandle(job_.value_); job_.value_=nullptr; }
             if(pipe_.Valid()) { CloseHandle(pipe_.value_); pipe_.value_=nullptr; }
@@ -327,8 +416,9 @@ namespace hc::document
         const auto VerificationStart=StartupClock.elapsed();
         const bool StartupCache = Runtime.approvedInventorySha256_ && !qEnvironmentVariableIsSet(packages::VerifyEachOpen)
             && qEnvironmentVariableIsSet(packages::VerificationEndpoint);
-        const bool ShareRuntime = !qEnvironmentVariableIsSet(packages::VerifyEachOpen)
-            && (Runtime.kind_ == WebProcessKind::EpubReadOnly || (StartupCache && Runtime.kind_ == WebProcessKind::Rhwp));
+        // A live lease denies writing to the same verified files, so it stands for another check of them.
+        const bool ShareRuntime = !qEnvironmentVariableIsSet(packages::VerifyEachOpen) && Runtime.approvedInventorySha256_
+            && (Runtime.kind_ == WebProcessKind::EpubReadOnly || Runtime.kind_ == WebProcessKind::Rhwp);
         auto& LiveRuntime = Runtime.kind_ == WebProcessKind::Rhwp ? LiveHwpRuntime : LiveEpubRuntime;
         if (ShareRuntime) {
             std::lock_guard Lock(RuntimeMutex);
@@ -353,11 +443,10 @@ namespace hc::document
             Verified->root_ = Root;
             Verified->inventory_ = Runtime.sha256_;
             startup::Scope LeasesAndHash("runtime.leasesAndHash");
-            startup::Scope ProviderInit("runtime.shaProviderInitialize");
-            HwpRuntimeSha256 RuntimeHash(RuntimeHashBackend::PreferCng,RuntimeSha256Api::System(),S->epub_);
-            ProviderInit.End();startup::Data().SetRuntimeHashBackend(RuntimeHash.UsesCng());
-            double HashMs = 0; qint64 HashBytes = 0, HashFiles = 0;
+            std::vector<HashJob> Jobs;
             QSet<QString> Seen, LockedDirectories;
+            std::map<QString, FileStamp> Stamps;
+            if(ShareRuntime) { std::lock_guard Lock(RuntimeMutex); Stamps = VerifiedStamps; }
             for(auto At=Runtime.sha256_.cbegin();At!=Runtime.sha256_.cend();++At)
             {
                 const auto Relative=At.key(); const auto Parts=Relative.split('/');
@@ -390,28 +479,27 @@ namespace hc::document
                     {
                         LARGE_INTEGER Size{};
                         if(!GetFileSizeEx(Lease->value_,&Size) || Size.QuadPart<0 || Size.QuadPart>512LL*1024*1024) return Fail("web-owner-runtime-size");
-                        const auto HashStart = startup::Data().Now();
-                        QByteArray Digest;
-                        const auto Hashed=RuntimeHash.Read(Lease->value_,Size.QuadPart,Digest,Cancelled);
-                        if(Hashed==RuntimeHashResult::ReadFailed) return Fail("web-owner-runtime-read");
-                        if(Hashed==RuntimeHashResult::LengthMismatch) return Fail("web-owner-runtime-size");
-                        if(Hashed==RuntimeHashResult::Cancelled) return Fail("web-owner-runtime-cancelled");
-                        if(Hashed!=RuntimeHashResult::Success || Digest!=At.value()) return Fail("web-owner-runtime-hash");
-                        HashMs += startup::Data().Now()-HashStart; HashBytes += Size.QuadPart; ++HashFiles;
+                        const auto Known = ShareRuntime ? Stamp(Lease->value_,At.value(),Size.QuadPart) : std::nullopt;
+                        const auto Before = Known ? Stamps.find(Current) : Stamps.end();
+                        if(Before != Stamps.end() && Before->second == *Known) { Verified->handles_.push_back(std::move(Lease)); continue; }
+                        Jobs.push_back({Lease->value_,Size.QuadPart,At.value()});
+                        if(Known) Stamps[Current] = *Known; // Published only when every file has matched.
                     }
                     Verified->handles_.push_back(std::move(Lease));
                     if (Directory) LockedDirectories.insert(Current);
                 }
             }
-            startup::Scope ProviderCleanup("runtime.shaProviderCleanup");
-            const bool CngBackend=RuntimeHash.UsesCng();const bool ProviderClosed=RuntimeHash.Close();ProviderCleanup.End();
-            if(!ProviderClosed) return Fail("web-owner-runtime-hash");
+            // Every file is leased by now, so its bytes cannot change while the hashes run side by side.
+            const auto HashStart=startup::Data().Now(); RuntimeHashMetrics HashMetrics; bool CngBackend=false;
+            if(const auto Code=HashAll(Jobs,S->epub_,Cancelled,HashMetrics,CngBackend)) return Fail(Code);
             if(Cancelled && Cancelled()) return Fail("web-owner-runtime-cancelled");
+            const qint64 HashFiles=qint64(Jobs.size()); qint64 HashBytes=0; for(const auto& Job:Jobs) HashBytes+=Job.bytes_;
+            startup::Data().SetRuntimeHashBackend(CngBackend);
             LeasesAndHash.End(HashBytes,HashFiles);
-            startup::Data().Aggregate("runtime.hashReadAndSha256",HashMs,HashBytes,HashFiles);
-            const auto HashMetrics=RuntimeHash.Metrics();
+            startup::Data().Aggregate("runtime.hashReadAndSha256",startup::Data().Now()-HashStart,HashBytes,HashFiles);
             S->startupMetrics_["hashMs"]=HashMetrics.readMs_+HashMetrics.updateMs_;S->startupMetrics_["readMs"]=HashMetrics.readMs_;S->startupMetrics_["shaMs"]=HashMetrics.updateMs_;S->startupMetrics_["cng"]=CngBackend;S->startupMetrics_["hashBytes"]=HashBytes;S->startupMetrics_["hashFiles"]=HashFiles;
             S->runtimeLease_ = std::move(Verified);
+            if(ShareRuntime) { std::lock_guard Lock(RuntimeMutex); for(auto& [Path, Value] : Stamps) VerifiedStamps[Path] = std::move(Value); }
         }
         if (ShareRuntime) {
             std::lock_guard Lock(RuntimeMutex);
@@ -465,6 +553,7 @@ namespace hc::document
         const auto Program=Root+"/"+Executable;
         auto Command=Quote(Program)+L" --web-owner --pipe "+Quote(PipeName)+L" --connection "+QString::fromLatin1(Nonce.toHex()).toStdWString()
             +L" --parent-process "+std::to_wstring(GetCurrentProcessId())+L" --parent "+std::to_wstring(ParentWindow);
+        if(Runtime.kind_ == WebProcessKind::Rhwp && !Runtime.engine_.isEmpty()) Command+=L" --engine "+Quote(Runtime.engine_);
         auto Environment=hc::win::RestrictedEnvironment(Root+";"+qEnvironmentVariable("SystemRoot")+"/System32");
         if(startup::Enabled()) {
             // No trace path or browser flags enter the restricted child environment.
@@ -609,6 +698,19 @@ namespace hc::document
             if(QueryInformationJobObject(S.job_.value_,JobObjectExtendedLimitInformation,&Usage,sizeof(Usage),nullptr)) Out.peakJobBytes_=Usage.PeakJobMemoryUsed;
         }
         return Out;
+    }
+    std::uint64_t DocumentWebProcess::PrivateBytes() const
+    {
+        auto& S=*state_; std::lock_guard Lock(S.mutex_);
+        struct { JOBOBJECT_BASIC_PROCESS_ID_LIST list_; ULONG_PTR more_[63]; } Processes{};
+        if(!S.job_.Valid() || !QueryInformationJobObject(S.job_.value_,JobObjectBasicProcessIdList,&Processes,sizeof(Processes),nullptr)) return 0;
+        std::uint64_t Total=0;
+        for(DWORD Index=0;Index<Processes.list_.NumberOfProcessIdsInList;++Index) {
+            Handle Process; Process.value_=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,DWORD(Processes.list_.ProcessIdList[Index]));
+            PROCESS_MEMORY_COUNTERS_EX Memory{}; Memory.cb=sizeof(Memory);
+            if(Process.Valid() && GetProcessMemoryInfo(Process.value_,reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Memory),sizeof(Memory))) Total+=Memory.PrivateUsage;
+        }
+        return Total;
     }
     bool DocumentWebProcess::Close(std::uint32_t TimeoutMs) { auto& S=*state_; std::lock_guard Lock(S.mutex_); return S.close(TimeoutMs); }
 }

@@ -68,13 +68,18 @@ namespace hc::packages
             wchar_t Image[32768];
             DWORD Length = std::size(Image);
             if (!Process || !QueryFullProcessImageNameW(Process.get(), 0, Image, &Length)) return false;
-            const auto Product = QDir(QCoreApplication::applicationDirPath()).filePath("HyperCommander.exe");
-            if (QDir::fromNativeSeparators(QString::fromWCharArray(Image, Length)).compare(Product, Qt::CaseInsensitive) != 0)
-                return false;
+            // The programs that verify at startup: the file manager, and the search window when it runs alone.
+            const auto Running = QDir::fromNativeSeparators(QString::fromWCharArray(Image, Length));
+            QString Product, Name;
+            for (const auto* Candidate : {"HyperCommander.exe", "HyperSearch.exe"}) {
+                const auto File = QDir(QCoreApplication::applicationDirPath()).filePath(Candidate);
+                if (Running.compare(File, Qt::CaseInsensitive) == 0) { Product = File; Name = Candidate; }
+            }
+            if (Product.isEmpty()) return false;
             const auto Lease = OpenLease(Product, false);
             if (!Lease) return false;
             try {
-                update::VerifyProductSignature(Product.toStdWString(), "HyperCommander.exe");
+                update::VerifyProductSignature(Product.toStdWString(), Name.toStdString());
                 return true;
             } catch (const std::exception&) {
                 return false;

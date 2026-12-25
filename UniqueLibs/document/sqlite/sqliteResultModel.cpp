@@ -192,11 +192,12 @@ namespace hc::sqlite
             if (!where_.isEmpty()) Sql += QStringLiteral(" WHERE ") + where_;
         }
         const bool Keyset = keyset_;
-        QThreadPool::globalInstance()->start([Shared, Owner = this, Opener = openWorker_, Sql, Keyset, Generation] {
+        QThreadPool::globalInstance()->start([Shared, Owner = this, Opener = openWorker_, Sql, Keyset, Generation, Source = pageSource()] {
             if (!Shared->Begin()) return;
             QString Error;
             QVector<qint64> Keys;
             qint64 Count = 0;
+            Page First;
             if (auto Db = Opener(&Error); Db && Shared->Attach(Db.get())) {
                 Statement Query(*Db, Sql);
                 if (!Query.Valid()) Error = Query.Error();
@@ -207,18 +208,23 @@ namespace hc::sqlite
                     Count = Keys.size();
                 } else if (Query.Step() == SQLITE_ROW) Count = Query.Value(0).toLongLong();
                 else Error = Query.Error();
+                // 첫 화면과 열 너비 맞춤이 곧바로 첫 페이지를 읽는다. 못 읽으면 그때 다시 읽고 오류를 보인다.
+                if (QString PageError; Error.isEmpty() && Count > 0 && !Shared->Cancelled()) {
+                    First = readPage(*Db, Source, Keyset ? Keys.first(qMin<qint64>(PageRows, Count)) : QVector<qint64>{}, 0, int(qMin<qint64>(PageRows, Count)), PageError);
+                    if (!PageError.isEmpty()) First = {};
+                }
                 Shared->Detach();
             }
             Shared->Finish();
             Shared->Post([&] {
-                QMetaObject::invokeMethod(Owner, [Owner, Generation, Keys = std::move(Keys), Count, Error]() mutable {
-                    Owner->finishLoad(Generation, std::move(Keys), Count, Error);
+                QMetaObject::invokeMethod(Owner, [Owner, Generation, Keys = std::move(Keys), Count, Error, First = std::move(First)]() mutable {
+                    Owner->finishLoad(Generation, std::move(Keys), Count, Error, std::move(First));
                 }, Qt::QueuedConnection);
             });
         });
     }
 
-    void TableModel::finishLoad(quint64 Generation, QVector<qint64> Keys, qint64 Count, QString Error)
+    void TableModel::finishLoad(quint64 Generation, QVector<qint64> Keys, qint64 Count, QString Error, Page First)
     {
         if (Generation != generation_) return;
         job_.reset();
@@ -233,6 +239,7 @@ namespace hc::sqlite
         beginResetModel();
         keys_ = std::move(Keys);
         rows_ = Count;
+        if (!First.rows_.isEmpty()) cachePage(0, std::move(First));
         endResetModel();
         emit LoadingChanged(false);
         emit Loaded(rows_, elapsedMs_);
@@ -250,43 +257,51 @@ namespace hc::sqlite
     {
         const qint64 First = qint64(PageIndex) * PageRows;
         const int Count = int(qMin<qint64>(PageRows, rows_ - First));
-        const int Columns = int(source_.columns_.size());
-        const auto Keys = keyset_ ? keys_.sliced(First, Count) : QVector<qint64>{};
+        return [Source = pageSource(), Keys = keyset_ ? keys_.sliced(First, Count) : QVector<qint64>{}, First, Count](Connection& Db, QString& Error) {
+            return readPage(Db, Source, Keys, First, Count, Error);
+        };
+    }
+
+    TableModel::PageSource TableModel::pageSource() const
+    {
+        return {selectList(), fromClause(), where_, orderBy_, int(source_.columns_.size())};
+    }
+
+    TableModel::Page TableModel::readPage(Connection& Db, const PageSource& Source, const QVector<qint64>& Keys, qint64 First, int Count, QString& Error)
+    {
         QString Sql;
-        if (keyset_) {
+        if (!Keys.isEmpty()) {
             QStringList Marks;
             for (int I = 0; I < Count; ++I) Marks.append("?");
-            Sql = QStringLiteral("SELECT rowid, %1 FROM %2 WHERE rowid IN (%3)").arg(selectList(), fromClause(), Marks.join(','));
+            Sql = QStringLiteral("SELECT rowid, %1 FROM %2 WHERE rowid IN (%3)").arg(Source.select_, Source.from_, Marks.join(','));
         } else {
-            Sql = QStringLiteral("SELECT %1 FROM %2").arg(selectList(), fromClause());
-            if (!where_.isEmpty()) Sql += QStringLiteral(" WHERE ") + where_;
-            if (!orderBy_.isEmpty()) Sql += QStringLiteral(" ORDER BY ") + orderBy_;
+            Sql = QStringLiteral("SELECT %1 FROM %2").arg(Source.select_, Source.from_);
+            if (!Source.where_.isEmpty()) Sql += QStringLiteral(" WHERE ") + Source.where_;
+            if (!Source.orderBy_.isEmpty()) Sql += QStringLiteral(" ORDER BY ") + Source.orderBy_;
             Sql += QStringLiteral(" LIMIT %1 OFFSET %2").arg(Count).arg(First);
         }
-        return [Sql, Keys, Count, Columns](Connection& Db, QString& Error) {
-            Page Fetched;
-            Statement Query(Db, Sql);
-            if (!Query.Valid()) { Error = Query.Error(); return Fetched; }
-            QHash<qint64, int> Positions;
-            Fetched.rows_.resize(Count);
-            for (int I = 0; I < Count; ++I) {
-                Fetched.rows_[I].values_.resize(Columns);
-                if (!Keys.isEmpty()) {
-                    Query.Bind(I + 1, Keys[I]);
-                    Positions.insert(Keys[I], I);
-                    Fetched.rows_[I].rowid_ = Keys[I];
-                }
+        Page Fetched;
+        Statement Query(Db, Sql);
+        if (!Query.Valid()) { Error = Query.Error(); return Fetched; }
+        QHash<qint64, int> Positions;
+        Fetched.rows_.resize(Count);
+        for (int I = 0; I < Count; ++I) {
+            Fetched.rows_[I].values_.resize(Source.columns_);
+            if (!Keys.isEmpty()) {
+                Query.Bind(I + 1, Keys[I]);
+                Positions.insert(Keys[I], I);
+                Fetched.rows_[I].rowid_ = Keys[I];
             }
-            int I = 0, Rc;
-            while ((Rc = Query.Step()) == SQLITE_ROW) {
-                const int At = Keys.isEmpty() ? I++ : Positions.value(sqlite3_column_int64(Query.Handle(), 0), -1);
-                if (At < 0 || At >= Count) continue;
-                for (int C = 0; C < Columns; ++C)
-                    Fetched.rows_[At].values_[C] = Query.Value(C + int(!Keys.isEmpty()));
-            }
-            if (Rc != SQLITE_DONE) Error = Query.Error();
-            return Fetched;
-        };
+        }
+        int I = 0, Rc;
+        while ((Rc = Query.Step()) == SQLITE_ROW) {
+            const int At = Keys.isEmpty() ? I++ : Positions.value(sqlite3_column_int64(Query.Handle(), 0), -1);
+            if (At < 0 || At >= Count) continue;
+            for (int C = 0; C < Source.columns_; ++C)
+                Fetched.rows_[At].values_[C] = Query.Value(C + int(!Keys.isEmpty()));
+        }
+        if (Rc != SQLITE_DONE) Error = Query.Error();
+        return Fetched;
     }
 
     void TableModel::cachePage(int PageIndex, Page Fetched) const

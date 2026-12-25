@@ -167,6 +167,7 @@ QDialog* QtViewerHost::OpenFull(std::shared_ptr<hc::storage::IContentSource> Sou
     connect(Surface, &QtViewerSurface::Ready, Window, [Window, Surface] { Window->setWindowTitle(QString::fromStdString(Surface->Snapshot().source_.name_) + tr(" — 읽기 전용")); });
     Surface->Open(std::move(Source)); Window->show(); return Window;
 }
+void QtViewerHost::HoldPreview(QWidget* Owner) { if (pluginViewer_) pluginViewer_->HoldPreview(Owner); }
 void QtViewerHost::PreparePlugin(hc::plugins::PluginViewerOptions Options)
 {
     if (qEnvironmentVariableIsSet(hc::packages::VerifyEachOpen)

@@ -24,6 +24,8 @@ void clearMeasuredRunCache() noexcept;
 unsigned long long measuredRunCacheHits() noexcept;
 unsigned long long measuredRunShapeCount() noexcept;
 qsizetype measuredRunCacheCost() noexcept;
+/// 폰트의 ASCII · 한글 · 한자 폭을 재 본 횟수. 문서에 없는 글자까지 재면 첫 화면이 늦어진다.
+unsigned long long monospaceWidthProbeCount() noexcept;
 
 /// 등폭(ASCII + 전각 CJK) 지름길을 켜고 끈다. 기본은 켜짐.
 ///

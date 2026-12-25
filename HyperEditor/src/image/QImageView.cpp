@@ -20,6 +20,7 @@
 #include <QtConcurrent>
 #include <QBuffer>
 #include <QClipboard>
+#include <QDateTime>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QActionGroup>
@@ -37,6 +38,7 @@
 #include <QFormLayout>
 #include <QDialogButtonBox>
 #include <QSpinBox>
+#include <QStorageInfo>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -52,6 +54,7 @@
 #include <cmath>
 #include <functional>
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <QVariant>
 #include <QPainterPath>
@@ -604,9 +607,24 @@ void QImageView::openDirectory(const QString& dirPath)
     for (const auto& fi : dir.entryInfoList(QDir::Files))
         m_dirFiles.append(fi.absoluteFilePath());
 }
+namespace
+{
+    // Adding, deleting and renaming a file changes the last write time of its folder, so an unchanged time
+    // means an unchanged list. Empty when the volume does not keep it (FAT, exFAT) or the last change is too
+    // recent for a volume with coarse times.
+    std::optional<qint64> FolderRevision(const QString& Directory)
+    {
+        const QFileInfo Info(Directory);const auto Changed=Info.lastModified();
+        const auto Volume=QStorageInfo(Directory).fileSystemType().toUpper();
+        if(!Changed.isValid()||(Volume!="NTFS"&&Volume!="REFS"))return {};
+        constexpr qint64 SettledMs=3000;
+        if(Changed.msecsTo(QDateTime::currentDateTime())<SettledMs)return {};
+        return Changed.toMSecsSinceEpoch();
+    }
+}
 void QImageView::SetNavigationSource(const QString& Path)
 {
-    struct Catalog { QStringList files_;std::chrono::steady_clock::time_point time_; };
+    struct Catalog { QStringList files_;std::chrono::steady_clock::time_point time_;std::optional<qint64> revision_;int last_=-1,direction_=0; };
     struct Catalogs { QMutex mutex_;QCache<QString,Catalog> values_{16}; };
     static const auto Shared=std::make_shared<Catalogs>();
     m_dirFiles.clear();m_dirIndex=0;directoryLoading_=false;pendingDirectorySteps_=0;directoryStop_->request_stop();directoryStop_=std::make_shared<std::stop_source>();
@@ -614,12 +632,26 @@ void QImageView::SetNavigationSource(const QString& Path)
     if(!supportedExtensions().contains(Source.suffix(),Qt::CaseInsensitive))return;
     const auto Directory=Source.absolutePath(),Current=Source.absoluteFilePath();
     const auto Stop=directoryStop_;const auto Cache=Shared;
-    auto Apply=[this,Current,Stop](QStringList Files){
+    auto Apply=[this,Current,Stop,Cache,Directory](QStringList Files){
         directoryLoading_=false;
         m_dirFiles=std::move(Files);int At=-1;for(int I=0;I<m_dirFiles.size();++I)if(m_dirFiles[I].compare(Current,Qt::CaseInsensitive)==0){At=I;break;}m_dirIndex=std::max(0,At);
+        int Direction=0;
+        {
+            QMutexLocker Guard(&Cache->mutex_);
+            if(auto* Item=Cache->values_.object(Directory);Item&&At>=0){
+                // Every opened image can have its own view, so the shared list remembers which way they went.
+                const int Count=m_dirFiles.size(),Step=Item->last_<0?0:(At-Item->last_+Count)%Count;
+                constexpr int NearSteps=3;
+                if(Step)Item->direction_=Step<=NearSteps&&Step*2<=Count?1:Count-Step<=NearSteps?-1:0;
+                Item->last_=At;Direction=Item->direction_;
+            }
+        }
         if(At>=0&&m_dirFiles.size()>1){
-            QStringList Neighbours{m_dirFiles[(At+1)%m_dirFiles.size()]};
-            if(!Current.startsWith("\\\\")&&!Current.startsWith("//")&&m_dirFiles.size()>2)Neighbours.append(m_dirFiles[(At+m_dirFiles.size()-1)%m_dirFiles.size()]);
+            const int Count=m_dirFiles.size();const bool Remote=Current.startsWith("\\\\")||Current.startsWith("//");
+            const auto Near=[&](int Offset){return m_dirFiles[((At+Offset)%Count+Count)%Count];};
+            // While moving one way the next two are useful; otherwise either neighbour can follow.
+            QStringList Neighbours{Near(Direction<0?-1:1)};
+            if(!Remote&&Count>2)Neighbours.append(Near(Direction?2*Direction:-1));
             hc::document::ImageDecodeCache::Prefetch(Neighbours,Stop->get_token(),imagePool_.get(),
                 displayOnly_ ? (m_scrollArea->viewport()->size()*devicePixelRatioF()).expandedTo(QSize(256,256)) : QSize{});
         }
@@ -627,23 +659,34 @@ void QImageView::SetNavigationSource(const QString& Path)
         if(Steps&&At>=0&&!m_dirFiles.isEmpty()){const int Count=m_dirFiles.size();const int Next=((At+Steps)%Count+Count)%Count;emit OpenRequested(m_dirFiles[Next]);}
         emit viewStateChanged();
     };
-    std::optional<QStringList> Existing;
-    {QMutexLocker Guard(&Cache->mutex_);if(const auto* Item=Cache->values_.object(Directory))
-        if(std::chrono::steady_clock::now()-Item->time_<std::chrono::seconds(2))Existing=Item->files_;}
-    if(Existing){Apply(std::move(*Existing));return;}
+    std::optional<QStringList> Existing;std::optional<qint64> Known;bool Fresh=false;
+    {QMutexLocker Guard(&Cache->mutex_);if(const auto* Item=Cache->values_.object(Directory)){
+        Fresh=std::chrono::steady_clock::now()-Item->time_<std::chrono::seconds(2);
+        Known=Item->revision_;if(Fresh||Known)Existing=Item->files_;}}
+    if(Existing&&Fresh){Apply(std::move(*Existing));return;}
     directoryLoading_=true;
     auto* Watcher=new QFutureWatcher<QStringList>(this);
     connect(Watcher,&QFutureWatcherBase::finished,this,[this,Watcher,Generation,Apply]{
         const auto Files=Watcher->result();hc::document::DeleteCompletedImageWork(Watcher);if(Generation==navigationGeneration_)Apply(Files);
     });
     const auto Extensions=supportedExtensions();
-    Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Directory,Extensions,Cache,Stop]{
+    Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Directory,Extensions,Cache,Stop,Known,Existing]{
         hc::document::ImageTraceSpan Trace("image.catalog",Directory);QStringList Files,Patterns;
         if(Stop->stop_requested())return Files;
+        // Read before listing: a change during the listing then leaves an outdated revision, never a wrong one.
+        const auto Revision=FolderRevision(Directory);
+        if(Existing&&Known&&Revision==Known){
+            QMutexLocker Guard(&Cache->mutex_);
+            if(auto* Item=Cache->values_.object(Directory))Item->time_=std::chrono::steady_clock::now();
+            return *Existing;
+        }
         for(const auto& Ext:Extensions)Patterns.append("*."+Ext);
         QDir Dir(Directory);Dir.setNameFilters(Patterns);Dir.setSorting(QDir::Name);
         for(const auto& Entry:Dir.entryInfoList(QDir::Files)){if(Stop->stop_requested())return QStringList{};Files.append(Entry.absoluteFilePath());}
-        {QMutexLocker Guard(&Cache->mutex_);Cache->values_.insert(Directory,new Catalog{Files,std::chrono::steady_clock::now()});}
+        {QMutexLocker Guard(&Cache->mutex_);
+            auto* Next=new Catalog{Files,std::chrono::steady_clock::now(),Revision};
+            if(const auto* Item=Cache->values_.object(Directory)){Next->direction_=Item->direction_;Next->last_=Item->files_==Files?Item->last_:-1;}
+            Cache->values_.insert(Directory,Next);}
         return Files;
     }));
 }

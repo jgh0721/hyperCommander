@@ -40,6 +40,12 @@ namespace
         }
         return Key;
     }
+    // A retired helper is reaped soon; otherwise nothing waits for the controller.
+    constexpr int RetireMs = 16, CollectMs = 250;
+    // The session reports every change. These only drive the elapsed time and notice a stalled helper.
+    constexpr int PrepareMs = 50, IdleMs = 250;
+    // A quick switch keeps the previous document on screen instead of flashing the preparation page.
+    constexpr int KeepPreviousMs = 150;
     class WlxAnchor final : public QWidget
     {
     public:
@@ -78,7 +84,7 @@ QtPluginViewerController::QtPluginViewerController(QWidget* Main, PluginViewerSe
     previewIdleMs_ = std::max(1, PreviewIdleMs);
     parking_ = new QWidget(Main); parking_->setObjectName("hc.wlx.retiring");
     parking_->setAttribute(Qt::WA_NativeWindow); parking_->resize(1, 1); parking_->hide(); parking_->winId();
-    timer_ = new QTimer(this); timer_->setInterval(16); connect(timer_, &QTimer::timeout, this, &QtPluginViewerController::collect); timer_->start();
+    timer_ = new QTimer(this); timer_->setInterval(CollectMs); connect(timer_, &QTimer::timeout, this, &QtPluginViewerController::collect); timer_->start();
 }
 QtPluginViewerController::~QtPluginViewerController()
 {
@@ -117,6 +123,7 @@ Result<std::shared_ptr<HostedViewerSession>> QtPluginViewerController::OpenAutom
 void QtPluginViewerController::Retire(QWidget* Anchor, const std::shared_ptr<HostedViewerSession>& Session)
 {
     if (Session) Session->Close();
+    if (timer_) timer_->start(RetireMs);
     if (Anchor && parking_)
     {
         // Same Qt::Widget flags retain the HWND on Windows. The hidden native
@@ -124,24 +131,34 @@ void QtPluginViewerController::Retire(QWidget* Anchor, const std::shared_ptr<Hos
         Anchor->hide(); Anchor->setParent(parking_);
     }
 }
+void QtPluginViewerController::HoldPreview(QWidget* Owner)
+{
+    std::erase_if(holders_, [](const auto& Item) { return !Item; });
+    if (Owner && std::ranges::none_of(holders_, [Owner](const auto& Item) { return Item == Owner; })) holders_.push_back(Owner);
+}
+bool QtPluginViewerController::held() const
+{ return std::ranges::any_of(holders_, [](const auto& Owner) { return Owner && Owner->isVisible(); }); }
 bool QtPluginViewerController::CachePreview(QWidget* Anchor, const std::shared_ptr<HostedViewerSession>& Session,
-    const PluginViewerOptions& Options)
+    const PluginViewerOptions& Options, bool Interacted)
 {
     if (qEnvironmentVariableIsSet(hc::packages::VerifyEachOpen)
         || !Anchor || !Session || Options.purpose_ != ViewerPurpose::QuickPreview
         || Options.approval_.reviewed_.id_ != "builtin.hyperviewer") return false;
     const auto Details = Session->Details();
-    if (!Details.documentChannel_ || Details.viewer_.status_ != ViewerStatus::Ready) return false;
+    // A preview that has not shown its first document yet keeps its started helper as well.
+    const bool Replaceable = Session->CanReplace();
+    if (!Replaceable && (!Details.documentChannel_ || Details.viewer_.status_ != ViewerStatus::Ready)) return false;
     for (const auto& Item : Details.documentState_["documents"].toArray()) {
         const auto Tab = Item.toObject();
-        if (Tab["dirty"].toBool() || Tab["loading"].toBool() || Tab["saving"].toBool() || Tab["archivePending"].toBool() || Tab["archiveUpdating"].toBool()) return false;
+        if (Tab["dirty"].toBool() || (!Replaceable && Tab["loading"].toBool()) || Tab["saving"].toBool() || Tab["archivePending"].toBool() || Tab["archiveUpdating"].toBool()) return false;
     }
-    const auto Clear = Session->SendDocument({{"action", "clearPreview"}});
+    const auto Clear = Replaceable ? Session->ClearPreview() : Session->SendDocument({{"action", "clearPreview"}});
     if (!Clear.HasValue()) return false;
     if (previewCache_.session_) Retire(previewCache_.anchor_, previewCache_.session_);
     previewCache_ = {Anchor, Session}; previewOptions_ = Options; previewFiles_ = PreviewFiles(Options);
     // Writer authority belongs to a document, never to the cached process.
     previewOptions_->writer_.reset(); previewClearSequence_ = Clear.Value(); previewIdle_.invalidate();
+    previewInteracted_ = Interacted || !Replaceable;
     Anchor->hide(); Anchor->setParent(parking_);
     return true;
 }
@@ -162,8 +179,9 @@ QtPluginViewerController::CachedPreview QtPluginViewerController::TakePreview(co
         Retire(previewCache_.anchor_, previewCache_.session_); previewCache_ = {}; previewOptions_.reset(); return {};
     }
     // Clear and replacement are serialized on the same worker. Waiting for an empty
-    // snapshot prevents a failed close from becoming an implicit discard.
-    if (Details.commandSequence_ < previewClearSequence_ || !Details.documentState_["documents"].toArray().isEmpty()) return {};
+    // snapshot prevents a failed close from becoming an implicit discard. A preview that
+    // was never entered has nothing to discard: its next document replaces the pending clear.
+    if (previewInteracted_ && (Details.commandSequence_ < previewClearSequence_ || !Details.documentState_["documents"].toArray().isEmpty())) return {};
     previewOptions_.reset(); previewIdle_.invalidate();
     return std::exchange(previewCache_, {});
 }
@@ -176,10 +194,12 @@ void QtPluginViewerController::CloseAll()
 bool QtPluginViewerController::IsIdle() const { return !service_ || service_->IsIdle(); }
 void QtPluginViewerController::collect()
 {
+    std::erase_if(holders_, [](const auto& Item) { return !Item; });
+    if (previewCache_.session_ && held()) previewIdle_.invalidate();
     if (previewCache_.session_) {
         const auto Details = previewCache_.session_->Details();
         const bool Cleared = Details.commandSequence_ >= previewClearSequence_;
-        if (Cleared && !Details.commandError_ && Details.documentState_["documents"].toArray().isEmpty() && !previewIdle_.isValid()) previewIdle_.start();
+        if (Cleared && !Details.commandError_ && Details.documentState_["documents"].toArray().isEmpty() && !held() && !previewIdle_.isValid()) previewIdle_.start();
         if (Details.idle_ || (Cleared && Details.commandError_) || (previewIdle_.isValid() && previewIdle_.elapsed() >= previewIdleMs_)) {
             Retire(previewCache_.anchor_, previewCache_.session_); previewCache_ = {}; previewOptions_.reset(); previewIdle_.invalidate();
         }
@@ -189,7 +209,15 @@ void QtPluginViewerController::collect()
         if (!It->session_->Details().idle_) { ++It; continue; }
         delete It->anchor_.data(); It = records_.erase(It);
     }
-    service_->Collect();
+    service_->Collect(); follow();
+}
+void QtPluginViewerController::follow()
+{
+    // Poll quickly only while a closed session still has to end; a live one ends through Retire.
+    const bool Retiring = std::ranges::any_of(records_, [this](const auto& Record) {
+        return Record.anchor_ && Record.anchor_->parentWidget() == parking_ && Record.session_ != previewCache_.session_; });
+    const int Period = Retiring ? RetireMs : previewCache_.session_ && !held() ? std::min(CollectMs, std::max(RetireMs, previewIdleMs_ / 4)) : CollectMs;
+    if (timer_->interval() != Period) timer_->start(Period);
 }
 QtPluginViewerSurface::QtPluginViewerSurface(QtPluginViewerController* Controller, QWidget* Parent) : QWidget(Parent), controller_(Controller)
 {
@@ -228,7 +256,7 @@ QtPluginViewerSurface::QtPluginViewerSurface(QtPluginViewerController* Controlle
     progress_->hide();
     PreparationLayout->addStretch();
     Layout->addWidget(preparation_);
-    timer_ = new QTimer(this); timer_->setInterval(16); connect(timer_, &QTimer::timeout, this, &QtPluginViewerSurface::poll);
+    timer_ = new QTimer(this); timer_->setInterval(PrepareMs); connect(timer_, &QTimer::timeout, this, &QtPluginViewerSurface::poll);
 }
 QtPluginViewerSurface::~QtPluginViewerSurface() { Close(); }
 bool QtPluginViewerSurface::IsFormatRejection(const QString& Code)
@@ -293,7 +321,7 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
     layout()->addWidget(anchor_);anchor_->setGeometry(rect());anchor_->hide();
     static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);layout()->activate();
     if (Cached.session_) {
-        session_ = std::move(Cached.session_); ready_ = true;
+        session_ = std::move(Cached.session_); ready_ = true; observe();
         if (OpenPrepared({{Source, previewOptions_->writer_}})) { SetReturnKey(returnKey_); return; }
         Close(); open(std::move(Candidates), std::move(Source), std::move(Policy)); return;
     }
@@ -305,11 +333,24 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
         delete anchor_.data(); status_->setText(tr("뷰어를 열 수 없습니다."));
         emit Failed(QString::fromStdString(Opened.Failure().code_)); return;
     }
-    session_ = std::move(Opened.Value()); SetReturnKey(returnKey_); timer_->start();
+    session_ = std::move(Opened.Value()); observe(); SetReturnKey(returnKey_); timer_->start(PrepareMs);
+}
+void QtPluginViewerSurface::observe()
+{
+    // The worker reports many steps; one queued event is enough to read the latest state.
+    notified_ = std::make_shared<std::atomic_bool>(false);
+    session_->SetObserver([this, Notified = notified_] {
+        if (!Notified->exchange(true)) QMetaObject::invokeMethod(this, [this, Notified] {
+            Notified->store(false); if (Notified == notified_ && timer_->isActive()) poll();
+        }, Qt::QueuedConnection);
+    });
 }
 void QtPluginViewerSurface::Close()
 {
-    const bool Cache = preview_ && previewOptions_ && ready_ && previewFiles_ == PreviewFiles(*previewOptions_);
+    const bool Cache = preview_ && previewOptions_ && session_ && (ready_ || session_->CanReplace()) && previewFiles_ == PreviewFiles(*previewOptions_);
+    const bool Interacted = interacted_;
+    // Ends a running notification before this surface lets go of the session.
+    if (session_) session_->SetObserver({}); notified_.reset();
     preview_ = interacted_ = false;
     presentationTrace_.reset();
     lastSearch_.clear(); clipboardToken_.clear();
@@ -324,7 +365,7 @@ void QtPluginViewerSurface::Close()
         anchor_->removeEventFilter(this); layout()->removeWidget(anchor_);
     }
     if (controller_) {
-        if (!Cache || !controller_->CachePreview(anchor_, session_, *previewOptions_)) controller_->Retire(anchor_, session_);
+        if (!Cache || !controller_->CachePreview(anchor_, session_, *previewOptions_, Interacted)) controller_->Retire(anchor_, session_);
     }
     else if (session_) session_->Close();
     previewOptions_.reset(); anchor_ = nullptr; session_.reset(); status_->setText(tr("뷰어를 닫았습니다.")); static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);
@@ -334,12 +375,12 @@ void QtPluginViewerSurface::RequestArchiveClose()
 {
     if (!session_ || archiveCloseSequence_) return;
     const auto Sent = session_->CloseArchive();
-    if (Sent.HasValue()) { archiveCloseSequence_ = Sent.Value(); timer_->start(); }
+    if (Sent.HasValue()) { archiveCloseSequence_ = Sent.Value(); timer_->start(PrepareMs); }
 }
 bool QtPluginViewerSurface::ReusePreview(const PluginViewerOptions& Options, std::shared_ptr<IContentSource> Source)
 {
     if (qEnvironmentVariableIsSet(hc::packages::VerifyEachOpen)
-        || !previewOptions_ || !preview_ || !ready_ || interacted_ || previewFiles_ != PreviewFiles(Options)) return false;
+        || !previewOptions_ || !preview_ || !session_ || (!ready_ && !session_->CanReplace()) || interacted_ || previewFiles_ != PreviewFiles(Options)) return false;
     const auto& Previous = *previewOptions_;
     if (!Options.approval_.approved_ || Previous.approval_.reviewed_ != Options.approval_.reviewed_
         || Previous.approval_.granted_ != Options.approval_.granted_ || Previous.applicationRule_ != Options.applicationRule_
@@ -350,17 +391,24 @@ bool QtPluginViewerSurface::ReusePreview(const PluginViewerOptions& Options, std
 }
 bool QtPluginViewerSurface::OpenPrepared(std::vector<HostedViewerSession::DocumentInput> Inputs)
 {
-    if (!session_ || !ready_) return false;
+    if (!session_ || (!ready_ && !session_->CanReplace())) return false;
     presentationTrace_=std::make_unique<hc::document::ImageTraceSpan>("viewer.prepare-to-present");
     const auto Name = Inputs.empty() || !Inputs.front().source_ ? QString{} : QString::fromStdString(Inputs.front().source_->Describe().name_);
     auto Queued = session_->OpenDocuments(std::move(Inputs), true);
     if (!Queued.HasValue()) return false;
     preparing_ = false;
-    preparedSequence_ = Queued.Value(); ready_ = false; timer_->start();
+    preparedSequence_ = Queued.Value(); ready_ = false; timer_->start(PrepareMs);
+    // The preparation time of consecutive replacements counts from the first one, or a held key
+    // would keep an outdated document on screen.
+    const bool Following = preparationElapsed_.isValid() && !preparedShown_;
+    const auto Since = preparationElapsed_;
     beginPreparation(Name);
-    static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);
+    if (Following) preparationElapsed_ = Since;
+    if (static_cast<QStackedLayout*>(layout())->currentWidget() != anchor_ || preparationElapsed_.elapsed() >= KeepPreviousMs) showPreparation();
     return true;
 }
+void QtPluginViewerSurface::showPreparation()
+{ static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_); }
 // Keep the native surface attached during recovery without announcing a second Ready signal.
 bool QtPluginViewerSurface::IsReady() const { return ready_ && !markdownPending_; }
 ViewerSnapshot QtPluginViewerSurface::Snapshot() const
@@ -371,7 +419,7 @@ ViewerSnapshot QtPluginViewerSurface::Snapshot() const
 void QtPluginViewerSurface::beginPreparation(const QString& Name)
 {
     markdownPending_ = false;
-    loadFailureReported_ = false;
+    loadFailureReported_ = preparedShown_ = false;
     preparationImage_->clear(); preparationImage_->hide();
     status_->setText(tr("파일을 준비하는 중…\n%1").arg(Name));
     progress_->hide();
@@ -415,6 +463,7 @@ void QtPluginViewerSurface::poll()
         return;
     }
     if (Details.externalArchiveClosed_) return;
+    if (!ready_ && !preparedShown_ && preparationElapsed_.isValid() && preparationElapsed_.elapsed() >= KeepPreviousMs) showPreparation();
     if (!ready_ && preparationElapsed_.isValid()) {
         QString Stage;
         const auto Phase=Details.preparationStage_;
@@ -504,6 +553,7 @@ void QtPluginViewerSurface::poll()
     if (!ready_ && Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_ && !Details.child_.isEmpty()) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {
             if (!Item.toObject()["textPresentationReady"].toBool()) continue;
+            if (std::exchange(preparedShown_, true)) break;
             static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_); layout()->activate(); resizeNative();
             if (presentationTrace_) { hc::document::ImageTraceSpan FirstText("viewer.first-text-prefix"); presentationTrace_.reset(); }
             break;
@@ -511,7 +561,7 @@ void QtPluginViewerSurface::poll()
     }
     bool ContentReady=Details.viewer_.status_==ViewerStatus::Ready && Details.commandSequence_ >= preparedSequence_;
     if (preparedSequence_ && Details.commandSequence_ >= preparedSequence_ && Details.commandError_) {
-        preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear(); status_->setText(tr("문서를 열 수 없습니다."));
+        preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear(); status_->setText(tr("문서를 열 수 없습니다.")); showPreparation();
         emit Failed(QString::fromStdString(Details.commandError_->code_)); return;
     }
     if (Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_) {
@@ -524,7 +574,7 @@ void QtPluginViewerSurface::poll()
             if (Failure.isEmpty() && Record["lifecycle"].toString() != "failed") continue;
             if (loadFailureReported_) break;
             loadFailureReported_ = true;
-            preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear();
+            preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear(); showPreparation();
             const auto Reason = Failure.isEmpty() ? tr("문서 읽기 실패") : Failure;
             status_->setText(tr("문서를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Reason)));
             emit Failed(Reason); return;
@@ -560,7 +610,8 @@ void QtPluginViewerSurface::poll()
         lastView_ = ActiveView;
         previewWheel_ = 0;
         presentationTrace_.reset();
-        ready_ = true;static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_);layout()->activate(); resizeNative();
+        ready_ = preparedShown_ = true; timer_->start(IdleMs);
+        static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_);layout()->activate(); resizeNative();
         // Focus may arrive while content is still being materialized; replay
         // the current Qt focus after the worker publishes the native window.
         if ((!preview_ || interacted_) && isVisible() && (hasFocus() || (anchor_ && anchor_->hasFocus()))) session_->Focus();
@@ -719,7 +770,7 @@ Result<std::uint64_t> QtPluginViewerSurface::SendDocument(QJsonObject Request)
     if (!session_) return Error{ErrorCategory::Unavailable,"document-channel-not-ready"};
     const bool Closing = Request["action"] == "requestViewerClose";
     auto Sent = session_->SendDocument(std::move(Request));
-    if (Closing && Sent.HasValue()) timer_->start();
+    if (Closing && Sent.HasValue()) timer_->start(PrepareMs);
     return Sent;
 }
 Result<std::uint64_t> QtPluginViewerSurface::OpenDocuments(std::vector<HostedViewerSession::DocumentInput> Inputs)

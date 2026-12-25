@@ -46,7 +46,11 @@
 #include <QFutureWatcher>
 #include <QtConcurrent>
 #include <algorithm>
+#include "pluginHost/approvedWcxBackend.hpp"
+#include "pluginHost/archiveCodec.hpp"
 #include "pluginHost/imageArchiveBroker.hpp"
+#include "commonLibs/document/imageVolume.hpp"
+#include "commonLibs/layout/productLayout.hpp"
 #include "UniqueLibs/document/documentViewPane.hpp"
 #include "image/QImageView.h"
 #include "pdf/QPDFView.h"
@@ -96,6 +100,43 @@ public:
             }
         };
         auto Result=std::make_unique<Stream>();Result->bytes_=bytes_;Result->failure_=failure_;return std::unique_ptr<plug::IArchiveReadSession>(std::move(Result));
+    }
+};
+// Serves given members from memory, counts the calls and can hold one member back.
+class MemoryArchive final : public plug::IArchiveBackend {
+public:
+    QHash<std::uint32_t, QByteArray> members_;
+    std::atomic_int sessions_ = 0, reads_ = 0;
+    // Bytes of this member after the first released_ ones wait. -1 holds nothing back.
+    std::atomic_int held_ = -1, released_ = 0;
+    st::Result<std::unique_ptr<plug::IArchiveListing>> Enumerate(std::string, bool, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
+    st::Result<st::Unit> Extract(std::string, plug::ArchiveHeader, std::string, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
+    st::Result<st::Unit> Update(plug::ArchiveUpdate, st::OperationContext) override { return st::Error{st::ErrorCategory::Unsupported, "unused"}; }
+    st::Result<std::unique_ptr<plug::IArchiveReadSession>> OpenReadSession(std::string, std::vector<std::uint32_t>, st::OperationContext) override {
+        struct Stream final : plug::IArchiveReadSession {
+            MemoryArchive* owner_ = nullptr;
+            std::uint32_t ordinal_ = 0;
+            qsizetype offset_ = 0;
+            st::Result<st::ReadChunk> Read(std::uint32_t Ordinal, std::size_t Count, st::OperationContext Context) override {
+                ++owner_->reads_;
+                if (Ordinal != ordinal_) { ordinal_ = Ordinal; offset_ = 0; }
+                const auto& Bytes = owner_->members_[Ordinal];
+                // Pieces and pauses give the incremental decoder a chance to publish.
+                auto Size = qMin(qsizetype(Count), qMin(Bytes.size() - offset_, qsizetype(256 * 1024)));
+                while (owner_->held_ == int(Ordinal) && offset_ + Size > owner_->released_) {
+                    if (auto Stop = Context.Check({"memory-archive"})) return *Stop;
+                    QThread::msleep(2);
+                }
+                if (owner_->held_ == int(Ordinal)) QThread::msleep(10);
+                const auto* First = reinterpret_cast<const std::byte*>(Bytes.constData()) + offset_;
+                offset_ += Size;
+                return st::ReadChunk{std::vector<std::byte>(First, First + Size), offset_ == Bytes.size()};
+            }
+        };
+        ++sessions_;
+        auto Result = std::make_unique<Stream>();
+        Result->owner_ = this;
+        return std::unique_ptr<plug::IArchiveReadSession>(std::move(Result));
     }
 };
 QImage Picture(QColor Color = Qt::red, QSize Size = {80, 120})
@@ -194,6 +235,40 @@ QByteArray Png(QColor Color = Qt::red, QSize Size = {80, 120})
     QBuffer B(&Bytes);
     B.open(QIODevice::WriteOnly);
     Picture(Color, Size).save(&B, "PNG");
+    return Bytes;
+}
+// A book whose pages come from the memory archive; Path is any existing file.
+std::shared_ptr<ImageBook> MemoryBook(const QString& Path, const std::shared_ptr<MemoryArchive>& Archive, const QStringList& Names)
+{
+    QFile File(Path);
+    if (!File.exists() && File.open(QIODevice::WriteOnly)) File.write("catalog"), File.close();
+    const QFileInfo Info(Path);
+    auto Book = std::make_shared<ImageBook>();
+    Book->path_ = Info.absoluteFilePath();
+    Book->revision_ = QString::number(Info.size()) + ":" + QString::number(Info.lastModified().toMSecsSinceEpoch());
+    Book->archive_ = Archive;
+    for (int I = 0; I < Names.size(); ++I) {
+        ImagePage Page;
+        Page.name_ = Names[I];
+        Page.id_ = QString::number(I);
+        Page.ordinal_ = std::uint32_t(I);
+        Page.entry_.size_ = std::uint64_t(Archive->members_[std::uint32_t(I)].size());
+        Book->pages_ << Page;
+    }
+    return Book;
+}
+QByteArray NoisePage(QSize Size, const char* Format = "PNG", int Quality = -1)
+{
+    QImage Image(Size, QImage::Format_RGB32);
+    QRandomGenerator Random(7);
+    Random.fillRange(reinterpret_cast<quint32*>(Image.bits()), Image.sizeInBytes() / 4);
+    QByteArray Bytes;
+    QBuffer Buffer(&Bytes);
+    Buffer.open(QIODevice::WriteOnly);
+    QImageWriter Writer(&Buffer, Format);
+    if (Quality >= 0) Writer.setQuality(Quality);
+    else Writer.setCompression(0);
+    Writer.write(Image);
     return Bytes;
 }
 QByteArray TwoPageTiff()
@@ -5012,6 +5087,48 @@ private slots:
         QSignalSpy Open(&View,&QBaseView::OpenRequested);View.SetNavigationSource(Root.filePath("2.png"));
         View.nextImage();QTRY_COMPARE_WITH_TIMEOUT(Open.size(),1,15000);QCOMPARE(Open.first().at(0).toString(),Root.filePath("3.png"));
     }
+    void folderListIsReusedUntilTheFolderChanges()
+    {
+        QTemporaryDir Root;Fixture(Root.path(),3);
+        const auto Age=[&] {
+            const auto Handle=CreateFileW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(Root.path()).utf16()),FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+            SYSTEMTIME Old{2026,1,0,2,3,4,5,0};FILETIME Time{};SystemTimeToFileTime(&Old,&Time);
+            const bool Set=SetFileTime(Handle,nullptr,nullptr,&Time);CloseHandle(Handle);return Set;
+        };
+        const auto Count=[&](const QString& Name) {
+            QImageView View;QSignalSpy Changed(&View,&QImageView::viewStateChanged);
+            View.LoadContent(Picture(),Root.filePath(Name),false);Changed.clear();
+            View.SetNavigationSource(Root.filePath(Name));
+            [&]{QTRY_VERIFY_WITH_TIMEOUT(View.imageCountInDirectory()>0,15000);}();
+            return View.imageCountInDirectory();
+        };
+        if(QStorageInfo(Root.path()).fileSystemType()!="NTFS")QSKIP("Folder times are kept on NTFS");
+        QVERIFY(Age());QCOMPARE(Count("1.png"),3);
+        // The time still names the listed state, so the list is not read again.
+        QVERIFY(Picture().save(Root.filePath("4.png")));QVERIFY(Age());
+        QTest::qWait(2100);QCOMPARE(Count("1.png"),3);
+        QVERIFY(Picture().save(Root.filePath("5.png")));
+        QTest::qWait(2100);QCOMPARE(Count("1.png"),5);
+        QVERIFY(QFile::remove(Root.filePath("5.png")));
+        QTest::qWait(2100);QCOMPARE(Count("1.png"),4);
+    }
+    void movingOneWayPreparesTheNextTwoImages()
+    {
+        QTemporaryDir Root;Fixture(Root.path(),9);ImageDecodeCache::Clear();
+        const auto Show=[&](QImageView& View,const QString& Name) {
+            View.LoadContent(Picture(),Root.filePath(Name),false);View.SetNavigationSource(Root.filePath(Name));
+        };
+        const auto Ready=[&](const QString& Name){return ImageDecodeCache::Find(Root.filePath(Name)).has_value();};
+        QImageView First;Show(First,"4.png");
+        QTRY_VERIFY_WITH_TIMEOUT(Ready("5.png")&&Ready("3.png"),15000);QVERIFY(!Ready("6.png"));
+        QImageView Second;Show(Second,"5.png");
+        QTRY_VERIFY_WITH_TIMEOUT(Ready("6.png")&&Ready("7.png"),15000);
+        ImageDecodeCache::Clear();
+        QImageView Third;Show(Third,"4.png");
+        QTRY_VERIFY_WITH_TIMEOUT(Ready("3.png")&&Ready("2.png"),15000);QVERIFY(!Ready("5.png"));
+        ImageDecodeCache::Clear();
+    }
     void decodedCacheRejectsChangedAndReplacedFiles()
     {
         QTemporaryDir Root;const auto Path=Root.filePath("cache.bmp");
@@ -5362,6 +5479,527 @@ private slots:
         hc::storage::DestinationExpectation Expected;Expected.exists_=true;
         const auto Saved=SaveTextFile(Path,Before.Value().bytes_,Expected,Before.Value().hash_,{},true);
         QVERIFY(!Saved.HasValue());QCOMPARE(QString::fromStdString(Saved.Failure().code_),QString("document-external-content-change"));ImageDecodeCache::Clear();
+    }
+    void archiveBrokerListsLargeArchivesInOrder()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("large.cbz");
+        constexpr int Count = 3000;
+        const auto Bytes = Png();
+        {
+            QZipWriter Zip(Path);
+            Zip.setCompressionPolicy(QZipWriter::NeverCompress);
+            for (int I = 0; I < Count; ++I) Zip.addFile(QString("장/%1.png").arg(I, 5, 10, QChar('0')), Bytes);
+            Zip.close();
+        }
+        auto Started = plug::ImageArchiveBroker::Start();
+        QVERIFY(Started.HasValue());
+        auto Broker = std::move(Started.Value());
+        Broker->Allow(Path);
+        Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
+        const auto Client = plug::MakeImageArchiveClient(Broker->Endpoint());
+        const auto List = [&]() -> QString {
+            auto Listing = Client->Enumerate(Path.toStdString(), false, {});
+            if (!Listing.HasValue()) return QString::fromStdString(Listing.Failure().code_);
+            int Seen = 0;
+            for (bool End = false; !End;) {
+                auto Page = Listing.Value()->Next(4096, {});
+                if (!Page.HasValue()) return QString::fromStdString(Page.Failure().code_);
+                for (const auto& Entry : Page.Value().entries_) {
+                    if (Entry.name_ != QString("장/%1.png").arg(Seen, 5, 10, QChar('0')).toStdString()
+                        || Entry.size_ != std::uint64_t(Bytes.size()) || Entry.directory_ || Entry.encrypted_) return "entry " + QString::number(Seen);
+                    ++Seen;
+                }
+                End = Page.Value().end_;
+            }
+            return Seen == Count ? QString() : "count " + QString::number(Seen);
+        };
+        // Several readers of one viewer list and read at the same time.
+        QList<QFuture<QString>> Lists;
+        for (int I = 0; I < 3; ++I) Lists << QtConcurrent::run(List);
+        auto Stream = Client->OpenReadSession(Path.toStdString(), {1, 2999}, {});
+        QVERIFY(Stream.HasValue());
+        for (const std::uint32_t Ordinal : {1u, 2999u}) {
+            auto Data = Stream.Value()->Read(Ordinal, 1024 * 1024, {});
+            QVERIFY(Data.HasValue() && Data.Value().eof_);
+            QCOMPARE(QByteArray(reinterpret_cast<const char*>(Data.Value().bytes_.data()), qsizetype(Data.Value().bytes_.size())), Bytes);
+        }
+        for (auto& Future : Lists) QCOMPARE(Future.result(), QString());
+    }
+    void archiveBrokerSurvivesCancellationAndClearing()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("page.cbz");
+        const auto Bytes = NoisePage({1400, 1000});
+        QVERIFY(Bytes.size() > 3 * 1024 * 1024);
+        { QZipWriter Zip(Path); Zip.setCompressionPolicy(QZipWriter::NeverCompress); Zip.addFile("1.png", Bytes); Zip.close(); }
+        auto Started = plug::ImageArchiveBroker::Start();
+        QVERIFY(Started.HasValue());
+        auto Broker = std::move(Started.Value());
+        Broker->Allow(Path);
+        Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
+        const auto Client = plug::MakeImageArchiveClient(Broker->Endpoint());
+        const auto ReadAll = [&]() -> QString {
+            auto Stream = Client->OpenReadSession(Path.toStdString(), {0}, {});
+            if (!Stream.HasValue()) return QString::fromStdString(Stream.Failure().code_);
+            QByteArray All;
+            for (;;) {
+                auto Chunk = Stream.Value()->Read(0, 1024 * 1024, {});
+                if (!Chunk.HasValue()) return QString::fromStdString(Chunk.Failure().code_);
+                All.append(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), qsizetype(Chunk.Value().bytes_.size()));
+                if (Chunk.Value().eof_) return All == Bytes ? QString() : QStringLiteral("different bytes");
+            }
+        };
+        QCOMPARE(ReadAll(), QString());
+        for (int I = 0; I < 30; ++I) {
+            std::stop_source Stop;
+            st::OperationContext Context;
+            Context.stopToken_ = Stop.get_token();
+            auto Reading = QtConcurrent::run([&] {
+                auto Stream = Client->OpenReadSession(Path.toStdString(), {0}, Context);
+                while (Stream.HasValue()) {
+                    auto Chunk = Stream.Value()->Read(0, 192 * 1024, Context);
+                    if (!Chunk.HasValue() || Chunk.Value().eof_) break;
+                }
+            });
+            QThread::usleep(I * 200);
+            Stop.request_stop();
+            Reading.waitForFinished();
+        }
+        QCOMPARE(ReadAll(), QString());
+        // What a new document opens right after Clear must not be cleared with the old one.
+        for (int I = 0; I < 20; ++I) {
+            Broker->Clear();
+            QVERIFY(!Client->Enumerate(Path.toStdString(), false, {}).HasValue());
+            Broker->Clear();
+            QThread::msleep(I * 3);
+            Broker->Clear();
+            Broker->Allow(Path);
+            auto Listing = Client->Enumerate(Path.toStdString(), false, {});
+            QVERIFY2(Listing.HasValue(), Listing.HasValue() ? "" : Listing.Failure().code_.c_str());
+            QThread::msleep(60);
+            auto Page = Listing.Value()->Next(128, {});
+            QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());
+            QCOMPARE(Page.Value().entries_.size(), std::size_t(1));
+        }
+    }
+    void repeatedListingFollowsTheFile()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("book.cbz");
+        const auto Write = [&](const QString& Name) {
+            QZipWriter Zip(Path);
+            Zip.setCompressionPolicy(QZipWriter::NeverCompress);
+            Zip.addFile(Name + "1.png", Png());
+            Zip.addFile(Name + "2.png", Png());
+            Zip.close();
+        };
+        Write("a");
+        const QFileInfo Before(Path);
+        const auto Time = Before.lastModified();
+        const auto Size = Before.size();
+        for (int I = 0; I < 2; ++I) {
+            auto Book = OpenImageBook(Path);
+            QVERIFY(Book.HasValue());
+            QCOMPARE(Book.Value()->pages_.size(), 2);
+            QCOMPARE(Book.Value()->pages_[0].name_, QString("a1.png"));
+            QVERIFY(ReadImagePage(Book.Value(), 1).HasValue());
+        }
+        // Same path, size and modification time, but another catalog.
+        Write("b");
+        { QFile File(Path); QVERIFY(File.open(QIODevice::ReadWrite)); QCOMPARE(File.size(), Size); QVERIFY(File.setFileTime(Time, QFileDevice::FileModificationTime)); }
+        auto Book = OpenImageBook(Path);
+        QVERIFY(Book.HasValue());
+        QCOMPARE(Book.Value()->pages_[0].name_, QString("b1.png"));
+        QVERIFY(QFile::remove(Path));
+        QVERIFY(!OpenImageBook(Path).HasValue());
+    }
+    void hiddenReaderKeepsItsFirstPreview()
+    {
+        QTemporaryDir Root;
+        auto Archive = std::make_shared<MemoryArchive>();
+        Archive->members_ = {{0, NoisePage({1500, 2000})}, {1, Png()}};
+        Archive->held_ = 0;
+        Archive->released_ = 6 * 1024 * 1024;
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.resize(700, 600);
+        View.Load(MemoryBook(Root.filePath("hidden.cbz"), Archive, {"1.png", "2.png"}));
+        QTRY_VERIFY_WITH_TIMEOUT(View.HasPresentationImage(), 10000);
+        // The rest of the page is still on its way when the layout changes.
+        View.SetFilter("spline36");
+        QVERIFY(View.HasPresentationImage());
+        View.SetFit(2);
+        QVERIFY(View.HasPresentationImage());
+        Archive->released_ = INT_MAX;
+        QTRY_VERIFY_WITH_TIMEOUT(!View.CurrentImage().isNull(), 10000);
+        QVERIFY(View.HasPresentationImage());
+        View.Cancel();
+        QVERIFY(!View.IsBusy());
+    }
+    void tallPagesKeepTheWidthOfTheWindow_data()
+    {
+        QTest::addColumn<int>("Mode");
+        QTest::addColumn<QString>("Format");
+        QTest::newRow("webtoon-png") << int(ImageReadingView::Webtoon) << "png";
+        QTest::newRow("webtoon-jpeg") << int(ImageReadingView::Webtoon) << "jpg";
+        QTest::newRow("single-jpeg") << int(ImageReadingView::Single) << "jpg";
+    }
+    void tallPagesKeepTheWidthOfTheWindow()
+    {
+        QFETCH(int, Mode);
+        QFETCH(QString, Format);
+        QTemporaryDir Root;
+        // Fine vertical lines turn grey as soon as the page is decoded any smaller.
+        const auto Lines = [&](const QString& Name, QSize Size, int Width) {
+            QImage Image(Size, QImage::Format_RGB32);
+            for (int X = 0; X < Size.width(); ++X)
+                reinterpret_cast<QRgb*>(Image.bits())[X] = X / Width & 1 ? qRgb(255, 255, 255) : qRgb(0, 0, 0);
+            for (int Y = 1; Y < Size.height(); ++Y) std::memcpy(Image.scanLine(Y), Image.constBits(), std::size_t(Image.bytesPerLine()));
+            return Image.save(Root.filePath(Name + '.' + Format), nullptr, Format == "jpg" ? 95 : -1);
+        };
+        QVERIFY(Lines("1", {800, 20000}, 2));
+        QVERIFY(Lines("2", {2400, 12000}, 2));
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.resize(900, 700);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Mode(Mode));
+        View.SetFit(2);
+        View.show();
+        const auto Contrast = [&] {
+            View.findChild<ImageReadingNavigator*>()->hide();
+            const auto Shown = View.viewport()->grab().toImage();
+            int Darkest = 255, Brightest = 0;
+            for (int X = Shown.width() / 2 - 40; X < Shown.width() / 2 + 40; ++X) {
+                const int Value = qGray(Shown.pixel(X, Shown.height() / 2));
+                Darkest = qMin(Darkest, Value);
+                Brightest = qMax(Brightest, Value);
+            }
+            return Brightest - Darkest;
+        };
+        const auto Settled = [&](int Page) { return View.State()["presentedPage"].toInt() == Page && View.State()["sourceJobs"].toInt() == 0 && !View.IsBusy(); };
+        QTRY_VERIFY_WITH_TIMEOUT(Settled(0), 20000);
+        QTRY_VERIFY2_WITH_TIMEOUT(Contrast() > 120, qPrintable(QString::number(Contrast())), 5000);
+        // A page wider than the window is decoded for the window, and again for a wider one.
+        View.GoTo(1);
+        QTRY_VERIFY_WITH_TIMEOUT(Settled(1), 20000);
+        View.resize(1500, 700);
+        QTRY_VERIFY2_WITH_TIMEOUT(Settled(1) && Contrast() > 120, qPrintable(QString::number(Contrast())), 5000);
+        View.Cancel();
+    }
+    void lateSizesDoNotRestartOtherPages()
+    {
+        QTemporaryDir Root;
+        const auto Requests = [&](bool Late) -> double {
+            auto Archive = std::make_shared<MemoryArchive>();
+            Archive->members_ = {{0, NoisePage({1800, 1500})}, {1, Png(Qt::blue, {1000, 1400})}, {2, Png(Qt::green, {1000, 1400})}};
+            Archive->held_ = 1;
+            ImageReadingView View;
+            View.SetPrivate(true);
+            View.resize(1700, 1200);
+            View.SetFilter("spline36");
+            View.Load(MemoryBook(Root.filePath("sizes.cbz"), Archive, {"1.png", "2.png", "3.png"}));
+            View.SetMode(ImageReadingView::Webtoon);
+            View.SetFit(2);
+            View.show();
+            const auto Count = [&] { return View.State()["renderRequests"].toDouble(); };
+            // Until nothing new has been drawn for a while.
+            const auto Settle = [&] {
+                double Last = -1;
+                for (int Quiet = 0, I = 0; Quiet < 20 && I < 1000; ++I) {
+                    QTest::qWait(20);
+                    Quiet = Count() == Last && !View.State()["renderJobs"].toInt() ? Quiet + 1 : 0;
+                    Last = Count();
+                }
+            };
+            for (int I = 0; I < 5000 && !Count(); ++I) QTest::qWait(1);
+            if (Late) Settle();
+            Archive->released_ = INT_MAX;
+            for (int I = 0; I < 5000 && View.State()["sourceReads"].toInt() < 2; ++I) QTest::qWait(1);
+            Settle();
+            const auto Out = Count();
+            View.Cancel();
+            return Out;
+        };
+        const auto Quiet = Requests(true);
+        QVERIFY(Quiet > 0);
+        QCOMPARE(Requests(false), Quiet);
+    }
+    void analysisWaitsForPagesAndSharesItsReads()
+    {
+        QTemporaryDir Root;
+        auto Archive = std::make_shared<MemoryArchive>();
+        QStringList Names;
+        for (int I = 0; I < 16; ++I) {
+            Archive->members_[std::uint32_t(I)] = NoisePage({200, 280});
+            Names << QString("%1.png").arg(I, 2, 10, QChar('0'));
+        }
+        const auto Book = MemoryBook(Root.filePath("analysis.cbz"), Archive, Names);
+        // The reader waits for a page while the analysis of the same book starts.
+        Archive->held_ = 15;
+        auto Page = QtConcurrent::run([&] { return ReadImagePage(Book, 15).HasValue(); });
+        QTRY_VERIFY_WITH_TIMEOUT(Archive->reads_ == 1, 5000);
+        auto Analysis = QtConcurrent::run([&] { return InspectImageBook(Book); });
+        QTest::qWait(300);
+        QCOMPARE(Archive->reads_.load(), 1);
+        Archive->released_ = INT_MAX;
+        QVERIFY(Page.result());
+        const auto Result = Analysis.result();
+        QVERIFY(Result.samples_ >= 8);
+        // The wait is not taken from the time the analysis may use, and its pages are kept.
+        const int Before = Archive->reads_;
+        for (const int Index : {2, 3, 4, 5}) {
+            auto Content = ReadImagePage(Book, Index);
+            QVERIFY(Content.HasValue());
+            QCOMPARE(Content.Value().image_.size(), QSize(200, 280));
+        }
+        QCOMPARE(Archive->reads_.load(), Before);
+        QVERIFY(ReadImagePage(Book, 2).HasValue());
+        QVERIFY(Archive->reads_ > Before);
+    }
+    void archiveTiffPagesAreCounted()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("tiff.cbz");
+        QByteArray Trailing;
+        { QBuffer Buffer(&Trailing); Buffer.open(QIODevice::WriteOnly); QVERIFY(Picture(Qt::blue, {40, 60}).save(&Buffer, "TIFF")); }
+        {
+            QZipWriter Zip(Path);
+            Zip.addFile("0.png", Png());
+            Zip.addFile("1.tiff", TwoPageTiff());
+            Zip.addFile("2.tif", Trailing);
+            Zip.addFile("3.tiff", TwoPageTiff());
+            Zip.addFile("4.tif", "II*broken");
+            Zip.close();
+        }
+        auto Quick = OpenImageBook(Path, {}, false);
+        QVERIFY(Quick.HasValue());
+        QCOMPARE(Quick.Value()->pages_.size(), 5);
+        QVERIFY(Quick.Value()->subpagesPending_);
+        auto Book = OpenImageBook(Path);
+        QVERIFY(Book.HasValue());
+        QStringList Names;
+        for (const auto& Page : Book.Value()->pages_) Names << QString("%1/%2").arg(Page.name_).arg(Page.subpage_);
+        QCOMPARE(Names, QStringList({"0.png/0", "1.tiff/0", "1.tiff/1", "2.tif/0", "3.tiff/0", "3.tiff/1", "4.tif/0"}));
+        QVERIFY(!Book.Value()->subpagesPending_);
+        auto Second = ReadImagePage(Book.Value(), 2);
+        QVERIFY(Second.HasValue());
+        QCOMPARE(Second.Value().image_.pixelColor(0, 0), QColor(Qt::green));
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.resize(350, 400);
+        View.Load(Quick.Value());
+        View.GoTo(3);
+        View.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!View.State()["discoveringPages"].toBool(), 10000);
+        QCOMPARE(View.State()["pageCount"].toInt(), 7);
+        QCOMPARE(View.State()["pageName"].toString(), QString("3.tiff"));
+        QCOMPARE(View.State()["page"].toInt(), 4);
+    }
+    void optionalArchiveListingBenchmark()
+    {
+        if (!qEnvironmentVariableIsSet("HC_IMAGE_ARCHIVE_BENCH")) QSKIP("Set HC_IMAGE_ARCHIVE_BENCH for isolated archive measurements");
+        QTemporaryDir Root;
+        const auto Small = Png();
+        const auto Large = NoisePage({3000, 2000}, "JPEG", 98);
+        struct Case { QString name_; int count_; QByteArray page_; };
+        for (const auto& Item : {Case{"300 small", 300, Small}, Case{"3000 small", 3000, Small}, Case{"10000 small", 10000, Small}, Case{"30 large", 30, Large}}) {
+            const auto Path = Root.filePath(Item.name_ + ".cbz");
+            {
+                QZipWriter Zip(Path);
+                Zip.setCompressionPolicy(QZipWriter::NeverCompress);
+                for (int I = 0; I < Item.count_; ++I) Zip.addFile(QString("chapter/page_%1.%2").arg(I, 5, 10, QChar('0')).arg(Item.page_ == Small ? "png" : "jpg"), Item.page_);
+                Zip.close();
+            }
+            QMap<QString, QList<double>> Times;
+            for (int Run = 0; Run < 5; ++Run) {
+                auto Started = plug::ImageArchiveBroker::Start();
+                QVERIFY(Started.HasValue());
+                auto Broker = std::move(Started.Value());
+                Broker->Allow(Path);
+                Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
+                qputenv("HC_IMAGE_ARCHIVE_BROKER", QJsonDocument(Broker->Endpoint()).toJson(QJsonDocument::Compact).toBase64());
+                const auto Restore = qScopeGuard([] { qunsetenv("HC_IMAGE_ARCHIVE_BROKER"); });
+                for (const QString Pass : {"open", "again"}) {
+                    QElapsedTimer Clock;
+                    Clock.start();
+                    const auto Lap = [&](const QString& Step) { Times[(Run ? "" : "first ") + Pass + " " + Step] << Clock.nsecsElapsed() / 1e6; Clock.restart(); };
+                    auto Book = OpenImageBook(Path);
+                    Lap("1 list");
+                    QVERIFY(Book.HasValue());
+                    QCOMPARE(Book.Value()->pages_.size(), Item.count_);
+                    QVERIFY(ReadImagePage(Book.Value(), 0, {}, {}, {}, {1200, 800}).HasValue());
+                    Lap("2 page 0");
+                    QVERIFY(ReadImagePage(Book.Value(), 1, {}, {}, {}, {1200, 800}).HasValue());
+                    Lap("3 page 1");
+                }
+            }
+            for (auto At = Times.begin(); At != Times.end(); ++At) {
+                std::sort(At->begin(), At->end());
+                qInfo().noquote() << Item.name_ << "|" << At.key() << "| median" << QString::number(At->at(At->size() / 2), 'f', 1) << "ms, max" << QString::number(At->last(), 'f', 1);
+            }
+        }
+    }
+    void archiveCatalogReusesOnlySafeListings()
+    {
+        class Entries final : public plug::IArchiveListing {
+        public:
+            std::vector<plug::ArchiveHeader> entries_;
+            bool prompts_ = false, fails_ = false;
+            std::size_t next_ = 0;
+            st::Result<plug::ArchivePage> Next(std::size_t Count, st::OperationContext Context) override {
+                if (prompts_) Context.passwordPrompt_("book", 0, Context);
+                if (fails_ && next_) return st::Error{st::ErrorCategory::Unavailable, "damaged"};
+                plug::ArchivePage Page;
+                // Workers answer in small pages; the catalog joins them.
+                while (next_ < entries_.size() && Page.entries_.size() < qMin(Count, std::size_t(3))) Page.entries_.push_back(entries_[next_++]);
+                Page.end_ = next_ == entries_.size();
+                return Page;
+            }
+        };
+        std::vector<plug::ArchiveHeader> Sample(8);
+        for (std::size_t I = 0; I < Sample.size(); ++I) {
+            Sample[I].name_ = "폴더/" + std::to_string(I) + ".png";
+            Sample[I].size_ = 5'000'000'000ull + I;
+            Sample[I].packedSize_ = I;
+            Sample[I].attributes_ = 0x20;
+            Sample[I].crc_ = 0xfedcba98u;
+            Sample[I].modifiedUtcMs_ = -1234567890123;
+        }
+        Sample[1].directory_ = Sample[1].virtualRoot_ = true;
+        Sample[1].virtualError_ = "damaged";
+        Sample[2].metadataRename_ = true;
+        Sample[3].attributeMask_ = std::uint8_t(0x27);
+        Sample[3].hasModified_ = true;
+        QTemporaryDir Root;
+        int Opened = 0;
+        st::OperationContext Context;
+        Context.passwordPrompt_ = [](const std::string&, unsigned, const st::OperationContext&) -> st::Result<st::Password> { return st::Error{st::ErrorCategory::Cancelled, "no"}; };
+        const auto List = [&](const QString& Path, std::vector<plug::ArchiveHeader> Source, bool Prompts, bool Fails, std::size_t Count = 4096) {
+            auto Catalog = plug::ImageArchiveCatalog::Open(Path, [&](st::OperationContext) -> st::Result<std::unique_ptr<plug::IArchiveListing>> {
+                ++Opened;
+                auto Out = std::make_unique<Entries>();
+                Out->entries_ = Source;
+                Out->prompts_ = Prompts;
+                Out->fails_ = Fails;
+                return std::unique_ptr<plug::IArchiveListing>(std::move(Out));
+            }, Context);
+            std::vector<plug::ArchiveHeader> All;
+            for (bool End = !Catalog.HasValue(); !End;) {
+                auto Page = Catalog.Value()->Next(Count, Context);
+                if (!Page.HasValue()) break;
+                auto Decoded = plug::DecodeArchiveRecords(Page.Value().bytes_);
+                if (!Decoded.HasValue() || Decoded.Value().size() != Page.Value().count_ || Decoded.Value().size() > Count) break;
+                All.insert(All.end(), Decoded.Value().begin(), Decoded.Value().end());
+                End = Page.Value().end_;
+            }
+            return All;
+        };
+        const auto Text = [](const std::vector<plug::ArchiveHeader>& Headers) {
+            QJsonArray Out;
+            for (const auto& Header : Headers) Out.append(plug::EncodeArchiveHeader(Header));
+            return QJsonDocument(Out).toJson();
+        };
+        const auto File = [&](const QString& Name) {
+            const auto Path = Root.filePath(Name);
+            QFile Out(Path);
+            if (Out.open(QIODevice::WriteOnly)) Out.write(Name.toUtf8());
+            return Path;
+        };
+        const auto Plain = File("plain.cbz");
+        QCOMPARE(Text(List(Plain, Sample, false, false)), Text(Sample));
+        QCOMPARE(Text(List(Plain, {}, false, false)), Text(Sample));
+        QCOMPARE(Text(List(Plain, {}, false, false, 3)), Text(Sample));
+        QCOMPARE(Opened, 1);
+        // A caller with a smaller budget gets the worker's own answer.
+        auto Budget = Context;
+        Budget.maxEnumerationEntries_ = 4;
+        std::swap(Budget, Context);
+        QCOMPARE(List(Plain, {Sample[0]}, false, false).size(), std::size_t(1));
+        std::swap(Budget, Context);
+        QCOMPARE(Opened, 2);
+        const auto Locked = File("locked.cbz"), Asked = File("asked.cbz"), Broken = File("broken.cbz"), Volume = File("part.7z.001");
+        auto Secret = Sample;
+        Secret[7].encrypted_ = true;
+        for (int I = 1; I <= 2; ++I) {
+            Opened = 0;
+            QCOMPARE(Text(List(Locked, Secret, false, false)), Text(Secret));
+            QCOMPARE(Text(List(Asked, Sample, true, false)), Text(Sample));
+            QCOMPARE(List(Broken, Sample, false, true).size(), std::size_t(3));
+            QCOMPARE(Text(List(Volume, Sample, false, false)), Text(Sample));
+            QCOMPARE(Opened, 4);
+        }
+        // Damaged transport bytes never become entries.
+        auto Catalog = plug::ImageArchiveCatalog::Open(File("bytes.cbz"), [&](st::OperationContext) -> st::Result<std::unique_ptr<plug::IArchiveListing>> {
+            auto Out = std::make_unique<Entries>();
+            Out->entries_ = Sample;
+            return std::unique_ptr<plug::IArchiveListing>(std::move(Out));
+        }, Context);
+        QVERIFY(Catalog.HasValue());
+        auto Page = Catalog.Value()->Next(4096, Context);
+        QVERIFY(Page.HasValue());
+        for (qsizetype Cut = 1; Cut < 40; ++Cut) QVERIFY(!plug::DecodeArchiveRecords(Page.Value().bytes_.chopped(Cut)).HasValue());
+        auto Longer = Page.Value().bytes_;
+        Longer[0] = char(Longer[0] + 1);
+        QVERIFY(!plug::DecodeArchiveRecords(Longer).HasValue());
+    }
+    void archiveWorkerKeepsItsReviewedPackage()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("book.zip");
+        { QZipWriter Zip(Path); Zip.addFile("1.png", Png()); Zip.close(); }
+        const auto Backend = plug::MakeBuiltinImageArchiveBackend(plug::ImageArchiveKind::SevenZip, {});
+        QVERIFY(Backend);
+        for (int I = 0; I < 3; ++I) QVERIFY(Backend->Enumerate(Path.toStdString(), false, {}).HasValue());
+        // The package was hashed once. Until the worker closes nobody can exchange it.
+        const auto Package = (QCoreApplication::applicationDirPath() + '/' + hc::layout::SevenZipPackage + "/7z.dll").toStdWString();
+        const auto CanReplace = [&] {
+            const auto Handle = CreateFileW(Package.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+            if (Handle != INVALID_HANDLE_VALUE) CloseHandle(Handle);
+            return Handle != INVALID_HANDLE_VALUE;
+        };
+        QVERIFY(!CanReplace());
+        plug::CloseApprovedWcxBackend(Backend);
+        QTRY_VERIFY_WITH_TIMEOUT(CanReplace(), 10000);
+    }
+    void archivePagesKeepTheOrderOfTheirNames()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("order.cbz");
+        QStringList Names{"10.png", "2.png", "1.png", "a.png", "A.png", "표지.png", "가.jpg", "b/2.png", "b/10.png", "b/c/1.png", "B/3.png", "b/01.png", "b/1.png",
+            "제10권/001.png", "제2권/010.png", "제2권/9.png", "제2권/부록/1.png", "[작품] 3권/1.png", "[작품] 1권/1.png", "vol 2/1.png", "vol 10/1.png", "Vol 2/2.png",
+            "x-1.png", "x_1.png", "x 1.png", "é.png", "e.png", "z.PNG", "Z2.png", "png/1.jpeg"};
+        for (int I = 0; I < 200; ++I) Names << QString("%1/%2.png").arg(I % 7).arg(I * 37 % 211);
+        {
+            QZipWriter Zip(Path);
+            Zip.setCompressionPolicy(QZipWriter::NeverCompress);
+            for (const auto& Name : Names) Zip.addFile(Name, Png());
+            Zip.addFile("png", Png());
+            Zip.addFile(".hidden/1.png", Png());
+            Zip.addFile("notes.txt", "x");
+            Zip.close();
+        }
+        hc::document::PageOrder Order;
+        for (const auto& Name : Names) Order.Add(Name);
+        std::stable_sort(Names.begin(), Names.end(), [&](const QString& A, const QString& B) { return Order.Compare(A, B) < 0; });
+        auto Book = OpenImageBook(Path);
+        QVERIFY(Book.HasValue());
+        QStringList Pages;
+        for (const auto& Page : Book.Value()->pages_) Pages << Page.name_;
+        QCOMPARE(Pages, Names);
+    }
+    void pageDecodeSizeFollowsTheFittedSides()
+    {
+        QCOMPARE(PageDecodeSize({800, 20000}, {1200, 0}), QSize(800, 20000));
+        QCOMPARE(PageDecodeSize({2400, 12000}, {1200, 0}), QSize(1200, 6000));
+        QCOMPARE(PageDecodeSize({2400, 1200}, {0, 600}), QSize(1200, 600));
+        QCOMPARE(PageDecodeSize({2400, 1200}, {600, 600}), QSize(600, 300));
+        const auto Strip = PageDecodeSize({4000, 60000}, {4000, 0});
+        QVERIFY(qint64(Strip.width()) * Strip.height() < 49 * 1024 * 1024 && Strip.width() > 1700);
+        QVERIFY(PageDecodeSize({}, {1200, 0}).isEmpty());
     }
     void workspaceModeCommandsPreserveOriginal()
     {

@@ -714,15 +714,21 @@ private slots:
         for (;;)
         {
             auto Page = Cursor.Value()->Next(256, {}); QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());
-            QVERIFY(Page.Value().entries_.size() <= 128); Count += Page.Value().entries_.size(); ++Pages;
+            QVERIFY(Page.Value().entries_.size() <= 256); Count += Page.Value().entries_.size(); ++Pages;
             if (Page.Value().end_) break;
         }
-        QCOMPARE(Count, 300u); QCOMPARE(Pages, 3u);
+        QCOMPARE(Count, 300u); QVERIFY(Pages >= 2u);
         // Early cursor destruction must release the child's 16-slot quota.
         for (int Index = 0; Index < 20; ++Index) { auto Early = Backend->Enumerate(Path.toStdString(), false, {}); QVERIFY(Early.HasValue()); }
         OperationContext Limited; Limited.maxEnumerationEntries_ = 2;
         auto Small = Backend->Enumerate(Path.toStdString(), false, Limited); QVERIFY(Small.HasValue());
         auto Exceeded = Small.Value()->Next(128, Limited); QVERIFY(!Exceeded.HasValue()); QCOMPARE(Exceeded.Failure().category_, ErrorCategory::BudgetExceeded);
+        // One reply carries many entries. Those read before the failure are not lost with it.
+        Limited.maxEnumerationEntries_ = 200;
+        auto Partial = Backend->Enumerate(Path.toStdString(), false, Limited); QVERIFY(Partial.HasValue());
+        std::size_t Listed = 0; auto Page = Partial.Value()->Next(256, Limited);
+        for (; Page.HasValue(); Page = Partial.Value()->Next(256, Limited)) { QVERIFY(!Page.Value().end_); Listed += Page.Value().entries_.size(); }
+        QCOMPARE(Page.Failure().category_, ErrorCategory::BudgetExceeded); QVERIFY(Listed > 180 && Listed <= 200);
         QVERIFY(Started.Value()->Ping().HasValue());
     }
     void unicodeReadAndStaleHeader()

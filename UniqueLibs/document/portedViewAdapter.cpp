@@ -85,16 +85,20 @@ bool QPDFView::LoadContent(const QByteArray& Bytes, const QString& Path,
     m_filePath = Path;
     pdfBacking_ = std::move(Backing);
     originalHash_ = OriginalHash;
-    m_document = pdfBacking_ ? FPDF_LoadDocument(pdfBacking_->fileName().toUtf8().constData(), nullptr)
-        : FPDF_LoadMemDocument64(m_fileData.constData(), m_fileData.size(), nullptr);
-    if (!m_document) { closeFile(); return false; }
-    m_pageCount=FPDF_GetPageCount(m_document);
+    {
+        PdfiumLock Hold;
+        m_document = pdfBacking_ ? FPDF_LoadDocument(pdfBacking_->fileName().toUtf8().constData(), nullptr)
+            : FPDF_LoadMemDocument64(m_fileData.constData(), m_fileData.size(), nullptr);
+        m_pageCount=m_document?FPDF_GetPageCount(m_document):0;
+    }
     if(m_pageCount<=0) { closeFile();return false; }
     m_currentPage=0;m_annotationManager.setDocument(m_document);
     // Original form implementation never creates a valid form handle. Keep it
     // unavailable until a separate, validated form-fill lifecycle is implemented.
-    m_formHandle=nullptr; m_nextThumbnailPage=0;
-    m_pageCache.setMaxCost(128*1024);renderCurrentPage();startThumbnailGeneration();endLoading();
+    m_formHandle=nullptr;
+    session_=std::make_unique<PDFRenderSession>(this,[this]{sessionReady();},Path);
+    session_->SetSource(m_fileData,pdfBacking_);
+    relayout();endLoading();
     emit pageChanged(1,m_pageCount);return true;
 }
 QByteArray QPDFView::CleanSessionIdentity() const
@@ -116,6 +120,7 @@ QByteArray QPDFView::SerializeContent() const
         return Bytes.size() == Source.size() ? Bytes : QByteArray{};
     }
     if (!renderSnapshot_.isEmpty()) return renderSnapshot_;
+    PdfiumLock Hold;
     struct Writer:FPDF_FILEWRITE {
         QByteArray bytes_;
         static int Write(FPDF_FILEWRITE* Self,const void* Data,unsigned long Size) {
@@ -131,7 +136,7 @@ QByteArray QPDFView::SerializeContent() const
 }
 int QPDFView::PageRotation(int Page) const
 {
-    if(!m_document)return -1;auto Handle=FPDF_LoadPage(m_document,Page);if(!Handle)return -1;
+    if(!m_document)return -1;PdfiumLock Hold;auto Handle=FPDF_LoadPage(m_document,Page);if(!Handle)return -1;
     const auto Rotation=FPDFPage_GetRotation(Handle);FPDF_ClosePage(Handle);return Rotation;
 }
 bool QPDFView::AddAnnotation(int Page, const QString& Kind,const QRectF& Rect,const QString& Text)
@@ -143,7 +148,7 @@ bool QPDFView::AddAnnotation(int Page, const QString& Kind,const QRectF& Rect,co
     else if(Kind=="note")Success=m_annotationManager.addTextNote(Page,Rect.topLeft(),Text,Qt::yellow);
     else if(Kind=="highlight"||Kind=="underline"||Kind=="strikeOut")
         Success=m_annotationManager.addTextMarkup(Page,Kind=="highlight"?FPDF_ANNOT_HIGHLIGHT:Kind=="underline"?FPDF_ANNOT_UNDERLINE:FPDF_ANNOT_STRIKEOUT,Bounds,Qt::yellow,2);
-    return commitAnnotationChange(Success);
+    return commitAnnotationChange(Success,Page);
 }
 void QPDFView::CommitContent() { m_modified=false; }
 
@@ -165,7 +170,7 @@ void PrepareDocumentTextRuntime(QWidget* Parent)
     Q_UNUSED(Prepared);
 }
 
-void InitializeDocumentPdfium(){static const bool Initialized=[] {FPDF_InitLibrary();return true;}();Q_UNUSED(Initialized);}
+void InitializeDocumentPdfium(){static const bool Initialized=[] {PdfiumLock Hold;FPDF_InitLibrary();return true;}();Q_UNUSED(Initialized);}
 
 QJsonObject QPDFView::ClipboardContent() const {
     if (!m_selectedText.isEmpty()) return {{"mime","text/plain"},{"text",m_selectedText}};

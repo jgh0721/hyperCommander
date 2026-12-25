@@ -13,6 +13,7 @@ const LateFailure=(Error,Page)=>{
     if(Stopped)return;const Label=Frames[Page]?.querySelector('.page-placeholder');if(Label)Label.textContent=(Page+1)+' 페이지 표시 실패';
     Status.textContent='일부 페이지를 표시하지 못했습니다. 문서를 다시 열어 주세요.';Dispose();
 };
+const Resize=(Section,Size)=>{Section.style.width=Size.width+'px';Section.style.aspectRatio=Size.width+'/'+Size.height;};
 function Schedule(){
     if(Stopped||!Controller||Frame!==undefined)return;
     Frame=requestAnimationFrame(()=>{Frame=undefined;if(Stopped||Controller.disposed)return;
@@ -38,8 +39,8 @@ try {
     new QWebChannel(qt.webChannelTransport,Channel=>{
         CancelSignal=Channel.objects.loadBridge.CancelRequested;CancelSignal.connect(Dispose);window.addEventListener('pagehide',Dispose);
         OpenReadOnlyPages(Channel.objects.loadBridge,Engine,(Page,Count,Size)=>{
-            const Section=document.createElement('section');Section.className='rhwp-page';Section.style.width=Size.width+'px';
-            Section.style.aspectRatio=Size.width+'/'+Size.height;Section.dataset.page=Page;Section.setAttribute('aria-busy','true');
+            const Section=document.createElement('section');Section.className='rhwp-page';Resize(Section,Size);
+            Section.dataset.page=Page;Section.setAttribute('aria-busy','true');
             const Label=document.createElement('span');Label.className='page-placeholder';Label.textContent=(Page+1)+' / '+Count+' 페이지';
             const Canvas=document.createElement('canvas');Canvas.width=Canvas.height=0;Canvas.hidden=true;
             Canvas.setAttribute('role','img');Canvas.setAttribute('aria-label',(Page+1)+' / '+Count+' 페이지');
@@ -48,6 +49,11 @@ try {
             signal:Lifetime.signal,
             onPaint:Page=>{if(Stopped)return;const Section=Frames[Page];Section.querySelector('canvas').hidden=false;
                 Section.dataset.painted='true';Section.setAttribute('aria-busy','false');},
+            onRelease:Page=>{const Section=Frames[Page];Section.querySelector('canvas').hidden=true;
+                delete Section.dataset.painted;Section.setAttribute('aria-busy','true');},
+            // A page above the view may change its height here. Scroll anchoring of the document keeps the
+            // visible page in place.
+            onSize:(Page,Size)=>{if(!Stopped)Resize(Frames[Page],Size);},
             onProgress:(Count,Total)=>{if(!Stopped)Status.textContent='읽기 전용 · '+Total+' 페이지 · '+Count+' 페이지 표시';},
             onError:LateFailure
         }).then(async Result=>{

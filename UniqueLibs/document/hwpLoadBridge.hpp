@@ -5,7 +5,6 @@
 #include <QPointer>
 #include <QDeadlineTimer>
 #include <QTimer>
-#include <QSet>
 
 namespace hc::document
 {
@@ -31,6 +30,8 @@ namespace hc::document
         Q_INVOKABLE bool Report(const QString& Json);
     signals:
         void CancelRequested();
+        // Wakes a page that was loaded before its document; PendingOpen alone carries the grant.
+        void OpenAvailable();
     private:
         QPointer<HwpLoadBridge> bridge_;
     };
@@ -61,6 +62,7 @@ namespace hc::document
         void Failed(const QString& Code);
         void ViewFailed(const QString& Code);
         void CancelRequested();
+        void OpenAvailable();
         void Cancelled();
     private:
         void expire();
@@ -74,7 +76,6 @@ namespace hc::document
         bool deferredPages_ = false, rendering_ = false;
         int renderTimeoutMs_ = 30000, pageCount_ = 0, activePage_ = -1;
         quint64 renderSequence_ = 0;
-        QSet<int> rendered_;
         QDeadlineTimer renderDeadline_;
         State state_ = State::Idle;
         QJsonObject identity_, officePosition_;

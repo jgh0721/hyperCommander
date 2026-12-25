@@ -45,6 +45,7 @@ namespace hc::document
             if (Pins.contains(Path)) return Fail("rhwp-package-duplicate");
             Pins.insert(Path, Entry.value("sha256").toString().toLatin1());
         }
-        return HwpBundle::LoadPinned(Root, Pins, Error);
+        // The approved manifest pins every file; each one is verified before its first use.
+        return HwpBundle::OpenPinned(Root, Pins, Error);
     }
 }

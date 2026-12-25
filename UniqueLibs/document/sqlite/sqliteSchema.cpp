@@ -103,7 +103,7 @@ namespace hc::sqlite
         return Found ? Found->Find(Name) : nullptr;
     }
 
-    bool ReadSchema(Connection& Db, SchemaInfo& Out, QString* Error)
+    bool ReadSchema(Connection& Db, SchemaInfo& Out, QString* Error, const std::function<bool()>& Stop)
     {
         Out = {};
         Out.schemaVersion_ = SchemaVersion(Db);
@@ -141,8 +141,10 @@ namespace hc::sqlite
                 Object.virtual_ = Virtual.value(Key, false);
                 Database.objects_.append(Object);
             }
-            for (auto& Object : Database.objects_)
+            for (auto& Object : Database.objects_) {
+                if (Stop && Stop()) return false;
                 if (Object.type_ == ObjectType::Table || Object.type_ == ObjectType::View) ReadColumns(Db, Object);
+            }
         }
         return true;
     }

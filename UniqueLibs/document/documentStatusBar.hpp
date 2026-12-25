@@ -5,6 +5,7 @@
 #include <QResizeEvent>
 #include <QKeyEvent>
 #include <QPainter>
+#include <QFontInfo>
 #include <QFontMetrics>
 #include <QStringList>
 #include <QList>
@@ -30,24 +31,20 @@ namespace hc::document
         QStringList widthSamples_;
         bool operator==(const DocumentStatusField&) const = default;
     };
-    // A status field that runs a command or opens a picker. A picker keeps room for its '⌄' cue in
+    // A status field that runs a command or opens a picker. A picker keeps room for its chevron in
     // the measured width, so showing the cue on hover or focus never moves another field.
+    // The chevron is drawn, not written: no UI font has '⌄', and looking for a fallback font loaded
+    // the whole system font collection (about 0.5 s) before the first document could be painted.
     class DocumentStatusButton final : public QToolButton
     {
     public:
         using QToolButton::QToolButton;
-        static constexpr char16_t PickerGlyph = u'⌄';
         // Horizontal padding on each side; DocumentStatusBar measures text + 2 * Padding.
         static constexpr int Padding = 9;
-        // The prototype draws the cue at 10 px beside 12 px text (.sf.pick::after).
-        static QFont GlyphFont(QFont Font)
-        {
-            if (Font.pointSizeF() > 0) Font.setPointSizeF(Font.pointSizeF() * 10.0 / 12.0);
-            else Font.setPixelSize(qMax(1, Font.pixelSize() * 10 / 12));
-            return Font;
-        }
+        // The prototype draws the cue at 10 px beside 12 px text (.sf.pick::after): a 6 × 3 px chevron.
+        static int ChevronWidth(const QFont& Font) { return qMax(5, qRound(QFontInfo(Font).pixelSize() / 2.0)); }
         // Width a picker adds to its field: the 4 px gap and the cue.
-        static int PickerReserve(const QFont& Font) { return 4 + QFontMetrics(GlyphFont(Font)).horizontalAdvance(QChar(PickerGlyph)); }
+        static int PickerReserve(const QFont& Font) { return 4 + ChevronWidth(Font); }
         bool IsPicker() const { return picker_; }
         void SetPicker(bool Picker) { if (picker_ == Picker) return; picker_ = Picker; update(); }
         bool IsGlyphVisible() const { return picker_ && isEnabled() && (underMouse() || hasFocus()); }
@@ -64,12 +61,12 @@ namespace hc::document
             auto Label = Option; Label.rect = rect().adjusted(Frame, Frame, -Frame - PickerReserve(font()), -Frame);
             Painter.drawControl(QStyle::CE_ToolButtonLabel, Label);
             if (!IsGlyphVisible()) return;
-            const QFont Glyph = GlyphFont(font()); const QFontMetricsF Metrics(Glyph); const QString Text{QChar(PickerGlyph)};
-            // Centre the ink, not the line box: the arrowhead sits low in its cell (the prototype lifts it 5 px).
-            const QRectF Ink = Metrics.tightBoundingRect(Text);
+            const qreal Width = ChevronWidth(font()), Height = Width / 2.0;
+            const qreal Left = width() - Padding - Width, Top = (height() - Height) / 2.0;
             auto Color = Option.palette.color(QPalette::ButtonText); Color.setAlphaF(Color.alphaF() * 0.8);
-            Painter.setFont(Glyph); Painter.setPen(Color);
-            Painter.drawText(QPointF(width() - Padding - Metrics.horizontalAdvance(Text), height() / 2.0 - Ink.center().y()), Text);
+            Painter.setRenderHint(QPainter::Antialiasing);
+            Painter.setPen(QPen(Color, qMax(1.0, Width / 6.0), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            Painter.drawPolyline(QPolygonF{{Left + 0.5, Top}, {Left + Width / 2.0, Top + Height}, {Left + Width - 0.5, Top}});
         }
     private:
         bool picker_ = false;

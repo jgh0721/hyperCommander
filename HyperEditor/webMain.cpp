@@ -175,7 +175,7 @@ int main(int Argc, char** Argv)
             || Written != DWORD(Bytes.size())) return 3;
         return Report["bytesVerified"].toBool() ? 0 : 1;
     }
-    if (!HwpWebArgumentsAllowed(Args) || !HwpWebEnvironmentAllowed() || Args.size() != 10
+    if (!HwpWebArgumentsAllowed(Args) || !HwpWebEnvironmentAllowed() || (Args.size() != 10 && Args.size() != 12)
         || Args[1] != "--web-owner" || Args[2] != "--pipe" || Args[4] != "--connection"
         || Args[6] != "--parent-process" || Args[8] != "--parent"
         || !Args[3].startsWith(QStringLiteral(R"(\\.\pipe\hc-web-owner-)"))
@@ -187,6 +187,9 @@ int main(int Argc, char** Argv)
     const auto Parent = static_cast<std::uintptr_t>(ParentValue);
     bool ValidPid = false;
     const auto OwnerPid = Args[7].toUInt(&ValidPid);
+    // Only a hint which page to prepare while the owner admits its first document.
+    const auto Engine = Args.size() == 12 ? Args[11] : QString{};
+    if (Args.size() == 12 && (Args[10] != "--engine" || !HwpHelperSession::IsEngine(Engine))) return 2;
     if (!ValidPid || !OwnerPid || !RegisterHwpScheme()) return 2;
     startup::Scope QtStartup("helper.qtApplication");
     QApplication App(Argc, Argv);
@@ -216,13 +219,14 @@ int main(int Argc, char** Argv)
         QByteArray(HC_RHWP_APPROVED_MANIFEST_SHA256), PackageError);
     const auto EditPolicy = Bundle ? QJsonDocument::fromJson(Bundle->Bytes(QUrl("rhwp://bundle/editor/policy.json"))).object() : QJsonObject{};
     const bool AllowEdit = EditPolicy.size() == 2 && EditPolicy["schemaVersion"] == QJsonValue(1) && EditPolicy["edit"] == QJsonValue(true);
-    HwpHelperDocument Document(Bundle, reinterpret_cast<std::uintptr_t>(Surface.Window()), 30000, AllowEdit);
-    Surface.SetResizeHandler([&] { Document.Refresh(); });
+    HwpHelperSession Session(Bundle, reinterpret_cast<std::uintptr_t>(Surface.Window()), 30000, AllowEdit);
+    QObject::connect(&Session, &HwpHelperSession::RetirementFailed, &App, &QCoreApplication::quit);
+    Surface.SetResizeHandler([&] { Session.Refresh(); });
     QTimer InputTimer; InputTimer.setInterval(100);
-    QObject::connect(&InputTimer, &QTimer::timeout, &App, [&] { Document.Refresh(); });
+    QObject::connect(&InputTimer, &QTimer::timeout, &App, [&] { Session.Refresh(); });
     InputTimer.start();
     // InputVerified acknowledges only a bounded byte snapshot, never document Ready.
-    // Runtime Ready authenticates transport only; DocumentStart creates the page.
+    // Runtime Ready authenticates transport only; DocumentStart admits the document.
     // InputVerified never substitutes for a validated first-frame status.
     int TraceExports=0;
     if (!Peer.Ready(reinterpret_cast<std::uintptr_t>(Surface.Window()), [&](const QByteArray& Request) {
@@ -232,9 +236,9 @@ int main(int Argc, char** Argv)
         const auto Json = QJsonDocument::fromJson(Request, &Parse);
         if (Parse.error != QJsonParseError::NoError || !Json.isObject()) return Reply({{"error", "rhwp-control-json"}});
         const auto Object = Json.object();
-        if (Object.value("type").toString().startsWith("Input")) return Reply(Document.Handle(Object));
+        if (Object.value("type").toString().startsWith("Input")) return Reply(Session.Handle(Object));
         if (Object.value("type").toString().startsWith("Document") && Request.size() <= 4096)
-            return Reply(Document.Handle(Object));
+            return Reply(Session.Handle(Object));
         if (Request.size() > 4096) return Reply({{"error", "rhwp-control-budget"}});
         if (Object.size() != 2 || Object.value("version") != QJsonValue(1) || !Object.value("type").isString())
             return Reply({{"error", "rhwp-control-schema"}});
@@ -243,7 +247,7 @@ int main(int Argc, char** Argv)
         if (Object.value("type") == QJsonValue("RuntimeStatus"))
             return Reply({{"type", "RuntimeStatus"}, {"version", 1}, {"transportReady", true},
                 {"packageApproved", bool(Bundle)}, {"packageError", PackageError},
-                {"rendererCreated", Document.RendererCreated()}, {"documentCommands", bool(Bundle)}, {"inputTransfer", bool(Bundle)}, {"surfaceAttached", Surface.Window() != nullptr}});
+                {"rendererCreated", Session.Document().RendererCreated()}, {"documentStarted", Session.Document().Started()}, {"documentCommands", bool(Bundle)}, {"inputTransfer", bool(Bundle)}, {"surfaceAttached", Surface.Window() != nullptr}});
         if (Object.value("type") == QJsonValue("Shutdown")) {
             QTimer::singleShot(0, &App, &QCoreApplication::quit);
             return Reply({{"type", "ShutdownAck"}, {"version", 1}});
@@ -251,6 +255,7 @@ int main(int Argc, char** Argv)
         return Reply({{"error", "rhwp-command-unavailable"}});
     }, [&] { App.quit(); })) return 4;
     startup::Data().EndNamed("helper.entryToTransportReady");
+    if (!Engine.isEmpty()) QTimer::singleShot(0, &Session, [&] { Session.Prepare(Engine); });
     const auto Result = App.exec();
     Surface.SetResizeHandler({}); // Document dies before the native surface.
     return Result;

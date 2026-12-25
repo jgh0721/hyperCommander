@@ -20,6 +20,11 @@ namespace hc::ui
     {
         static constexpr int DefaultQuietMs = 120;
         static bool Busy(int QuietMs = DefaultQuietMs);
+        // Two steps within this time are one run: a held key, repeated taps or a turning wheel.
+        static constexpr int RunMs = 250;
+        // Busy only inside such a run. A single step is not delayed, so replaceable work (a preview)
+        // starts with the first key and only the following ones wait until the run settles.
+        static bool Settling(int QuietMs = DefaultQuietMs);
         // Milliseconds since the last navigation, auto-repeated key or wheel event, or -1 before any.
         static qint64 SinceInput();
         // A command key that also moves the cursor (선택 반전 후 다음 항목, 기본 Space) starts the same quiet period.

@@ -11,10 +11,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFuture>
 #include <QMimeDatabase>
+#include <QPromise>
 #include <QRegularExpression>
 #include <QSet>
 #include <QThread>
+#include <QThreadPool>
 #include <QVBoxLayout>
 #include <QWebEngineDownloadRequest>
 #include <QWebEnginePage>
@@ -33,6 +36,7 @@ namespace hc::document
     namespace
     {
         bool Registered = false;
+        constexpr auto MaximumFile = 64LL * 1024 * 1024;
         bool SafePath(const QString& Path)
         {
             static const QRegularExpression Syntax(QStringLiteral("^[A-Za-z0-9_./-]+$"));
@@ -43,16 +47,32 @@ namespace hc::document
         class Handler final : public QWebEngineUrlSchemeHandler
         {
         public:
-            Handler(std::shared_ptr<const HwpBundle> Bundle, QObject* Parent, bool Editor)
-                : QWebEngineUrlSchemeHandler(Parent), bundle_(std::move(Bundle)), editor_(Editor) {}
+            Handler(std::shared_ptr<const HwpBundle> Bundle, QObject* Parent, bool Editor, std::function<void()> Denied)
+                : QWebEngineUrlSchemeHandler(Parent), bundle_(std::move(Bundle)), denied_(std::move(Denied)), editor_(Editor) {}
         protected:
             void requestStarted(QWebEngineUrlRequestJob* Job) override
             {
                 if (Job->requestMethod() != "GET" || !bundle_->Allows(Job->requestUrl())) {
                     Job->fail(QWebEngineUrlRequestJob::RequestDenied); return;
                 }
+                const auto Name = Job->requestUrl().path().mid(1);
+                if (const auto Bytes = bundle_->Cached(Name)) { reply(Job, *Bytes); return; }
+                // Reading and hashing a large file must not stop the thread that starts the browser.
+                QPromise<std::optional<QByteArray>> Promise;
+                Promise.future().then(this, [this, Guard = QPointer(Job)](const std::optional<QByteArray>& Bytes) {
+                    if (Bytes) { if (Guard) reply(Guard, *Bytes); return; }
+                    if (Guard) Guard->fail(QWebEngineUrlRequestJob::RequestFailed);
+                    denied_();
+                });
+                QThreadPool::globalInstance()->start([Bundle = bundle_, Name, Promise = std::move(Promise)]() mutable {
+                    Promise.start(); Promise.addResult(Bundle->Verified(Name)); Promise.finish();
+                });
+            }
+        private:
+            void reply(QWebEngineUrlRequestJob* Job, const QByteArray& Bytes)
+            {
                 auto* Buffer = new QBuffer(Job);
-                Buffer->setData(bundle_->Bytes(Job->requestUrl()));
+                Buffer->setData(Bytes);
                 Buffer->open(QIODevice::ReadOnly);
                 const auto Path = Job->requestUrl().path();
                 QByteArray Mime;
@@ -70,8 +90,8 @@ namespace hc::document
                     {"X-Content-Type-Options", "nosniff"}});
                 Job->reply(Mime, Buffer);
             }
-        private:
             std::shared_ptr<const HwpBundle> bundle_;
+            std::function<void()> denied_;
             bool editor_;
         };
         class Filter final : public QWebEngineUrlRequestInterceptor
@@ -107,10 +127,9 @@ namespace hc::document
             QUrl entry_;
         };
     }
-    std::shared_ptr<const HwpBundle> HwpBundle::LoadPinned(const QString& Root,
+    std::shared_ptr<const HwpBundle> HwpBundle::OpenPinned(const QString& Root,
         const QMap<QString, QByteArray>& Pins, QString& Error, bool Office)
     {
-        startup::Scope Verification("helper.bundleReadAndHash");
         Error.clear();
         auto Fail = [&](const char* Code) -> std::shared_ptr<const HwpBundle> { Error = QString::fromLatin1(Code); return {}; };
         if (Pins.isEmpty() || Pins.size() > 512 || !Pins.contains("index.html")) return Fail("rhwp-bundle-pins");
@@ -119,41 +138,95 @@ namespace hc::document
         const auto Canonical = Resource ? Root : QFileInfo(Root).canonicalFilePath();
         if (Canonical.isEmpty() || !QFileInfo(Canonical).isDir()) return Fail("rhwp-bundle-root");
         auto Bundle = std::make_shared<HwpBundle>();
-        Bundle->office_=Office;
+        Bundle->office_=Office;Bundle->root_=Canonical;Bundle->pins_=Pins;
         QSet<QString> Seen; qint64 Total = 0;
-        QHash<QByteArray,QByteArray> Modules;
         for (auto At = Pins.cbegin(); At != Pins.cend(); ++At) {
             if (!SafePath(At.key()) || Seen.contains(At.key().toCaseFolded()) || At.value().size() != 64
                 || QByteArray::fromHex(At.value()).toHex() != At.value()) return Fail("rhwp-bundle-entry");
             Seen.insert(At.key().toCaseFolded());
             const auto Path = Resource ? Canonical + '/' + At.key()
                 : QFileInfo(Canonical + '/' + At.key()).canonicalFilePath();
-            if (Path.isEmpty() || !Path.startsWith(Canonical + '/', Qt::CaseInsensitive) || !QFileInfo(Path).isFile())
+            const QFileInfo Info(Path);
+            if (Path.isEmpty() || !Path.startsWith(Canonical + '/', Qt::CaseInsensitive) || !Info.isFile())
                 return Fail("rhwp-bundle-path");
-            QFile File(Path);
-            if (!File.open(QIODevice::ReadOnly)) return Fail("rhwp-bundle-read");
-            const auto Size = File.size();
-            if (Size < 0 || Size > 64LL * 1024 * 1024) return Fail("rhwp-bundle-size");
-            // QIODevice may retain capacity for the requested read size. Reading
-            // the per-file ceiling for every small resource made a 71-file bundle
-            // reserve over 4 GiB before Ready. Allocate for the captured size and
-            // one growth-detection byte instead; still reject concurrent changes.
-            auto Bytes = File.read(Size + 1);
-            Total += Bytes.size();
-            if (File.error() != QFileDevice::NoError || !File.atEnd() || Bytes.size() != Size
-                || Total > 256LL * 1024 * 1024) return Fail("rhwp-bundle-budget");
-            if (hc::crypto::Sha256::Hash(Bytes).toHex() != At.value()) return Fail("rhwp-bundle-hash");
+            if (Info.size() < 0 || Info.size() > MaximumFile) return Fail("rhwp-bundle-size");
+            if ((Total += Info.size()) > 256LL * 1024 * 1024) return Fail("rhwp-bundle-budget");
+        }
+        return Bundle;
+    }
+    std::shared_ptr<const HwpBundle> HwpBundle::LoadPinned(const QString& Root,
+        const QMap<QString, QByteArray>& Pins, QString& Error, bool Office)
+    {
+        startup::Scope Verification("helper.bundleReadAndHash");
+        auto Bundle = OpenPinned(Root, Pins, Error, Office);
+        if (!Bundle) return {};
+        qint64 Total = 0;
+        for (auto At = Pins.cbegin(); At != Pins.cend(); ++At) {
             // Studio and viewer ship the same large WASM under several URLs.
             // Verify every input, but retain just one implicitly shared copy.
-            if (At.key().endsWith(".wasm")) {
-                const auto Same = Modules.constFind(At.value());
-                if (Same != Modules.cend()) Bytes = Same.value();
-                else Modules.insert(At.value(), Bytes);
-            }
-            Bundle->files_.insert(At.key(), std::move(Bytes));
+            const auto Bytes = Bundle->read(At.key(), Error);
+            if (!Bytes) return {};
+            Total += Bytes->size();
+            if (!Bundle->files_.contains(At.value())) Bundle->files_.insert(At.value(), *Bytes);
         }
         Verification.End(Total,Pins.size());
         return Bundle;
+    }
+    std::optional<QByteArray> HwpBundle::read(const QString& Name, QString& Error) const
+    {
+        const auto Fail = [&](const char* Code) { Error = QString::fromLatin1(Code); return std::nullopt; };
+        // Resolved again at the moment of use: a path that now leads outside the bundle is denied.
+        const auto Path = root_.startsWith(':') ? root_ + '/' + Name : QFileInfo(root_ + '/' + Name).canonicalFilePath();
+        if (Path.isEmpty() || !Path.startsWith(root_ + '/', Qt::CaseInsensitive)) return Fail("rhwp-bundle-path");
+        QFile File(Path);
+        if (!File.open(QIODevice::ReadOnly)) return Fail("rhwp-bundle-read");
+        const auto Size = File.size();
+        if (Size < 0 || Size > MaximumFile) return Fail("rhwp-bundle-size");
+        // QIODevice may retain capacity for the requested read size. Reading
+        // the per-file ceiling for every small resource made a 71-file bundle
+        // reserve over 4 GiB before Ready. Allocate for the captured size and
+        // one growth-detection byte instead; still reject concurrent changes.
+        auto Bytes = File.read(Size + 1);
+        if (File.error() != QFileDevice::NoError || !File.atEnd() || Bytes.size() != Size) return Fail("rhwp-bundle-budget");
+        if (hc::crypto::Sha256::Hash(Bytes).toHex() != pins_.value(Name)) return Fail("rhwp-bundle-hash");
+        return Bytes;
+    }
+    std::optional<QByteArray> HwpBundle::Cached(const QString& Name) const
+    {
+        const auto Pin = pins_.constFind(Name);
+        if (Pin == pins_.cend()) return std::nullopt;
+        QMutexLocker Lock(&mutex_);
+        const auto At = files_.constFind(*Pin);
+        return At == files_.cend() ? std::nullopt : std::optional(*At);
+    }
+    std::optional<QByteArray> HwpBundle::Verified(const QString& Name) const
+    {
+        const auto Pin = pins_.value(Name);
+        if (Pin.isEmpty()) return std::nullopt;
+        QMutexLocker Lock(&mutex_);
+        for (;;) {
+            if (const auto At = files_.constFind(Pin); At != files_.cend()) return *At;
+            if (denied_.contains(Name)) return std::nullopt;
+            if (!loading_.contains(Pin)) break;
+            changed_.wait(&mutex_);
+        }
+        loading_.insert(Pin); Lock.unlock();
+        QString Error;
+        auto Bytes = read(Name, Error);
+        Lock.relock(); loading_.remove(Pin);
+        if (Bytes) files_.insert(Pin, *Bytes); else denied_.insert(Name);
+        changed_.wakeAll();
+        return Bytes;
+    }
+    void HwpBundle::Preload(const std::shared_ptr<const HwpBundle>& Bundle, const QStringList& Names)
+    {
+        if (!Bundle) return;
+        for (const auto& Name : Names)
+            if (Bundle->pins_.contains(Name))
+                QThreadPool::globalInstance()->start([Bundle, Name] {
+                    startup::Scope Verification("helper.assetReadAndHash");
+                    const auto Bytes = Bundle->Verified(Name); Verification.End(Bytes ? Bytes->size() : 0, 1);
+                });
     }
     bool HwpBundle::Allows(const QUrl& Url) const
     {
@@ -162,10 +235,10 @@ namespace hc::document
         const auto Encoded = Url.path(QUrl::FullyEncoded);
         if (!Encoded.startsWith('/') || Encoded.contains('%')) return false;
         const auto Relative = Encoded.mid(1);
-        return SafePath(Relative) && files_.contains(Relative);
+        return SafePath(Relative) && pins_.contains(Relative);
     }
     QByteArray HwpBundle::Bytes(const QUrl& Url) const
-    { return Allows(Url) ? files_.value(Url.path().mid(1)) : QByteArray{}; }
+    { return Allows(Url) ? Verified(Url.path().mid(1)).value_or(QByteArray{}) : QByteArray{}; }
     bool RegisterHwpScheme()
     {
         if (QCoreApplication::instance()) return false;
@@ -223,7 +296,8 @@ namespace hc::document
         startup::Scope ViewSetup("helper.viewSetup");
         profile_->setHttpCacheType(QWebEngineProfile::MemoryHttpCache);
         profile_->setPersistentCookiesPolicy(QWebEngineProfile::NoPersistentCookies);
-        profile_->installUrlSchemeHandler(Bundle->IsOffice() ? "office" : "rhwp", new Handler(Bundle, profile_, Editor != nullptr));
+        profile_->installUrlSchemeHandler(Bundle->IsOffice() ? "office" : "rhwp", new Handler(Bundle, profile_, Editor != nullptr,
+            [this] { if (denied_) denied_(); else if (bridge_) bridge_->FailLoad(); }));
         profile_->setUrlRequestInterceptor(new Filter(Bundle, profile_, Editor != nullptr));
         connect(profile_, &QWebEngineProfile::downloadRequested, this,
             [](QWebEngineDownloadRequest* Request) { Request->cancel(); });
