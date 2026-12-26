@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "write.hpp"
+#include "smallFiles.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/Qt/sha256.hpp"
@@ -22,6 +23,14 @@ namespace hc::remote
         {
             return QUuid::createUuid().toString(QUuid::WithoutBraces);
         }
+        std::optional<Location> stageName(const Location &Target, bool Unique)
+        {
+            auto Folder = Parent(Target);
+            if (!Folder) return {};
+            auto Name = QByteArray::fromPercentEncoding(Uri(Target).section('/', -1).toLatin1());
+            auto Suffix = (Unique ? "." + uuid().toLatin1() : QByteArray()) + ".hc-part";
+            return Child(*Folder, "." + Name.left(254 - Suffix.size()) + Suffix);
+        }
         Result<Unit> change(const Endpoint &S, QString Op, QCborMap Fields, OperationContext C)
         {
             auto R = S.Call(Op, Fields, C, true);
@@ -41,7 +50,7 @@ namespace hc::remote
             return change(S, "fs.write", Args, C);
         }
         Result<Unit> rename(const Endpoint &S, const EntrySnapshot &E, const Location &To, DestinationExpectation Expected,
-                            OperationContext C, bool Publish = false, QCborMap* Stat = nullptr)
+                            OperationContext C, bool Publish = false, QCborMap* Stat = nullptr, bool Grouped = false)
         {
             if (!S.Owns(E.locator_) || !S.Owns(To) || !Parent(To) || !Parent(E.locator_) || !E.id_.revision_ ||
                 E.id_.providerId_ != S.Id() || Expected.exists_ != Expected.revision_.has_value() ||
@@ -49,7 +58,7 @@ namespace hc::remote
                 return S.Fail();
             QCborMap Args{{1, Uri(E.locator_)}, {3, Uri(To)}, {4, token(Expected.revision_)}, {5, token(E.id_.revision_)}};
             if (Publish && S.peer_ && Expected.exists_) Args.insert(6, true);
-            if (!Stat || !S.peer_ || Expected.exists_)
+            if (!Stat || (!S.peer_ && !Grouped) || Expected.exists_)
                 return change(S, "fs.rename", Args, C);
             Args.insert(7, true);
             auto R = S.Call("fs.rename", Args, C, true);
@@ -156,7 +165,7 @@ namespace hc::remote
             std::shared_ptr<IReadStream> checking_;
             uint64_t matched_ = 0, resumeEnd_ = 0;
             QByteArray digest_, sourceTag_;
-            bool copied_ = false;
+            bool copied_ = false, grouped_ = false;
             Result<Unit> checkpoint(WritePhase Phase)
             {
                 if (!save_)
@@ -311,11 +320,9 @@ namespace hc::remote
                 auto ParentDir = Parent(target_);
                 if (!server_.Owns(target_) || !ParentDir || expected_.exists_ != expected_.revision_.has_value())
                     return server_.Fail();
-                auto Name = QByteArray::fromPercentEncoding(Uri(target_).section('/', -1).toLatin1());
                 for (int I = 0; I < 8; ++I)
                 {
-                    auto Suffix = (I ? "." + uuid().toLatin1() : QByteArray()) + ".hc-part";
-                    auto Temp = Child(*ParentDir, "." + Name.left(254 - Suffix.size()) + Suffix);
+                    auto Temp = stageName(target_, I != 0);
                     if (!Temp)
                         return server_.Fail();
                     auto R =
@@ -453,6 +460,16 @@ namespace hc::remote
                 return Unit{};
             }
             Result<std::string> RecordedSourceSha256() const override { return sourceHash_.Result().toHex().toStdString(); }
+            Result<CopyExtraProgress> AdvanceCopyExtras(uint64_t, OperationContext C) override
+            {
+                // Closing can block in fsync. Only publication needs the commit boundary.
+                if (!verify_)
+                {
+                    auto Flushed = sync(C, false, &prepared_);
+                    if (!Flushed.HasValue()) return Flushed.Failure();
+                }
+                return CopyExtraProgress{};
+            }
             Result<bool> VerifyContent(OperationContext C) override
             {
                 if (!verifyStream_)
@@ -489,6 +506,8 @@ namespace hc::remote
                 stageHash_.AddData(QByteArrayView(reinterpret_cast<const char *>(B.data()), B.size()));
                 if (!Part.Value().eof_)
                     return false;
+                // Windows OpenSSH cannot rename a stage while verification still holds it open.
+                verifyStream_.reset();
                 if (stageHash_.Result() != sourceHash_.Result())
                     return server_.Fail("verify.failed", ErrorCategory::StaleRevision);
                 verified_ = true;
@@ -502,6 +521,7 @@ namespace hc::remote
                 auto Flushed = sync(C, false, &Closed);
                 if (!Flushed.HasValue())
                     return Flushed.Failure();
+                if (grouped_ || (server_.peer_ && !verify_ && prepared_)) Closed = prepared_;
                 auto E = Closed ? Result<EntrySnapshot>(std::move(*Closed)) : server_.Stat(stage_, C);
                 if (!E.HasValue())
                     return E.Failure();
@@ -539,7 +559,7 @@ namespace hc::remote
                         return server_.Fail("save.changed", ErrorCategory::StaleRevision);
                 }
                 QCborMap Stat;
-                auto Published = rename(server_, E.Value(), target_, expected_, C, true, &Stat);
+                auto Published = rename(server_, E.Value(), target_, expected_, C, true, &Stat, grouped_);
                 if (!Published.HasValue())
                 {
                     preserve_ = Published.Failure().category_ == ErrorCategory::Unavailable ||
@@ -587,6 +607,7 @@ namespace hc::remote
                     return Unit{};
                 checkpoint(WritePhase::Writing);
                 aborted_ = true;
+                verifyStream_.reset();
                 auto Closed = sync({}, true);
                 if (!Closed.HasValue()) {
                     // After a receiver restart the live stage lease is gone.
@@ -597,10 +618,18 @@ namespace hc::remote
                     }
                     return Closed.Failure();
                 }
-                auto E = server_.Stat(stage_, {});
+                OperationContext Cleanup;
+                // An interrupted group can leave many names on an offline host.
+                if (grouped_ && !prepared_) Cleanup.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                auto E = server_.Stat(stage_, Cleanup);
                 if (!E.HasValue())
+                {
+                    if (grouped_ && E.Failure().category_ == ErrorCategory::NotFound) return Unit{};
                     return E.Failure();
-                if (E.Value().directory_ || E.Value().attributes_ & 0x400 || E.Value().size_ != written_)
+                }
+                if (E.Value().directory_ || E.Value().attributes_ & 0x400 ||
+                    (grouped_ ? E.Value().size_ > written_ : E.Value().size_ != written_) ||
+                    (prepared_ && E.Value().id_ != prepared_->id_))
                     return server_.Fail("save.changed", ErrorCategory::StaleRevision);
                 auto Removed = remove(server_, E.Value(), {});
                 if (!Removed.HasValue())
@@ -608,7 +637,29 @@ namespace hc::remote
                 return checkpoint(WritePhase::Aborted);
             }
         };
-        struct Writer final : IWritableStorage
+        struct BufferedRead final : IReadStream
+        {
+            std::vector<std::byte> bytes_;
+            size_t offset_ = 0;
+            bool CanSeek() const override { return true; }
+            ReadAccess Access() const override { return ReadAccess::RandomAccess; }
+            Task<Unit> Seek(uint64_t Offset, OperationContext C) override
+            {
+                if (auto Stop = C.Check({})) return Ready<Unit>(*Stop);
+                if (Offset > bytes_.size()) return Ready<Unit>(storage::Error{ErrorCategory::InvalidRequest, "copy-resume-offset"});
+                offset_ = size_t(Offset);
+                return Ready<Unit>(Unit{});
+            }
+            Task<ReadChunk> Read(size_t Count, OperationContext C) override
+            {
+                if (auto Stop = C.Check({})) return Ready<ReadChunk>(*Stop);
+                auto End = offset_ + std::min({Count, C.maxReadBytes_, bytes_.size() - offset_});
+                ReadChunk Part{{bytes_.begin() + offset_, bytes_.begin() + End}, End == bytes_.size()};
+                offset_ = End;
+                return Ready<ReadChunk>(std::move(Part));
+            }
+        };
+        struct Writer final : IWritableStorage, ISftpFiles
         {
             std::optional<SaveBaseline> baseline_;
             Endpoint server_;
@@ -616,6 +667,99 @@ namespace hc::remote
             CopyCapabilities CopySupport() const override { return {true, true, false, false}; }
             bool SupportsParallelCopies() const override { return true; }
             size_t PreferredCopyWorkers(Location, Location) const override { return 4; }
+            size_t Parallel(const Location &Folder, OperationContext C) override
+            {
+                if (server_.peer_ || !server_.Owns(Folder)) return 1;
+                // An older broker simply returns the ordinary stat response.
+                auto R = server_.Call("fs.stat", {{1, Uri(Folder)}, {8, true}}, C);
+                auto N = R.HasValue() ? R.Value().fields_.value(4).toInteger(1) : 1;
+                return N > 1 && N <= 16 ? size_t(N) : 1;
+            }
+            size_t Prepare(std::span<SmallFile> Files, bool Upload, OperationContext C) override
+            {
+                if (server_.peer_ || Files.size() < 2 || Files.size() > 16) return 0;
+                QCborArray Rows;
+                std::vector<Location> Stages;
+                for (auto &File : Files)
+                {
+                    if (!server_.Owns(File.path_) || File.data_.size() > 32768) return 0;
+                    QCborMap Row{{1, Uri(File.path_)}};
+                    if (Upload)
+                    {
+                        auto Stage = stageName(File.path_, true);
+                        if (!Stage) return 0;
+                        Row.insert(2, Uri(*Stage));
+                        Stages.push_back(*Stage);
+                        Row.insert(3, QByteArray(reinterpret_cast<const char *>(File.data_.data()), File.data_.size()));
+                        if (File.time_) Row.insert(4, qint64(*File.time_ / 1000));
+                    }
+                    else
+                    {
+                        if (File.source_.providerId_ != Id() || !File.source_.revision_ ||
+                            File.source_.key_ != File.path_.root_) return 0;
+                        Row.insert(2, token(File.source_.revision_));
+                        Row.insert(3, qint64(File.data_.size()));
+                    }
+                    Rows.append(Row);
+                }
+                QCborMap Args{{1, Uri(Files.front().path_)}, {9, Rows}};
+                if (Upload)
+                {
+                    Args.insert(3, 8);
+                    Args.insert(10, C.flushFileContents_);
+                }
+                if (Encode(Args).size() > MaxBody - 1024) return 0;
+                auto R = server_.Call(Upload ? "fs.write" : "fs.read", Args, C, Upload);
+                const auto Results = R.HasValue() ? R.Value().fields_.value(2).toArray() : QCborArray{};
+                const bool Complete = size_t(Results.size()) == Files.size();
+                for (size_t I = 0; I < Files.size(); ++I)
+                {
+                    auto &File = Files[I];
+                    if (!Upload)
+                    {
+                        if (!Complete || !Results.at(I).isByteArray()) continue;
+                        const auto Data = Results.at(I).toByteArray();
+                        if (size_t(Data.size()) != File.data_.size()) continue;
+                        auto Stream = std::make_shared<BufferedRead>();
+                        Stream->bytes_ = std::move(File.data_);
+                        if (!Data.isEmpty()) memcpy(Stream->bytes_.data(), Data.constData(), Data.size());
+                        File.stream_ = std::move(Stream);
+                        File.ready_ = true;
+                        continue;
+                    }
+                    auto Row = Complete ? Results.at(I).toMap() : QCborMap{};
+                    if (Complete && !Row.value(1).toBool())
+                    {
+                        if (Row.contains(3))
+                        {
+                            auto Existing = server_.Snapshot(File.path_, Row.value(3).toMap());
+                            if (Existing.HasValue()) File.existing_ = std::move(Existing.Value());
+                        }
+                        continue;
+                    }
+                    // Lost replies leave only our random exclusive names. Keep
+                    // them for Abort after reconnect, never for publication.
+                    auto W = std::make_unique<Output>();
+                    W->server_ = server_;
+                    W->requested_ = W->target_ = File.path_;
+                    W->stage_ = Stages[I];
+                    W->written_ = File.data_.size();
+                    W->grouped_ = true;
+                    if (Row.contains(3))
+                    {
+                        auto E = server_.Snapshot(Stages[I], Row.value(3).toMap());
+                        if (E.HasValue() && !E.Value().directory_ && !(E.Value().attributes_ & 0x400))
+                        {
+                            W->prepared_ = std::move(E.Value());
+                            File.ready_ = Row.value(2).toBool() && W->written_ == W->prepared_->size_;
+                        }
+                    }
+                    File.stage_ = std::move(W);
+                }
+                if (!Complete) return 0;
+                auto Limit = R.Value().fields_.value(3).toInteger();
+                return Limit > 0 && Limit < qint64(Files.size()) ? size_t(Limit) : Files.size();
+            }
             Result<SupportDecision> Supports(Mutation Op, Location At, OperationContext C) override
             {
                 if (auto Stop = C.Check(Id()))

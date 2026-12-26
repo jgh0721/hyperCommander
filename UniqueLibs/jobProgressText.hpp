@@ -211,7 +211,7 @@ namespace hc::jobs
         };
         if (Snapshot.cancelRequested_) { if (!Replacing) Interrupt(QObject::tr("중지하는 중")); }
         else if (Snapshot.state_ == JobState::WaitingForUser) Interrupt(QObject::tr("응답 필요"));
-        else if (Snapshot.pauseRequested_ || Snapshot.state_ == JobState::Paused) Interrupt(QObject::tr("일시 정지"));
+        else if (Snapshot.pauseRequested_ || Snapshot.state_ == JobState::Paused) Interrupt(QObject::tr("일시 중지"));
         else if (Snapshot.wait_.reason_ != operations::JobWaitReason::None) {
             Line.stage_ = Action.isEmpty() ? QObject::tr("대기 중") : Action;
             Line.detail_ = QObject::tr("앞선 작업이 끝나면 시작합니다"); Line.fraction_.reset();

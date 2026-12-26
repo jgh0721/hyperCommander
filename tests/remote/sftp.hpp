@@ -127,7 +127,8 @@ struct FixtureFs
     }
     QList<B> delayed_, disconnected_;
     bool retry_ = false;
-    int writes_ = 0;
+    int writes_ = 0, batchOpen_ = 0, batchReads_ = 0;
+    bool checkingOrigin_ = false;
     quint64 replayed_ = 0, downloadReplay_ = 0;
     static quint64 length(const B &Path) { return Path == "/file-h2.txt" ? (32ULL << 20) : Path == "/app.log" ? (3ULL << 30) : Large; }
     static bool large(const B &Path) { return Path.startsWith("/file") || Path == "/app.log"; }
@@ -157,7 +158,14 @@ struct FixtureFs
             return reply(201, wide(262144) + wide(261120) + wide(131072) + wide(256));
         if (Kind == 200 && Path == "fsync@openssh.com")
         {
-            if (text(Body).startsWith("/.flush"))
+            auto Handle = text(Body);
+            if (retry_ && Handle == "/.cancel-fsync.hc-part")
+            {
+                puts("cancel-fsync");
+                fflush(stdout);
+                (void)getchar();
+            }
+            if (Handle.startsWith("/.flush"))
             {
                 printf("flushed\n");
                 fflush(stdout);
@@ -184,11 +192,16 @@ struct FixtureFs
             auto Target = text(Body);
             if (!nodes_.contains(Path))
                 return status(2);
+            if (checkingOrigin_ && Path == "/.origin.hc-part") return status(4);
             if (Kind == 18 && nodes_.contains(Target))
                 return status(4);
+            if (retry_ && Path.startsWith("/.group-ok-") && Path.count('.') == 3) {
+                printf("group-published\n");
+                fflush(stdout);
+            }
             auto Node = nodes_.take(Path);
             nodes_[Target] = Node;
-            if (Target == "/lost")
+            if (Target == "/lost" || Target == "/group-lost-1")
                 drop_ = true;
             return status(0);
         }
@@ -200,8 +213,21 @@ struct FixtureFs
             return status(0);
         }
         if (Kind == 13 || Kind == 15)
-            return status(nodes_.remove(Path) ? 0 : 2);
-        if (Kind == 9)
+        {
+            if (!nodes_.remove(Path)) return status(2);
+            if (retry_ && Path.startsWith("/.group-ok-partial-1.") && Path.count('.') == 3)
+            {
+                puts("cleaned-unknown");
+                fflush(stdout);
+            }
+            if (retry_ && (Path.startsWith("/.group-0.") || Path.startsWith("/.group-1.") || Path.startsWith("/.group-2.")))
+            {
+                puts("cleaned-group");
+                fflush(stdout);
+            }
+            return status(0);
+        }
+        if (Kind == 9 || (Kind == 10 && Path.startsWith("/.group-")))
         {
             if (!nodes_.contains(Path))
                 return status(2);
@@ -224,10 +250,26 @@ struct FixtureFs
             auto Bytes = text(Body);
             if (Path.startsWith("/.full") || Offset > 2ULL * 1024 * 1024 * 1024)
                 return status(4);
+            if (retry_ && Path.startsWith("/.group-") && batchOpen_ > 1 && !disconnected_.contains("group"))
+            {
+                printf("group-open-%d\n", batchOpen_);
+                fflush(stdout);
+                disconnected_ << "group";
+                drop_ = true;
+                batchOpen_ = 0;
+                return status(0);
+            }
             auto &D = nodes_[Path].data_;
             if (Offset + Bytes.size() > D.size())
                 D.resize(Offset + Bytes.size());
             memcpy(D.data() + Offset, Bytes.constData(), Bytes.size());
+            // Hold the response until the client has requested cancellation.
+            if (retry_ && (Path == "/.cancel-block.hc-part" || Path.startsWith("/.group-cancel-0.")))
+            {
+                puts(Path == "/.cancel-block.hc-part" ? "cancel-block" : "cancel-disconnected");
+                fflush(stdout);
+                (void)getchar();
+            }
             if (Path.startsWith("/.retry.yml") && !disconnected_.contains("retry.yml")) {
                 disconnected_ << "retry.yml";
                 drop_ = true;
@@ -246,6 +288,11 @@ struct FixtureFs
         }
         if (Kind == 4)
         {
+            if (Path == "/.origin.hc-part") checkingOrigin_ = false;
+            if (Path.startsWith("/.group-race-0.") && !nodes_.contains("/group-race-0"))
+                nodes_["/group-race-0"] = Node{"other"};
+            if (Path.startsWith("/group-") && batchReads_) --batchReads_;
+            if (Path.startsWith("/.group-") && batchOpen_) --batchOpen_;
             offsets_.remove(Path);
             return status(0);
         }
@@ -304,20 +351,37 @@ struct FixtureFs
             auto Flags = take(Body);
             if (Flags & 8)
             {
+                if (Path.startsWith("/.group-ok-partial-2.") && Path.count('.') == 3) return status(3);
                 if (Path.startsWith("/.denied"))
                     return status(3);
                 if ((Flags & 32) && nodes_.contains(Path))
                     return status(4);
+                if (Path.startsWith("/.group-limit-") && batchOpen_) {
+                    printf("group-limit\n");
+                    fflush(stdout);
+                    return status(4);
+                }
+                if (Path.startsWith("/.group-")) ++batchOpen_;
                 nodes_[Path] = Node{};
                 if (take(Body) & 4)
                     nodes_[Path].mode_ = 0100000 | (take(Body) & 0755);
             }
             if (!nodes_.contains(Path) && !large(Path))
                 return status(2);
+            if (Path == "/.origin.hc-part" && (Flags & 1)) checkingOrigin_ = true;
+            if (Path.startsWith("/group-") && ++batchReads_ == 3) {
+                printf("group-read-3\n");
+                fflush(stdout);
+            }
             return reply(102, str(Path));
         }
         if (!nodes_.contains(Path) && !large(Path))
             return status(2);
+        if (Kind == 7 && Path.startsWith("/.group-ok-partial-1.") && Path.count('.') == 3 && !disconnected_.contains(Path))
+        {
+            disconnected_.append(Path);
+            return status(4);
+        }
         if (Kind == 17 && space_ && (nodes_[Path].mode_ & 0170000) == 0120000)
         {
             const auto To = Path.left(Path.lastIndexOf('/') + 1) + nodes_[Path].data_;

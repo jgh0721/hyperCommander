@@ -22,7 +22,7 @@ QString endpoint(QString Address, quint16 Port)
 QGridLayout* form(QDialog* D)
 {
     auto* Grid = new QGridLayout;
-    Grid->setHorizontalSpacing(8);
+    Grid->setHorizontalSpacing(16);
     Grid->setVerticalSpacing(16);
     Grid->setColumnStretch(1, 1);
     static_cast<QVBoxLayout*>(D->layout())->addLayout(Grid);
@@ -35,11 +35,12 @@ QDialog* IssueCode(QWidget* Owner, Model* Host)
     auto* D = dialog(Owner, QObject::tr("연결 코드"));
     auto* Card = new fm::ui::Card;
     auto* Top = new QVBoxLayout(Card);
-    Top->setContentsMargins(16, 12, 16, 12);
+    Top->setContentsMargins(16, 16, 16, 16);
+    Top->setSpacing(8);
     auto* Code = label();
     auto Font = fm::style::monoFont(24, QFont::Bold);
-    Font.setLetterSpacing(QFont::AbsoluteSpacing, 2);
     Code->setFont(Font);
+    Code->setMinimumHeight(32);
     auto* Time = label({}, 15, Token::Fg2);
     Top->addWidget(Code, 0, Qt::AlignCenter);
     Top->addWidget(Time, 0, Qt::AlignCenter);
@@ -57,6 +58,7 @@ QDialog* IssueCode(QWidget* Owner, Model* Host)
     auto* Copy = action(Footer, QObject::tr("코드 복사"), false, true);
     auto* New = action(Footer, QObject::tr("새 코드(&N)"));
     auto* Close = action(Footer, QObject::tr("닫기(&C)"), true);
+    Close->setFocus(Qt::OtherFocusReason);
     auto* Timer = new QTimer(D);
     Timer->setInterval(250);
     auto Clear = [=] {
@@ -102,7 +104,7 @@ QDialog* IssueCode(QWidget* Owner, Model* Host)
     QObject::connect(Close, &QPushButton::clicked, D, &QDialog::reject);
     QObject::connect(D, &QDialog::finished, Host, [=] { Clear(); Host->cancel_(); });
     Make();
-    return D;
+    return fit(D);
 }
 
 QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::function<void(QString)> Registered)
@@ -111,7 +113,6 @@ QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::fu
     auto* Grid = form(D);
     auto* Code = new QLineEdit;
     auto Font = fm::style::monoFont(14, QFont::Bold);
-    Font.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
     Code->setFont(Font);
     Code->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
     Code->setMaxLength(48);
@@ -209,7 +210,7 @@ QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::fu
     });
     Validate();
     Code->setFocus();
-    return D;
+    return fit(D);
 }
 
 QDialog* Original(QWidget* Owner, QString Computer, QString Path, std::optional<quint64> Bytes, bool LargeOnly,
@@ -226,6 +227,7 @@ QDialog* Original(QWidget* Owner, QString Computer, QString Path, std::optional<
     Body->setWordWrap(true);
     Grid->addWidget(Body, 0, 0);
     auto* Limit = new QCheckBox(QObject::tr("20 MB보다 큰 파일만 묻기"));
+    Limit->setMinimumHeight(32);
     Limit->setChecked(LargeOnly);
     Grid->addWidget(Limit, 1, 0);
     static_cast<QVBoxLayout*>(D->layout())->addStretch();
@@ -236,6 +238,6 @@ QDialog* Original(QWidget* Owner, QString Computer, QString Path, std::optional<
     Open->setFocus(Qt::OtherFocusReason);
     QObject::connect(Open, &QPushButton::clicked, D, &QDialog::accept);
     QObject::connect(D, &QDialog::accepted, D, [=] { if (Remember) Remember(Limit->isChecked()); });
-    return D;
+    return fit(D);
 }
 }

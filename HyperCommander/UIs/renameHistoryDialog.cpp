@@ -12,9 +12,9 @@ QString RenameStateText(filetools::RenameState State, const std::optional<operat
     using filetools::RenameState;
     if (Active) {
         if (Active->cancelRequested_) return QObject::tr("취소 후 정리 중");
-        if (Active->deferred_) return Active->pauseRequested_ ? QObject::tr("대기열 · 일시 정지 요청됨") : QObject::tr("대기열 · 시작 대기");
-        if (Active->state_ == operations::JobState::Paused) return QObject::tr("일시 정지");
-        if (Active->pauseRequested_) return QObject::tr("일시 정지 요청 중");
+        if (Active->deferred_) return Active->pauseRequested_ ? QObject::tr("대기열 · 일시 중지 요청됨") : QObject::tr("대기열 · 시작 대기");
+        if (Active->state_ == operations::JobState::Paused) return QObject::tr("일시 중지");
+        if (Active->pauseRequested_) return QObject::tr("일시 중지 요청 중");
         if (Active->state_ == operations::JobState::WaitingForUser) return QObject::tr("응답 필요");
         if (Active->state_ == operations::JobState::Committing) return QObject::tr("이름 변경 확정 중");
         return QObject::tr("이름 변경 실행 중");
@@ -52,7 +52,7 @@ RenameHistoryDialog::RenameHistoryDialog(filetools::RenameJobController* Jobs, Q
     restore_ = Button(tr("원래 이름 복구(&O)"), "hc.renameHistory.restore"); refresh_ = Button(tr("새로 고침(&F)"), "hc.renameHistory.refresh");
     SelectedRows->addLayout(Actions); AcceptButton()->hide(); CancelButton()->setText(tr("닫기"));
     undo_->setToolTip(tr("완료된 이름 변경을 되돌립니다. 이미 되돌린 기록은 최신 실행 취소·다시 실행 기록을 선택하세요."));
-    resume_->setToolTip(tr("중단된 계획에서 아직 끝나지 않은 이름 변경을 이어서 실행합니다. 일시 정지한 작업은 작업 관리자에서 재개하세요."));
+    resume_->setToolTip(tr("중단된 계획에서 아직 끝나지 않은 이름 변경을 이어서 실행합니다. 일시 중지한 작업은 작업 관리자에서 재개하세요."));
     restore_->setToolTip(tr("중단된 이름 변경의 파일들을 변경 전 이름으로 복구합니다. 실행 중이거나 취소 후 정리 중인 작업에는 사용할 수 없습니다."));
     connect(list_, &QTreeWidget::currentItemChanged, this, [this] { select(); });
     connect(refresh_, &QPushButton::clicked, this, [this] { reload(); });

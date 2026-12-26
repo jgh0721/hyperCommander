@@ -141,9 +141,7 @@ namespace hc::passwords
             } else if (Resume) {
                 auto* Card = new fm::ui::Card(&Dialog);
                 auto* Details = new QGridLayout(Card);
-                // Include the card's top and bottom rules in the vertical inset.
-                Details->setContentsMargins(Metrics.body_.left(), Metrics.footer_.top(),
-                    Metrics.body_.right(), Metrics.footer_.bottom());
+                Details->setContentsMargins(Metrics.body_);
                 Details->setVerticalSpacing(Metrics.bodySpacing_ / 4);
                 Details->setColumnMinimumWidth(0, 96);
                 Details->setHorizontalSpacing(16);
@@ -190,7 +188,7 @@ namespace hc::passwords
                 } else Hint(QObject::tr("위 문구는 플러그인이 보냈습니다."));
             }
             Rows->addStretch();
-            auto* Footer = hc::ui::ApplyDialogFrame(&Dialog, {Caption, Subtitle, Glyph, true, true, false});
+            auto* Footer = hc::ui::ApplyDialogFrame(&Dialog, {Caption, Subtitle, Glyph, true, true, false, true});
             if (Save) {
                 // The checkbox focus ring already reserves space on both sides of the indicator.
                 auto Insets = Metrics.body_;
@@ -198,15 +196,15 @@ namespace hc::passwords
                 Insets.setBottom(Insets.bottom() - 4);
                 Rows->setContentsMargins(Insets);
             }
-            auto* Ok = new QPushButton(&Dialog);
-            auto* Cancel = new QPushButton(&Dialog);
+            auto* Ok = new hc::ui::ConnectionButton(&Dialog);
+            auto* Cancel = new hc::ui::ConnectionButton(&Dialog);
             Ok->setText(Save ? QObject::tr("저장(&S)") : Resume ? QObject::tr("이어받기(&O)")
                 : Query.type_ == 9 ? QObject::tr("예(&Y)") : QObject::tr("확인(&O)"));
             Cancel->setText(Save ? QObject::tr("저장 안 함(&N)") : Query.type_ == 9 ? QObject::tr("아니요(&N)") : QObject::tr("취소(&C)"));
             if (Query.type_ == 8) Cancel->hide();
             else hc::ui::MoveToFooter(Footer, Cancel);
             if (Resume) {
-                auto* Restart = new QPushButton(QObject::tr("처음부터 받기(&R)"), &Dialog);
+                auto* Restart = new hc::ui::ConnectionButton(QObject::tr("처음부터 받기(&R)"), &Dialog);
                 hc::ui::MoveToFooter(Footer, Restart);
                 QObject::connect(Restart, &QPushButton::clicked, &Dialog, [&] { Dialog.done(2); });
             }

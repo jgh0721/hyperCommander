@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "UniqueLibs/productDefaults.hpp"
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include <QtWidgets>
@@ -13,16 +14,16 @@ namespace hc::tests
         int px_ = theme_.uiFontPx(), monoPx_ = theme_.monoFontPx();
         QString mono_ = theme_.monoFontFamily();
         bool enabled_;
-        explicit CaptureFonts(bool Enable) : enabled_(Enable)
+        explicit CaptureFonts(bool Enable, int Pixels = 15) : enabled_(Enable)
         {
             if (!Enable)
                 return;
             theme_.setDesign(fm::style::Design::PaperFluent);
             auto Font = QFont("Malgun Gothic");
-            Font.setPixelSize(15);
+            Font.setPixelSize(Pixels);
             QApplication::setFont(Font);
-            theme_.setUiFontPx(15);
-            theme_.setMonoFont("D2Coding", 15);
+            theme_.setUiFontPx(Pixels);
+            theme_.setMonoFont(hc::defaults::MonoFontFamily, qRound(hc::defaults::MonoFontPx * Pixels / 15.0));
         }
         ~CaptureFonts()
         {

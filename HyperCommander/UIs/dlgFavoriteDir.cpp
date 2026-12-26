@@ -35,7 +35,8 @@ public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex& Index) const override {
         Q_UNUSED(Index);
-        return QSize(0, Option.fontMetrics.height() * 2 + 12);
+        const int PathHeight = QFontMetrics(fm::style::monoFontDelta(1)).height();
+        return QSize(0, qMax(56, Option.fontMetrics.height() + PathHeight + 12));
     }
     void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override {
         QStyleOptionViewItem Base = Option; initStyleOption(&Base, Index); Base.text.clear(); Base.icon = {};
@@ -43,34 +44,49 @@ public:
         const auto& Colors = fm::style::themeColorsFor(Option.widget);
         using fm::style::Token;
         const bool Selected = Option.state & QStyle::State_Selected;
-        const bool OnFill = Selected && Colors.fillsSelection() && (Option.state & QStyle::State_Active);
-        const QRect R = Option.rect.adjusted(40, 4, -8, -4);
+        const bool Active = Selected && Option.widget->isActiveWindow();
+        const bool OnFill = Active && !Colors.isPaperFluent() && Colors.fillsSelection();
+        const auto Mono = fm::style::monoFontDelta(1);
+        const int PathHeight = qMax(18, QFontMetrics(Mono).height());
         const int Line = Option.fontMetrics.height();
+        const int Top = Option.rect.top() + (Option.rect.height() - Line - PathHeight) / 2;
+        const auto Number = QString::number(Index.row() + 1);
+        const int NumberWidth = Option.fontMetrics.horizontalAdvance(QString::number(Index.model()->rowCount()));
+        const QRect R = Option.rect.adjusted(40, 0, -16, 0);
         Painter->save();
-        Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg3]);
+        if (Active && Colors.isPaperFluent()) {
+            Painter->fillRect(Option.rect, Colors[Token::AccentSoft]);
+            if (Option.widget->hasFocus()) {
+                Painter->setPen(QPen(Colors[Token::Accent], 2));
+                Painter->setBrush(Qt::NoBrush);
+                Painter->drawRect(QRectF(Option.rect).adjusted(1, 1, -1, -1));
+            }
+        }
+        Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg2]);
         const auto Grip = static_cast<const fm::ui::ReorderListWidget*>(Option.widget)->HandleRect(Index.row());
-        for (int Offset : {-4, 0, 4}) Painter->drawLine(Grip.center().x() - 6, Grip.center().y() + Offset, Grip.center().x() + 6, Grip.center().y() + Offset);
-        Painter->drawText(QRect(R.left(), R.top(), 16, Line), Qt::AlignLeft | Qt::AlignVCenter, QString::number(Index.row() + 1));
+        for (int Offset : {-4, 0, 4}) Painter->drawLine(Grip.left() + 18, Grip.center().y() + Offset, Grip.left() + 29, Grip.center().y() + Offset);
+        Painter->drawText(QRect(R.left(), R.top(), NumberWidth, R.height()), Qt::AlignLeft | Qt::AlignVCenter, Number);
         const auto Path = Index.data(Qt::UserRole).toString();
         const auto Profiles = FavoriteProfiles();
         const bool Remote = RemotePanel::IsRemote(Path);
         const auto Id = Remote ? Path.section('/', 2, 2) : QString{};
         const bool Missing = RemotePanel::FavoriteMissing(Path, Profiles);
         const bool Network = Path.startsWith(QStringLiteral("\\\\")) || Path.startsWith(QStringLiteral("//"));
-        fm::style::paintGlyph(Painter, RemotePanel::IsPeer(Path) ? fm::style::Glyph::Computer : Remote ? fm::style::Glyph::Server : Network ? fm::style::Glyph::Drive : fm::style::Glyph::Folder, QRectF(R.left() + 20, R.top() + (Line - 16) / 2.0, 16, 16),
-            OnFill ? Colors[Token::OnAccent] : Remote ? Colors[Token::Fg2] : Network ? Colors[Token::KExe] : Colors[Token::Folder]);
-        const int Left = R.left() + 44;
+        const int IconLeft = R.left() + NumberWidth + 8;
+        fm::style::paintGlyph(Painter, RemotePanel::IsPeer(Path) ? fm::style::Glyph::Computer : Remote ? fm::style::Glyph::Server : Network ? fm::style::Glyph::Drive : fm::style::Glyph::Folder, QRectF(IconLeft, R.top() + (R.height() - 16) / 2.0, 16, 16),
+            OnFill ? Colors[Token::OnAccent] : Remote ? Colors[Token::Fg] : Network ? Colors[Token::KExe] : Colors[Token::Folder]);
+        const int Left = IconLeft + 24;
         Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Missing ? Token::Fg3 : Token::Fg]);
         const auto Caption = Option.fontMetrics.elidedText(Index.data().toString(), Qt::ElideRight, R.right() - Left - (Remote ? 20 : 0));
-        Painter->drawText(QRect(Left, R.top(), R.right() - Left, Line), Qt::AlignLeft | Qt::AlignVCenter, Caption);
+        Painter->drawText(QRect(Left, Top, R.right() - Left, Line), Qt::AlignLeft | Qt::AlignVCenter, Caption);
         if (Remote && !Missing) {
             const auto Status = RemotePanel::Sessions::Shared().Status(Id);
             RemotePanel::StatusIcon(const_cast<QWidget*>(Option.widget), Status).paint(
-                Painter, Left + Option.fontMetrics.horizontalAdvance(Caption) + 4, R.top() + (Line - 16) / 2, 16, 16);
+                Painter, Left + Option.fontMetrics.horizontalAdvance(Caption) + 4, Top + (Line - 16) / 2, 16, 16);
         }
-        auto Mono = fm::style::monoFontDelta(-1); Painter->setFont(Mono);
-        Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg3]);
-        Painter->drawText(QRect(Left, R.top() + Line + 2, R.right() - Left, Line), Qt::AlignLeft | Qt::AlignVCenter,
+        Painter->setFont(Mono);
+        Painter->setPen(OnFill ? Colors[Token::OnAccent] : Colors[Token::Fg2]);
+        Painter->drawText(QRect(Left, Top + Line, R.right() - Left, PathHeight), Qt::AlignLeft | Qt::AlignVCenter,
             QFontMetrics(Mono).elidedText(Missing ? tr("삭제된 연결") : RemotePanel::FavoriteLabel(Path, Profiles), Qt::ElideMiddle, R.right() - Left));
         Painter->restore();
     }
@@ -118,23 +134,35 @@ void QFavoriteDirConfigure::arrangeLayout()
     Outer->insertWidget( 1, Body, 1 );
 
     // Left: items card with compact actions in its header band.
-    auto* Items = new fm::ui::Card( tr( "항목" ), Body ); Items->setMeta( tr( "☰ 끌어서 순서 변경 · Alt+↑↓" ) ); Items->setMinimumWidth( 300 );
+    auto* Items = new fm::ui::Card( tr( "항목" ), Body );
+    ui.lstDir->setToolTip( tr( "☰ 끌어서 순서 변경 · Alt+↑↓" ) );
     auto* ItemRows = new QVBoxLayout( Items ); ItemRows->setContentsMargins( 0, 0, 0, 0 );
     ui.lstDir->setFrameShape( QFrame::NoFrame ); ui.lstDir->setItemDelegate( new FavoriteItemDelegate( ui.lstDir ) ); ItemRows->addWidget( ui.lstDir );
-    auto* Actions = new QWidget( Items ); auto* ActionRow = new QHBoxLayout( Actions ); ActionRow->setContentsMargins( 0, 0, 0, 0 ); ActionRow->setSpacing( 4 );
+    auto* Actions = new QWidget( Items ); auto* ActionRow = new QHBoxLayout( Actions ); ActionRow->setContentsMargins( 0, 0, 6, 0 ); ActionRow->setSpacing( 4 );
     ui.btnAdd->setText( tr( "추가(&A)" ) ); ui.btnRemove->setText( tr( "삭제(&D)" ) );
     moveUp_ = new QPushButton( QStringLiteral( "↑" ), Actions ); moveUp_->setObjectName( "hc.favorites.moveUp" ); moveUp_->setToolTip( tr( "위로 이동" ) ); moveUp_->setAccessibleName( tr( "위로 이동" ) );
     moveDown_ = new QPushButton( QStringLiteral( "↓" ), Actions ); moveDown_->setObjectName( "hc.favorites.moveDown" ); moveDown_->setToolTip( tr( "아래로 이동" ) ); moveDown_->setAccessibleName( tr( "아래로 이동" ) );
-    for( auto* Button : { ui.btnAdd, ui.btnRemove, moveUp_, moveDown_ } ) { Button->setParent( Actions ); fm::style::setSmall( Button ); Button->setMinimumWidth( 0 ); Button->setAutoDefault( false ); ActionRow->addWidget( Button ); }
+    for( auto* Button : { ui.btnAdd, ui.btnRemove, moveUp_, moveDown_ } ) {
+        Button->setParent( Actions );
+        fm::style::setSmall( Button );
+        Button->setFont( fm::style::pixelFont( font(), 12 ) );
+        const auto Text = Button->fontMetrics().size( Qt::TextShowMnemonic, Button->text() );
+        Button->setFixedSize( Text.width() + 18, qMax( 24, Text.height() + 6 ) );
+        Button->setAutoDefault( false );
+        ActionRow->addWidget( Button );
+    }
+    Items->setFixedWidth( qMax( 300, Actions->sizeHint().width() + fontMetrics().horizontalAdvance( Items->title() ) + 40 ) );
     Items->setHeaderWidget( Actions );
     connect( moveUp_, &QPushButton::clicked, this, [this] { moveCurrent( -1 ); } );
     connect( moveDown_, &QPushButton::clicked, this, [this] { moveCurrent( 1 ); } );
-    Columns->addWidget( Items, 1 );
+    Columns->addWidget( Items );
 
     // Right: the selected item and the drive list position.
     auto* Side = new QVBoxLayout; Side->setSpacing( 12 ); Columns->addLayout( Side, 1 );
     auto* Selected = new fm::ui::Card( tr( "선택한 항목" ), Body ); Side->addWidget( Selected );
-    auto* Grid = new QGridLayout( Selected ); Grid->setContentsMargins( 16, 16, 16, 14 ); Grid->setHorizontalSpacing( 8 ); Grid->setVerticalSpacing( 8 );
+    auto* Grid = new QGridLayout( Selected ); Grid->setContentsMargins( 16, 16, 16, 16 ); Grid->setSpacing( 8 );
+    Grid->setColumnMinimumWidth( 0, 72 );
+    Grid->setColumnMinimumWidth( 2, 104 );
     nameView_ = new QLineEdit( Selected ); nameView_->setObjectName( "hc.favorites.name" ); nameView_->setReadOnly( true ); nameView_->setAccessibleName( tr( "이름" ) );
     auto* NameLabel = new QLabel( tr( "이름" ), Selected ); NameLabel->setBuddy( nameView_ );
     Grid->addWidget( NameLabel, 0, 0 ); Grid->addWidget( nameView_, 0, 1 ); Grid->addWidget( ui.btnRename, 0, 2 );
@@ -191,15 +219,17 @@ void QFavoriteDirConfigure::arrangeLayout()
     };
     Picker(ui.btnSelectCMD, true);
     Picker(browse_, false);
+    for (auto* Button : {ui.btnRename, ui.btnSelectCMD, browse_})
+        Button->setMinimumHeight(qMax(32, Button->fontMetrics().height() + 8));
 
     auto* Drives = new fm::ui::Card( tr( "드라이브 목록" ), Body ); Side->addWidget( Drives );
-    auto* DriveRows = new QVBoxLayout( Drives ); DriveRows->setContentsMargins( 16, 16, 16, 14 ); DriveRows->setSpacing( 8 );
-    auto* DriveLine = new QHBoxLayout; DriveLine->setSpacing( 12 ); DriveLine->addWidget( new QLabel( tr( "팝업 위치" ), Drives ) );
+    auto* DriveRows = new QVBoxLayout( Drives ); DriveRows->setContentsMargins( 16, 16, 16, 16 ); DriveRows->setSpacing( 8 );
+    auto* DriveLine = new QHBoxLayout; DriveLine->addWidget( new QLabel( tr( "팝업 위치" ), Drives ) );
     for( auto* Choice : { ui.rdoDrivesOnNone, ui.rdoDrivesOnTop, ui.rdoDrivesOnBottom } ) { Choice->setParent( Drives ); DriveLine->addWidget( Choice ); }
-    DriveLine->addStretch(); DriveRows->addLayout( DriveLine );
+    DriveRows->addLayout( DriveLine );
     auto* DriveHint = new QLabel( tr( "드라이브는 하위 메뉴로 접히며, 항목 번호 키 1~9는 즐겨찾기 순서를 따릅니다." ), Drives ); DriveHint->setWordWrap( true ); DriveRows->addWidget( DriveHint );
     auto* Shell = new fm::ui::Card(tr("셸 경로 목록"), Body); Side->addWidget(Shell);
-    auto* ShellRows = new QVBoxLayout(Shell); ShellRows->setContentsMargins(16, 16, 16, 14);
+    auto* ShellRows = new QVBoxLayout(Shell); ShellRows->setContentsMargins(16, 16, 16, 16); ShellRows->setSpacing(8);
     auto* Positions = new QHBoxLayout; ShellRows->addLayout(Positions);
     Positions->addWidget(new QLabel(tr("팝업 위치"), Shell));
     const QStringList Labels{tr("표시 안함"), tr("상단에 표시"), tr("하단에 표시")};
@@ -234,7 +264,7 @@ void QFavoriteDirConfigure::arrangeLayout()
     Servers->setTitleWidget(Badge);
     Side->addWidget(Servers);
     auto* Rows = new QVBoxLayout(Servers);
-    Rows->setContentsMargins(16, 16, 16, 14);
+    Rows->setContentsMargins(16, 16, 16, 16);
     Rows->setSpacing(8);
     auto* ChoicesRow = new QHBoxLayout;
     Rows->addLayout(ChoicesRow);
@@ -248,13 +278,20 @@ void QFavoriteDirConfigure::arrangeLayout()
             if (Checked) connectionsOn_ = static_cast<CFavoriteDirMgr::TyEnDrivesOn>(Index);
         });
     }
-    auto* Description = fm::ui::labelTone(new QLabel(tr("연결 관리에 등록한 서버를 하위 메뉴로 표시합니다. 같은 위치에서는 셸 경로 다음에 표시합니다. 등록한 서버가 없으면 메뉴에 나오지 않습니다."), Servers), fm::style::Token::Fg2, true);
+    auto* Description = fm::ui::labelTone(new QLabel(tr("연결 관리에 등록한 서버를 하위 메뉴로 표시합니다. 같은 위치에서는 셸 경로 다음에 표시합니다. 등록한 서버가 없으면 메뉴에 나오지 않습니다."), Servers), fm::style::Token::Fg3, true);
     Description->setWordWrap(true);
     Rows->addWidget(Description);
     for (auto* Info : {Hint, DriveHint, ShellHint})
-        fm::ui::labelTone(Info, fm::style::Token::Fg2, true);
-    for (auto* Row : {Positions, ChoicesRow}) {
-        Row->setSpacing(12);
+        fm::ui::labelTone(Info, fm::style::Token::Fg3, true);
+    for (auto* Text : {NameLabel, CommandLabel, PathLabel})
+        fm::ui::labelTone(Text, fm::style::Token::Fg2);
+    for (auto* Row : {DriveLine, Positions, ChoicesRow}) {
+        fm::ui::labelTone(static_cast<QLabel*>(Row->itemAt(0)->widget()), fm::style::Token::Fg2);
+        for (int Index = 1; Index < Row->count(); ++Index) {
+            auto* Radio = Row->itemAt(Index)->widget();
+            Radio->setFixedHeight(qMax(20, Radio->fontMetrics().height()));
+        }
+        Row->setSpacing(16);
         Row->addStretch();
     }
     Side->addStretch();
@@ -272,7 +309,8 @@ void QFavoriteDirConfigure::arrangeLayout()
     fm::style::setButtonRole( ui.btnOK, fm::style::ButtonRole::Primary ); ui.btnOK->setDefault( true );
     Outer->insertWidget( 2, Footer );
     ui.frmContent->hide(); ui.frmFooter->hide();
-    resize(800, 818);
+    const int Width = qMax(800, minimumSizeHint().width());
+    resize(Width, qMax(818, heightForWidth(Width)));
 }
 
 void QFavoriteDirConfigure::moveCurrent( int Offset )

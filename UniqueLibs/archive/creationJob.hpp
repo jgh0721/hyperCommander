@@ -10,6 +10,7 @@ struct CreateJobRequest {
     std::set<std::string> completedOutputs_;
     // Delay secret input until the job owns its lanes and has an interaction ID.
     bool requestPassword_ = false;
+    std::shared_ptr<storage::IWritableStorage> outputWriter_, removalWriter_;
 };
 storage::Result<operations::PreparedJob> PrepareCreation(CreateJobRequest Request, storage::OperationContext Context = {},
     std::optional<storage::Password> Secret = {});

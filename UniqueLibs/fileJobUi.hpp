@@ -164,14 +164,15 @@ private:
     QLabel* metrics_ = nullptr;
     fm::ui::TransferGraph* graph_ = nullptr;
     QPushButton* managerPause_ = nullptr;
-    QPushButton* managerCancel_ = nullptr;
+    QAction* managerCancel_ = nullptr;
     QPushButton* managerStart_ = nullptr;
     QPushButton* managerRetry_ = nullptr;
     QAction* queueUp_ = nullptr;
     QAction* queueDown_ = nullptr;
     QAction* managerForeground_ = nullptr;
     QPushButton* startQueue_ = nullptr;
-    QPushButton* managerProgress_ = nullptr;
+    QAction* managerProgress_ = nullptr;
+    QPushButton* managerRespond_ = nullptr;
     QPushButton* managerBlocker_ = nullptr;
     QPushButton* managerForcePathWait_ = nullptr;
     QSpinBox* concurrency_ = nullptr;

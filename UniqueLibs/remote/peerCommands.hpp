@@ -2,6 +2,7 @@
 
 /// 고유 라이브러리
 #include "peerJobs.hpp"
+#include "pcDestination.hpp"
 /// 공통 라이브러리
 #include "commonLibs/plugins/archiveCreation.hpp"
 
@@ -19,7 +20,7 @@ namespace hc::remote::panel
     // 명령을 켜거나 끈다. 읽기만 허용해서 끈 명령은 설명 글로 이유를 보이고, 다시 켤 때 원래 글로 되돌린다.
     void EnableCommand(QAction *Command, const QString &Id, bool Enabled, const QString &Denied);
 
-    // 압축 창들은 그 PC의 폴더를 'D:\폴더'로 보이고 입력받는다. 이 PC의 디스크는 읽지 않는다.
+    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial);
     QString FolderOnPc(const storage::Locator &At);
     std::optional<storage::Locator> OnPc(const QString &Pc, const QString &Path);
     // 압축 파일 안이면 그 압축 파일이 든 폴더.

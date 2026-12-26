@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "work.hpp"
+#include <array>
 #include "quote.hpp"
 #include "lines.hpp"
 #include "loader/loader.hpp"
@@ -19,7 +20,7 @@ namespace hc::remote
         // Terminals share the thread. They get a turn after every block.
         std::function<void()> shells_;
         QCborArray entries_;
-        int bytes_ = 0;
+        int bytes_ = 0, parallel_ = 1;
         QByteArray wanted_;
         static QByteArray copy(HcSshBytes V) { return QByteArray(V.data, V.size); }
         static HcSshBytes view(const QByteArray &B) { return {B.constData(), uint32_t(B.size())}; }
@@ -41,7 +42,7 @@ namespace hc::remote
                                                 {9, copy(E.target)}}))
                 .toHex();
         }
-        int add(const HcSftpEntry &E)
+        int add(const HcSftpEntry &E, QString Path = {})
         {
             if (E.length > INT64_MAX || E.name.size > MaxPath || E.longName.size > MaxPath || E.target.size > MaxPath)
                 return -1;
@@ -56,7 +57,7 @@ namespace hc::remote
                                      {8, copy(E.longName)},
                                      {9, copy(E.target)},
                                      {10, qint64(E.flags)},
-                                     {11, revision(E)},
+                                     {11, revision(E, Path)},
                                      {12, copy(E.canonical)},
                                      {13, E.linkDirectory}});
             if (E.bytesTotal)
@@ -161,6 +162,80 @@ namespace hc::remote
                     return false;
                 return Current.type_ != 3 || R.op_ == "fs.rename" || R.op_ == "fs.write";
             };
+            if ((R.op_ == "fs.write" && A.value(3).toInteger() == 8) ||
+                (R.op_ == "fs.read" && A.contains(9)))
+            {
+                const bool Upload = R.op_ == "fs.write";
+                const auto Rows = A.value(9).toArray();
+                if ((Upload && R.operationId_.isEmpty()) || Rows.size() < 2 || Rows.size() > std::min(16, parallel_))
+                    return Invalid();
+                HcSftpGroup Group{Q};
+                Group.request.op = Upload ? HC_SFTP_STAGE_GROUP : HC_SFTP_READ_GROUP;
+                Group.request.flags = !A.value(10).toBool(true);
+                Group.request.count = uint32_t(Rows.size());
+                Group.accept = [](void *P, uint32_t I, const HcSftpEntry *V) -> int {
+                    auto &F = *static_cast<FileRequest *>(P);
+                    auto Row = F.work_.request_.args_.value(9).toArray().at(I).toMap();
+                    return F.revision(*V, Row.value(1).toString()) == Row.value(2).toByteArray();
+                };
+                std::array<HcSftpSmall, 16> Items{};
+                std::array<QByteArray, 16> Paths, Stages, Bytes;
+                Group.items = Items.data();
+                for (int I = 0; I < Rows.size(); ++I)
+                {
+                    const auto Row = Rows.at(I).toMap();
+                    auto &Item = Items[I];
+                    Paths[I] = decode(Row.value(1).toString());
+                    if (Paths[I].isEmpty() || Paths[I] == "/" || aliases(Paths[I])) return Invalid();
+                    Item.path = view(Paths[I]);
+                    if (Upload)
+                    {
+                        Stages[I] = decode(Row.value(2).toString());
+                        auto Time = Row.value(4).toInteger(-1);
+                        if (!Stages[I].endsWith(".hc-part") || aliases(Stages[I]) || Time > UINT32_MAX ||
+                            Stages[I].left(Stages[I].lastIndexOf('/')) != Paths[I].left(Paths[I].lastIndexOf('/')) ||
+                            Stages[I] == Paths[I] || !Row.value(3).isByteArray()) return Invalid();
+                        Item.stage = view(Stages[I]);
+                        Item.setTime = Time >= 0;
+                        Item.mtime = uint32_t(Time);
+                        Bytes[I] = Row.value(3).toByteArray();
+                    }
+                    else
+                    {
+                        auto Size = Row.value(3).toInteger(-1);
+                        if (Size < 0 || Size > 32768 || Row.value(2).toByteArray().size() != 64) return Invalid();
+                        Bytes[I].resizeForOverwrite(Size);
+                    }
+                    if (Bytes[I].size() > 32768) return Invalid();
+                    Item.size = uint32_t(Bytes[I].size());
+                    Item.data = Bytes[I].data();
+                }
+                auto Status = Api->file(Engine, &Group.request, &C);
+                if (Status == 6 || Status == 7)
+                {
+                    W.Fail("link.failed");
+                    return false;
+                }
+                QCborArray Results;
+                if (!Status)
+                    for (int I = 0; I < Rows.size(); ++I)
+                    {
+                        auto &Item = Items[I];
+                        if (!Upload) Results.append(Item.ready ? QCborValue(Bytes[I]) : QCborValue(nullptr));
+                        else
+                        {
+                            QCborMap Result{{1, bool(Item.created)}, {2, bool(Item.ready)}};
+                            if (Item.attributes.type)
+                            {
+                                if (add(Item.attributes, Rows.at(I).toMap().value(Item.created ? 2 : 1).toString()) > 0)
+                                    Result.insert(3, entries_.last());
+                            }
+                            Results.append(Result);
+                        }
+                    }
+                W.Reply({{1, epoch_}, {2, Results}, {3, int(Group.request.flags >> 1)}});
+                return true;
+            }
             QString Cursor;
             if (R.op_ == "fs.stat")
             {
@@ -274,9 +349,20 @@ namespace hc::remote
                 if (R.operationId_.isEmpty() || Path == "/" || Other.isEmpty() || Other == "/" || aliases(Other) || Path == Other)
                     return Invalid();
                 auto Expected = A.value(4).toByteArray();
-                if (!matches(Path, A.value(1).toString(), A.value(5).toByteArray()))
+                if (A.value(7).toBool() && Expected.isEmpty() && Path.endsWith(".hc-part"))
+                {
+                    wanted_ = A.value(5).toByteArray();
+                    if (wanted_.size() != 64) return Invalid();
+                    Q.op = HC_SFTP_PUBLISH;
+                    Q.other = view(Other);
+                    Q.entry = [](void *P, const HcSftpEntry *V) {
+                        auto &F = *static_cast<FileRequest *>(P);
+                        return F.add(*V, F.work_.request_.args_.value(3).toString());
+                    };
+                }
+                else if (!matches(Path, A.value(1).toString(), A.value(5).toByteArray()))
                     return changed();
-                if (!matches(Other, A.value(3).toString(), Expected, true))
+                else if (!matches(Other, A.value(3).toString(), Expected, true))
                 {
                     if (!windows_ || !Expected.isEmpty() || !Path.isValidUtf8() || !Other.isValidUtf8() ||
                         Path.left(Path.lastIndexOf('/')) != Other.left(Other.lastIndexOf('/')) ||
@@ -309,8 +395,11 @@ namespace hc::remote
                         W.Reply({{1, epoch_}});
                     return true;
                 }
-                Q.other = view(Other);
-                Q.op = Expected.isEmpty() ? HC_SFTP_RENAME : HC_SFTP_REPLACE;
+                else
+                {
+                    Q.other = view(Other);
+                    Q.op = Expected.isEmpty() ? HC_SFTP_RENAME : HC_SFTP_REPLACE;
+                }
             }
             else if (R.op_ == "fs.attrs")
             {
@@ -486,6 +575,8 @@ namespace hc::remote
                 W.Progress({Kind::End, W.number_, 1, Q.offset + Q.count, Encode({})});
             }
             QCborMap Reply{{1, epoch_}, {2, Q.op == HC_SFTP_STAT ? entries_.first() : QCborValue(Cursor)}};
+            if (Q.op == HC_SFTP_PUBLISH && !entries_.isEmpty()) Reply.insert(2, entries_.first());
+            if (Q.op == HC_SFTP_STAT && A.value(8).toBool()) Reply.insert(4, parallel_);
             if (Q.op == HC_SFTP_SYNC && (Q.flags & 8))
                 Reply.insert(3, 1);
             W.Reply(Reply);

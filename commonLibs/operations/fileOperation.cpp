@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "fileOperation.hpp"
 #include "fileOperationPattern.hpp"
+#include "../remote/storage/smallFiles.hpp"
 #include "../storage/archiveDiscovery.hpp"
 #include <set>
 #include <array>
@@ -448,6 +449,7 @@ namespace hc::operations
         private:
             JobStep advance(JobStepContext Context)
             {
+                if (Context.answer_ && !small_.empty()) clearSmall();
                 if (Context.operation_.allowReadOnlyRemoval_) { request_.readOnly_ = ReadOnlyPolicy::Allow; allowAllReadOnly_ = true; }
                 // Advance already belongs to a coordinator/continuation worker.
                 // Local metadata and file opens need no nested PPL dispatch.
@@ -583,7 +585,25 @@ namespace hc::operations
                         sourceReads_->ObservePause(Context.pauseSignal_);
                         queueSourceReads(Context.operation_);
                     }
-                    if (!copies_.empty() || canStartCopies(Context.operation_)) return advanceCopies(std::move(Context));
+                    if (copies_.empty() && !Context.committing_ && !Context.answer_ && prepareSmall(Context.operation_)) {
+                        auto Step = progress();
+                        Step.progress_->activeFiles_ = uint32_t(small_.size());
+                        return Step;
+                    }
+                    if (auto* File = buffered(); File && File->stage_) {
+                        auto Verified = current().source_.reader_->Stat(File->source_, Context.operation_).get();
+                        if (!Verified.HasValue()) {
+                            clearSmall();
+                            return failed(Verified.Failure());
+                        }
+                        File->stream_.reset();
+                        session_ = std::move(File->stage_);
+                        itemBytes_ = current().source_.entry_.size_;
+                        bytesDone_ += itemBytes_;
+                        phase_ = Phase::ReadyCommit;
+                        return progress();
+                    }
+                    if (!copies_.empty() || (!buffered() && canStartCopies(Context.operation_))) return advanceCopies(std::move(Context));
                     return begin(Context.operation_);
                 }
                 if (phase_ == Phase::OpenRead)
@@ -622,7 +642,10 @@ namespace hc::operations
                             [&](const auto& Reader) { return Reader.get() == current().source_.reader_.get(); }))
                             batchReaders_.push_back(current().source_.reader_);
                     }
-                    if (!producer_ && archiveReads_ && archiveReads_->Holds(Source.id_)) {
+                    if (auto* File = buffered(); !producer_ && File && File->stream_) {
+                        stream_ = std::move(File->stream_);
+                    }
+                    else if (!producer_ && archiveReads_ && archiveReads_->Holds(Source.id_)) {
                         auto Opened = archiveReads_->Open(Source.id_, ReadContext);
                         if (!Opened.HasValue()) return failed(Opened.Failure());
                         stream_ = std::move(Opened.Value()); memoryRead_ = true;
@@ -900,6 +923,7 @@ namespace hc::operations
             }
             std::vector<Error> Finalize(JobState State) override
             {
+                clearSmall();
                 if (sourceReads_ && ownsMutationScope_) sourceReads_->Clear();
                 if (tree_) { tree_->Release(); tree_.reset(); }
                 if (transfer_) { transfer_->Release(); transfer_.reset(); }
@@ -1026,6 +1050,93 @@ namespace hc::operations
                 itemBytes_ += Bytes; bytesDone_ += Bytes; transferRetries_ = 0;
                 return progress();
             }
+            std::vector<remote::SmallFile> small_;
+            std::size_t smallStart_ = 0, smallLimit_ = 0, smallRetry_ = 0;
+            bool singleHandle_ = false;
+            std::optional<EntrySnapshot> listedTarget_;
+            bool preparedSmall(std::size_t Index) const
+            {
+                return Index >= smallStart_ && Index - smallStart_ < small_.size() && small_[Index - smallStart_].ready_;
+            }
+            remote::SmallFile* buffered()
+            {
+                return preparedSmall(index_) ? &small_[index_ - smallStart_] : nullptr;
+            }
+            std::optional<EntrySnapshot> takeExisting(const PlannedItem& Item)
+            {
+                if (listedTarget_) return std::exchange(listedTarget_, {});
+                for (auto& File : small_)
+                    if (File.existing_ && File.path_ == Item.destination_) return std::exchange(File.existing_, {});
+                return {};
+            }
+            void clearSmall()
+            {
+                for (auto& File : small_) if (File.stage_) {
+                    auto Removed = File.stage_->Abort();
+                    if (!Removed.HasValue()) {
+                        cleanup_.push_back(Removed.Failure());
+                        // All stages share one endpoint. Do not reconnect once per file while offline.
+                        if (Removed.Failure().category_ == ErrorCategory::Unavailable ||
+                            Removed.Failure().category_ == ErrorCategory::BudgetExceeded) break;
+                    }
+                }
+                small_.clear();
+            }
+            // Never pipeline publication. Recovery, moves and jobs with pacing
+            // retain the per-file path, including their original checkpoints.
+            bool prepareSmall(const OperationContext& Context)
+            {
+                if (index_ < smallRetry_ || index_ + 1 >= items_.size() || smallLimit_ == 1
+                    || request_.operation_ != FileOperation::Copy || request_.bytesPerSecondLimit_
+                    || Context.writeCheckpoint_ || Context.remoteResume_ || Context.workload_.IsAutomatic()
+                    || request_.copyOptions_.verify_ || request_.approvedDestination_ || !request_.preservePaths_) return false;
+                const auto& First = current();
+                if (First.source_.entry_.directory_ || First.source_.entry_.size_ > 32768) return false;
+                const auto Upload = Sftp(First.destination_);
+                if (!Upload && !Sftp(First.source_.entry_.locator_)) return false;
+                auto* Provider = dynamic_cast<remote::ISftpFiles*>((Upload ? request_.destinationWriter_ : First.source_.writer_).get());
+                if (!Provider) return false;
+                const auto Folder = Parent(Upload ? First.destination_ : First.source_.entry_.locator_);
+                if (!smallLimit_) smallLimit_ = Provider->Parallel(Folder, Context);
+                if (smallLimit_ < 2) return false;
+                clearSmall();
+                smallStart_ = index_;
+                std::set<std::string> Names;
+                auto Read = Context;
+                Read.denyConcurrentMutation_ = true;
+                for (auto I = index_; I < items_.size() && small_.size() < smallLimit_ && (!outputBase_ || I < claimedEnd_); ++I) {
+                    const auto& Item = items_[I];
+                    const auto& Source = Item.source_.entry_;
+                    const auto& Path = Upload ? Item.destination_ : Source.locator_;
+                    if (Item.excluded_ || Item.preparationError_ || Source.directory_ || !Source.id_.revision_
+                        || Source.attributes_ & 0x400 || Source.size_ > std::min<std::size_t>(32768, Context.maxReadBytes_)
+                        || (Upload ? Source.locator_ : Item.destination_).kind_ != LocatorKind::Local
+                        || !Sftp(Path) || Parent(Path) != Folder || !Names.insert(NativeKey(Item.destination_.root_)).second) break;
+                    remote::SmallFile File{Path, Source.id_};
+                    if (Upload) {
+                        if (Source.hints_.contains("posix.mode") || !Item.source_.reader_->SupportsParallelReads()) break;
+                        Read.expectedWriteBytes_ = Source.size_;
+                        auto Open = Item.source_.reader_->OpenRead(Source.id_, Read).get();
+                        if (!Open.HasValue()) break;
+                        auto Part = Open.Value()->Read(std::max<std::size_t>(1, Source.size_), Read).get();
+                        if (!Part.HasValue() || !Part.Value().eof_ || Part.Value().bytes_.size() != Source.size_) break;
+                        File.stream_ = std::move(Open.Value());
+                        File.data_ = std::move(Part.Value().bytes_);
+                        if (request_.copyOptions_.metadata_ && Source.modifiedUtcMs_ >= 0 && Source.modifiedUtcMs_ / 1000 <= UINT32_MAX)
+                            File.time_ = Source.modifiedUtcMs_;
+                    } else File.data_.resize(size_t(Source.size_));
+                    small_.push_back(std::move(File));
+                }
+                smallRetry_ = index_ + small_.size();
+                if (small_.size() < 2) { small_.clear(); return false; }
+                const auto Width = Provider->Prepare(small_, Upload, Context);
+                if (Width < small_.size()) {
+                    smallLimit_ = std::max<std::size_t>(1, Width);
+                    singleHandle_ = Width == 1;
+                }
+                for (auto& File : small_) if (!File.ready_) File.stream_.reset();
+                return Width != 0;
+            }
             struct PreparedCopy
             {
                 std::unique_ptr<FileTask> task_;
@@ -1042,6 +1153,8 @@ namespace hc::operations
             bool copyCandidate(std::size_t Index) const
             {
                 if (Index >= items_.size() || (outputBase_ && Index >= claimedEnd_)) return false;
+                // A worker must not start a second copy of an already prepared file.
+                if (preparedSmall(Index) || (index_ < smallRetry_ && Index >= smallRetry_)) return false;
                 const auto& Item = items_[Index];
                 // A move overlaps only network copies. Renames have no contents to
                 // transfer, and a readonly source needs its question first.
@@ -1093,7 +1206,7 @@ namespace hc::operations
             }
             bool canStartCopies(const OperationContext& Context)
             {
-                if (copyWorkers_ == 1 || Context.fileCopyWorkers_ == 1) return false;
+                if (copyWorkers_ == 1 || Context.fileCopyWorkers_ == 1 || singleHandle_) return false;
                 if ((request_.operation_ != FileOperation::Copy && request_.operation_ != FileOperation::Move)
                     || request_.bytesPerSecondLimit_ || Context.writeCheckpoint_ || Context.workload_.IsAutomatic()
                     || !request_.destinationWriter_->SupportsParallelCopies() || !copyCandidate(index_)) return false;
@@ -1150,6 +1263,7 @@ namespace hc::operations
                 Task->pending_.clear(); Task->items_.push_back(Item); Task->items_.back().root_ = 0;
                 Task->bytesTotal_ = Item.source_.entry_.size_; Task->planningFinished_ = true;
                 Task->phase_ = Phase::Begin; Task->copyWorkers_ = 1;
+                Task->listedTarget_ = takeExisting(Item);
                 Task->copiesForMove_ = request_.operation_ == FileOperation::Move;
                 Task->recordsPublication_ = Task->copiesForMove_ && recordsPublication();
                 // All file workers belong to one job. Reuse its parent pins and
@@ -2066,7 +2180,11 @@ namespace hc::operations
                 // Stat. Selected roots, unavailable metadata and retries retain
                 // the original query; OpenRead/Remove/Rename verify again.
                 const bool FreshMetadata = std::exchange(Item.freshMetadata_, false) && Item.source_.entry_.id_.revision_;
-                if (!FreshMetadata) {
+                const auto& Listed = Item.source_.entry_;
+                const bool ListedSftp = request_.operation_ == FileOperation::Copy && (Item.depth_ || request_.continueSelectedFiles_) && Sftp(Listed.locator_)
+                    && !Context.writeCheckpoint_ && !Context.remoteResume_ && !request_.copyOptions_.verify_ && !request_.bytesPerSecondLimit_
+                    && !Listed.directory_ && Listed.size_ <= 32768 && Listed.id_.revision_ && !(Listed.attributes_ & 0x400) && Listed.hints_.contains("posix.mode");
+                if (!FreshMetadata && !ListedSftp) {
                     auto Fresh = Item.source_.reader_->Stat(Item.source_.entry_.id_, Context).get();
                     if (!Fresh.HasValue()) return preparationFailure(std::move(Item), Fresh.Failure());
                     if (Fresh.Value().locator_ != Item.source_.entry_.locator_ || Fresh.Value().id_.providerId_ != Item.source_.reader_->Id()
@@ -2172,7 +2290,9 @@ namespace hc::operations
                 const bool RegularCopy = !Item.source_.entry_.directory_ && (request_.operation_ == FileOperation::Copy
                     || (request_.operation_ == FileOperation::Move && !Item.canRename_ && networkMove(Item)));
                 const auto Planned = [&] {
-                    const bool FillCopyBatch = RegularCopy && Context.fileCopyWorkers_ != 1 && items_.size() - index_ < 64
+                    const bool FillCopyBatch = RegularCopy && (Context.fileCopyWorkers_ != 1 ||
+                        (request_.operation_ == FileOperation::Copy && Sftp(items_.back().destination_) && !Context.writeCheckpoint_
+                            && !request_.bytesPerSecondLimit_ && !request_.copyOptions_.verify_)) && items_.size() - index_ < 64
                         && ((!enumerations_.empty() && enumerations_.back().next_ < enumerations_.back().entries_.size())
                             || (!pending_.empty() && !pending_.front().source_.entry_.directory_));
                     if (streaming_ && index_ < items_.size() && !FillCopyBatch && !(incrementalDelete_ && Recycling)
@@ -2564,7 +2684,10 @@ namespace hc::operations
                 }
                 else
                 {
-                    const auto Existing = request_.destinationWriter_->Inspect(current().destination_, Context);
+                    // The group already inspected this path. BeginCopy checks its revision again on replacement.
+                    auto Listed = takeExisting(current());
+                    const auto Existing = Listed ? Result<std::optional<EntrySnapshot>>(std::move(Listed))
+                                                 : request_.destinationWriter_->Inspect(current().destination_, Context);
                     if (!Existing.HasValue()) return failed(Existing.Failure());
                     if (request_.approvedDestination_) {
                         const auto& Approved = *request_.approvedDestination_;
@@ -3203,10 +3326,14 @@ namespace hc::operations
             const auto SelectedReader = request_.selection_->Provider();
             const bool NetworkMove = request_.operation_ == FileOperation::Move
                 && (NetworkLocation(request_.selectionRoot_) || NetworkLocation(request_.destination_));
-            const bool CopyPage = (request_.operation_ == FileOperation::Copy || NetworkMove) && Context.operation_.fileCopyWorkers_ != 1
+            const bool SftpPage = request_.operation_ == FileOperation::Copy && !request_.copyOptions_.verify_
+                && !Context.operation_.remoteResume_ && ((Sftp(request_.selectionRoot_) && request_.destination_.kind_ == LocatorKind::Local)
+                    || (Sftp(request_.destination_) && request_.selectionRoot_.kind_ == LocatorKind::Local));
+            const bool NativePage = (request_.operation_ == FileOperation::Copy || NetworkMove) && Context.operation_.fileCopyWorkers_ != 1
                 && NativeFileKind(request_.selectionRoot_.kind_) && NativeFileKind(request_.destination_.kind_)
+                && (!request_.copyOptions_.streams_ || ServerLocation(request_.selectionRoot_) || ServerLocation(request_.destination_));
+            const bool CopyPage = (NativePage || SftpPage)
                 && request_.maxBytes_ == std::numeric_limits<std::uint64_t>::max() && !request_.bytesPerSecondLimit_
-                && (!request_.copyOptions_.streams_ || ServerLocation(request_.selectionRoot_) || ServerLocation(request_.destination_))
                 && !Context.operation_.writeCheckpoint_ && !Context.operation_.workload_.IsAutomatic()
                 && SelectedReader->SupportsParallelReads() && request_.destinationWriter_->SupportsParallelCopies();
             if (CopyPage && request_.selection_->Count() - offset_ >= 2) {
@@ -3215,7 +3342,7 @@ namespace hc::operations
                 if (Page.Value().entries_.empty() || Page.Value().entries_.size() > 64
                     || Page.Value().entries_.size() > request_.selection_->Count() - offset_) return failed({ErrorCategory::Internal, "selection-no-progress"});
                 std::set<std::string> Names;
-                const auto Limit = WorkerFileLimit(request_.selectionRoot_, request_.destination_);
+                const auto Limit = SftpPage ? 32768 : WorkerFileLimit(request_.selectionRoot_, request_.destination_);
                 bool Regular = true;
                 for (const auto& Entry : Page.Value().entries_) {
                     if (Entry.id_.providerId_ != SelectedReader->Id() || !SafeEntry(Entry) || Child(request_.selectionRoot_, EntryLeaf(Entry, request_.selectionRoot_)) != Entry.locator_)
@@ -3341,7 +3468,8 @@ namespace hc::operations
             return Error{ErrorCategory::InvalidRequest, "invalid-approved-destination"};
         if ((!Request.destinationName_.empty() && (!SafeName(Request.destinationName_) || Request.sources_.size() != 1 || Request.selection_
                 || (Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move)))
-            || (Request.createParents_ && (Request.operation_ == FileOperation::Delete || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)))
+            || (Request.createParents_ && (Request.operation_ == FileOperation::Delete || (!NativeFileKind(Request.destination_.kind_)
+                && !(RemoteFile(Request.destination_) && Request.destination_.root_.starts_with("hc://")))))
             || (Request.deleteMode_ != DeleteMode::Permanent && Request.deleteMode_ != DeleteMode::Recycle)
             || (Request.readOnly_ != ReadOnlyPolicy::Ask && Request.readOnly_ != ReadOnlyPolicy::Allow && Request.readOnly_ != ReadOnlyPolicy::Skip))
             return Error{ErrorCategory::InvalidRequest, "invalid-file-operation-policy"};

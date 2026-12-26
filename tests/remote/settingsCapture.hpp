@@ -153,8 +153,48 @@ namespace hc::tests
                 if (auto *Input = Ask->findChild<QLineEdit *>("remote.input"))
                     QTest::keyClicks(Input, N == 2 ? "demonstrate" : "482 0");
                 QTest::qWait(40);
+                QCOMPARE(Ask->width(), 640);
+                QCOMPARE(Ask->height(), N < 2 ? 334 : 320);
+                QVERIFY(Ask->mask().isEmpty());
+                if (QApplication::platformName() == "offscreen")
+                    QCOMPARE(Ask->grab().toImage().pixelColor(0, 0), Theme.colors()[fm::style::Token::Line]);
+                int Pins = 0;
+                for (const auto *Label : Ask->findChildren<QLabel *>()) {
+                    if (!Label->text().startsWith("SHA256:")) continue;
+                    ++Pins;
+                    QCOMPARE(Label->text().size(), 50);
+                    QCOMPARE(QFontInfo(Label->font()).pixelSize(), 14);
+                    QVERIFY(Label->fontMetrics().horizontalAdvance(Label->text()) <= Label->width());
+                }
+                QCOMPARE(Pins, N == 0 ? 1 : N == 1 ? 2 : 0);
+                QCOMPARE(Ask->findChild<QWidget *>("hc.dialog.headerBand")->height(), 78);
+                QCOMPARE(Ask->findChild<QWidget *>("hc.dialog.footer")->height(), 64);
+                if (auto *Input = Ask->findChild<QLineEdit *>("remote.input"))
+                {
+                    QVERIFY(Input->hasFocus());
+                    QCOMPARE(Input->height(), 32);
+                    const auto Field = Input->grab().toImage();
+                    const int X = Field.width() / 2;
+                    const auto Accent = Theme.colors()[fm::style::Token::Accent];
+                    QCOMPARE(Field.pixelColor(X, Field.height() - 1), Accent);
+                    QCOMPARE(Field.pixelColor(X, Field.height() - 2), Accent);
+                }
                 QPainter P(&Questions);
                 P.drawPixmap(64 + 672 * (N % 2), 132 + 366 * (N / 2), Ask->grab());
+                if (!Dark) {
+                    CaptureFonts Large(true, 20);
+                    QScopedPointer<QDialog> Big(remote::ui::Question(
+                        Page, {N == 1 ? Kind::Event : Kind::Prompt, 1, 0, 0, Encode(M)}, Item, {}, [](QWidget *, QString) {}));
+                    Big->show();
+                    QTest::qWait(40);
+                    Save(Big->grab(), QString("Ask-large-%1").arg(N));
+                    auto *Body = Big->findChild<QWidget *>("hc.dialog.body");
+                    for (auto *L : Body->findChildren<QLabel *>())
+                        if (L->isVisible() && !L->text().isEmpty())
+                            QVERIFY2(L->height() >= (L->wordWrap() ? L->heightForWidth(L->width()) : L->fontMetrics().height()), qPrintable(L->text()));
+                    for (auto *B : Big->findChild<QWidget *>("hc.dialog.footer")->findChildren<QPushButton *>())
+                        QVERIFY(B->width() >= B->fontMetrics().size(Qt::TextShowMnemonic, B->text()).width() + 32);
+                }
             }
             Save(Questions, "Ask");
             Tabs->setCurrentIndex(0);

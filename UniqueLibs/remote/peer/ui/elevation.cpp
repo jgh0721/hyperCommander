@@ -30,7 +30,7 @@ QString caption(const Plan& P, const admin::Item& I)
 QLabel* notice(QVBoxLayout* Rows, QString Text)
 {
     auto* L = label(Text, 12, Token::Fg2);
-    L->setContentsMargins(16, 6, 16, 6);
+    L->setContentsMargins(16, 8, 16, 8);
     L->setWordWrap(true);
     L->setAutoFillBackground(true);
     auto Palette = L->palette();
@@ -92,7 +92,7 @@ QDialog* Enroll(QWidget* Owner, Model* Host)
         if (Host->install_) Host->install_(Selected());
         D->accept();
     });
-    return D;
+    return fit(D);
 }
 
 QDialog* Missing(QWidget* Owner, const Plan& Pending, std::function<void(Choice)> Answer)
@@ -115,7 +115,7 @@ QDialog* Missing(QWidget* Owner, const Plan& Pending, std::function<void(Choice)
     QObject::connect(D, &QDialog::finished, D, [=](int R) {
         if (Answer) Answer(R == 2 ? Choice::Request : R == QDialog::Accepted ? Choice::Skip : Choice::Cancel);
     });
-    return D;
+    return fit(D);
 }
 
 QDialog* Confirm(QWidget* Owner, Plan Pending, std::function<void(Plan)> Confirmed)
@@ -167,7 +167,7 @@ QDialog* Confirm(QWidget* Owner, Plan Pending, std::function<void(Plan)> Confirm
         if (!All->isChecked()) Fixed.job_.items_.resize(1);
         if (Confirmed) Confirmed(std::move(Fixed));
     });
-    return D;
+    return fit(D);
 }
 
 static void registered(QWidget* Owner, std::shared_ptr<Client> Connection, Plan Pending, AdminResult Result)

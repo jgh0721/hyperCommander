@@ -451,7 +451,7 @@ private slots:
         auto Shown = Line(JobKind::BatchRename, JobState::Running, Names);
         QCOMPARE(Shown.Text(), QStringLiteral("이름 변경 중 · 118 / 188개 · 이야기 118화")); QCOMPARE(Shown.PercentText(), QStringLiteral("62%")); QVERIFY(Shown.cancellable_);
         Shown = Line(JobKind::BatchRename, JobState::Paused, Names);
-        QCOMPARE(Shown.Text(), QStringLiteral("일시 정지 · 118 / 188개")); QCOMPARE(Shown.state_, JobProgressLine::State::Paused); QVERIFY(Shown.cancellable_);
+        QCOMPARE(Shown.Text(), QStringLiteral("일시 중지 · 118 / 188개")); QCOMPARE(Shown.state_, JobProgressLine::State::Paused); QVERIFY(Shown.cancellable_);
         Shown = Line(JobKind::BatchRename, JobState::Committing, [&](JobSnapshot& Snapshot) {
             Names(Snapshot); Snapshot.cancelRequested_ = true; auto& Progress = Snapshot.progress_;
             Progress.phase_ = JobPhase::RestoringNames; Progress.itemsDone_ = 0; Progress.phaseItemsDone_ = 41; Progress.phaseItemsTotal_ = 118; });

@@ -42,7 +42,11 @@ namespace hc::remote
                 Timeout));
         const auto Operation = Mutation ? QUuid::createUuid().toString(QUuid::WithoutBraces) : QString();
         auto T = client_->Submit({Op, id_, generation_, Timeout, Args, Operation}, std::move(Payload));
-        std::stop_callback Cancel(Context.stopToken_, [&] { client_->Cancel(T.id_); });
+        // Keep the reply for one bounded stage mutation. Losing its handle or
+        // acknowledged byte count would make cancellation cleanup unsafe.
+        const auto Action = Op == "fs.write" ? Args.value(3).toInteger() : 0;
+        const bool Stage = Action == 1 || Action == 2 || Action == 3 || Action == 6 || Action == 7 || Action == 8;
+        std::stop_callback Cancel(Stage ? std::stop_token{} : Context.stopToken_, [&] { client_->Cancel(T.id_); });
         Response Out;
         // Chunk size is bounded by the local request. Avoid reallocating and
         // recopying the accumulated download on every series of data frames.
@@ -450,6 +454,7 @@ namespace hc::remote
             }
             Task<EntrySnapshot> Stat(ResourceId R, OperationContext C) override
             {
+                if (C.workerRead_ && !server_.peer_) return Ready<EntrySnapshot>(check(server_, R, C));
                 return std::async(std::launch::async, [S = server_, R, C] { return check(S, R, C); });
             }
             Task<std::shared_ptr<IReadStream>> OpenRead(ResourceId R, OperationContext C) override

@@ -105,7 +105,7 @@ namespace
         case JobState::Preparing: return QObject::tr("항목 확인 중");
         case JobState::Running: return QObject::tr("실행 중");
         case JobState::WaitingForUser: return QObject::tr("응답 필요");
-        case JobState::Paused: return QObject::tr("일시 정지");
+        case JobState::Paused: return QObject::tr("일시 중지");
         case JobState::Committing: return QObject::tr("변경 확정 중");
         case JobState::Completed: return QObject::tr("완료");
         case JobState::Failed: return QObject::tr("실패");
@@ -303,9 +303,9 @@ namespace
             if (Snapshot.interaction_ && Snapshot.interaction_->provider_
                 && Snapshot.interaction_->provider_->kind_ == hc::storage::ProviderInteractionKind::WfxResume) return QObject::tr("이어받기 선택");
             if (Snapshot.progress_.noTransferProgress_) return QObject::tr("진행 알림 없음");
-            if (Snapshot.deferred_) return Snapshot.pauseRequested_ ? QObject::tr("대기열 · 일시 정지 요청됨") : QObject::tr("대기열 · 시작 대기");
+            if (Snapshot.deferred_) return Snapshot.pauseRequested_ ? QObject::tr("대기열 · 일시 중지 요청됨") : QObject::tr("대기열 · 시작 대기");
             if (Snapshot.pauseRequested_ && Snapshot.state_ != JobState::Paused)
-                return StateText(Snapshot.state_) + QObject::tr(" · 일시 정지 요청 중");
+                return StateText(Snapshot.state_) + QObject::tr(" · 일시 중지 요청 중");
             if (Snapshot.wait_.reason_ == JobWaitReason::BackgroundLimit) return QObject::tr("실행 슬롯 대기");
             if (Snapshot.wait_.reason_ == JobWaitReason::Resource)
                 return Snapshot.wait_.IsPathConflict() ? QObject::tr("경로 대기") : QObject::tr("처리기 대기");
@@ -539,7 +539,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     });
     autoClose_ = new QCheckBox(tr("완료되면 창 닫기(&W)"), dialog_); autoClose_->setObjectName("hc.jobs.closeOnSuccess");
     autoClose_->setToolTip(tr("정상 완료 또는 사용자 취소의 정리가 끝나면 창을 닫습니다. 실패·정리 오류가 있으면 결과를 유지합니다."));
-    pause_ = new fm::ui::Button(tr("일시 정지"), dialog_); pause_->setObjectName("hc.jobs.pause");
+    pause_ = new fm::ui::Button(tr("일시 중지"), dialog_); pause_->setObjectName("hc.jobs.pause");
     const auto ForcePathText = tr("강제 진행");
     const auto ForcePathTip = tr("경로가 겹치는 작업이 끝나기 전에 실행합니다. 같은 파일이 변경되거나 사라지면 작업이 실패할 수 있습니다.");
     forcePathWait_ = new fm::ui::Button(ForcePathText, dialog_); forcePathWait_->setObjectName("hc.jobs.forcePathWait");
@@ -570,7 +570,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     manager_->setWindowTitle(tr("파일 작업 관리자"));
     manager_->setMinimumSize(640, 360);
     const auto SavedLayout = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["fileJobManagerLayout"].toObject();
-    QSize ManagerSize(SavedLayout["width"].toInt(1050), SavedLayout["height"].toInt(535));
+    QSize ManagerSize(SavedLayout["width"].toInt(960), SavedLayout["height"].toInt(528));
     if (const auto* Screen = Main->screen()) {
         ManagerSize = ManagerSize.boundedTo(Screen->availableGeometry().size() - QSize(40, 80));
     }
@@ -592,6 +592,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     concurrency_->setRange(hc::product::jobConcurrencyMin, hc::product::jobConcurrencyMax);
     concurrency_->setValue(static_cast<int>(scheduler_.ConcurrencyLimit()));
     concurrency_->setObjectName("hc.jobs.concurrency");
+    concurrency_->setMinimumWidth(72);
+    concurrency_->installEventFilter(this);
     concurrency_->setAccessibleName(tr("백그라운드 동시 실행 한도"));
     concurrency_->setToolTip(tr("백그라운드 동시 실행 한도"));
     HeaderRow->addWidget(concurrency_);
@@ -634,7 +636,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     // 시안 Jobs · PeerJobs 의 열 폭. 나머지는 작업 이름이 쓴다.
     jobList_->setColumnWidth(1, 144);
     jobList_->setColumnWidth(2, 136);
-    jobList_->setColumnWidth(3, 106);
+    jobList_->setColumnWidth(3, 104);
     jobList_->headerItem()->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
     jobList_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     managerLists_->addWidget(jobList_);
@@ -661,7 +663,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     Selected->setObjectName("hc.jobs.selectedGroup");
     Selected->installEventFilter(this);
     auto* SelectedRows = new QVBoxLayout(Selected);
-    SelectedRows->setContentsMargins(16, 17, 16, 16);
+    SelectedRows->setContentsMargins(16, 16, 16, 16);
+    SelectedRows->setSpacing(8);
     auto* SelectedText = new hc::qt::ElidedLabel(Selected);
     SelectedText->setObjectName("hc.jobs.selectedSummary");
     selectionSummary_ = SelectedText;
@@ -672,8 +675,8 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
 
     auto* Details = new QGridLayout;
     Details->setColumnStretch(1, 1);
-    Details->setColumnMinimumWidth(0, 72);
-    Details->setHorizontalSpacing(24);
+    Details->setColumnMinimumWidth(0, 80);
+    Details->setHorizontalSpacing(16);
     Details->setVerticalSpacing(4);
     int Row = 0;
     for (const auto& Text : {tr("보낸 크기"), tr("지난 시간"), tr("남은 시간"), tr("대상"), tr("동시 전송"), tr("끊기면")}) {
@@ -695,7 +698,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     auto* Hint = fm::ui::labelTone(new QLabel(Selected), fm::style::Token::Fg3, true);
     Hint->setObjectName("hc.jobs.selectedHint");
     Hint->setTextFormat(Qt::PlainText); Hint->setWordWrap(true); Hint->hide();
-    Hint->setContentsMargins(0, 10, 0, 0);
+    Hint->setContentsMargins(0, 8, 0, 0);
     SelectedRows->addWidget(Hint);
     SelectedRows->addWidget(selectionSummary_);
     SelectedRows->addWidget(SelectedProgress);
@@ -708,15 +711,16 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerBlocker_ = Button(tr("막고 있는 작업 보기"), "hc.jobs.managerBlocker");
     SelectedRows->addWidget(managerBlocker_, 0, Qt::AlignLeft);
     auto* ManagerButtons = new fm::ui::WrapLayout;
-    ManagerButtons->setContentsMargins(0, 8, 0, 0);
+    ManagerButtons->setContentsMargins(0, 0, 0, 0);
     managerForcePathWait_ = Button(ForcePathText, "hc.jobs.managerForcePathWait");
     managerForcePathWait_->setToolTip(ForcePathTip); managerForcePathWait_->hide();
-    managerProgress_ = Button(tr("진행 창(&V)"), "hc.jobs.managerProgress");
-    managerPause_ = Button(tr("일시 정지(&P)"), "hc.jobs.managerPause");
-    managerCancel_ = Button(tr("작업 취소(&C)"), "hc.jobs.managerCancel");
+    managerRespond_ = Button(tr("응답하기(&V)"), "hc.jobs.managerRespond");
+    // Alt+V는 카드가 접혀 있을 때도 메뉴 동작이 처리한다.
+    managerRespond_->setShortcut({});
+    managerPause_ = Button(tr("일시 중지(&P)"), "hc.jobs.managerPause");
     managerStart_ = Button(tr("선택 작업 시작(&G)"), "hc.jobs.managerStart");
     managerRetry_ = Button(tr("실패 항목 재시도(&T)"), "hc.jobs.managerRetry");
-    for (auto* Item : {managerForcePathWait_, managerStart_, managerProgress_, managerCancel_, managerRetry_}) ManagerButtons->addWidget(Item);
+    for (auto* Item : {managerForcePathWait_, managerStart_, managerRespond_, managerRetry_}) ManagerButtons->addWidget(Item);
     SelectedRows->addLayout(ManagerButtons);
     SelectedRows->addStretch();
     managerDetails_->setWidget(Selected);
@@ -777,12 +781,19 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
         Item->setObjectName(Name);
         return Item;
     };
+    managerProgress_ = Action(tr("진행 창 열기(&V)"), "hc.jobs.managerProgress", [this] { showProgress(false); });
+    managerCancel_ = Action(tr("작업 취소(&C)"), "hc.jobs.managerCancel", [this] { controlSelected(false); });
+    for (auto* Item : {managerProgress_, managerCancel_}) {
+        Item->setShortcut(QKeySequence::mnemonic(Item->text()));
+        manager_->addAction(Item);
+    }
+    Menu->addSeparator();
     queueUp_ = Action(tr("선택 작업 위로"), "hc.jobs.queueUp", [this] { reorderSelected(-1); });
     queueDown_ = Action(tr("선택 작업 아래로"), "hc.jobs.queueDown", [this] { reorderSelected(1); });
     managerForeground_ = Action(tr("선택 작업을 전경으로"), "hc.jobs.foreground", [this] { showProgress(); });
     Menu->addSeparator();
     for (const auto& [Control, Text] : std::initializer_list<std::pair<JobControl, QString>>{
-        {JobControl::Pause, tr("모두 일시 정지")}, {JobControl::Resume, tr("일시 정지 모두 해제")}, {JobControl::Cancel, tr("모든 작업 취소")}})
+        {JobControl::Pause, tr("모두 일시 중지")}, {JobControl::Resume, tr("일시 중지 모두 해제")}, {JobControl::Cancel, tr("모든 작업 취소")}})
         Action(Text, "hc.jobs.all." + QString::number(static_cast<int>(Control)), [this, Control] { controlAll(Control); });
     Menu->addSeparator();
     Action(tr("이름 변경 이력"), "hc.jobs.renameHistory", [this] { hc::ui::RenameHistoryDialog History(this, manager_); History.exec(); });
@@ -814,7 +825,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     connect(CloseManager, &QPushButton::clicked, manager_, &QDialog::hide);
     connect(managerOpen_, &QPushButton::toggled, managerDetails_, &QWidget::setVisible);
     connect(startQueue_, &QPushButton::clicked, this, [this] { controlAll(JobControl::Start); });
-    connect(managerProgress_, &QPushButton::clicked, this, [this] { showProgress(false); });
+    connect(managerRespond_, &QPushButton::clicked, managerProgress_, &QAction::trigger);
     connect(managerStart_, &QPushButton::clicked, this, [this] {
         const auto Result = scheduler_.Control({selectedId()}, JobControl::Start);
         if (!Result.HasValue()) hc::ui::MessageDialog::warning(manager_, tr("대기열 시작 실패"), hc::ui::ErrorText(Result.Failure()));
@@ -832,7 +843,6 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     connect(forcePathWait_, &QPushButton::clicked, this, ForcePathWait);
     connect(managerRetry_, &QPushButton::clicked, this, [this] { retrySelected(); });
     connect(managerPause_, &QPushButton::clicked, this, [this] { controlSelected(true); });
-    connect(managerCancel_, &QPushButton::clicked, this, [this] { controlSelected(false); });
     connect(jobList_, &QTreeWidget::itemDoubleClicked, this, [this] { showProgress(false); });
     connect(jobList_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem* Item) {
         if (Item) jobs_->setCurrentIndex(jobs_->findData(Item->data(0, Qt::UserRole)));
@@ -845,10 +855,10 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     connect(queueList_->model(), &QAbstractItemModel::rowsMoved, this, [this] { applyQueueOrder(); });
     connect(filter_, &QTabBar::currentChanged, this, [this] { updateManager(); updateSelection(); });
     connect(search_, &QLineEdit::textChanged, this, [this] { updateManager(); updateSelection(); });
-    const std::array<QWidget*, 14> FocusOrder{concurrency_, filter_, search_, jobList_, queueList_, managerOpen_,
-        managerBlocker_, managerForcePathWait_, managerStart_, managerProgress_, managerPause_, managerCancel_, managerRetry_, startQueue_};
+    const std::array<QWidget*, 13> FocusOrder{concurrency_, filter_, search_, jobList_, queueList_,
+        managerBlocker_, managerForcePathWait_, managerStart_, managerRespond_, managerRetry_, managerOpen_, startQueue_, managerPause_};
     for (size_t Index = 1; Index < FocusOrder.size(); ++Index) QWidget::setTabOrder(FocusOrder[Index - 1], FocusOrder[Index]);
-    QWidget::setTabOrder(startQueue_, More);
+    QWidget::setTabOrder(managerPause_, More);
     QWidget::setTabOrder(More, CloseManager);
     manager_->installEventFilter(this);
     updateManagerLayout();
@@ -1236,7 +1246,7 @@ void FileJobUi::PresentConversion(hc::media::MediaDialog *Host, const std::strin
     };
     auto *Background = Button(tr("백그라운드 (F2)"));
     Background->setShortcut(QKeySequence(hc::defaults::AuxiliaryShortcut("background")));
-    auto *Pause = Button(tr("일시 정지"));
+    auto *Pause = Button(tr("일시 중지"));
     auto *Cancel = Button(tr("취소"));
     auto Prompt = std::make_shared<QPointer<hc::ui::FileJobInteraction>>();
     auto *Timer = new QTimer(Host);
@@ -1299,7 +1309,7 @@ void FileJobUi::PresentConversion(hc::media::MediaDialog *Host, const std::strin
             (*Prompt)->show();
         }
         Pause->setEnabled(!End && S.state_ != JobState::WaitingForUser);
-        Pause->setText(S.state_ == JobState::Paused ? tr("계속") : tr("일시 정지"));
+        Pause->setText(S.state_ == JobState::Paused ? tr("계속") : tr("일시 중지"));
         Background->setEnabled(!End);
         Cancel->setText(End ? tr("닫기") : tr("취소"));
         if (End)
@@ -1644,14 +1654,13 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     const bool Visible = Snapshot && !Selected.isEmpty() && Selected.toStdString() == Snapshot->id_;
     managerStart_->setEnabled(Visible && acceptsControl(*Snapshot, JobControl::Start));
     managerStart_->setVisible(managerStart_->isEnabled());
-    managerProgress_->setVisible(Visible && !Snapshot->deferred_);
-    managerProgress_->setText(Visible && Snapshot->state_ == JobState::WaitingForUser ? tr("응답하기(&V)") : tr("진행 창(&V)"));
+    managerProgress_->setEnabled(Visible && !Snapshot->deferred_);
+    managerRespond_->setVisible(Visible && Snapshot->state_ == JobState::WaitingForUser && !Snapshot->cancelRequested_);
     managerForeground_->setEnabled(Visible && !Snapshot->deferred_ && !Snapshot->foreground_ && !IsTerminal(Snapshot->state_));
     managerPause_->setEnabled(Visible && (acceptsControl(*Snapshot, JobControl::Pause) || acceptsControl(*Snapshot, JobControl::Resume)));
     managerPause_->setVisible(managerPause_->isEnabled());
     managerPause_->setText(pause_->text());
     managerCancel_->setEnabled(Visible && acceptsControl(*Snapshot, JobControl::Cancel));
-    managerCancel_->setVisible(managerCancel_->isEnabled());
     managerRetry_->setEnabled(Visible && canRetry(Snapshot->id_));
     managerRetry_->setVisible(managerRetry_->isEnabled() || (Visible && preparingRetry_ == Snapshot->id_));
     const bool Resume = Visible && results_.contains(Snapshot->id_) && hc::remote::panel::resumable(results_.at(Snapshot->id_));
@@ -1668,7 +1677,9 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     auto* SelectedCard = managerDetails_->findChild<QGroupBox*>("hc.jobs.selectedGroup");
     SelectedCard->setTitle(tr("선택 작업"));
     const bool OnPeer = Visible && Snapshot->external_;
-    managerDetails_->findChild<QLabel*>("hc.jobs.key0")->setText(OnPeer ? tr("실행 위치") : tr("보낸 크기"));
+    auto* FirstKey = managerDetails_->findChild<QLabel*>("hc.jobs.key0");
+    FirstKey->setMinimumWidth(OnPeer ? 88 : 80);
+    FirstKey->setText(OnPeer ? tr("실행 위치") : tr("보낸 크기"));
     managerDetails_->findChild<QLabel*>("hc.jobs.key1")->setText(OnPeer ? tr("처리한 크기") : tr("지난 시간"));
     managerDetails_->findChild<QLabel*>("hc.jobs.key5")->setText(tr("끊기면"));
     selectionSummary_->show();
@@ -1696,7 +1707,9 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
 
     QStringList Lines{QString::fromStdString(Snapshot->metadata_.label_), JobStatusText(*Snapshot)};
     const JobEndpoints Paths(Snapshot->metadata_);
-    const bool Transfer = Snapshot->metadata_.kind_ == JobKind::Copy || Snapshot->metadata_.kind_ == JobKind::Move;
+    const bool Transfer = Snapshot->metadata_.kind_ == JobKind::Copy || Snapshot->metadata_.kind_ == JobKind::Move
+        || (Paths.peer_ && !OnPeer && (Snapshot->metadata_.kind_ == JobKind::Extract || Snapshot->metadata_.kind_ == JobKind::ArchiveCreate
+            || Snapshot->metadata_.kind_ == JobKind::ArchiveSeparate || Snapshot->metadata_.kind_ == JobKind::IsoCreate || Snapshot->metadata_.kind_ == JobKind::ArchiveAdd));
     const bool Network = OnPeer || (Transfer && (Paths.wfx_ || Paths.peer_ || !Paths.connection_.isEmpty()));
     QStringList Hints;
     QString File;
@@ -1728,7 +1741,7 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
         File = QDir::fromNativeSeparators(File).section('/', -1);
         if (!File.isEmpty()) SelectedCard->setTitle(QString(File).replace('&', "&&"));
         Bar->hide();
-        if (!Paths.upload_) managerDetails_->findChild<QLabel*>("hc.jobs.key0")->setText(tr("받은 크기"));
+        if (!Paths.upload_) FirstKey->setText(tr("받은 크기"));
         if (Paths.wfx_) managerDetails_->findChild<QLabel*>("hc.jobs.key5")->setText(tr("취소하면"));
     }
     if (!Paths.source_.isEmpty()) Lines.append(tr("원본  %1").arg(Paths.source_));
@@ -1813,7 +1826,7 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     }
     else if (Unseen(*Snapshot)) {}
     else if (Snapshot->state_ == JobState::Paused) Lines.append(tr("재개하면 남은 작업을 이어 실행합니다."));
-    else if (Snapshot->pauseRequested_) Lines.append(tr("안전한 시점에 일시 정지합니다."));
+    else if (Snapshot->pauseRequested_) Lines.append(tr("안전한 시점에 일시 중지합니다."));
     else if (Snapshot->deferred_) Lines.append(tr("선택 작업 시작 또는 대기열 시작으로 실행하세요."));
     else if (Snapshot->state_ == JobState::WaitingForUser) Lines.append(tr("응답하기를 눌러 처리 방법을 선택하세요."));
     else if (Snapshot->wait_.reason_ == JobWaitReason::BackgroundLimit)
@@ -1951,7 +1964,7 @@ void FileJobUi::updateSelection()
     const bool Active = Valid && !IsTerminal(Snapshot.state_);
     forcePathWait_->setVisible(Valid && acceptsControl(Snapshot, JobControl::ForcePathWait));
     pause_->setEnabled(Active && !Snapshot.cancelRequested_ && Snapshot.state_ != JobState::WaitingForUser);
-    pause_->setText(Snapshot.state_ == JobState::Paused ? tr("재개(&P)") : Snapshot.pauseRequested_ ? tr("일시 정지 요청 해제(&P)") : tr("일시 정지(&P)"));
+    pause_->setText(Snapshot.state_ == JobState::Paused ? tr("재개(&P)") : Snapshot.pauseRequested_ ? tr("일시 중지 요청 해제(&P)") : tr("일시 중지(&P)"));
     if (managerPause_) updateManagerSelection(Valid ? &Snapshot : nullptr);
     cancel_->setEnabled(Valid && (!Active || !Snapshot.cancelRequested_));
     cancel_->setText(Active ? tr("취소(&C)") : tr("닫기(&C)"));
@@ -2205,7 +2218,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     if (Remaining.isEmpty()) Remaining = QStringLiteral("—");
     const auto Now = IsTerminal(Snapshot.state_) ? Snapshot.updated_ : std::chrono::steady_clock::now();
     const auto Elapsed = Snapshot.submitted_ == std::chrono::steady_clock::time_point{} ? 0LL : std::chrono::duration_cast<std::chrono::seconds>(Now - Snapshot.submitted_).count();
-    const auto RateText = ArchiveCreation&&Snapshot.state_==JobState::Paused?tr("일시 정지"):Bytes ? fm::ui::TransferGraph::formatRate(Rate) : QLocale().toString(Rate, 'f', 1) + (Mode == RateMode::Files ? tr(" 파일/초") : tr(" 항목/초"));
+    const auto RateText = ArchiveCreation&&Snapshot.state_==JobState::Paused?tr("일시 중지"):Bytes ? fm::ui::TransferGraph::formatRate(Rate) : QLocale().toString(Rate, 'f', 1) + (Mode == RateMode::Files ? tr(" 파일/초") : tr(" 항목/초"));
     metrics_->setText((Mode == RateMode::None ? QString{} : tr("속도 %1   ").arg(RateText))
         + (ArchiveCreation ? tr("현재 단계 남은 시간 %1   경과 %2") : tr("남은 시간 %1   경과 %2")).arg(Remaining, DurationText(Elapsed)));
     // Counter digits and rate units change continuously; only available width
@@ -2754,6 +2767,8 @@ bool FileJobUi::blocksClosing() const
 
 bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
 {
+    if (Object == concurrency_ && (Event->type() == QEvent::Show || Event->type() == QEvent::FontChange))
+        concurrency_->setFixedHeight(qMax(32, concurrency_->fontMetrics().height() + 12));
     if (Object == manager_ && Event->type() == QEvent::Resize) updateManagerLayout();
     if (managerDetails_ && Object == managerDetails_->widget()
         && (Event->type() == QEvent::Show || Event->type() == QEvent::FontChange || Event->type() == QEvent::StyleChange)) {

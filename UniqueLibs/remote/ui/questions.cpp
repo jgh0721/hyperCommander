@@ -101,14 +101,14 @@ namespace hc::remote::ui
             Grid->setColumnMinimumWidth(0, 96);
             Grid->setColumnStretch(1, 1);
             auto Field = [&](int Row, QString Title, int Index, bool Pin = false) {
-                Grid->addWidget(label(Title, false, Token::Fg2), Row, 0);
+                auto *Caption = label(Title, false, Token::Fg2);
+                Caption->setWordWrap(false);
+                Grid->addWidget(Caption, Row, 0);
                 auto *L = label(Index == 7 ? KeyType(M.value(Index).toString()) : M.value(Index).toString(), false,
                                 Changed && Row ? Token::Danger : Token::Fg);
                 if (Pin)
                 {
-                    auto Font = fm::style::monoFont(15);
-                    Font.setPixelSize(15);
-                    L->setFont(Font);
+                    L->setFont(fm::style::monoFontDelta(2));
                 }
                 L->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
                 Grid->addWidget(L, Row, 1);
@@ -214,9 +214,9 @@ namespace hc::remote::ui
         namespace Glyph = fm::ui::glyph;
         const auto Mark = Changed ? Glyph::Warning : First ? Glyph::Server : Otp ? Glyph::Key : Glyph::Lock;
         auto *Footer = hc::ui::ApplyDialogFrame(
-            D, hc::ui::DialogFrameOptions{{}, Name.isEmpty() ? Host : Name + " · " + Host, Mark, true, true, false});
+            D, hc::ui::DialogFrameOptions{{}, Name.isEmpty() ? Host : Name + " · " + Host, Mark, true, true, false, true});
         auto Button = [&](QString Text, bool Left = false, bool Main = false) {
-            auto *B = new QPushButton(Text);
+            auto *B = new hc::ui::ConnectionButton(Text);
             B->setAccessibleName(Text.remove('&'));
             B->setAutoDefault(false);
             if (Left)
@@ -242,7 +242,10 @@ namespace hc::remote::ui
                 Remove->setToolTip(M.value(7).toInteger() == 2 ? knownHosts()
                                                                : QObject::tr("연결 관리에서 저장된 지문을 확인하세요."));
             QObject::connect(Remove, &QPushButton::clicked, D, [=] { Forget(D, M.value(4).toString()); });
-            QObject::connect(Button(QObject::tr("닫기(&C)"), false, true), &QPushButton::clicked, D, &QDialog::reject);
+            auto *Close = Button(QObject::tr("닫기(&C)"), false, true);
+            Close->setDefault(true);
+            Close->setFocus(Qt::OtherFocusReason);
+            QObject::connect(Close, &QPushButton::clicked, D, &QDialog::reject);
         }
         else
         {
@@ -283,7 +286,8 @@ namespace hc::remote::ui
                     Answered(Reply);
             });
         }
-        D->resize(640, First || Changed ? 334 : 320);
+        const int Width = qMax(640, D->minimumSizeHint().width());
+        D->resize(Width, qMax(First || Changed ? 334 : 320, D->heightForWidth(Width)));
         return D;
     }
 

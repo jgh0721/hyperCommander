@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "creationJob.hpp"
+#include "commonLibs/operations/remotePath.hpp"
+#include "commonLibs/operations/directoryPreparation.hpp"
+#include "UniqueLibs/scratchSession.hpp"
 #include "HyperCommanderBuiltInPlugin/SevenZip/zipxVolumes.hpp"
 #include "UniqueLibs/nativeFilePath.hpp"
 #include "creationSettings.hpp"
@@ -135,7 +138,8 @@ public:
                 ++group_;
                 return Step;
             }
-            auto Reader = MakeNativeReadProvider(Plan.destination_.kind_); writer_ = MakeNativeWritableStorage(Plan.destination_.kind_, Reader);
+            writer_ = request_.outputWriter_;
+            if (!writer_) writer_ = MakeNativeWritableStorage(Plan.destination_.kind_, MakeNativeReadProvider(Plan.destination_.kind_));
             auto Existing = writer_->Inspect(Plan.destination_, Context.operation_); if (!Existing.HasValue()) return failed(Existing.Failure());
             expected_ = {};
             if (Existing.Value()) {
@@ -152,6 +156,7 @@ public:
             if (!Context.answer_ || Context.answer_->choice_ == InteractionChoice::Cancel) return failed({ErrorCategory::Cancelled, "archive-create-replacement-cancelled"});
             if (Context.answer_->choice_ == InteractionChoice::Skip) {
                 keepSources();
+                cleanStage();
                 auto Step = progress("출력 건너뛰기");
                 Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Skipped};
                 ++group_; phase_ = Phase::Initialize;
@@ -178,19 +183,25 @@ public:
                 return Step;
             }
             if (Context.answer_->choice_ != InteractionChoice::Replace) return failed({ErrorCategory::InvalidRequest, "archive-create-invalid-answer"});
+            if (!parts_.empty()) {
+                ++index_;
+                phase_ = Phase::CheckParts;
+                return progress("분할 파일 확인");
+            }
             phase_ = Phase::CreateStage;
         }
         if (phase_ == Phase::CreateStage) {
-            const auto DestinationParent = QFileInfo(QString::fromStdString(Plan.destination_.root_)).absolutePath();
+            const bool Across = request_.outputWriter_ || RemoteFile(request_.value_.sourceRoot_);
+            const auto DestinationParent = Across ? scratch::Session::Current().Path() : QFileInfo(QString::fromStdString(Plan.destination_.root_)).absolutePath();
             const auto Root = QDir::toNativeSeparators(DestinationParent.left(3)).toStdWString();
             const bool Remote = Plan.destination_.kind_ == LocatorKind::Smb || GetDriveTypeW(Root.c_str()) == DRIVE_REMOTE;
-            const auto LocalTemp = QDir::tempPath();
+            const auto LocalTemp = Across ? DestinationParent : QDir::tempPath();
             const auto TempRoot = QDir::toNativeSeparators(LocalTemp.left(3)).toStdWString();
             const bool AutoStage = !qEnvironmentVariableIsSet("HC_ARCHIVE_LOCAL_STAGE");
             localBuild_ = Remote && (AutoStage || qEnvironmentVariableIntValue("HC_ARCHIVE_LOCAL_STAGE") == 1)
                 && TempRoot.size() == 3 && TempRoot[1] == ':' && GetDriveTypeW(TempRoot.c_str()) == DRIVE_FIXED;
             // Never put a plaintext intermediate on a destination share.
-            const bool PrivateStage = secret_.has_value();
+            const bool PrivateStage = Across || secret_.has_value();
             if (PrivateStage) {
                 if (TempRoot.size() != 3 || TempRoot[1] != ':' || GetDriveTypeW(TempRoot.c_str()) != DRIVE_FIXED)
                     return failed({ErrorCategory::Unavailable, "archive-create-staging-directory"});
@@ -203,6 +214,14 @@ public:
                     const auto Bytes = Entry.source_.entry_.size_;
                     if (Available < 4096 || Bytes > uint64_t((Available - 4096) / 2)) { localBuild_ = false; break; }
                     Available -= qint64(Bytes * 2) + 4096;
+                }
+            }
+            if (Across) {
+                auto Free = QStorageInfo(LocalTemp).bytesAvailable();
+                for (const auto& Entry : Plan.entries_) {
+                    const auto Copies = (RemoteFile(Entry.source_.entry_.locator_) ? 1 : 0) + (request_.value_.volumeBytes_ ? 4 : 1);
+                    if (Free < 0 || Entry.source_.entry_.size_ > uint64_t(Free / Copies)) return failed({ErrorCategory::Unavailable, "win32:112"});
+                    Free -= qint64(Entry.source_.entry_.size_) * Copies;
                 }
             }
             temp_ = std::make_shared<native::TemporaryDirectory>(localBuild_ ? LocalTemp : DestinationParent, ".hc-archive-");
@@ -258,12 +277,16 @@ public:
         if (phase_ == Phase::PrepareInputs) {
             if (copy_) {
                 auto Inner = Context; Inner.committing_ = innerCommitting_; Inner.operation_.writeCheckpoint_ = {};
-                auto Step = copy_->Advance(Inner); innerCommitting_ = Step.next_ == JobState::Committing; Step.item_.reset();
+                auto Step = copy_->Advance(Inner); innerCommitting_ = Step.next_ == JobState::Committing;
+                const auto Incomplete = [](const auto& Item) { return Item.status_ != ItemOutcome::Status::Completed; };
+                if (Step.next_ == JobState::Failed || Step.next_ == JobState::Cancelled) return Step;
+                if ((Step.item_ && Incomplete(*Step.item_)) || std::ranges::any_of(Step.items_, Incomplete))
+                    return failed({ErrorCategory::Unavailable, "archive-create-sources-kept-incomplete"});
+                Step.item_.reset(); Step.items_.clear(); Step.replaceItem_.reset();
                 if (Step.next_ == JobState::Completed && phase_ != Phase::RemoveSources) {
                     auto Errors = copy_->Finalize(JobState::Completed); copy_.reset(); if (!Errors.empty()) return failed(Errors.front());
-                    ++index_; return progress("입력 파일 준비");
+                    index_ += batchSize_; return progress("입력 파일 준비");
                 }
-                if (Step.next_ == JobState::Failed || Step.next_ == JobState::Cancelled) return Step;
                 if (Step.next_ == JobState::Committing) Step.next_ = JobState::Running;
                 if (Step.progress_ && index_ < Plan.entries_.size()) Step.progress_->currentItem_ = currentPaths_[Plan.entries_[index_].member_.toStdString()]; return Step;
             }
@@ -274,8 +297,22 @@ public:
                     if (!QDir().mkpath(Path)) return failed({ErrorCategory::Unavailable, "archive-create-staging-mkdir"}); ++index_; return progress("입력 파일 준비");
                 }
                 FileOperationRequest Copy; Copy.sources_ = {Entry.source_};
+                batchSize_ = 1;
+                const auto Folder = QFileInfo(Path).absolutePath();
+                // 같은 폴더에 원래 이름으로 받을 파일들은 복사 엔진이 함께 읽는다.
+                if (RemoteFile(Entry.source_.entry_.locator_) && QFileInfo(Path).fileName().toStdString() == Entry.source_.entry_.name_) {
+                    while (batchSize_ < 256 && index_ + batchSize_ < Plan.entries_.size()) {
+                        const auto& Next = Plan.entries_[index_ + batchSize_];
+                        const auto File = QFileInfo(Plan.inputPaths_[index_ + batchSize_]);
+                        if (Next.source_.entry_.directory_ || !RemoteFile(Next.source_.entry_.locator_) || File.absolutePath() != Folder
+                            || File.fileName().toStdString() != Next.source_.entry_.name_) break;
+                        Copy.sources_.push_back(Next.source_);
+                        ++batchSize_;
+                    }
+                }
                 const auto StageKind = localBuild_ ? LocatorKind::Local : Plan.destination_.kind_;
-                Copy.destination_ = {StageKind, QFileInfo(Path).absolutePath().toStdString()}; Copy.destinationName_ = QFileInfo(Path).fileName().toStdString();
+                Copy.destination_ = {StageKind, Folder.toStdString()};
+                if (batchSize_ == 1) Copy.destinationName_ = QFileInfo(Path).fileName().toStdString();
                 Copy.destinationWriter_ = MakeNativeWritableStorage(StageKind, MakeNativeReadProvider(StageKind));
                 Copy.createParents_ = true; Copy.maxDepth_ = 1;
                 auto Prepared = PrepareFileOperation(std::move(Copy), Context.operation_); if (!Prepared.HasValue()) return failed(Prepared.Failure());
@@ -358,7 +395,28 @@ public:
                 return Step;
             }
             if (!Prepared.HasValue()) return failed(Prepared.Failure()); prepared_ = std::move(Prepared.Value());
-            if (request_.value_.format_ == "zipx" && request_.creator_.descriptor_.kind_ == plugins::ArchiveCreatorKind::BuiltinSevenZip
+            if (request_.outputWriter_ && request_.value_.volumeBytes_) {
+                const auto Name = QString::fromUtf8(QByteArray::fromPercentEncoding(QByteArray::fromStdString(Plan.destination_.root_).split('/').last()));
+                const QDir Folder(temp_->FilePath("volumes"));
+                if (!IsSafeArchiveName(Name) || !QDir().mkpath(Folder.path())) return failed({ErrorCategory::Unavailable, "zipx-volume-stage"});
+                auto Parts = plugins::PrepareZipxSet(prepared_.path_, {LocatorKind::Local, Folder.filePath(Name).toStdString()}, {}, request_.value_.volumeBytes_, Context.operation_);
+                if (!Parts.HasValue()) return failed(Parts.Failure());
+                auto Saved = Parts.Value()->Commit(Context.operation_);
+                if (!Saved.HasValue()) return failed(Saved.Failure());
+                auto Names = Folder.entryList(QDir::Files);
+                if (!Names.removeOne(Name)) return failed({ErrorCategory::Unavailable, "zipx-volume-stage"});
+                const auto Parent = DirectoryPreparation::ParentOf(Plan.destination_);
+                for (const auto& Piece : Names) {
+                    auto At = Parent;
+                    At.root_ += "/" + RemoteComponent(Piece.toStdString());
+                    parts_.push_back({Folder.filePath(Piece), std::move(At), {}});
+                }
+                // 마지막 조각에 있는 파일 목록은 앞 조각을 모두 올린 뒤에만 보인다.
+                parts_.push_back({Folder.filePath(Name), Plan.destination_, expected_});
+                index_ = 0; phase_ = Phase::CheckParts;
+                return progress("분할 압축 검증 완료");
+            }
+            if (!request_.outputWriter_ && request_.value_.format_ == "zipx" && request_.creator_.descriptor_.kind_ == plugins::ArchiveCreatorKind::BuiltinSevenZip
                 && (request_.value_.volumeBytes_ || expected_.exists_)) {
                 auto Published = plugins::PrepareZipxSet(prepared_.path_, Plan.destination_, expected_, request_.value_.volumeBytes_, Context.operation_);
                 if (!Published.HasValue() && Published.Failure().code_ == "zipx-volume-collision") {
@@ -377,16 +435,41 @@ public:
                 index_ = 0; phase_ = Phase::Recheck;
                 return progress("분할 압축 검증 완료");
             }
-            auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(prepared_.path_).size());
+            phase_ = Phase::BeginSave;
+        }
+        if (phase_ == Phase::CheckParts) {
+            if (index_ + 1 < parts_.size()) {
+                auto& Piece = parts_[index_];
+                auto Existing = writer_->Inspect(Piece.target_, Context.operation_);
+                if (!Existing.HasValue()) return failed(Existing.Failure());
+                if (Existing.Value()) {
+                    if (Existing.Value()->directory_) return failed({ErrorCategory::InvalidRequest, "archive-create-output-is-directory"});
+                    Piece.expected_ = {true, Existing.Value()->id_.revision_};
+                    phase_ = Phase::Conflict;
+                    JobStep Step{JobState::WaitingForUser};
+                    Step.interaction_ = InteractionRequest{"", InteractionKind::Overwrite,
+                        QObject::tr("기존 파일을 작성·검증 후 교체합니다.").toStdString(), {InteractionChoice::Replace, InteractionChoice::Skip, InteractionChoice::Cancel},
+                        Existing.Value()->id_, {}, Piece.target_.root_};
+                    return Step;
+                }
+                ++index_;
+                return progress("분할 파일 확인");
+            }
+            index_ = 0; phase_ = Phase::BeginSave;
+        }
+        if (phase_ == Phase::BeginSave) {
+            const auto& File = parts_.empty() ? prepared_.path_ : parts_[part_].path_;
+            const auto& Target = parts_.empty() ? Plan.destination_ : parts_[part_].target_;
+            auto WriteContext = Context.operation_; WriteContext.expectedWriteBytes_ = uint64_t(QFileInfo(File).size());
             WriteContext.producingContent_ = !localBuild_;
             if (localBuild_) {
-                file_ = std::make_unique<QFile>(prepared_.path_);
+                file_ = std::make_unique<QFile>(File);
                 if (!file_->open(QIODevice::ReadOnly)) return failed({ErrorCategory::Unavailable, "archive-create-prepared-open"});
                 preparedBytes_ = file_->size();
                 if (preparedBytes_ < 0) return failed({ErrorCategory::Unavailable, "archive-create-prepared-size"});
                 WriteContext.expectedWriteBytes_ = uint64_t(preparedBytes_);
             }
-            auto Session = writer_->BeginWrite(Plan.destination_, expected_, WriteContext); if (!Session.HasValue()) return failed(Session.Failure());
+            auto Session = writer_->BeginWrite(Target, parts_.empty() ? expected_ : parts_[part_].expected_, WriteContext); if (!Session.HasValue()) return failed(Session.Failure());
             output_ = std::move(Session.Value());
             if (localBuild_) { phase_ = Phase::Save; return progress("대상 볼륨에 저장"); }
             auto Adopted = output_->AdoptContent({prepared_.path_.toStdString(), temp_}, WriteContext);
@@ -430,13 +513,21 @@ public:
         Context.operation_.pinPublishedFile_ = request_.value_.deleteSources_ && !keepSources_;
         auto Committed = output_->Commit(Context.operation_);
         if (!Committed.HasValue()) return failed(Committed.Failure());
-        if (Context.operation_.pinPublishedFile_) {
+        if (request_.outputWriter_ && Context.operation_.pinPublishedFile_) {
+            if (Committed.Value().destinationIdentity_.empty()) return failed({ErrorCategory::Unavailable, "archive-create-published-file-unpinned"});
+            published_.emplace_back(parts_.empty() ? Plan.destination_ : parts_[part_].target_, Committed.Value().destinationIdentity_);
+        } else if (Context.operation_.pinPublishedFile_) {
             if (Committed.Value().destinationLease_)
                 destinations_.push_back(std::move(Committed.Value().destinationLease_));
             else
                 cleanup_.push_back({ErrorCategory::Unavailable, "archive-create-published-file-unpinned"});
         }
         cleanup_.insert(cleanup_.end(), Committed.Value().cleanupErrors_.begin(), Committed.Value().cleanupErrors_.end());
+        if (!parts_.empty() && ++part_ < parts_.size()) {
+            output_.reset();
+            phase_ = Phase::BeginSave;
+            return progress("다음 분할 파일 저장");
+        }
         auto Step = progress("출력 생성 완료"); Step.item_ = ItemOutcome{Serialize(Plan.destination_), ItemOutcome::Status::Completed}; Step.item_->destinationCommitted_ = true;
         output_.reset(); cleanStage();
         ++group_; phase_ = Phase::Initialize;
@@ -456,7 +547,7 @@ public:
         cleanStage();
         destinations_.clear();
         if (elapsed_.isValid()) {
-            constexpr const char* Names[] = {"admission", "plan", "initialize", "conflict", "stage", "inputs", "directory-metadata", "build", "save", "recheck", "commit", "remove-sources"};
+            constexpr const char* Names[] = {"admission", "plan", "initialize", "conflict", "stage", "inputs", "directory-metadata", "build", "check-parts", "begin-save", "save", "recheck", "commit", "remove-sources"};
             static_assert(std::size(Names) == size_t(Phase::RemoveSources) + 1);
             for (size_t I = 0; I < std::size(Names); ++I)
                 if (phaseNs_[I]) qInfo() << "archive job step entry" << Names[I] << "us" << phaseNs_[I] / 1000;
@@ -470,10 +561,11 @@ private:
     std::optional<size_t> claimedGroup_;
     size_t totalOutputs_ = 0;
     std::optional<Error> aheadFailure_;
-    enum class Phase { Admission, Plan, Initialize, Conflict, CreateStage, PrepareInputs, DirectoryMetadata, Build, Save, Recheck, Commit, RemoveSources };
+    enum class Phase { Admission, Plan, Initialize, Conflict, CreateStage, PrepareInputs, DirectoryMetadata, Build, CheckParts, BeginSave, Save, Recheck, Commit, RemoveSources };
 
     void cleanStage()
     {
+        parts_.clear(); part_ = 0;
         prepared_ = {};
         if (!temp_) return;
         const auto Path = temp_->Path().toStdString();
@@ -523,11 +615,22 @@ private:
 
     JobStep removeSource(OperationContext Context)
     {
+        // 다른 PC의 파일은 핸들로 고정할 수 없어 삭제 직전에 게시된 버전을 다시 확인한다.
+        if (!index_ && !published_.empty()) {
+            const auto& [At, Token] = published_.back();
+            auto Current = request_.outputWriter_->Inspect(At, Context);
+            if (!Current.HasValue()) return failed(Current.Failure());
+            if (!Current.Value() || !Current.Value()->id_.revision_ || Current.Value()->id_.revision_->token_ != Token)
+                return failed({ErrorCategory::StaleRevision, "save.changed"});
+            published_.pop_back();
+            return JobStep{JobState::Running};
+        }
         if (index_ == removals_.size()) return JobStep{JobState::Completed};
         const auto& Source = *removals_[index_];
         const auto Kind = Source.entry_.locator_.kind_;
         auto& Writer = removalWriters_[Kind];
-        if (!Writer) Writer = MakeNativeWritableStorage(Kind, Source.reader_);
+        if (!Writer) Writer = RemoteFile(Source.entry_.locator_) ? request_.removalWriter_ : MakeNativeWritableStorage(Kind, Source.reader_);
+        if (!Writer) return failed({ErrorCategory::AccessDenied, "save.denied"});
 
         Context.allowReadOnlyRemoval_ = true;
         auto Removed = Writer->Remove(Source.entry_, Context);
@@ -570,6 +673,10 @@ private:
     std::unique_ptr<CreationPlanner> planner_; std::vector<OutputPlan> outputs_; size_t group_ = 0, index_ = 0;
     std::shared_ptr<native::TemporaryDirectory> temp_; std::unique_ptr<IJobTask> copy_; bool innerCommitting_ = false;
     std::shared_ptr<plugins::IArchiveBackend> sevenZip_;
+    struct Part { QString path_; Locator target_; DestinationExpectation expected_; };
+    std::vector<Part> parts_;
+    std::vector<std::pair<Locator, std::string>> published_;
+    size_t batchSize_ = 1, part_ = 0;
     bool localBuild_ = false, volumeConflict_ = false;
     qint64 preparedBytes_ = 0;
     bool keepSources_ = false;
@@ -628,6 +735,8 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
     Request.value_.composition_.omitSelectedFolderRoot_ = Request.value_.composition_.OmitSelectedFolderRoot();
     // A retried job has no live lease over previously completed outputs.
     if (!Request.completedOutputs_.empty()) Request.value_.deleteSources_ = false;
+    if (RemoteFile(R.output_) != bool(Request.outputWriter_)) return Error{ErrorCategory::InvalidRequest, "archive-create-invalid-output"};
+    if (RemoteFile(R.sourceRoot_)) Context.fileCopyWorkers_ = 0;
     JobRequest Job; Job.correlationId_ = Request.value_.correlationId_; Job.operation_ = Context;
     Job.deferred_ = Request.value_.schedule_ == plugins::ArchiveCreateSchedule::Queued;
     if (Request.value_.composition_.separateArchives_ && !Request.selection_) {
@@ -651,7 +760,11 @@ Result<PreparedJob> PrepareCreation(CreateJobRequest Request, OperationContext C
         : Request.value_.format_ == "iso" ? JobKind::IsoCreate : JobKind::ArchiveCreate;
     JobLanes Sources;
     if (Request.value_.composition_.separateArchives_ && !Request.value_.deleteSources_) Sources = {Job.resourceLanes_, Job.readLanes_};
-    return PreparedJob{std::move(Job), std::make_unique<CreateTask>(std::move(Request), std::move(Sources), std::move(Secret))};
+    auto Writer = Request.outputWriter_;
+    const auto Folder = R.composition_.separateArchives_ ? R.output_ : DirectoryPreparation::ParentOf(R.output_);
+    std::unique_ptr<IJobTask> Task = std::make_unique<CreateTask>(std::move(Request), std::move(Sources), std::move(Secret));
+    if (Writer) Task = std::make_unique<DirectoryPreparation>(Folder, std::move(Writer), std::move(Task));
+    return PreparedJob{std::move(Job), std::move(Task)};
 }
 CreateJobRequest RetryCreation(CreateJobRequest Request, const JobResult& Result)
 {

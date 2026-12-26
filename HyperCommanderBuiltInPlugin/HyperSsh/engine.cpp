@@ -7,6 +7,7 @@
 #include <libssh/sftp.h>
 #include <fcntl.h>
 #include <map>
+#include <optional>
 #include <array>
 #include <set>
 #include <thread>
@@ -659,28 +660,36 @@ namespace
                 ~Finish() { SetEvent(done_); }
             };
             Finish StopRelay{Done.event_};
-            std::jthread Timer([&] {
-                HANDLE Wait[]{Done.event_, C->wake};
-                auto Limit = budget(C, GetTickCount64() + 30000);
-                for (;;)
+            // Short requests normally finish without running a timeout callback.
+            struct Watch
+            {
+                HANDLE done_, wake_;
+                SOCKET socket_;
+                HcSftpRequest *request_;
+                HANDLE wait_ = nullptr;
+                static void CALLBACK expired(void *Data, BOOLEAN TimedOut)
                 {
-                    auto V = WaitForMultipleObjects(C->wake ? 2 : 1, Wait, FALSE, Limit);
-                    if (V == WAIT_OBJECT_0)
-                        return;
-                    if (V == WAIT_TIMEOUT && R->idleRemaining)
+                    auto &W = *static_cast<Watch *>(Data);
+                    HANDLE Events[]{W.done_, W.wake_};
+                    while (TimedOut && W.request_->idleRemaining)
                     {
-                        auto Left = R->idleRemaining(R->context);
-                        if (Left > 0)
-                        {
-                            Limit = DWORD(Left);
-                            continue;
-                        }
+                        auto Left = W.request_->idleRemaining(W.request_->context);
+                        if (Left <= 0) break;
+                        auto Result = WaitForMultipleObjects(W.wake_ ? 2 : 1, Events, FALSE, DWORD(Left));
+                        if (Result == WAIT_OBJECT_0) return;
+                        TimedOut = Result == WAIT_TIMEOUT;
                     }
-                    shutdown(H.local_.fd_, SD_BOTH);
-                    return;
+                    if (WaitForSingleObject(W.done_, 0) != WAIT_OBJECT_0) shutdown(W.socket_, SD_BOTH);
                 }
-            });
-            Finish StopTimer{Done.event_};
+                ~Watch()
+                {
+                    SetEvent(done_);
+                    if (wait_) UnregisterWaitEx(wait_, INVALID_HANDLE_VALUE);
+                }
+            } Timer{Done.event_, C->wake, H.local_.fd_, R};
+            if (!RegisterWaitForSingleObject(&Timer.wait_, C->wake ? C->wake : Done.event_, Watch::expired, &Timer,
+                                             budget(C, GetTickCount64() + 30000), WT_EXECUTEONLYONCE))
+                return SSH_FX_CONNECTION_LOST;
             int Status = E.files_.run(S, *R);
             auto Channel = E.files_.session_ ? E.files_.session_->channel : nullptr;
             if (!ssh_is_connected(S) || (Channel && (!ssh_channel_is_open(Channel) || ssh_channel_is_eof(Channel))) ||

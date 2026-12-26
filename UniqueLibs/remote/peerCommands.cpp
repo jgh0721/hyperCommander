@@ -3,6 +3,7 @@
 
 /// 고유 라이브러리
 #include "panelSessions.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 /// 플랫폼/프레임워크 헤더파일
 #include <QAction>
 #include <QCborArray>
@@ -31,12 +32,14 @@ namespace hc::remote::panel
     {
         if (!IsPeer(At) || !ChangesFiles(Command))
             return {};
+        if (Command == "hc.archive.extract" || ((Command == "hc.archive.create" || Command == "hc.iso.create") && At.kind_ != storage::LocatorKind::Archive))
+            return {};
         if (const auto Denied = ReadOnlyReason(At); !Denied.isEmpty())
             return Denied;
-        if (At.kind_ != storage::LocatorKind::Archive || Command == "hc.archive.extract")
+        if (At.kind_ != storage::LocatorKind::Archive)
             return {};
         // 압축 파일 하나의 항목은 그 PC가 지운다. 압축 속 압축은 받아 온 사본이라 고쳐도 그 PC에 남지 않는다.
-        return Command == "hc.file.delete" && At.nesting_.size() == 1 ? QString()
+        return (Command == "hc.file.delete" || Command == "hc.file.move") && At.nesting_.size() == 1 ? QString()
             : QObject::tr("다른 PC의 압축 파일 안에서는 이 명령을 쓸 수 없습니다. 압축을 푼 뒤 바꾸세요.");
     }
 
@@ -77,6 +80,58 @@ namespace hc::remote::panel
             return {};
         const auto First = ParsePath("hc://" + Pc + '/');
         return First ? Within(*First, Path, {}) : std::nullopt;
+    }
+
+    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial)
+    {
+        const auto From = IsPeer(Source) ? Id(Source) : QString();
+        const auto Current = IsPeer(Initial) ? Id(Initial) : From;
+        ResolvePc Resolver;
+        Resolver.path_ = [From, Current](const QString &Input, const QString &Native) {
+            PcDestination Result;
+            Result.path_ = Native;
+            const auto Text = QDir::fromNativeSeparators(Input);
+            std::optional<Location> Target;
+            if (!Native.isEmpty()) {
+                if (From.isEmpty() || QDir::isAbsolutePath(Text)) return Result;
+                Target = OnPc(From, Native);
+            } else if (Text.contains(":/")) {
+                Target = PcPath(Text, Current);
+            }
+            if (!Target || Target->kind_ != storage::LocatorKind::Plugin || Path(*Target).section('/', 3, 3).isEmpty()) {
+                Result.path_.clear();
+                Result.error_ = QObject::tr("내 PC는 D:\\폴더, 다른 PC는 등록한 이름과 경로를 함께 입력하세요. 예: 작업실 PC D:\\폴더");
+                return Result;
+            }
+            Result.id_ = Id(*Target);
+            Result.same_ = From == Result.id_;
+            Result.name_ = PcLabel(Result.id_);
+            Result.path_ = QDir::fromNativeSeparators(PcFolder(*Target));
+            Result.error_ = ReadOnlyReason(*Target);
+            return Result;
+        };
+        // 패널을 열지 않고 입력한 PC는 권한을 처음 확인하는 동안 수락을 보류한다.
+        Resolver.check_ = [Pending = std::make_shared<QMap<QString, bool>>()](const QString &Key, QObject *Owner, std::function<void()> Refresh) -> QString {
+            auto &Connections = Sessions::Shared();
+            if (Key.isEmpty() || !Connections.links_.value(Key).features_.isEmpty()) return {};
+            if (Pending->value(Key)) return QObject::tr("%1에 연결할 수 없습니다. 연결 상태를 확인하세요.").arg(PcLabel(Key));
+            if (!Pending->contains(Key)) {
+                Pending->insert(Key, false);
+                Connections.links_[Key].peer_ = true;
+                auto *Reply = new QFutureWatcher<Frame>(Owner);
+                QObject::connect(Reply, &QFutureWatcherBase::finished, Owner, [Reply, Key, Refresh, Pending] {
+                    Reply->deleteLater();
+                    auto &Links = Sessions::Shared();
+                    if (Reply->future().resultCount()) Links.Permit(Key, Reply->result());
+                    if (Links.links_.value(Key).features_.isEmpty()) Pending->insert(Key, true);
+                    else Pending->remove(Key);
+                    Refresh();
+                });
+                Reply->setFuture(Connections.Ensure(hc::settings::Paths().directory_)->Submit({"peer.status", Key, 0, 10000}).result_);
+            }
+            return QObject::tr("%1에 파일을 저장할 수 있는지 확인하고 있습니다.").arg(PcLabel(Key));
+        };
+        return Resolver;
     }
 
     std::vector<storage::Locator> ChangedFolders(const JobMetadata &Meta)

@@ -3,6 +3,13 @@
 #include "commonLibs/operations/providerInteractionTask.hpp"
 #include "commonLibs/operations/directoryPreparation.hpp"
 #include "commonLibs/plugins/archiveVolumeNames.hpp"
+#include "commonLibs/operations/remotePath.hpp"
+#include "nativeWritableStorage.hpp"
+#include "storageProviders.hpp"
+#include "scratchSession.hpp"
+#include <QStorageInfo>
+#include <QTemporaryDir>
+#include <QSet>
 #include <QDir>
 #include <QFileInfo>
 
@@ -54,7 +61,10 @@ Result<Locator> ExtractTarget(const ExtractRequest& Request, const EntrySnapshot
         const auto Name = QFileInfo(QString::fromStdString(Source.name_)).completeBaseName();
         if (Name.isEmpty() || Name == "." || Name == ".." || Name.contains('/') || Name.contains('\\'))
             return Error{ErrorCategory::InvalidRequest, "extract-folder-name"};
-        Target.root_ = QDir(QString::fromStdString(Target.root_)).filePath(Name).toStdString();
+        if (RemoteFile(Target)) {
+            if (!WindowsLeaf(Name.toStdString())) return Error{ErrorCategory::InvalidRequest, "extract-folder-name"};
+            Target.root_ += "/" + RemoteComponent(Name.toStdString());
+        } else Target.root_ = QDir(QString::fromStdString(Target.root_)).filePath(Name).toStdString();
     }
     return Target;
 }
@@ -91,6 +101,7 @@ public:
             }
             request_.selection_.reset();
         }
+        if (!received_ && request_.sourceRoot_.root_.starts_with("hc://")) return receive(std::move(Context));
         if (!protectedPaths_) {
             auto Paths = std::make_shared<std::set<std::string>>();
             for (const auto& Input : request_.archives_) {
@@ -105,7 +116,7 @@ public:
         const auto& Source = request_.archives_[archive_];
         if (!inputs_) {
             inputs_ = ArchiveInputs(Source.entry_.locator_);
-            if (request_.sourceRoot_.kind_ == LocatorKind::Plugin)
+            if (!received_ && request_.sourceRoot_.kind_ == LocatorKind::Plugin)
                 inputs_->writes_.push_back(FileOperationLane(request_.sourceRoot_));
             JobStep Step{JobState::Preparing};
             Step.nextLanes_ = *inputs_;
@@ -194,6 +205,8 @@ public:
         else {
             FileOperationRequest Copy; Copy.sources_ = std::move(entries_); Copy.destination_ = target_; Copy.destinationWriter_ = request_.writer_;
             Copy.copyOptions_.metadata_ = request_.preserveTime_;
+            Copy.destinationName_ = request_.destinationName_; Copy.copyOptions_.verify_ = request_.verify_;
+            Copy.bytesPerSecondLimit_ = request_.bytesPerSecondLimit_;
             Copy.preservePaths_ = request_.preservePaths_; Copy.includePattern_ = request_.includePattern_;
             Copy.protectedInputPaths_ = protectedPaths_;
             Copy.conflict_ = request_.conflict_; Copy.createParents_ = true; Copy.elevation_ = request_.elevation_; Copy.maxEntries_ = Context.operation_.EnumerationLimit();
@@ -206,10 +219,126 @@ public:
     }
     std::vector<Error> Finalize(JobState State) override {
         if (inner_) { auto Errors = inner_->Finalize(State); cleanup_.insert(cleanup_.end(), Errors.begin(), Errors.end()); inner_.reset(); }
-        cursor_.reset(); reader_.reset(); pin_.reset(); return cleanup_;
+        cursor_.reset(); reader_.reset(); pin_.reset(); entries_.clear();
+        if (stage_ && !stage_->remove()) cleanup_.push_back({ErrorCategory::Unavailable, "archive-create-staging-cleanup"});
+        stage_.reset(); return cleanup_;
     }
 private:
     JobStep failed(Error Error) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Error); return Step; }
+    // 한 번에 고른 조각은 한 세트로 묶는다. 다른 압축 파일의 조각은 받지 않는다.
+    static QString volumeKey(const QString& Name) {
+        const auto Volume = plugins::ParseArchiveVolumeName(Name);
+        return (Volume.firstName_.isEmpty() ? Name : Volume.firstName_).toCaseFolded();
+    }
+    JobStep receive(JobStepContext Context) {
+        if (!stage_) {
+            auto& Archives = request_.archives_;
+            if (Archives.empty() || !Archives.front().reader_) return failed({ErrorCategory::InvalidRequest, "extract-empty-selection"});
+            auto Reader = Archives.front().reader_;
+            if (request_.sourceRoot_.kind_ == LocatorKind::Archive) {
+                auto Outer = request_.sourceRoot_;
+                Outer.kind_ = LocatorKind::Plugin; Outer.nesting_.clear();
+                auto Source = Reader->Resolve(Outer, Context.operation_).get();
+                if (!Source.HasValue()) return failed(Source.Failure());
+                for (const auto& Item : Archives) {
+                    const auto& At = Item.entry_.locator_;
+                    if (At.root_ != Outer.root_ || At.nesting_.size() != 1)
+                        return failed({ErrorCategory::Unsupported, "extract-unsafe-member"});
+                    if (Item.entry_.hints_.contains("virtualArchiveRoot")) continue;
+                    if (Item.entry_.id_.revision_ != Source.Value().id_.revision_)
+                        return failed({ErrorCategory::StaleRevision, "save.changed"});
+                    request_.members_[Outer.root_].push_back(At.nesting_.front().entry_);
+                }
+                Archives = {{std::move(Source.Value()), Reader, {}}};
+            }
+            stage_ = std::make_unique<QTemporaryDir>(scratch::Session::Current().Template("archive-extract"));
+            if (!stage_->isValid()) return failed({ErrorCategory::Unavailable, "archive-create-staging-directory"});
+            QSet<QString> Sets;
+            bool Siblings = false;
+            for (const auto& Source : Archives) {
+                const auto& E = Source.entry_;
+                if (E.directory_ || !RemoteFile(E.locator_) || (E.attributes_ & 0x400) || !WindowsLeaf(E.name_))
+                    return failed({ErrorCategory::InvalidRequest, "extract-native-archive-file-required"});
+                const auto Name = QString::fromStdString(E.name_);
+                const auto Key = volumeKey(Name);
+                Siblings |= plugins::IsArchiveVolumeName(Name) || Key.endsWith(".zip") || Key.endsWith(".zipx") || Key.endsWith(".rar");
+                Sets.insert(Key);
+            }
+            FileOperationRequest Copy;
+            Copy.sources_ = Archives;
+            Copy.bytesPerSecondLimit_ = request_.bytesPerSecondLimit_;
+            if (Siblings) {
+                const auto Folder = DirectoryPreparation::ParentOf(Archives.front().entry_.locator_);
+                auto Cursor = Reader->Enumerate(Folder, Context.operation_).get();
+                if (!Cursor.HasValue()) return failed(Cursor.Failure());
+                QSet<QString> Seen;
+                for (const auto& Input : Archives) Seen.insert(QString::fromStdString(Input.entry_.name_).toCaseFolded());
+                for (;;) {
+                    auto Page = Cursor.Value()->Next(256, Context.operation_).get();
+                    if (!Page.HasValue()) return failed(Page.Failure());
+                    for (auto& E : Page.Value().entries_) {
+                        const auto Name = QString::fromStdString(E.name_).toCaseFolded();
+                        if (E.directory_ || Seen.contains(Name)) continue;
+                        const auto Volume = plugins::ParseArchiveVolumeName(Name);
+                        if (!Sets.contains(volumeKey(Name)) && (Volume.alternateName_.isEmpty() || !Sets.contains(Volume.alternateName_.toCaseFolded()))) continue;
+                        if ((E.attributes_ & 0x400) || !WindowsLeaf(E.name_) || Copy.sources_.size() >= Context.operation_.EnumerationLimit())
+                            return failed({ErrorCategory::InvalidRequest, "extract-unsafe-member"});
+                        Seen.insert(Name);
+                        Copy.sources_.push_back({std::move(E), Reader, {}});
+                    }
+                    if (Page.Value().end_) break;
+                    if (Page.Value().entries_.empty()) return failed({ErrorCategory::Unavailable, "extract-list-no-progress"});
+                }
+                Sets.clear();
+                std::erase_if(Archives, [&](const auto& Source) {
+                    const auto Key = volumeKey(QString::fromStdString(Source.entry_.name_));
+                    if (Sets.contains(Key)) return true;
+                    Sets.insert(Key); return false;
+                });
+            }
+            auto Free = QStorageInfo(stage_->path()).bytesAvailable();
+            for (const auto& Input : Copy.sources_) {
+                if (Free < 0 || Input.entry_.size_ > uint64_t(Free)) return failed({ErrorCategory::Unavailable, "win32:112"});
+                Free -= qint64(Input.entry_.size_);
+            }
+            Copy.destination_ = {LocatorKind::Local, stage_->path().toStdString()};
+            Copy.destinationWriter_ = MakeNativeWritableStorage(LocatorKind::Local, MakeNativeReadProvider(LocatorKind::Local));
+            auto Prepared = PrepareFileOperation(std::move(Copy), Context.operation_);
+            if (!Prepared.HasValue()) return failed(Prepared.Failure());
+            inner_ = std::move(Prepared.Value().task_);
+            JobStep Start{JobState::Preparing};
+            Start.nextLanes_ = TakeJobLanes(Prepared.Value().request_);
+            return Start;
+        }
+        Context.operation_.writeCheckpoint_ = {};
+        auto Step = inner_->Advance(Context);
+        if (Step.next_ == JobState::Failed || Step.next_ == JobState::Cancelled) return Step;
+        const auto Incomplete = [](const auto& Item) { return Item.status_ != ItemOutcome::Status::Completed; };
+        if ((Step.item_ && Incomplete(*Step.item_)) || std::ranges::any_of(Step.items_, Incomplete))
+            return failed({ErrorCategory::Unavailable, "extract-selection-incomplete"});
+        Step.items_.clear(); Step.item_.reset(); Step.replaceItem_.reset();
+        if (Step.next_ != JobState::Completed) return Step;
+        auto Errors = inner_->Finalize(JobState::Completed);
+        inner_.reset();
+        if (!Errors.empty()) return failed(Errors.front());
+        auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+        for (auto& Input : request_.archives_) {
+            const auto Path = stage_->filePath(QString::fromStdString(Input.entry_.name_)).toStdString();
+            auto Local = Reader->Resolve({LocatorKind::Local, Path}, Context.operation_).get();
+            if (!Local.HasValue()) return failed(Local.Failure());
+            if (auto Members = request_.members_.extract(Input.entry_.locator_.root_); !Members.empty()) {
+                Members.key() = Path;
+                request_.members_.insert(std::move(Members));
+            }
+            Input = {std::move(Local.Value()), Reader, {}};
+        }
+        received_ = true;
+        Step.next_ = JobState::Preparing;
+        Step.nextLanes_.emplace();
+        return Step;
+    }
+    std::unique_ptr<QTemporaryDir> stage_;
+    bool received_ = false;
     ExtractRequest request_;
     void addInputs(JobLanes& Lanes) const {
         Lanes.reads_ = inputs_->reads_; // The inner copy reads members of this same archive.
@@ -232,8 +361,9 @@ private:
 Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Context) {
     if (!IsValidCopyPattern(Request.includePattern_) || !Request.writer_ || !Request.readers_ || (Request.archives_.empty() && !Request.selection_)
         || (Request.selection_ && (!Request.selection_->Provider() || !Request.selection_->Count() || !Request.archives_.empty()))
-        || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)
-        || !QDir::isAbsolutePath(QString::fromStdString(Request.destination_.root_))) return Error{ErrorCategory::InvalidRequest, "invalid-extract-request"};
+        || (!(RemoteFile(Request.destination_) && Request.destination_.root_.starts_with("hc://"))
+            && ((Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)
+                || !QDir::isAbsolutePath(QString::fromStdString(Request.destination_.root_))))) return Error{ErrorCategory::InvalidRequest, "invalid-extract-request"};
     PreparedJob Out; Out.request_.operation_ = Context; Out.request_.maxItemResults_ = Context.EnumerationLimit();
     Out.request_.metadata_ = {QObject::tr("파일 압축 해제").toStdString(), Request.sourceRoot_.root_, Request.destination_.root_, Request.separateFolders_ ? "extract; separate-folders" : "extract; shared-folder"};
     Out.request_.metadata_.kind_ = JobKind::Extract;

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "creationPlan.hpp"
+#include "commonLibs/operations/remotePath.hpp"
 
 #include <deque>
 #include <tuple>
@@ -22,7 +23,7 @@ QString NativePath(QString Value)
 Locator Child(Locator Parent, const std::string& Name)
 {
     auto& Path = Parent.kind_ == LocatorKind::Archive ? Parent.nesting_.back().entry_ : Parent.root_;
-    if (!Path.ends_with('/') && !Path.ends_with('\\')) Path += '/'; Path += Name; return Parent;
+    if (!Path.ends_with('/') && !Path.ends_with('\\')) Path += '/'; Path += RemoteFile(Parent) ? RemoteComponent(Name) : Name; return Parent;
 }
 bool SameLocation(Locator Left, Locator Right)
 {
@@ -80,13 +81,14 @@ bool IsSafeArchiveName(const QString& Name)
 }
 bool SupportsArchiveSourceRemoval(const Locator& At, bool Directory, const plugins::ArchiveCompositionOptions& Options)
 {
-    return (At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) && At.nesting_.empty()
+    return (At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb || (RemoteFile(At) && At.root_.starts_with("hc://"))) && At.nesting_.empty()
         && (!Directory || (Options.preservePaths_ && Options.includeSubdirectories_));
 }
 Result<Unit> ValidateOutputLocation(const Locator& Output, const std::vector<OperationSource>& Sources)
 {
-    if ((Output.kind_ != LocatorKind::Local && Output.kind_ != LocatorKind::Smb) || !Output.nesting_.empty()
-        || Output.root_.find('\0') != std::string::npos || !QFileInfo(QString::fromStdString(Output.root_)).isAbsolute()) return Invalid("archive-create-invalid-output");
+    const bool Peer = RemoteFile(Output) && Output.root_.starts_with("hc://");
+    if ((!Peer && ((Output.kind_ != LocatorKind::Local && Output.kind_ != LocatorKind::Smb) || !QFileInfo(QString::fromStdString(Output.root_)).isAbsolute()))
+        || !Output.nesting_.empty() || Output.root_.find('\0') != std::string::npos) return Invalid("archive-create-invalid-output");
     const auto Target = NativePath(QString::fromStdString(Output.root_));
     for (const auto& Source : Sources) {
         if (!Source.reader_) return Invalid("archive-create-source-provider");
@@ -209,6 +211,7 @@ Result<Locator> SeparateArchiveOutput(const EntrySnapshot& Entry, Locator Direct
         if (Custom != Names.end()) return Invalid("archive-create-output-name-collision");
         FileName = Base + QString(" (%1).").arg(Suffix++) + Extension;
     }
+    if (RemoteFile(Directory)) return Child(Directory, FileName.toStdString());
     Directory.root_ = QDir(QString::fromStdString(Directory.root_)).filePath(FileName).toStdString();
     return Directory;
 }

@@ -143,6 +143,54 @@
 <context>
     <name>QObject</name>
     <message>
+        <source>일시 중지</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>일시 중지(&amp;P)</source>
+        <translation>&amp;Pause</translation>
+    </message>
+    <message>
+        <source>일시 중지 요청 해제(&amp;P)</source>
+        <translation>Withdraw &amp;pause request</translation>
+    </message>
+    <message>
+        <source>일시 중지 요청 중</source>
+        <translation>Pause requested</translation>
+    </message>
+    <message>
+        <source> · 일시 중지 요청 중</source>
+        <translation> · Pause requested</translation>
+    </message>
+    <message>
+        <source>대기열 · 일시 중지 요청됨</source>
+        <translation>Queued · Pause requested</translation>
+    </message>
+    <message>
+        <source>모두 일시 중지</source>
+        <translation>Pause all</translation>
+    </message>
+    <message>
+        <source>일시 중지 모두 해제</source>
+        <translation>Resume all</translation>
+    </message>
+    <message>
+        <source>안전한 시점에 일시 중지합니다.</source>
+        <translation>The job will pause when it is safe to do so.</translation>
+    </message>
+    <message>
+        <source>진행 창 열기(&amp;V)</source>
+        <translation>&amp;View progress</translation>
+    </message>
+    <message>
+        <source>작업 취소(&amp;C)</source>
+        <translation>&amp;Cancel job</translation>
+    </message>
+    <message>
+        <source>응답하기(&amp;V)</source>
+        <translation>&amp;View prompt</translation>
+    </message>
+    <message>
         <source>파일 없음</source>
         <translation>File missing</translation>
     </message>
@@ -1159,6 +1207,22 @@
     <message>
         <source>일반만</source>
         <translation>Plain only</translation>
+    </message>
+    <message>
+        <source>내 PC는 D:\폴더, 다른 PC는 등록한 이름과 경로를 함께 입력하세요. 예: 작업실 PC D:\폴더</source>
+        <translation>Use D:\Folder for this PC or enter the registered PC name and path, e.g. Studio PC D:\Folder.</translation>
+    </message>
+    <message>
+        <source>%1에 연결할 수 없습니다. 연결 상태를 확인하세요.</source>
+        <translation>Cannot connect to %1. Check the connection.</translation>
+    </message>
+    <message>
+        <source>%1에 파일을 저장할 수 있는지 확인하고 있습니다.</source>
+        <translation>Checking whether files can be saved to %1.</translation>
+    </message>
+    <message>
+        <source>다른 PC에서 연 압축 파일에는 그 PC의 파일만 추가할 수 있습니다.</source>
+        <translation>Only files from the same PC can be added to an archive opened on another PC.</translation>
     </message>
 </context>
 <context>
@@ -4338,6 +4402,88 @@ Same in %1 files</translation>
     <message>
         <source>화면 지우기</source>
         <translation>Clear screen</translation>
+    </message>
+</context>
+<context>
+    <name>QDialog</name>
+    <message>
+        <source>대상 폴더(&amp;D)</source>
+        <translation>&amp;Destination folder</translation>
+    </message>
+    <message>
+        <source>원본은 유지합니다. 파일 패턴은 세미콜론으로 구분합니다. 비밀번호가 필요하면 작업 중 입력을 요청합니다.</source>
+        <translation>The originals are kept. Separate file patterns with semicolons. You will be prompted for a password if required.</translation>
+    </message>
+    <message>
+        <source>%1에서 풉니다. 파일 내용은 내 PC로 오지 않습니다.</source>
+        <translation>Extracting on %1. File contents stay on that PC.</translation>
+    </message>
+    <message>
+        <source>압축 파일을 내 PC로 받아서 풉니다.</source>
+        <translation>The archive will be downloaded and extracted on this PC.</translation>
+    </message>
+    <message>
+        <source>%1의 압축 파일을 내 PC로 받아서 풀어 %2에 저장합니다.</source>
+        <translation>The archive from %1 will be extracted on this PC and the files saved to %2.</translation>
+    </message>
+    <message>
+        <source>내 PC에서 풀어 %1에 저장합니다.</source>
+        <translation>The archive will be extracted on this PC and the files saved to %1.</translation>
+    </message>
+    <message>
+        <source>저장 폴더(&amp;P)</source>
+        <translation>Save to &amp;folder</translation>
+    </message>
+    <message>
+        <source>%1에서 압축합니다. 파일 내용은 내 PC로 오지 않습니다.</source>
+        <translation>Creating the archive on %1. File contents stay on that PC.</translation>
+    </message>
+    <message>
+        <source>%1의 파일을 읽어 내 PC에서 압축합니다.</source>
+        <translation>Files from %1 will be archived on this PC.</translation>
+    </message>
+    <message>
+        <source>%1의 파일을 읽어 내 PC에서 압축한 뒤 %2에 저장합니다.</source>
+        <translation>Files from %1 will be archived on this PC and saved to %2.</translation>
+    </message>
+    <message>
+        <source>내 PC에서 압축한 뒤 %1에 저장합니다.</source>
+        <translation>The archive will be created on this PC and saved to %1.</translation>
+    </message>
+    <message>
+        <source>폴더 찾아보기</source>
+        <translation>Browse for folder</translation>
+    </message>
+    <message>
+        <source>%1에서 %2로 전송합니다.</source>
+        <translation>Transferring from %1 to %2.</translation>
+    </message>
+    <message>
+        <source>%1에서 내 PC로 전송합니다.</source>
+        <translation>Transferring from %1 to this PC.</translation>
+    </message>
+    <message>
+        <source>%1에서 실행합니다. 파일 내용은 내 PC로 오지 않습니다.</source>
+        <translation>Running on %1. File contents stay on that PC.</translation>
+    </message>
+    <message>
+        <source>여유 공간과 권한은 실행할 때 %1에서 확인합니다.</source>
+        <translation>Free space and permissions will be checked on %1 when the job starts.</translation>
+    </message>
+    <message>
+        <source>중단된 계획에서 아직 끝나지 않은 이름 변경을 이어서 실행합니다. 일시 중지한 작업은 작업 관리자에서 재개하세요.</source>
+        <translation>Continue unfinished renames from an interrupted plan. Resume paused jobs in the job manager.</translation>
+    </message>
+    <message>
+        <source>최대 100,000개를 계획합니다. 작업 관리자에서 일시 중지·취소할 수 있으며 이력은 재시작 후에도 유지됩니다. 중단된 작업은 이력에서 이어 실행하거나 원래 이름으로 복구하세요.</source>
+        <translation>Plan up to 100,000 renames. You can pause or cancel jobs in the job manager. History survives restarts and lets you continue interrupted jobs or restore the original names.</translation>
+    </message>
+</context>
+<context>
+    <name>QFavoriteDirConfigure</name>
+    <message>
+        <source>☰ 끌어서 순서 변경 · Alt+↑↓</source>
+        <translation>☰ Drag to reorder · Alt+↑↓</translation>
     </message>
 </context>
 </TS>

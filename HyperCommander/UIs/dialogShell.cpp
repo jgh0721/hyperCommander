@@ -562,6 +562,11 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     input_->lineEdit()->setObjectName(QStringLiteral("hc.operation.editor"));
     input_->lineEdit()->setAccessibleName(InputLabel->text()); InputLabel->setBuddy(input_->lineEdit());
     input_->setBrowseVisible(Request.nativeDestination_ && !Mkdir && !Rename);
+    if (Request.resolve_.path_) connect(input_, &fm::ui::PathEdit::browseRequested, this, [this] {
+        const auto At = Destination();
+        const auto Path = QFileDialog::getExistingDirectory(this, tr("폴더 찾아보기"), At.id_.isEmpty() ? At.path_ : QDir::homePath());
+        if (!Path.isEmpty()) input_->setPath(QDir::toNativeSeparators(Path + (Path.endsWith('/') ? QString{} : "/")));
+    });
     input_->setHistoryVisible(!Mkdir && !Rename && Request.nativeDestination_);
     input_->setHistory(Request.nativeDestination_ ? RecentTargets(Request.providerKey_) : QStringList{});
     input_->setPath(Request.nativeDestination_ ? QDir::toNativeSeparators(Request.initialValue_) : Request.initialValue_);
@@ -581,7 +586,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         targetMode_->setEnabled(Request.nativeDestination_ || OnPeer);
         if (!Request.nativeDestination_) targetMode_->setCurrentIndex(1);
         // 대상이 폴더인지 미리 확인하지 않으므로 다른 PC에서는 직접 고른다.
-        if (OnPeer) qobject_cast<QStandardItemModel*>(targetMode_->model())->item(0)->setEnabled(false);
+        if (OnPeer && !Request.resolve_.path_) qobject_cast<QStandardItemModel*>(targetMode_->model())->item(0)->setEnabled(false);
         if (Request.names_.size() != 1 || Request.manifestSelection_)
             qobject_cast<QStandardItemModel*>(targetMode_->model())->item(2)->setEnabled(false);
         targetMode_->setToolTip(tr("자동: 기존 폴더 안으로 복사하며, 파일 하나의 없는 대상은 새 이름으로 해석합니다. 끝이 \\ 또는 /이면 항상 폴더이며 없으면 만듭니다."));
@@ -718,7 +723,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         hc::ui::SelectRenameText(input_->lineEdit(), hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["renameSelectExtension"].toBool(hc::defaults::DefaultValue("options/renameSelectExtension").toBool()));
     }
     SetInitialInput(input_->lineEdit());
-    if (Request.nativeDestination_)
+    if (Request.nativeDestination_ && Request.computer_.isEmpty())
         InstallNativePathCompletion(input_->lineEdit(), Request.relativeBase_.isEmpty() ? Request.source_ : Request.relativeBase_,
             !Mkdir && (Rename || (!Request.manifestSelection_ && Request.names_.size() == 1)));
     validateInput();
@@ -859,11 +864,17 @@ bool FileOperationDialog::OpenCreatedFolder() const { return openCreated_ && ope
 bool FileOperationDialog::KeepStructure() const { return keepStructure_ && keepStructure_->isChecked(); }
 bool FileOperationDialog::Recycle() const { return recycle_ && recycle_->isEnabled() && recycle_->isChecked(); }
 bool FileOperationDialog::AllowReadOnly() const { return readonly_ && readonly_->isEnabled() && readonly_->isChecked(); }
-QString FileOperationDialog::ResolvedTarget() const
+remote::panel::PcDestination FileOperationDialog::Destination() const
 {
     const auto Value = QDir::fromNativeSeparators(Input());
-    if (!request_.nativeDestination_) return Value;
-    return QDir::toNativeSeparators(ResolveNativeDestination(Value, request_.relativeBase_.isEmpty() ? request_.source_ : request_.relativeBase_));
+    const auto Path = request_.nativeDestination_
+        ? ResolveNativeDestination(Value, request_.relativeBase_.isEmpty() ? request_.source_ : request_.relativeBase_) : Value;
+    return request_.resolve_.path_ ? request_.resolve_.path_(Value, Path) : remote::panel::PcDestination{{}, {}, Path};
+}
+QString FileOperationDialog::ResolvedTarget() const
+{
+    const auto At = Destination();
+    return request_.nativeDestination_ ? QDir::toNativeSeparators(At.Text()) : At.path_;
 }
 QStringList FileOperationDialog::RecentTargets(const QString& Provider)
 {
@@ -910,7 +921,28 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
     }
     if (Rename && QDir::cleanPath(Value) == QDir::cleanPath(request_.initialValue_)) { Valid = false; Error = tr("원본과 다른 이름을 입력하세요."); }
     const auto Target = ResolvedTarget();
-    const bool NativeTransfer = targetMode_ && request_.nativeDestination_;
+    auto At = Destination();
+    const bool Peer = !At.id_.isEmpty();
+    if (request_.resolve_.check_ && targetMode_) {
+        if (At.error_.isEmpty()) At.error_ = request_.resolve_.check_(At.id_, this, [this] { validateInput(); });
+        if (!At.error_.isEmpty()) { Valid = false; Error = At.error_; }
+        const QSignalBlocker Block(targetMode_);
+        auto* Auto = qobject_cast<QStandardItemModel*>(targetMode_->model())->item(0);
+        if (Peer && !targetMode_->currentIndex()) targetMode_->setCurrentIndex(1);
+        else if (!Peer && !Auto->isEnabled() && targetMode_->currentIndex() == 1) targetMode_->setCurrentIndex(0);
+        Auto->setEnabled(!Peer);
+        for (auto* Option : {acl_, streams_})
+            if (Option) Option->setEnabled(!Peer && request_.copyEngine_ && request_.nativeSource_);
+        const auto& From = request_.computer_;
+        if (!From.isEmpty()) sourceSummary_->setText(At.same_ ? tr("%1에서 실행합니다. 파일 내용은 내 PC로 오지 않습니다.").arg(From)
+            : Peer ? tr("%1에서 %2로 전송합니다.").arg(From, At.name_) : tr("%1에서 내 PC로 전송합니다.").arg(From));
+        if (Peer) {
+            targetSummary_->setText(tr("여유 공간과 권한은 실행할 때 %1에서 확인합니다.").arg(At.name_));
+            targetSummary_->setToolTip({});
+            probeTimer_->stop();
+        }
+    }
+    const bool NativeTransfer = targetMode_ && request_.nativeDestination_ && !Peer;
     const bool Inspected = inspectedTarget_ == Target && !targetKind_.isEmpty();
     const bool Pending = NativeTransfer && targetMode_->currentData() == "auto" && !Inspected && Valid;
     if (NativeTransfer && Inspected && Valid) {
@@ -959,12 +991,12 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
     updateOptionSummary();
     if (RefreshProbe && (!NativeTransfer || !Inspected)) {
         ++generation_;
-        if (probeTimer_ && request_.nativeDestination_ && !Target.isEmpty() && (!Rename || MovingName)) { targetSummary_->setText(tr("대상 볼륨 조회 중…")); probeTimer_->start(); }
+        if (probeTimer_ && request_.nativeDestination_ && !Peer && !Target.isEmpty() && (!Rename || MovingName)) { targetSummary_->setText(tr("대상 볼륨 조회 중…")); probeTimer_->start(); }
     }
 }
 void FileOperationDialog::probeTarget()
 {
-    if (targetWatcher_->isRunning() || stop_.stop_requested()) return;
+    if (targetWatcher_->isRunning() || stop_.stop_requested() || !Destination().id_.isEmpty()) return;
     const auto Target = ResolvedTarget();
     const bool Folder = !TargetIsName() && !request_.command_.endsWith("rename") && !request_.command_.endsWith("mkdir");
     targetWatcher_->setFuture(QtConcurrent::run([Target, Folder, Source = request_.source_, SourceName = request_.paths_.isEmpty() ? request_.names_.value(0) : request_.paths_.front(), NativeSource = request_.nativeSource_, Parts = PathParts(Input()), Mkdir = bool(plan_), Generation = generation_, Stop = stop_.get_token()] {
@@ -1048,17 +1080,17 @@ void FileOperationDialog::summarizeSource()
 
 
 namespace hc::ui {
-ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent, const QString& BaseDirectory, const QString& Computer)
+ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent, const QString& BaseDirectory, const QString& Computer, remote::panel::ResolvePc Resolve)
     : DialogShell(tr("파일 압축 해제"), Parent), baseDirectory_(BaseDirectory.isEmpty() ? Destination : BaseDirectory) {
     setObjectName("hc.archive.extract"); EnableCompactLayout(720);
-    SetSummary(InsideArchive ? tr("압축 파일 안에서 선택한 항목을 꺼냅니다.") : tr("선택한 압축 파일을 대상 폴더에 풉니다."));
+    computer_ = Computer; resolve_ = std::move(Resolve);
+    summaryText_ = InsideArchive ? tr("압축 파일 안에서 선택한 항목을 꺼냅니다.") : tr("선택한 압축 파일을 대상 폴더에 풉니다.");
     auto* Card = new QWidget(this); auto* Form = new QFormLayout(Card); Form->setContentsMargins(0,0,0,0); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); BodyLayout()->addWidget(Card);
     auto* Sources = new QLabel(Names.mid(0,3).join("\n") + (Names.size()>3 ? tr("\n외 %1개").arg(Names.size()-3) : QString{}), Card); Sources->setTextFormat(Qt::PlainText); Sources->setWordWrap(true); Sources->setToolTip(Names.join("\n")); Sources->setObjectName("hc.archive.extract.sources"); Form->addRow(tr("원본"), Sources);
     auto* PathRow = new QHBoxLayout; destination_ = new QLineEdit(QDir::toNativeSeparators(Destination), Card); hc::theme::BindCodeFont(destination_); destination_->setObjectName("hc.archive.extract.path"); destination_->setAccessibleName(tr("압축 해제 대상 폴더")); PathRow->addWidget(destination_, 1);
     auto* Browse = new fm::ui::Button(tr("찾아보기(&B)"), Card); Browse->setAutoDefault(false); PathRow->addWidget(Browse);
-    Browse->setVisible(Computer.isEmpty());
-    auto* DestinationLabel = new QLabel(Computer.isEmpty() ? tr("대상 폴더(&D)") : tr("%1의 폴더(&D)").arg(Computer), Card); DestinationLabel->setBuddy(destination_); Form->addRow(DestinationLabel, PathRow);
-    connect(Browse, &QPushButton::clicked, this, [this] { const auto Path = QFileDialog::getExistingDirectory(this, tr("압축 해제 대상 폴더"), this->Destination()); if (!Path.isEmpty()) destination_->setText(QDir::toNativeSeparators(Path)); });
+    auto* DestinationLabel = new QLabel(tr("대상 폴더(&D)"), Card); DestinationLabel->setBuddy(destination_); Form->addRow(DestinationLabel, PathRow);
+    connect(Browse, &QPushButton::clicked, this, [this] { const auto Path = QFileDialog::getExistingDirectory(this, tr("압축 해제 대상 폴더"), Target().id_.isEmpty() ? this->Destination() : QDir::homePath()); if (!Path.isEmpty()) destination_->setText(QDir::toNativeSeparators(Path)); });
     separate_ = new QCheckBox(tr("압축 파일 이름으로 각각 하위 폴더 만들기(&S)"), Card); separate_->setObjectName("hc.archive.extract.separate"); separate_->setChecked(!InsideArchive); separate_->setEnabled(!InsideArchive); Form->addRow(separate_);
     paths_ = new QCheckBox(tr("경로명도 파일과 함께 압축 해제하기(&U)"), Card); paths_->setObjectName("hc.archive.extract.paths"); paths_->setChecked(true); Form->addRow(paths_);
     overwrite_ = new QCheckBox(tr("기존 파일 덮어쓰기(&O)"), Card); overwrite_->setObjectName("hc.archive.extract.overwrite"); Form->addRow(overwrite_);
@@ -1070,23 +1102,34 @@ ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QStri
         accept();
     });
     auto* Resolved = new hc::qt::ElidedLabel(this); Resolved->setObjectName("hc.archive.extract.resolved"); BodyLayout()->addWidget(Resolved);
-    const auto UpdateResolved = [this, Resolved] { Resolved->SetText(tr("대상: %1").arg(QDir::toNativeSeparators(this->Destination()))); Resolved->setToolTip(tr("상대경로 기준: %1\n해석된 대상: %2").arg(QDir::toNativeSeparators(baseDirectory_),QDir::toNativeSeparators(this->Destination()))); };
+    const auto UpdateResolved = [this, Resolved] { Resolved->SetText(tr("대상: %1").arg(QDir::toNativeSeparators(this->Destination()))); Resolved->setToolTip(tr("상대경로 기준: %1\n해석된 대상: %2").arg((computer_.isEmpty() ? QString() : computer_ + ' ') + QDir::toNativeSeparators(baseDirectory_),QDir::toNativeSeparators(this->Destination()))); };
     connect(destination_, &QLineEdit::textChanged, this, UpdateResolved); UpdateResolved();
-    auto* Note = new QLabel(tr("원본은 유지합니다. 파일 패턴은 세미콜론으로 구분합니다. 암호가 필요하면 작업 중 입력을 요청합니다."), this); Note->setWordWrap(true); BodyLayout()->addWidget(Note); BodyLayout()->addStretch();
+    auto* Note = new QLabel(tr("원본은 유지합니다. 파일 패턴은 세미콜론으로 구분합니다. 비밀번호가 필요하면 작업 중 입력을 요청합니다."), this); Note->setWordWrap(true); BodyLayout()->addWidget(Note); BodyLayout()->addStretch();
     AcceptButton()->setText(tr("압축 해제(&X)")); connect(destination_, &QLineEdit::textChanged, this, [this] { validate(); });
     destination_->selectAll(); SetInitialInput(destination_); validate(); FitToContents();
     if (Computer.isEmpty()) InstallNativePathCompletion(destination_, baseDirectory_, false);
-    else SetSummary(tr("%1에서 풉니다. 파일 내용은 내 PC로 오지 않습니다.").arg(Computer));
 }
-QString ArchiveExtractDialog::Destination() const { return ResolveNativeDestination(destination_->text(), baseDirectory_); }
+
+remote::panel::PcDestination ArchiveExtractDialog::Target() const
+{
+    const auto Path = ResolveNativeDestination(destination_->text(), baseDirectory_);
+    return resolve_.path_ ? resolve_.path_(destination_->text(), Path) : remote::panel::PcDestination{{}, {}, Path};
+}
+QString ArchiveExtractDialog::Destination() const { return Target().Text(); }
 QString ArchiveExtractDialog::Conflict() const { return overwrite_->isChecked() ? QStringLiteral("replace") : QStringLiteral("ask"); }
 bool ArchiveExtractDialog::PreservePaths() const { return paths_->isChecked(); }
 QString ArchiveExtractDialog::IncludePattern() const { return pattern_->text().trimmed(); }
 bool ArchiveExtractDialog::SeparateFolders() const { return separate_->isChecked(); }
 void ArchiveExtractDialog::validate() {
-    const bool ValidPath = !Destination().isEmpty();
+    auto At = Target();
+    if (resolve_.check_ && At.error_.isEmpty()) At.error_ = resolve_.check_(At.id_, this, [this] { validate(); });
+    SetSummary(At.same_ ? tr("%1에서 풉니다. 파일 내용은 내 PC로 오지 않습니다.").arg(computer_)
+        : !computer_.isEmpty() ? (At.id_.isEmpty() ? tr("압축 파일을 내 PC로 받아서 풉니다.")
+            : tr("%1의 압축 파일을 내 PC로 받아서 풀어 %2에 저장합니다.").arg(computer_, At.name_))
+        : !At.id_.isEmpty() ? tr("내 PC에서 풀어 %1에 저장합니다.").arg(At.name_) : summaryText_);
+    const bool ValidPath = !At.path_.isEmpty() && At.error_.isEmpty();
     const bool ValidPattern = hc::operations::IsValidCopyPattern(IncludePattern().toStdString());
     const bool Valid = ValidPath && ValidPattern;
-    SetAcceptEnabled(Valid); SetMessage(Valid ? QString() : !ValidPath ? tr("대상 경로를 입력하세요. . · .. 상대경로는 현재 작업 폴더 기준입니다.") : tr("올바른 파일 패턴을 입력하세요. 예: *.*; *.txt; *.jpg"), !Valid);
+    SetAcceptEnabled(Valid); SetMessage(Valid ? QString() : !At.error_.isEmpty() ? At.error_ : !ValidPath ? tr("대상 경로를 입력하세요. . · .. 상대경로는 현재 작업 폴더 기준입니다.") : tr("올바른 파일 패턴을 입력하세요. 예: *.*; *.txt; *.jpg"), !Valid);
 }
 }

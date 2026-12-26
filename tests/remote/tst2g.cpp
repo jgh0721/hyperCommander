@@ -2,6 +2,7 @@
 #include "test.hpp"
 #include "harness.hpp"
 #include "loopback.hpp"
+#include "UniqueLibs/productDefaults.hpp"
 #include "UniqueLibs/remote/ui/connections.hpp"
 #include "UniqueLibs/remote/ui/import.hpp"
 #include <QtTest>
@@ -173,13 +174,23 @@ namespace
                 }));
             CHECK(Ask && Ask->parentWidget() == &Page);
             Ask->show();
+            Ask->activateWindow();
+            QTest::qWait(30);
+            CHECK(Ask->width() == 640);
+            CHECK(Ask->contentsMargins() == QMargins(1, 1, 1, 1));
+            auto *Footer = Ask->findChild<QWidget *>("hc.dialog.footer");
+            CHECK(Footer && Footer->height() == 64);
+            for (auto *B : Footer->findChildren<QPushButton *>())
+                CHECK(B->width() == B->fontMetrics().size(Qt::TextShowMnemonic, B->text()).width() + 34);
             for (auto *Label : Ask->findChildren<QLabel *>())
                 if (Label->text() == "stored" || Label->text() == "received" || Label->text() == "Verification code")
                     if (Changed || Type == "host.unknown")
-                        CHECK(Label->font().pixelSize() == 15);
+                        CHECK(QFontInfo(Label->font()).pixelSize() == 14);
             auto *Edit = Ask->findChild<QLineEdit *>("remote.input");
             if (Edit)
             {
+                CHECK(Ask->focusWidget() == Edit);
+                CHECK(Type != "auth.otp" || Edit->width() == 200);
                 QApplication::clipboard()->setText("fixture");
                 QTest::keyClick(Edit, Qt::Key_V, Qt::ControlModifier);
                 CHECK(Edit->text() == "fixture");
@@ -192,7 +203,18 @@ namespace
             if (Changed)
                 for (auto *B : Ask->findChildren<QPushButton *>())
                     CHECK(!B->text().contains("연결"));
-            QTest::keyClick(Ask.data(), Qt::Key_Escape);
+            if (Type == "host.unknown")
+            {
+                auto *Cancel = qobject_cast<QPushButton *>(Ask->focusWidget());
+                CHECK(Cancel && Cancel->isDefault() && Cancel->text().contains("취소"));
+                CHECK(!Ask->testAttribute(Qt::WA_KeyboardFocusChange));
+                QTest::keyClick(Cancel, Qt::Key_Tab);
+                CHECK(Ask->testAttribute(Qt::WA_KeyboardFocusChange));
+                QTest::keyClick(Ask.data(), Qt::Key_Return);
+                CHECK(Ask->result() == QDialog::Rejected && !Ask->isVisible());
+            }
+            else
+                QTest::keyClick(Ask.data(), Qt::Key_Escape);
             CHECK((!Edit || Edit->text().isEmpty()) && Replies == int(!Changed));
         }
         return 0;
@@ -353,5 +375,6 @@ int RemoteUiTests(int argc, char **argv)
     auto &Theme = fm::style::ThemeManager::instance();
     Theme.install(App);
     Theme.setDesign(fm::style::Design::PaperFluent);
+    Theme.setMonoFont(hc::defaults::MonoFontFamily, hc::defaults::MonoFontPx);
     return App.arguments().last() == "ui-unit" ? unit() : loop();
 }

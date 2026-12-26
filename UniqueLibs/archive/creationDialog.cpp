@@ -67,8 +67,10 @@ private:
 };
 }
 CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoot, QString Directory, uint64_t SelectionCount,
-    QWidget* Parent, const std::string& InitialFormat, std::vector<EntrySnapshot> SelectionEntries, QString Computer)
+    QWidget* Parent, const std::string& InitialFormat, std::vector<EntrySnapshot> SelectionEntries, QString Computer,
+    remote::panel::ResolvePc Resolve, bool ReadOnly)
     : QDialog(Parent), settingsRepository_(Settings), sourceRoot_(std::move(SourceRoot)), directory_(std::move(Directory)), computer_(std::move(Computer)),
+      resolve_(std::move(Resolve)), readOnly_(ReadOnly),
       catalog_(CreatorCatalog(Settings)), checked_(catalog_.size(), false), preferences_(CreationPreferences(Settings)),
       selection_(std::move(SelectionEntries)), selectionCount_(SelectionCount)
 {
@@ -87,10 +89,9 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     auto* Rows = new QVBoxLayout(Content); Rows->setContentsMargins(0,0,0,0); Rows->setSpacing(Compact ? 4 : 8);
     auto* Form = new QFormLayout; Form->setHorizontalSpacing(12); Form->setVerticalSpacing(Compact ? 3 : 6); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); Rows->addLayout(Form);
     auto* OutputRow = new QWidget(Content); auto* OutputLayout = new QHBoxLayout(OutputRow); OutputLayout->setContentsMargins(0, 0, 0, 0);
-    output_ = new QLineEdit(QDir::toNativeSeparators(directory_), OutputRow); hc::theme::BindCodeFont(output_); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
+    output_ = new QLineEdit((computer_.isEmpty() ? QString{} : computer_ + ' ') + QDir::toNativeSeparators(directory_), OutputRow); hc::theme::BindCodeFont(output_); output_->setObjectName("hc.archive.create.path"); output_->setAccessibleName(tr("저장 폴더")); OutputLayout->addWidget(output_, 1);
     auto* Browse = new QPushButton(tr("찾아보기…"), OutputRow); Browse->setAutoDefault(false); OutputLayout->addWidget(Browse);
-    Browse->setVisible(computer_.isEmpty());
-    outputLabel_ = new QLabel(computer_.isEmpty() ? tr("저장 폴더(&P)") : tr("%1의 폴더(&P)").arg(computer_), Content); outputLabel_->setBuddy(output_); Form->addRow(outputLabel_, OutputRow);
+    outputLabel_ = new QLabel(tr("저장 폴더(&P)"), Content); outputLabel_->setBuddy(output_); Form->addRow(outputLabel_, OutputRow);
     auto* NameRow = new QWidget(Content); auto* NameLayout = new QHBoxLayout(NameRow); NameLayout->setContentsMargins(0,0,0,0); NameLayout->setSpacing(8);
     filename_ = new QLineEdit(NameRow); filename_->setObjectName("hc.archive.create.filename"); filename_->setAccessibleName(tr("생성 파일명")); NameLayout->addWidget(filename_,1);
     auto* Restore = new QPushButton(tr("추천 이름 적용"), NameRow); Restore->setAutoDefault(false); Restore->setObjectName("hc.archive.create.recommend"); NameLayout->addWidget(Restore,0,Qt::AlignLeft);
@@ -230,7 +231,7 @@ CreationDialog::CreationDialog(settings::Repository& Settings, Locator SourceRoo
     connect(filesToggle_,&QPushButton::toggled,this,[this](bool Show){files_->setVisible(Show&&individual_->isChecked()&&selectionCount_>1);});
     connect(files_,&QTableWidget::cellChanged,this,[this]{validate();});
     connect(Restore,&QPushButton::clicked,this,[this]{filename_->setText(suggestedName());files_->setRowCount(0);refreshPreview();validate();});
-    connect(Browse,&QPushButton::clicked,this,[this]{const auto Path=QFileDialog::getExistingDirectory(this,tr("압축 파일을 저장할 폴더"),output_->text());if(!Path.isEmpty())output_->setText(QDir::toNativeSeparators(Path));});
+    connect(Browse,&QPushButton::clicked,this,[this]{const auto Path=QFileDialog::getExistingDirectory(this,tr("압축 파일을 저장할 폴더"),Target().id_.isEmpty() ? output_->text() : QDir::homePath());if(!Path.isEmpty())output_->setText(QDir::toNativeSeparators(Path));});
     const auto Initial=InitialFormat.empty()?preferences_["lastFormat"].toString(hc::defaults::DefaultValue("archiveCreation/lastFormat").toString()):QString::fromStdString(InitialFormat);
     auto Index=formats_->findData(Initial);if(Index<0)Index=0;formats_->blockSignals(true);formats_->setCurrentIndex(Index);formats_->blockSignals(false);
     filename_->setText(suggestedName());formatChanged();separateChanged();
@@ -424,9 +425,14 @@ void CreationDialog::separateChanged()
 {
     separate_ = individual_->isChecked();refreshPreview();validate();
 }
+remote::panel::PcDestination CreationDialog::Target() const
+{
+    const auto Path = ResolveArchiveDestination(output_->text(), directory_);
+    return resolve_.path_ ? resolve_.path_(output_->text(), Path) : remote::panel::PcDestination{{}, {}, Path};
+}
 QString CreationDialog::outputPath() const
 {
-    auto Path=ResolveArchiveDestination(output_->text(),directory_);if(Path.isEmpty()||individual_->isChecked())return Path;
+    auto Path=Target().path_;if(Path.isEmpty()||individual_->isChecked())return Path;
     return QDir(Path).filePath(filename_->text());
 }
 QString CreationDialog::updateProtection()
@@ -494,7 +500,9 @@ void CreationDialog::validate()
     else{std::set<QString> Names;for(int Row=0;Row<files_->rowCount();++Row){const auto Name=files_->item(Row,1)->text();if(!ValidName(Name)||!Names.insert(ArchivePathKey(Name)).second){Valid=false;Error=tr("생성 파일명이 올바르지 않거나 서로 겹칩니다.");}}}
     const ArchiveCompositionOptions Composition{paths_->isChecked(), recursive_->isChecked()};
     const bool UnknownSelection = selection_.size() < selectionCount_;
-    const bool Removable = (!UnknownSelection || SupportsArchiveSourceRemoval(sourceRoot_, true, Composition))
+    auto At = Target();
+    if (resolve_.check_ && At.error_.isEmpty()) At.error_ = resolve_.check_(At.id_, this, [this] { validate(); });
+    const bool Removable = !readOnly_ && !At.same_ && (!UnknownSelection || SupportsArchiveSourceRemoval(sourceRoot_, true, Composition))
         && std::ranges::all_of(selection_, [&](const EntrySnapshot& Entry) {
             return SupportsArchiveSourceRemoval(Entry.locator_, Entry.directory_, Composition);
         });
@@ -506,14 +514,21 @@ void CreationDialog::validate()
     deleteSources_->setToolTip(RemovalHint);
     deleteSources_->parentWidget()->setToolTip(RemovalHint);
     const auto Path = outputPath();
-    if (Path.isEmpty()) { Valid = false; Error = tr("저장할 경로를 입력하십시오."); }
+    if (!At.error_.isEmpty()) { Valid = false; Error = At.error_; }
+    else if (Path.isEmpty()) { Valid = false; Error = tr("저장할 경로를 입력하십시오."); }
     else if (!individual_->isChecked() && QFileInfo(Path).suffix().compare(extension(), Qt::CaseInsensitive)) { Valid = false; Error = tr("선택한 형식의 확장자 .%1을 사용하십시오.").arg(extension()); }
     const auto SecurityError = updateProtection();
     if (Valid && !SecurityError.isEmpty()) { Valid = false; Error = SecurityError; }
     error_->setText(Error); error_->setToolTip(Error); create_->setEnabled(Valid); queue_->setEnabled(Valid);
     configure_->setEnabled(creator_ >= 0 && checked_[creator_] && catalog_[creator_].available_ && !settingsUnsupported_
         && catalog_[creator_].descriptor_.configuration_ != ArchiveConfigurationKind::None && preferences_["schemaVersion"] == 1);
-    summary_->setText(value_ ? CreationSettingsSummary(*value_, format_) : tr("설정을 확인하십시오."));
+    auto Summary = value_ ? CreationSettingsSummary(*value_, format_) : tr("설정을 확인하십시오.");
+    const auto Where = At.same_ ? tr("%1에서 압축합니다. 파일 내용은 내 PC로 오지 않습니다.").arg(computer_)
+        : !computer_.isEmpty() ? (At.id_.isEmpty() ? tr("%1의 파일을 읽어 내 PC에서 압축합니다.").arg(computer_)
+            : tr("%1의 파일을 읽어 내 PC에서 압축한 뒤 %2에 저장합니다.").arg(computer_, At.name_))
+        : !At.id_.isEmpty() ? tr("내 PC에서 압축한 뒤 %1에 저장합니다.").arg(At.name_) : QString{};
+    if (!Where.isEmpty()) Summary = Where + ' ' + Summary;
+    summary_->setText(Summary);
 }
 void CreationDialog::configure()
 {
@@ -554,7 +569,7 @@ void CreationDialog::refreshPreview()
     filename_->parentWidget()->setVisible(!Multiple);filenameLabel_->setVisible(!Multiple);filesToggle_->setVisible(Multiple&&!selection_.empty());
     files_->setVisible(Multiple&&filesToggle_->isChecked());
     // 다른 PC에서 각각 압축하면 그 PC가 이름을 정한다.
-    if (!computer_.isEmpty()) files_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    if (!computer_.isEmpty()) files_->setEditTriggers(Target().same_ ? QAbstractItemView::NoEditTriggers : QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     if(files_->rowCount()!=int(selection_.size())){
         const QSignalBlocker Block(files_);files_->setRowCount(int(selection_.size()));std::set<QString> Names;
         for(int Row=0;Row<int(selection_.size());++Row){
@@ -565,8 +580,8 @@ void CreationDialog::refreshPreview()
     }
     QString Name=filename_->text();
     if(Multiple)Name=files_->rowCount()?files_->item(0,1)->text():tr("선택 항목 이름별 압축 파일");
-    const auto Folder=ResolveArchiveDestination(output_->text(),directory_);
-    auto Path=QDir::toNativeSeparators(QDir(Folder).filePath(Name));if(Multiple)Path+=tr(" 외 %1개").arg(selectionCount_-1);
+    const auto At = Target();
+    auto Path = (At.id_.isEmpty() ? QString{} : At.name_ + ' ') + QDir::toNativeSeparators(QDir(At.path_).filePath(Name));if(Multiple)Path+=tr(" 외 %1개").arg(selectionCount_-1);
     preview_->setText(tr("생성 파일 %1개 · %2").arg(individual_->isChecked()?selectionCount_:1).arg(Path));preview_->setToolTip(Path);
 }
 CreatorRuntime CreationDialog::Creator() const { return catalog_[creator_]; }

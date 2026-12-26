@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "UniqueLibs/remote/pcDestination.hpp"
 #include <QDialog>
 #include <QIcon>
 #include <QPointer>
@@ -98,8 +99,8 @@ private:
 };
 class ArchiveExtractDialog final : public DialogShell {
 public:
-    // Computer: 다른 PC에서 풀 때 그 PC의 이름. 대상은 그 PC의 'D:\폴더'이며 이 PC의 디스크는 읽지 않는다.
-    ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent = nullptr, const QString& BaseDirectory = {}, const QString& Computer = {});
+    ArchiveExtractDialog(const QStringList& Names, const QString& Destination, bool InsideArchive, QWidget* Parent = nullptr, const QString& BaseDirectory = {}, const QString& Computer = {}, remote::panel::ResolvePc Resolve = {});
+    remote::panel::PcDestination Target() const;
     QString Destination() const;
     QString Conflict() const;
     bool SeparateFolders() const;
@@ -108,7 +109,8 @@ public:
     bool Background() const { return background_; }
 private:
     void validate();
-    QString baseDirectory_;
+    QString baseDirectory_, computer_, summaryText_;
+    remote::panel::ResolvePc resolve_;
     QLineEdit* destination_;
     QLineEdit* pattern_;
     QCheckBox *separate_, *paths_, *overwrite_;
@@ -140,6 +142,7 @@ struct FileOperationDialogRequest
     // 휴지통에서 꺼낼 때: names_ 는 꺼낸 뒤의 이름이고, 디스크의 실제 경로와 보여 줄 위치 · 안내는 따로 준다.
     QStringList paths_;
     QString sourceText_, note_;
+    remote::panel::ResolvePc resolve_;
 };
 class FileOperationDialog final : public DialogShell
 {
@@ -149,6 +152,7 @@ public:
     ~FileOperationDialog() override;
     QString Conflict() const;
     QString ResolvedTarget() const;
+    remote::panel::PcDestination Destination() const;
     bool TargetIsName() const;
     bool Background() const { return background_; }
     bool PreserveMetadata() const;

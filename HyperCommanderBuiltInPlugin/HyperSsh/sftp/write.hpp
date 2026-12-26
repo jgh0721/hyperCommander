@@ -18,40 +18,7 @@ static std::string handle(sftp_file F)
 {
     return field({static_cast<const char *>(ssh_string_data(F->handle)), ssh_string_len(F->handle)});
 }
-int raw(char Kind, std::string Args)
-{
-    auto S = session_.get();
-    if (depth_ != 1 || sftp_server_version(S) != 3)
-        return SSH_FX_OP_UNSUPPORTED;
-    auto Id = word(++S->id_counter);
-    auto Packet = field(std::string(1, Kind) + Id + Args);
-    auto C = S->channel;
-    if (ssh_channel_write(C, Packet.data(), uint32_t(Packet.size())) != Packet.size())
-        return SSH_FX_CONNECTION_LOST;
-    auto read = [&](char *B, uint32_t N) {
-        while (N)
-        {
-            auto Got = ssh_channel_read(C, B, N, 0);
-            if (Got <= 0)
-                return false;
-            N -= Got;
-            B += Got;
-        }
-        return true;
-    };
-    uint32_t Size = 0;
-    if (!read(reinterpret_cast<char *>(&Size), 4))
-        return SSH_FX_CONNECTION_LOST;
-    Size = ntohl(Size);
-    if (Size < 9 || Size > 65536)
-        return SSH_FX_CONNECTION_LOST;
-    std::string Reply(Size, 0);
-    if (!read(Reply.data(), Size) || Reply[0] != SSH_FXP_STATUS || Reply.compare(1, 4, Id))
-        return SSH_FX_CONNECTION_LOST;
-    uint32_t Code = 0;
-    memcpy(&Code, Reply.data() + 5, 4);
-    return int(ntohl(Code));
-}
+#include "group.hpp"
 int append(HcSftpRequest &R, sftp_file F)
 {
     if (!R.data.data || R.data.size > 4194304 || R.offset > INT64_MAX - R.data.size)
@@ -167,6 +134,8 @@ int mutate(HcSftpRequest &R, const std::string &Path)
         return ok(sftp_mkdir(S, Path.c_str(), 0755));
     if (R.op == HC_SFTP_REMOVE)
         return ok(R.flags ? sftp_rmdir(S, Path.c_str()) : sftp_unlink(S, Path.c_str()));
+    if (R.op == HC_SFTP_PUBLISH)
+        return publish(R, Path, Other);
     if (R.op == HC_SFTP_RENAME && !Other.empty())
         return raw(SSH_FXP_RENAME, field(Path) + field(Other));
     if (R.op == HC_SFTP_REPLACE && !Other.empty())

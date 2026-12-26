@@ -246,7 +246,8 @@ private slots:
         auto Restore = qScopeGuard([&] { Theme.setDesign(fm::style::Design::Watercolor); });
         const auto Out = qEnvironmentVariable("HC_PASSWORD_CAPTURES");
         if (!Out.isEmpty()) QVERIFY(QDir().mkpath(Out));
-        hc::tests::CaptureFonts Look(!Out.isEmpty());
+        const bool Large = qEnvironmentVariableIsSet("HC_WFX_LARGE");
+        hc::tests::CaptureFonts Look(!Out.isEmpty(), Large ? 20 : 15);
         const auto OriginalScheme = Theme.scheme();
         auto RestoreScheme = qScopeGuard([&] { Theme.setScheme(OriginalScheme); });
         for(int Scheme=0; Scheme<(Out.isEmpty()?1:2); ++Scheme) {
@@ -273,12 +274,16 @@ private slots:
                 if (!Out.isEmpty()) {
                     Dialog->activateWindow();
                     QTest::qWait(30);
+                    if (Large) Dialog->grab().save(QDir(Out).filePath(QString("WfxAsk-large-%1-%2.png").arg(Scheme).arg(Stage)));
                     if (Board.isNull()) Board=hc::tests::Board(*Dialog, "플러그인이 묻는 대화상자",
                         "어느 플러그인의 요청인지 항상 표시합니다. 플러그인이 보낸 문구는 HC의 안내와 구분합니다.",736);
                     QPainter P(&Board);
                     P.drawPixmap(64+672*(Stage%2),132+284*(Stage/2),Dialog->grab());
                 }
-                Captured = true;
+                auto* Footer = Dialog->findChild<QWidget*>("hc.dialog.footer");
+                Captured = Footer && (Large ? Dialog->width() >= 640 : Dialog->width() == 640) && Dialog->contentsMargins().left() == 1;
+                if (Footer) for (auto* Button : Footer->findChildren<QPushButton*>())
+                    Captured &= Button->width() == Button->fontMetrics().size(Qt::TextShowMnemonic, Button->text()).width() + 34;
                 if (Stage == 1) if (auto* Check = Dialog->findChild<QCheckBox*>()) QTest::keyClick(Check, Qt::Key_Space);
                 Dialog->accept();
             });

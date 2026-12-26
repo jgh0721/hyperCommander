@@ -71,7 +71,10 @@ extern "C"
         HC_SFTP_REPLACE,
         HC_SFTP_ATTR,
         HC_SFTP_COPY,
-        HC_SFTP_INFO // count = negotiated version, data = borrowed key exchange name (valid until disconnect)
+        HC_SFTP_INFO, // count = negotiated version, data = borrowed key exchange name (valid until disconnect)
+        HC_SFTP_STAGE_GROUP,
+        HC_SFTP_READ_GROUP,
+        HC_SFTP_PUBLISH
     };
     typedef struct HcSftpEntry
     {
@@ -96,6 +99,21 @@ extern "C"
         void (*advanced)(void *);
         int (*idleRemaining)(void *);
     } HcSftpRequest;
+    // One channel, no outstanding libssh requests. Each entry refers to caller-owned storage.
+    typedef struct HcSftpSmall
+    {
+        HcSshBytes path, stage;
+        char *data;
+        uint32_t size, mtime;
+        int setTime, created, ready;
+        HcSftpEntry attributes;
+    } HcSftpSmall;
+    typedef struct HcSftpGroup
+    {
+        HcSftpRequest request;
+        HcSftpSmall *items;
+        int (*accept)(void *, uint32_t, const HcSftpEntry *);
+    } HcSftpGroup;
     // PTY shells beside the files and commands of one session. No call blocks except WAIT.
     enum
     {

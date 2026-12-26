@@ -197,6 +197,14 @@ namespace hc::remote::test
                         ++Count;
                     }
                 CHECK(Count == 2);
+            } else if (Mode == "denied") {
+                bool Found = false;
+                for (const auto *Label : Issue->findChildren<QLabel *>())
+                    if (Label->text().size() == 10 && Label->text().startsWith('-')) {
+                        CHECK(QFontInfo(Label->font()).pixelSize() == 14);
+                        Found = true;
+                    }
+                CHECK(Found);
             }
             if (const auto Shot = qEnvironmentVariable("HC_H1_SHOT"); !Shot.isEmpty())
                 CHECK((Mode == "retry" ? Workspace.grab() : Issue->grab()).save(Shot));

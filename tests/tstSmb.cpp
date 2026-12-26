@@ -23,6 +23,7 @@
 #include "UniqueLibs/remote/peerCommands.hpp"
 #include "commonLibs/remote/storage/computers.hpp"
 #include "remote/peer/panelBench.hpp"
+#include "UniqueLibs/scratchSession.hpp"
 #include "UniqueLibs/media/mediaDialog.hpp"
 #include "UniqueLibs/media/mediaJob.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -605,7 +606,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
+            const QStringList Allowed{"remotePeerCrossUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -3766,6 +3767,7 @@ private slots:
             auto* List = Dialog.findChild<QListWidget*>("lstDir");
             QVERIFY(List);
             List->setCurrentRow(3);
+            List->setFocus();
             QTest::qWait(90);
             QCOMPARE(Dialog.findChild<QLineEdit*>("edtCommand")->text(), tr("cd 웹 운영:/var/log/nginx"));
             QCOMPARE(Dialog.findChild<QLineEdit*>("edtPath")->text(), tr("웹 운영:/var/log/nginx"));
@@ -3877,6 +3879,26 @@ private slots:
             QTest::qWait(150); QTRY_VERIFY(Dialog.isActiveWindow());
             auto* List = Dialog.findChild<fm::ui::ReorderListWidget*>("lstDir"); QVERIFY(List);
             List->setCurrentRow(0);
+            auto* Items = qobject_cast<fm::ui::Card*>(List->parentWidget());
+            QVERIFY(Items && Items->meta().isEmpty() && List->toolTip().contains("Alt+"));
+            QCOMPARE(Items->headerHeight(), 40);
+            QCOMPARE(Dialog.findChild<QPushButton*>("btnRename")->height(), 32);
+            QCOMPARE(Items->findChild<QPushButton*>("btnAdd")->shortcut(), QKeySequence(Qt::ALT | Qt::Key_A));
+            QCOMPARE(Items->findChild<QPushButton*>("btnRemove")->shortcut(), QKeySequence(Qt::ALT | Qt::Key_D));
+            QCOMPARE(List->visualItemRect(List->item(0)).height(), 56);
+            for (const auto* Name : {"btnAdd", "btnRemove", "hc.favorites.moveUp", "hc.favorites.moveDown"}) {
+                auto* Button = Items->findChild<QPushButton*>(Name);
+                QVERIFY(Button && Button->isVisible());
+                QCOMPARE(Button->height(), 24);
+                QCOMPARE(Button->width(), Button->fontMetrics().size(Qt::TextShowMnemonic, Button->text()).width() + 18);
+            }
+            List->setFocus();
+            QTest::keyClick(List, Qt::Key_Down, Qt::AltModifier);
+            QCOMPARE(List->currentRow(), 1);
+            QCOMPARE(List->item(1)->text(), QString("first"));
+            QTest::keyClick(List, Qt::Key_Up, Qt::AltModifier);
+            QCOMPARE(List->currentRow(), 0);
+            QCOMPARE(List->item(0)->text(), QString("first"));
             auto* Edit = Dialog.findChild<QLineEdit*>("edtPath"); Edit->setText("C:/draft");
             QVERIFY(QMetaObject::invokeMethod(&Dialog, "on_edtPath_editingFinished"));
             QTest::qWait(60);
@@ -3904,10 +3926,80 @@ private slots:
             QVERIFY(Dialog.grab().save(QCoreApplication::applicationDirPath() + "/favorites-updated-config.png"));
             QVERIFY(QMetaObject::invokeMethod(&Dialog, "on_btnOK_clicked", Q_ARG(bool, false)));
         }
+        {
+            hc::tests::CaptureFonts Large(true, 20);
+            QFavoriteDirConfigure Dialog(main_);
+            Dialog.show();
+            QTest::qWait(60);
+            auto* List = Dialog.findChild<QListWidget*>("lstDir");
+            QVERIFY(List && List->count() == 2);
+            List->setCurrentRow(0);
+            QVERIFY(List->visualItemRect(List->item(0)).height() >= List->fontMetrics().height() + QFontMetrics(fm::style::monoFontDelta(1)).height());
+            if (const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); !Out.isEmpty())
+                QVERIFY(Dialog.grab().save(QDir(Out).filePath("FavEdit-large.png")));
+            for (const auto* Name : {"hc.favorites.name", "edtCommand", "edtPath"}) {
+                auto* Field = Dialog.findChild<QLineEdit*>(Name);
+                QVERIFY(Field && Field->height() >= Field->fontMetrics().height());
+            }
+            auto* Rename = Dialog.findChild<QPushButton*>("btnRename");
+            auto* Select = Dialog.findChild<QPushButton*>("btnSelectCMD");
+            QVERIFY(Rename->geometry().bottom() < Select->geometry().top());
+            for (auto* Button : Dialog.findChildren<QPushButton*>()) {
+                if (!Button->isVisible()) continue;
+                const auto Text = Button->fontMetrics().size(Qt::TextShowMnemonic, Button->text());
+                QVERIFY2(Button->width() >= Text.width() && Button->height() >= Text.height(), qPrintable(Button->text()));
+                QVERIFY2(Dialog.rect().contains(QRect(Button->mapTo(&Dialog, QPoint()), Button->size())), qPrintable(Button->text()));
+            }
+        }
         Favorites->Refresh();
         QCOMPARE(Favorites->GetItem(0).Name, QString("second"));
         QCOMPARE(Favorites->GetItem(1).Path, QString("C:/draft"));
         QCOMPARE(Favorites->GetShellPaths(), QStringList{"documents"});
+        {
+            hc::tests::CaptureFonts Fonts(true);
+            QCOMPARE(fm::style::ThemeManager::instance().monoFontFamily(), QString("Cascadia Mono"));
+            QCOMPARE(fm::style::ThemeManager::instance().monoFontPx(), 12);
+            QCOMPARE(QFontInfo(fm::style::monoFontDelta(1)).pixelSize(), 13);
+            QFavoriteDirConfigure Dialog(main_);
+            auto* List = Dialog.findChild<QListWidget*>("lstDir");
+            while (List->count() < 12) List->addItem(QString::number(List->count() + 1));
+            QStyleOptionViewItem Option;
+            Option.initFrom(List);
+            Option.widget = List;
+            Option.rect = QRect(0, 0, 298, 56);
+            const auto Folder = fm::style::themeColorsFor(List)[fm::style::Token::Folder];
+            int FirstIcon = -1, ShortEnd = 0;
+            const QString Extra(16, 'M');
+            for (int Row = 0; Row < 12; ++Row) {
+                const auto Path = Row == 5 ? QString("C:/Projects/HyperCommander/UniqueLibs/remote/ui/questions.cpp")
+                    : Row == 11 ? "C:/M" + Extra : QString("C:/M");
+                List->item(Row)->setData(Qt::UserRole, Path);
+                QImage Image(Option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+                Image.fill(Qt::white);
+                QPainter Painter(&Image);
+                List->itemDelegate()->paint(&Painter, Option, List->model()->index(Row, 0));
+                Painter.end();
+                int Icon = 0;
+                while (Icon < Image.width() && Image.pixelColor(Icon, 28) != Folder) ++Icon;
+                QVERIFY(Icon < Image.width());
+                if (!Row) FirstIcon = Icon;
+                QCOMPARE(Icon, FirstIcon);
+                if (Row != 0 && Row != 11) continue;
+                // 같은 끝 글자끼리 비교하면 글자의 좌우 공백을 빼고 실제 경로 글꼴의 폭을 잴 수 있다.
+                int End = 0;
+                for (int Y = 30; Y < 48; ++Y)
+                    for (int X = 90; X < 280; ++X)
+                        if (Image.pixel(X, Y) != Image.pixel(280, Y)) End = qMax(End, X);
+                if (!Row) ShortEnd = End;
+                if (Row == 11)
+                    QVERIFY(qAbs(End - ShortEnd - QFontMetrics(fm::style::monoFont(13)).horizontalAdvance(Extra)) <= 1);
+            }
+            if (const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); !Out.isEmpty()) {
+                List->setFixedSize(298, 12 * 56);
+                List->doItemsLayout();
+                QVERIFY(List->grab().save(QDir(Out).filePath("FavEdit-12.png")));
+            }
+        }
         for (auto Position : {CFavoriteDirMgr::DRIVES_ON_TOP, CFavoriteDirMgr::DRIVES_ON_BOTTOM}) {
             QVERIFY(Favorites->ApplyConfiguration({{"entry", "cd C:/", "C:/"}}, Position, Position, {"downloads", "documents"}));
             QMenu Menu; Favorites->ConstructDirMenu(&Menu);
@@ -6005,7 +6097,7 @@ private slots:
             Jobs.Show();
             QVERIFY(List->topLevelItemCount() > 0);
             if (Kind == hc::operations::FileOperation::Copy && To.kind_ == LocatorKind::Plugin)
-                Capture(List->window(), "Jobs", {1088, 656});
+                Capture(List->window(), "JobsLoopback", {960, 528});
             QTRY_VERIFY_WITH_TIMEOUT(!Jobs.IsUiPending(Id), 12000);
             const auto Snapshot = Jobs.Scheduler().Snapshot(Id);
             QVERIFY(Snapshot.HasValue());
@@ -7670,18 +7762,31 @@ private slots:
         const auto Before = Theme.scheme();
         const auto Restore = qScopeGuard([&] { Theme.setScheme(Before); });
         const auto CheckEdge = [](QDialog& Dialog, QRect Edge) {
-            const auto Image = Dialog.grab().toImage();
-            const auto Dpr = Image.devicePixelRatio();
-            const auto Expected = themeColorsFor(&Dialog)[Dialog.isActiveWindow() ? Token::Focus : Token::Fg2];
-            const int X = qRound(Edge.center().x() * Dpr);
-            const int Y = qRound(Edge.center().y() * Dpr);
-            QCOMPARE(Image.pixelColor(X, qFloor((Edge.top() + 1) * Dpr)), Expected);
-            QCOMPARE(Image.pixelColor(qFloor((Edge.left() + 1) * Dpr), Y), Expected);
-            QCOMPARE(Image.pixelColor(X, qCeil(Edge.bottom() * Dpr) - 1), Expected);
-            QCOMPARE(Image.pixelColor(qCeil(Edge.right() * Dpr) - 1, Y), Expected);
+            const auto Check = [Edge](const QImage& Image, const QColor& Expected) {
+                const auto Dpr = Image.devicePixelRatio();
+                const int X = qRound(Edge.center().x() * Dpr);
+                const int Y = qRound(Edge.center().y() * Dpr);
+                QCOMPARE(Image.pixelColor(X, qFloor((Edge.top() + 1) * Dpr)), Expected);
+                QCOMPARE(Image.pixelColor(qFloor((Edge.left() + 1) * Dpr), Y), Expected);
+                QCOMPARE(Image.pixelColor(X, qCeil(Edge.bottom() * Dpr) - 1), Expected);
+                QCOMPARE(Image.pixelColor(qCeil(Edge.right() * Dpr) - 1, Y), Expected);
+            };
+            auto Expected = themeColorsFor(&Dialog)[Dialog.isActiveWindow() ? Token::Focus : Token::Fg2];
+            // 오프스크린에서는 모달 덮개가 애니메이션 없이 즉시 부모 창의 테두리까지 덮는다.
+            auto* Smoke = Dialog.findChild<QWidget*>("fmContentDialogSmoke", Qt::FindDirectChildrenOnly);
+            if (QApplication::platformName() == "offscreen" && Smoke && Smoke->isVisible()) {
+                auto* Line = Dialog.findChild<QWidget*>("hc.dialog.outline", Qt::FindDirectChildrenOnly);
+                QVERIFY(Line);
+                Check(Line->grab().toImage(), Expected);
+                QImage Sample(1, 1, QImage::Format_RGB32);
+                Sample.fill(Expected);
+                QPainter(&Sample).fillRect(Sample.rect(), QColor(0, 0, 0, int(255 * (themeColorsFor(&Dialog).isWatercolor() ? .18 : .30))));
+                Expected = Sample.pixelColor(0, 0);
+            }
+            Check(Dialog.grab().toImage(), Expected);
         };
         hc::ui::DialogShell Shell("Outline", main_);
-        Shell.show(); Shell.activateWindow();
+        Shell.show(); QVERIFY(QTest::qWaitForWindowExposed(&Shell)); Shell.activateWindow();
         QTRY_VERIFY(Shell.isActiveWindow());
         for (const auto Scheme : {ThemeManager::Scheme::Light, ThemeManager::Scheme::Dark}) {
             Theme.setScheme(Scheme);
@@ -7695,6 +7800,9 @@ private slots:
             CheckEdge(Shell, Shell.rect());
             CheckEdge(Card, Card.cardRect());
             Card.close();
+            // 이전 모달 덮개의 deleteLater가 다음 테마의 창 크기 변경보다 먼저 끝나야 한다.
+            if (auto* Smoke = Shell.findChild<QWidget*>("fmContentDialogSmoke", Qt::FindDirectChildrenOnly))
+                QCoreApplication::sendPostedEvents(Smoke, QEvent::DeferredDelete);
         }
         Shell.hide();
         QFavoriteDirConfigure Favorites;
@@ -8013,10 +8121,11 @@ private slots:
         QCOMPARE(Status->rightText(), tr("폴더 1개 · 자료 PC에서는 읽기만 할 수 있습니다"));
         QVERIFY(User::Select(Panel, {tr("읽기.txt")}));
         QTRY_VERIFY(Bridge->Action("hc.file.copy")->isEnabled() && !Bridge->Action("hc.file.delete")->isEnabled());
-        for (const auto* Command : {"hc.file.delete", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.new", "hc.clipboard.cut", "hc.archive.create"}) {
+        for (const auto* Command : {"hc.file.delete", "hc.file.move", "hc.file.rename", "hc.file.mkdir", "hc.file.new", "hc.clipboard.cut"}) {
             QVERIFY2(!Bridge->Action(Command)->isEnabled(), Command);
             QVERIFY2(Bridge->Action(Command)->toolTip().contains(tr("자료 PC")), Command);
         }
+        QVERIFY(Bridge->Action("hc.archive.create")->isEnabled() && Bridge->Action("hc.archive.extract")->isEnabled());
         User::Model(Panel)->ChangeDirectory("..");
         QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, "hc://" + Viewer + "/"), 8000);
         QVERIFY(!Typed(tr("작업실 PC D:\\프로젝트\\납품")).isEmpty());
@@ -8102,8 +8211,262 @@ private slots:
         Link.features_ = {"fs.list", "fs.read"};
         QVERIFY(R::ReadOnlyReason(At(Shop + "D:/a")).contains(tr("작업실 PC")));
         QVERIFY(R::ReadOnlyReason(At(Laptop + "D:/a")).isEmpty() && R::ReadOnlyReason(QString("C:\\a")).isEmpty());
+        const auto Resolve = R::DestinationResolver(At(Shop + "D:/a"), At(Laptop + "D:/b"));
+        QVERIFY(Resolve.path_("D:\\a", "D:/a").id_.isEmpty());
+        QVERIFY(Resolve.path_(tr("없는 PC D:\\a"), {}).path_.isEmpty());
+        QVERIFY(Resolve.path_(tr("작업실 PC D:\\a"), {}).error_.contains(tr("작업실 PC")));
+        QVERIFY(Resolve.path_(".\\sub", "D:/a/sub").same_);
+        QVERIFY(!Resolve.path_(tr("노트북 D:\\a"), {}).same_);
         for (const auto* Id : {"hc.file.delete", "hc.file.move", "hc.file.rename", "hc.file.new", "hc.archive.create", "hc.clipboard.paste"}) QVERIFY2(R::ChangesFiles(Id), Id);
         for (const auto* Id : {"hc.file.copy", "hc.viewer.open", "hc.clipboard.copy", "hc.selection.all"}) QVERIFY2(!R::ChangesFiles(Id), Id);
+    }
+
+    void remotePeerCrossUi_data()
+    {
+        QTest::addColumn<QString>("Route");
+        QTest::addColumn<QString>("Action");
+        for (const auto Direction : {"PA", "AP", "AB", "AA"})
+            for (const auto Operation : {"copy", "move", "extract", "member", "openCopy", "openMove", "create", "typed", "paste", "cut", "drop", "dragMove"})
+                QTest::addRow("%s-%s", Direction, Operation) << QString(Direction) << QString(Operation);
+        for (const auto Operation : {"add", "empty", "solid", "cancel", "lost", "readonly", "readonlyCreate", "multi", "skip", "replace", "filter"})
+            QTest::addRow("AP-%s", Operation) << QString("AP") << QString(Operation);
+        for (const auto Operation : {"locked", "split", "separate", "full", "deleteAfter"})
+            QTest::addRow("PA-%s", Operation) << QString("PA") << QString(Operation);
+    }
+
+    void remotePeerCrossUi()
+    {
+        QFETCH(QString, Route);
+        QFETCH(QString, Action);
+        using namespace hc::remote;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        hc::remote::test::PeerDisk A, B;
+        hc::remote::test::PeerPc Shop, Laptop;
+        const auto Id = profiles::NewId(), Second = profiles::NewId();
+        const auto Restore = qScopeGuard([&] {
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+            peer::ForgetComputer(hc::settings::Paths().directory_, Second);
+        });
+        const bool Local = Route.front() == 'P', Here = Route.back() == 'P', Same = Route == "AA";
+        const auto& Disk = Route.back() == 'B' ? B : A;
+        const auto Source = A.At(Local ? "local" : "D/원본");
+        const auto Output = Disk.At(Here ? "out" : "D/대상");
+        const auto Name = tr("자료 #1.txt");
+        auto Data = QByteArray("sample\0body", 11);
+        const bool Interrupted = Action == "cancel" || Action == "lost";
+        const bool Creation = QStringList{"create", "locked", "split", "separate", "full", "deleteAfter", "readonlyCreate"}.contains(Action);
+        const bool Whole = QStringList{"extract", "empty", "readonly", "solid", "multi", "skip", "replace", "filter"}.contains(Action) || Interrupted;
+        if (Interrupted || Action == "split") {
+            Data.resize(3 << 20);
+            QRandomGenerator::global()->fillRange(reinterpret_cast<quint32*>(Data.data()), Data.size() / 4);
+        }
+        QVERIFY(A.File((Local ? QString("local/") : QString("D/원본/")) + Name, Data));
+        QVERIFY(QDir().mkpath(Output));
+        const auto Time = QFileInfo(Source + '/' + Name).lastModified().toMSecsSinceEpoch();
+        const auto Folder = Local ? QDir::toNativeSeparators(Source) : tr("작업실 PC D:\\원본");
+        const auto Target = Here ? QDir::toNativeSeparators(Output) : Route.back() == 'B' ? tr("노트북 D:\\대상") : tr("작업실 PC D:\\대상");
+        const auto Archive = tr("묶음.7z");
+        const bool Open = Action == "member" || Action == "openCopy" || Action == "openMove";
+        if (Action == "separate") QVERIFY(A.File("local/두 번째.txt", "two"));
+        if (Action == "replace" || Action == "skip") QVERIFY(A.File("out/묶음/" + Name, "old"));
+        if (Open || Whole || Action == "add") {
+            const auto Into = Action == "add" ? Output : Source;
+            const auto File = Action == "add" ? QString("base.txt") : Name;
+            if (Action == "add") QVERIFY(A.File("out/base.txt", "base"));
+            hc::plugins::ArchiveUpdate Create{(Into + '/' + Archive).toStdString(), Into.toStdString(), {File.toStdString()}};
+            if (Action == "openMove") {
+                QVERIFY(A.File(Local ? "local/base.txt" : "D/원본/base.txt", "keep"));
+                Create.add_.push_back("base.txt");
+            }
+            if (Action == "empty") {
+                QVERIFY(QDir().mkpath(Source + "/빈 폴더"));
+                Create.add_.push_back("빈 폴더/");
+            }
+            if (Action == "solid" || Action == "filter") {
+                const int Count = Action == "solid" ? 1999 : 1;
+                for (int N = 0; N < Count; ++N) {
+                    const auto Extra = QString("small%1.dat").arg(N);
+                    QVERIFY(A.File("D/원본/" + Extra, QByteArray::number(N)));
+                    Create.add_.push_back(Extra.toStdString());
+                }
+            }
+            Create.creation_ = hc::plugins::ArchiveCreationOptions{5, true};
+            QVERIFY(hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions())->Update(std::move(Create), {}).HasValue());
+            if (Action == "multi") QVERIFY(QFile::copy(Source + '/' + Archive, Source + "/복제.7z"));
+        }
+        auto Config = A.Config(Id, tr("작업실 PC"));
+        if (Action.startsWith("readonly")) Config["manage"] = false;
+        if (Action == "full") Config["full"] = true;
+        if (Interrupted) Config["readDelay"] = 250;
+        QVERIFY(Shop.Start(Config));
+        if (Route.back() == 'B') QVERIFY(Laptop.Start(B.Config(Second, tr("노트북"))));
+        User Me(main_, Bridge);
+        const auto Go = [](CmpPanel* Where, const QString& Text) {
+            const auto At = R::PcPath(Text);
+            Where->ChangeCurrentPath(Text, {});
+            return QTest::qWaitFor([&] { return User::Idle(Where, At ? R::Path(*At) : Text); }, 12000);
+        };
+        const auto Enter = [&](CmpPanel* Where, const QString& File) {
+            if (!User::Select(Where, {File})) return false;
+            auto* Files = User::Model(Where);
+            auto* View = static_cast<CGridView*>(Where->GetFocusView(Where->CurrentTabIndex()));
+            for (int Row = 0; Row < Files->rowCount(); ++Row) {
+                const auto Entry = Files->GetFileInfo(Files->index(Row, 0));
+                if (!Entry || Entry->Name_ != File) continue;
+                Where->ReturnOnCurrentTab(View->ViewIndex(Files->index(Row, 0)));
+                return QTest::qWaitFor([&] { return !Files->IsLoading() && Files->WorkspaceLocation().kind_ == hc::storage::LocatorKind::Archive; }, 12000);
+            }
+            return false;
+        };
+        QVERIFY(Go(Panel, Folder));
+        QVERIFY(Go(Other, Action == "typed" ? Folder : Target));
+        if (Open) QVERIFY(Enter(Panel, Archive));
+        if (Action == "add") QVERIFY(Enter(Other, Archive));
+        QStringList Wanted{Whole ? Archive : Name};
+        if (Action == "multi") Wanted << tr("복제.7z");
+        if (Action == "separate") Wanted << tr("두 번째.txt");
+        QVERIFY(User::Select(Panel, Wanted));
+        const auto Capture = qEnvironmentVariable("HC_CROSS_CAPTURE");
+        if (!Capture.isEmpty() && (Route == "AP" || Route == "AB") && (Action == "copy" || Action == "extract" || Action == "create")) {
+            Me.capture_ = [&](QDialog* Dialog) {
+                auto& Theme = fm::style::ThemeManager::instance();
+                auto* Colors = TyStColorSchemeMgr::GetInstance();
+                const auto Scheme = Theme.scheme();
+                const auto Reset = qScopeGuard([&] { Theme.setScheme(Scheme); emit Colors->sigColorSchemeChanged(Colors->Current()); });
+                QVERIFY(QDir().mkpath(Capture));
+                for (const bool Dark : {false, true}) {
+                    Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                    emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark));
+                    QTest::qWait(250);
+                    QVERIFY(Dialog->grab().save(QDir(Capture).filePath(Action + "-" + Route + (Dark ? "-dark.png" : "-light.png"))));
+                }
+            };
+        }
+        if (Action == "skip") Me.choice_ = hc::operations::InteractionChoice::Skip;
+        if (Action == "filter" || Action == "replace") Me.configure_ = [&](QDialog* Dialog) {
+            if (Action == "filter") Dialog->findChild<QLineEdit*>("hc.archive.extract.pattern")->setText("*.txt");
+            else Dialog->findChild<QCheckBox*>("hc.archive.extract.overwrite")->setChecked(true);
+        };
+        const auto Secret = tr("임시 비밀번호 #42");
+        if (Creation) {
+            Me.configure_ = [&](QDialog* Dialog) {
+                auto* Format = Dialog->findChild<QComboBox*>("hc.archive.create.format");
+                Format->setCurrentIndex(Format->findData(Action == "split" ? "zipx" : "7z"));
+                if (Action == "split") Dialog->findChild<QSpinBox*>("hc.archive.create.volumeMiB")->setValue(1);
+                Dialog->findChild<QCheckBox*>("hc.archive.create.individual")->setChecked(Action == "separate");
+                if (Action == "full" || Action == "deleteAfter") Dialog->findChild<QCheckBox*>("hc.archive.create.deleteSources")->setChecked(true);
+            };
+            Me.pack_ = Action == "locked" ? Secret : QString("");
+            Me.output_ = Target;
+            QVERIFY(Me.Run("hc.archive.create"));
+        } else if (Action == "paste" || Action == "cut") {
+            QVERIFY(Me.Run(Action == "cut" ? "hc.clipboard.cut" : "hc.clipboard.copy"));
+            QTRY_VERIFY(Bridge->HasFileClipboard());
+            emit Other->sig_NotifyPanelActivated();
+            QVERIFY(Me.Run("hc.clipboard.paste"));
+        } else if (Action == "drop" || Action == "dragMove") {
+            const auto From = R::PcPath(Folder + '\\' + Name), To = R::PcPath(Target);
+            Bridge->DropFiles({From ? R::Path(*From) : Folder + '\\' + Name}, To ? R::Path(*To) : Target, Action == "dragMove" ? Qt::MoveAction : Qt::CopyAction,
+                From ? User::Dragged(Panel, Name) : std::vector<hc::operations::OperationSource>{});
+        } else {
+            Me.input_ = Action == "typed" ? Target : QString("");
+            QVERIFY(Me.Run(Whole || Action == "member" ? "hc.archive.extract" : Action == "move" || Action == "openMove" ? "hc.file.move" : "hc.file.copy"));
+        }
+        const auto Cleaned = [] {
+            const auto& Session = hc::scratch::Session::Current();
+            return Session.IsValid() && QDir(Session.Path()).entryList({"archive-extract-*", ".hc-archive-*"}, QDir::Dirs | QDir::Hidden).isEmpty();
+        };
+        if (Interrupted || Action == "full" || Action == "skip") {
+            const auto Job = Me.Started();
+            QVERIFY(!Job.empty());
+            auto& Scheduler = Bridge->FileJobs()->Scheduler();
+            if (Interrupted) {
+                QTRY_VERIFY_WITH_TIMEOUT(Shop.Count("fs.read") > 0, 15000);
+                if (Action == "lost") QCOMPARE(Shop.Ask("cut"), QByteArray("ok"));
+                else QVERIFY(Scheduler.Cancel(Job).HasValue());
+            }
+            const auto State = Me.Ended(Job, 45000);
+            if (Action == "lost" && !hc::operations::IsTerminal(State.state_)) {
+                QVERIFY(Scheduler.Cancel(Job).HasValue());
+                QVERIFY(hc::operations::IsTerminal(Me.Ended(Job).state_));
+            } else if (Action == "skip") {
+                QCOMPARE(State.skippedItems_, 1u);
+                QCOMPARE(A.Read("out/묶음/" + Name), QByteArray("old"));
+            } else QVERIFY(State.state_ == hc::operations::JobState::Failed || State.state_ == hc::operations::JobState::Cancelled);
+            QVERIFY(QFile::exists(Source + '/' + Name));
+            QTRY_VERIFY(Cleaned());
+            if (Action != "skip") QVERIFY(QDir(Output).entryList(QDir::Files | QDir::Hidden).isEmpty());
+            return;
+        }
+        if (Action == "filter") {
+            const auto State = Me.Ended(Me.Started());
+            QCOMPARE(State.state_, hc::operations::JobState::Completed);
+            QCOMPARE(State.skippedItems_, 1u);
+            QCOMPARE(State.failedItems_, 0u);
+        } else QVERIFY(Me.Done(Same, Action == "solid" ? 180000 : 30000));
+        if (Action == "openMove") {
+            if (!Local) QVERIFY(Me.Done(true));
+            QTRY_COMPARE_WITH_TIMEOUT(User::Names(Panel), QStringList("base.txt"), 15000);
+        }
+        QTRY_VERIFY(Cleaned());
+        if (Action == "empty") QVERIFY(QFileInfo(Output + "/묶음/빈 폴더").isDir());
+        if (Action == "filter") QVERIFY(!QFileInfo::exists(Output + "/묶음/small0.dat"));
+        if (Action == "multi") QCOMPARE(A.Read("out/복제/" + Name), Data);
+        if (Action == "solid") {
+            QCOMPARE(QDir(Output + "/묶음").entryList(QDir::Files).size(), 2000);
+            QVERIFY(Shop.Count("fs.read") < 20);
+        }
+        if (Action == "add" || Creation) {
+            const auto Packed = QDir(Output).entryList({"*.7z", "*.zip", "*.zipx"}, QDir::Files);
+            QCOMPARE(Packed.size(), Action == "separate" ? 2 : 1);
+            if (Action == "split") QVERIFY(!QDir(Output).entryList({"*.zx01"}, QDir::Files).isEmpty());
+            const bool RoundTrip = Action == "locked" || Action == "split";
+            QVERIFY(Go(Panel, RoundTrip ? Target : QDir::toNativeSeparators(Output)));
+            if (RoundTrip) {
+                QVERIFY(User::Select(Panel, {Packed.front()}));
+                Me.input_ = QDir::toNativeSeparators(Output);
+                Me.configure_ = [](QDialog* Dialog) { Dialog->findChild<QCheckBox*>("hc.archive.extract.separate")->setChecked(false); };
+                QVERIFY(Me.Run("hc.archive.extract"));
+                if (Action == "locked") {
+                    using namespace hc::operations;
+                    auto& Scheduler = Bridge->FileJobs()->Scheduler();
+                    const auto Job = Me.Started();
+                    QVERIFY(!Job.empty());
+                    int Asked = 0;
+                    QVERIFY(QTest::qWaitFor([&] {
+                        const auto State = Scheduler.Snapshot(Job);
+                        if (!State.HasValue() || State.Value().external_) return false;
+                        const auto& Query = State.Value().interaction_;
+                        if (Query && Query->kind_ == InteractionKind::Password && Asked < 4
+                            && Scheduler.Reply(Job, {Query->id_, InteractionChoice::Confirm, Secret.toStdString()}).HasValue()) ++Asked;
+                        return IsTerminal(State.Value().state_);
+                    }, 30000));
+                    QVERIFY(Asked > 0);
+                    QCOMPARE(Scheduler.Snapshot(Job).Value().state_, JobState::Completed);
+                } else QVERIFY(Me.Done(false));
+            } else {
+                QVERIFY(Enter(Panel, Action == "separate" ? tr("자료 #1.7z") : Packed.front()));
+                QVERIFY(User::Select(Panel, {Name}));
+                Me.input_ = QDir::toNativeSeparators(Output);
+                QVERIFY(Me.Run("hc.archive.extract"));
+                QVERIFY(Me.Done(false));
+            }
+        }
+        QFile Result(Output + (Whole ? "/묶음/" : "/") + Name);
+        QVERIFY2(Result.open(QIODevice::ReadOnly), qPrintable(Result.fileName()));
+        QCOMPARE(Result.size(), Data.size());
+        QCOMPARE(QCryptographicHash::hash(Result.readAll(), QCryptographicHash::Sha256), QCryptographicHash::hash(Data, QCryptographicHash::Sha256));
+        QCOMPARE(QFileInfo(Result).lastModified().toMSecsSinceEpoch(), Time);
+        QCOMPARE(QFile::exists(Source + '/' + Name), Action != "move" && Action != "deleteAfter" && Action != "cut" && Action != "dragMove");
+        QVERIFY(QDir(Output).entryList({"*.hc-part"}, QDir::Files | QDir::Hidden).isEmpty());
     }
 
     // Commands inside one other PC run there. The panel, the questions and the job list stay here (PeerJobs).
@@ -9309,7 +9672,7 @@ private slots:
         Tab(Right, 0);
         QVERIFY(Go(Right, tr("작업실 PC D:\\프로젝트\\납품"), Id));
         QVERIFY(User::Select(Right, {tr("납품 자료.zip")}));
-        Me.input_ = tr("D:\\프로젝트\\납품\\원본");
+        Me.input_ = tr("작업실 PC D:\\프로젝트\\납품\\원본");
         QVERIFY(Me.Run("hc.archive.extract"));
         const auto Extract = Me.Started();
         QVERIFY(!Extract.empty());
@@ -9356,11 +9719,24 @@ private slots:
         QTRY_COMPARE(List->topLevelItemCount(), 4);
         for (int I = 0; I < 4; ++I) if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == Extract) List->setCurrentItem(List->topLevelItem(I));
         QTRY_VERIFY_WITH_TIMEOUT(Scheduler.Snapshot(Upload).Value().progress_.bytesDone_ > 100 * M, 15000);
-        Capture(Manager, "PeerJobs", {958, 526});
+        Capture(Manager, "PeerJobs", {960, 528});
+        std::shared_future<JobResult> UploadResult;
+        for (const auto& Handle : Scheduler.Handles()) if (Handle.id_ == Upload) UploadResult = Handle.completion_;
+        QVERIFY(UploadResult.valid());
         for (const auto& Job : Scheduler.Snapshots()) if (Job.id_ != Extract && !IsTerminal(Job.state_)) Scheduler.Cancel(Job.id_);
         Manager->hide();
         // The cancelled upload removes its part file while the PC still answers.
-        QTRY_COMPARE_WITH_TIMEOUT(Scheduler.Snapshot(Upload).Value().state_, JobState::Cancelled, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(UploadResult.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready, 10000);
+        const auto& Cancelled = UploadResult.get();
+        if (Cancelled.snapshot_.state_ != JobState::Cancelled || !Cancelled.cleanupErrors_.empty()) {
+            qWarning() << "cancel upload" << int(Cancelled.snapshot_.state_)
+                       << (Cancelled.snapshot_.error_ ? Cancelled.snapshot_.error_->code_.c_str() : "-")
+                       << "cleanup" << Cancelled.cleanupErrors_.size();
+            for (const auto& Error : Cancelled.cleanupErrors_) qWarning() << "cleanup error" << Error.code_.c_str();
+        }
+        QCOMPARE(Scheduler.Snapshot(Upload).Value().state_, JobState::Cancelled);
+        QVERIFY(Cancelled.cleanupErrors_.empty());
+        QVERIFY(QDir(Disk.At(tr("D/프로젝트"))).entryList({"*.hc-part"}, QDir::Files | QDir::Hidden).isEmpty());
 
         // PeerUpdating: the PC restarts, the rows stay.
         QVERIFY(Local(Left, Docs));
@@ -9437,13 +9813,29 @@ private slots:
         QTRY_VERIFY(Stop->isVisible() && Stop->isEnabled());
         auto* Active = List->findItems("backup-1223.tar", Qt::MatchContains, 0).value(0);
         QVERIFY(Active); List->setCurrentItem(Active); QTest::qWait(250);
+        auto* Respond = Manager->findChild<QPushButton*>("hc.jobs.managerRespond");
+        QVERIFY(Respond && !Respond->isVisible());
+        auto* Card = Manager->findChild<QScrollArea*>("hc.jobs.controls");
+        QVERIFY(Card && Card->isVisible());
+        if (qEnvironmentVariableIsSet("HC_E2_CAPTURE"))
+            QCOMPARE(Manager->findChild<QSpinBox*>("hc.jobs.concurrency")->size(), QSize(72, 32));
+        for (auto* Area : {static_cast<QAbstractScrollArea*>(Card), static_cast<QAbstractScrollArea*>(List)}) {
+            QCOMPARE(Area->horizontalScrollBar()->maximum(), 0);
+            QCOMPARE(Area->verticalScrollBar()->maximum(), 0);
+        }
+        List->setCurrentItem(List->findItems(tr("이어받기 선택"), Qt::MatchContains, 1).first());
+        QTRY_VERIFY(Respond->isVisible());
+        List->setCurrentItem(Active);
+        QTRY_VERIFY(!Respond->isVisible());
         QCOMPARE(Silent->text(3), tr("알 수 없음"));
         const auto Out = qEnvironmentVariable("HC_WFX_CAPTURES");
         if (!Out.isEmpty()) QVERIFY(Manager->grab().save(QDir(Out).filePath("WfxJobs.png")));
         const auto Screens = qEnvironmentVariable("HC_E2_CAPTURE");
         auto Capture = [&](const QString& Name) {
             if (Screens.isEmpty()) return;
-            Manager->resize(1088, 656);
+            Manager->resize(960, 528);
+            Manager->activateWindow();
+            List->setFocus();
             for (bool Dark : {false, true}) {
                 Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
                 QTest::qWait(300);
@@ -9467,8 +9859,31 @@ private slots:
             auto Started = Jobs.Submit(std::move(Peer), tr("복사 · backup-1223.tar"), {}, {}, true, false);
             QVERIFY(Started.HasValue());
             QTest::qWait(350);
-            Capture("PeerJobs");
+            Capture("PeerJobsLocal");
             QVERIFY(Jobs.Scheduler().Cancel(Started.Value().id_).HasValue());
+
+            // 루프백의 작은 파일은 어두운 테마를 찍기 전에 끝나므로 같은 전송 표본을 두 테마에 쓴다.
+            namespace P = hc::remote::profiles;
+            auto& Settings = hc::settings::AppSettings();
+            const auto Saved = Settings.Object();
+            auto RestoreSettings = qScopeGuard([&] { Settings.Replace(Saved); Settings.Commit(); });
+            auto Connections = P::Defaults();
+            const auto Server = P::NewItem(tr("빌드 서버"), "build-01.example.com", "dev");
+            Connections["items"] = QJsonArray{Server};
+            QVERIFY(Settings.Put(hc::settings::Section::Connections, Connections) && Settings.Commit());
+            PreparedJob Upload;
+            Upload.task_ = std::make_unique<Transfer>(0);
+            Upload.request_.metadata_.kind_ = JobKind::Copy;
+            Upload.request_.metadata_.source_ = "D:\\Projects\\backup-1223.tar";
+            Upload.request_.metadata_.destination_ = ("sftp://" + Server["id"].toString() + "/srv/www/app").toStdString();
+            auto Sending = Jobs.Submit(std::move(Upload), tr("복사 · backup-1223.tar"), {}, {}, true, false);
+            QVERIFY(Sending.HasValue());
+            const auto Id = QString::fromStdString(Sending.Value().id_);
+            QTRY_VERIFY(List->currentItem() && List->currentItem()->data(0, Qt::UserRole).toString() == Id);
+            QTRY_VERIFY(Manager->findChild<QPushButton*>("hc.jobs.managerPause")->isVisible());
+            Capture("Jobs");
+            QCOMPARE(Card->verticalScrollBar()->maximum(), 0);
+            QVERIFY(Jobs.Scheduler().Cancel(Sending.Value().id_).HasValue());
         }
     }
 
@@ -20647,6 +21062,7 @@ hc.events.unsubscribe(sub)
             DialogSeen = true;
             auto* Path = Dialog->findChild<QLineEdit*>("hc.archive.create.path"); Path->setText(QFileInfo(Output).absolutePath()); Dialog->findChild<QLineEdit*>("hc.archive.create.filename")->setText(QFileInfo(Output).fileName());
             Dialog->findChild<QComboBox*>("hc.archive.create.format")->setCurrentIndex(Format == "7z" ? 0 : 1);
+            Dialog->findChild<QCheckBox*>("hc.archive.create.encrypt")->setChecked(false);
             QVERIFY(Dialog->rect().contains(Path->mapTo(Dialog, QPoint(0, 0))));
             QTest::qWait(20);
             for (const auto Name : {"hc.archive.create.paths", "hc.archive.create.recursive", "hc.archive.create.individual", "hc.archive.create.omitRoot"}) {
@@ -23910,6 +24326,7 @@ private slots:
             auto& Scheduler = Bridge->FileJobs()->Scheduler(); const auto Job = Accepted.Value().jobId_;
             QTRY_COMPARE_WITH_TIMEOUT(Scheduler.Snapshot(Job).Value().state_, JobState::WaitingForUser, 10000);
             QCOMPARE(Scheduler.Snapshot(Job).Value().interaction_->kind_, InteractionKind::Password);
+            main_->activateWindow();
             QPointer<QLineEdit> Field;
             QTRY_VERIFY((Field = main_->findChild<QLineEdit*>("hc.jobs.newName")) && Field->isVisible());
             auto* Confirm = Field->window()->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(InteractionChoice::Confirm))); QVERIFY(Confirm);
@@ -24156,7 +24573,7 @@ private slots:
             QVERIFY(!Input()); QVERIFY(!Status->isVisible()); QVERIFY(Grid->hasFocus() || Grid->isAncestorOf(QApplication::focusWidget()));
             QCoreApplication::processEvents(); QCOMPARE(Row->geometry(), Bottom); QCOMPARE(Focused(), From);
             auto* Line = static_cast<hc::ui::JobProgressRow*>(Row->findChild<QWidget*>("hc.panelJob.row"));
-            QVERIFY2(Line->Text().startsWith(QStringLiteral("일시 정지")) || Line->Text().startsWith(QStringLiteral("이름 변경 중")), qPrintable(Line->Text()));
+            QVERIFY2(Line->Text().startsWith(QStringLiteral("일시 중지")) || Line->Text().startsWith(QStringLiteral("이름 변경 중")), qPrintable(Line->Text()));
             QVERIFY(progressRowInOrder(Line)); QVERIFY(SaveR9Dialog(*main_, "archive-inline-rename-" + Case));
             // One change at a time: a second rename in the archive waits for the first.
             QTest::keyClick(Grid, Qt::Key_F2); QTest::qWait(100); QVERIFY(!Input());
@@ -24241,6 +24658,7 @@ private slots:
         QTest::qWait(150); QTRY_VERIFY(!Left->IsLoading());
         Job = Submit("hc.file.delete", {}, Left, "target"); QVERIFY(!Job.empty());
         QTRY_COMPARE(Scheduler.Snapshot(Job).Value().state_, JobState::WaitingForUser);
+        main_->activateWindow();
         QPushButton* Confirm = nullptr;
         QTRY_VERIFY(([&] {
             const auto Name = "hc.jobs.choice." + QString::number(static_cast<int>(InteractionChoice::Confirm));
@@ -24270,6 +24688,7 @@ private slots:
         QTRY_VERIFY(!Left->IsLoading() && !Right->IsLoading());
         Job = Submit("hc.file.copy", Parameters(), Right, "new.txt"); QVERIFY(!Job.empty());
         QTRY_COMPARE(Scheduler.Snapshot(Job).Value().state_, JobState::WaitingForUser);
+        main_->activateWindow();
         QPushButton* Rename = nullptr;
         QTRY_VERIFY((Rename = main_->findChild<QPushButton*>("hc.jobs.choice." + QString::number(static_cast<int>(InteractionChoice::Rename)))) && Rename->isVisible());
         auto* Popup = Rename->window(); QTest::mouseClick(Rename, Qt::LeftButton);
@@ -31300,13 +31719,13 @@ private slots:
         const auto Release = qScopeGuard([&] { Control->commit_ = false; Control->releaseCleanup_ = true; });
         auto* Manager = Window.findChild<QDialog*>("hc.jobManager"); auto* List = Window.findChild<QTreeWidget*>("hc.jobs.list");
         auto* Scroll = Window.findChild<QScrollArea*>("hc.jobs.controls"); auto* Selected = Window.findChild<QLabel*>("hc.jobs.selectedSummary");
-        auto* Pause = Window.findChild<QPushButton*>("hc.jobs.managerPause"); auto* Cancel = Window.findChild<QPushButton*>("hc.jobs.managerCancel");
+        auto* Pause = Window.findChild<QPushButton*>("hc.jobs.managerPause"); auto* Cancel = Window.findChild<QAction*>("hc.jobs.managerCancel");
         auto* Retry = Window.findChild<QPushButton*>("hc.jobs.managerRetry"); auto* Start = Window.findChild<QPushButton*>("hc.jobs.managerStart");
         auto* Clear = Window.findChild<QAction*>("hc.jobs.clearHistory"); auto* AllPause = Window.findChild<QAction*>("hc.jobs.all.1");
         auto* AllResume = Window.findChild<QAction*>("hc.jobs.all.2");
         QVERIFY(Manager && List && Scroll && Selected && Pause && Cancel && Retry && Start && Clear && AllPause && AllResume);
         Jobs.Show(); QVERIFY(!AllPause->isEnabled() && !AllResume->isEnabled() && !Clear->isEnabled());
-        QVERIFY(AllPause->text().contains(QStringLiteral("일시 정지")));
+        QVERIFY(AllPause->text().contains(QStringLiteral("일시 중지")));
         const auto Select = [&](const std::string& Id) { for (int I = 0; I < List->topLevelItemCount(); ++I) if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == Id) List->setCurrentItem(List->topLevelItem(I)); };
         PreparedJob Work; Work.request_.metadata_ = {"현재 실행 작업", "D:/원본/<자료>&.txt", "D:/대상/선택 작업 폴더", {}}; Work.task_ = std::make_unique<Task>(Control);
         auto Running = Jobs.Submit(std::move(Work), QStringLiteral("현재 실행 작업")); QVERIFY(Running.HasValue());
@@ -31316,13 +31735,15 @@ private slots:
         auto* Tabs = Manager->findChild<QTabBar*>("hc.jobs.filter"); QVERIFY(Tabs);
         Tabs->setCurrentIndex(0);
         QTRY_VERIFY(List->topLevelItemCount() == 2); Select(Queued.Value().id_); QTRY_VERIFY(Start->isEnabled());
+        QVERIFY(Manager->findChild<QPushButton*>("hc.jobs.startQueue")->isVisible());
+        QVERIFY(!Manager->findChild<QAction*>("hc.jobs.managerProgress")->isEnabled());
         QVERIFY(!Window.findChild<QAction*>("hc.jobs.queueUp")->isEnabled()); QVERIFY(!Window.findChild<QAction*>("hc.jobs.queueDown")->isEnabled());
         QTRY_VERIFY(Selected->text().contains(QStringLiteral("대기 대상"))); QCOMPARE(QueueControl->advances_.load(), 0);
         QVERIFY(Window.findChild<QLabel*>("hc.jobs.backgroundUsage")->text().contains(QStringLiteral("백그라운드 실행")));
         Select(Running.Value().id_); QTRY_VERIFY(Pause->isEnabled()); QVERIFY(!Start->isEnabled());
         QCOMPARE(Selected->textFormat(), Qt::PlainText); QVERIFY(Selected->text().contains(QStringLiteral("<자료>&.txt")));
         Control->commit_ = true; QTRY_COMPARE(Jobs.Scheduler().Snapshot(Running.Value().id_).Value().state_, JobState::Committing);
-        Pause->click(); QTRY_VERIFY(Selected->text().contains(QStringLiteral("일시 정지 요청 중"))); QVERIFY(Pause->text().contains(QStringLiteral("요청 해제")));
+        Pause->click(); QTRY_VERIFY(Selected->text().contains(QStringLiteral("일시 중지 요청 중"))); QVERIFY(Pause->text().contains(QStringLiteral("요청 해제")));
         Control->commit_ = false; QTRY_COMPARE(Jobs.Scheduler().Snapshot(Running.Value().id_).Value().state_, JobState::Paused);
         QTRY_COMPARE(Pause->text(), QStringLiteral("재개(&P)"));
         QVERIFY(SaveR9Dialog(*Manager, "task-manager-paused")); Pause->click(); QTRY_COMPARE(Jobs.Scheduler().Snapshot(Running.Value().id_).Value().state_, JobState::Running);
@@ -31336,16 +31757,22 @@ private slots:
         for (const auto* Name : {"hc.jobs.selectedGroup"}) {
             auto* Group = Manager->findChild<QGroupBox*>(Name); QVERIFY(Group && !Group->title().isEmpty());
             Scroll->ensureWidgetVisible(Group); QCoreApplication::processEvents(); QVERIFY(SaveR9Dialog(*Manager, QString::fromLatin1(Name)));
+            for (auto* Button : Group->findChildren<QPushButton*>()) QVERIFY(!Button->isVisible());
+            Select(Queued.Value().id_);
+            QTRY_VERIFY(Start->isVisible());
             for (auto* Button : Group->findChildren<QPushButton*>()) {
+                if (!Button->isVisible()) continue;
                 Scroll->ensureWidgetVisible(Button, 0, 0); QCoreApplication::processEvents();
                 QVERIFY2(Button->width() >= Button->sizeHint().width(), qPrintable(Button->text()));
                 QVERIFY(Scroll->viewport()->rect().contains(QRect(Button->mapTo(Scroll->viewport(), QPoint()), Button->size())));
             }
         }
         Manager->raise(); Manager->activateWindow(); QVERIFY(QTest::qWaitForWindowActive(Manager));
-        Scroll->ensureWidgetVisible(Pause); Pause->setFocus(); QTRY_VERIFY(Pause->hasFocus()); QTest::keyClick(Pause, Qt::Key_Tab); QTRY_VERIFY(Cancel->hasFocus());
+        Select(Running.Value().id_);
+        auto* More = Manager->findChild<QPushButton*>("hc.jobs.more");
+        Pause->setFocus(); QTRY_VERIFY(Pause->hasFocus()); QTest::keyClick(Pause, Qt::Key_Tab); QTRY_VERIFY(More->hasFocus());
         Control->commit_ = true; Control->holdCleanup_ = true; QTRY_COMPARE(Jobs.Scheduler().Snapshot(Running.Value().id_).Value().state_, JobState::Committing);
-        Cancel->click(); QTRY_VERIFY(Selected->text().contains(QStringLiteral("취소 후 정리 중")));
+        QTest::keyClick(More, Qt::Key_C, Qt::AltModifier); QTRY_VERIFY(Selected->text().contains(QStringLiteral("취소 후 정리 중")));
         QVERIFY(!Cancel->isEnabled() && !Pause->isEnabled() && !Retry->isEnabled() && !Start->isEnabled());
         Control->commit_ = false; QTRY_VERIFY(Control->cleaning_.load()); QVERIFY(Jobs.IsUiPending(Running.Value().id_));
         Control->releaseCleanup_ = true; QTRY_VERIFY(!Jobs.IsUiPending(Running.Value().id_)); QTRY_VERIFY(Clear->isEnabled());
@@ -31370,7 +31797,7 @@ private slots:
         QTRY_VERIFY(Summary->text().contains(QStringLiteral("대기열"))); QVERIFY(!Undo->isEnabled() && !Resume->isEnabled() && !Restore->isEnabled());
         QVERIFY(Jobs.Scheduler().Pause(Job.Value().id_, true).HasValue()); QVERIFY(Jobs.Scheduler().Control({Job.Value().id_}, JobControl::Start).HasValue());
         QTRY_COMPARE(Jobs.Scheduler().Snapshot(Job.Value().id_).Value().state_, JobState::Paused);
-        QTRY_VERIFY(Summary->text().contains(QStringLiteral("일시 정지"))); QVERIFY(!Resume->isEnabled() && !Restore->isEnabled());
+        QTRY_VERIFY(Summary->text().contains(QStringLiteral("일시 중지"))); QVERIFY(!Resume->isEnabled() && !Restore->isEnabled());
         QVERIFY(QFileInfo::exists(Path)); QVERIFY(SaveR9Dialog(History, "rename-history-live-paused"));
         QVERIFY(Jobs.Scheduler().Pause(Job.Value().id_, false).HasValue()); QTRY_VERIFY(!Jobs.IsUiPending(Job.Value().id_));
         QCOMPARE(Job.Value().completion_.get().snapshot_.state_, JobState::Completed);
@@ -31732,7 +32159,7 @@ private slots:
         QTRY_VERIFY(Graph->isVisible());
         Pause->click(); QTRY_COMPARE(Jobs.Scheduler().Snapshot(A.Value().id_).Value().state_, JobState::Paused);
         QTRY_VERIFY(Graph->bytesDone() > 0);
-        QTRY_VERIFY(Window.findChild<QLabel*>("hc.jobs.status")->text().contains(QStringLiteral(" - 일시 정지")));
+        QTRY_VERIFY(Window.findChild<QLabel*>("hc.jobs.status")->text().contains(QStringLiteral(" - 일시 중지")));
         const auto Directory = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
         const auto Save = [&](QWidget* Widget, const QString& Name) {
             if (Directory.isEmpty()) return;
@@ -31762,15 +32189,36 @@ private slots:
         for (int I = 0; I < List->topLevelItemCount(); ++I) QVERIFY(List->topLevelItem(I)->isHidden());
         Search->clear();
         auto* ManagerPause = Window.findChild<QPushButton*>("hc.jobs.managerPause");
-        auto* ManagerCancel = Window.findChild<QPushButton*>("hc.jobs.managerCancel");
+        auto* ManagerCancel = Window.findChild<QAction*>("hc.jobs.managerCancel");
+        auto* Open = Window.findChild<QAction*>("hc.jobs.managerProgress");
+        auto* More = Manager->findChild<QPushButton*>("hc.jobs.more");
+        QVERIFY(More && More->menu() && Open);
+        const auto Actions = More->menu()->actions();
+        QCOMPARE(Actions.value(0), Open);
+        QCOMPARE(Actions.value(1), ManagerCancel);
+        QVERIFY(Actions.size() > 3 && Actions[2]->isSeparator());
+        QVERIFY(!Manager->findChild<QPushButton*>("hc.jobs.startQueue")->isVisible());
         QVERIFY(ManagerPause && ManagerCancel);
         for (int I = 0; I < List->topLevelItemCount(); ++I)
             if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == A.Value().id_) List->setCurrentItem(List->topLevelItem(I));
-        QTRY_VERIFY(ManagerPause->isEnabled()); ManagerPause->click();
+        QTRY_VERIFY(ManagerPause->isEnabled());
+        if (Progress->isVisible()) Background->click();
+        Manager->activateWindow();
+        QTRY_VERIFY(Manager->isActiveWindow());
+        QTest::keyClick(List, Qt::Key_V, Qt::AltModifier);
+        QTRY_VERIFY(Progress->isVisible());
+        Background->click();
+        QTRY_VERIFY(!Progress->isVisible());
+        const auto Point = List->visualItemRect(List->currentItem()).center();
+        QTest::mouseClick(List->viewport(), Qt::LeftButton, {}, Point);
+        QTest::mouseDClick(List->viewport(), Qt::LeftButton, {}, Point);
+        QTRY_VERIFY(Progress->isVisible());
+        Background->click();
+        ManagerPause->click();
         QTRY_VERIFY(!Jobs.Scheduler().Snapshot(A.Value().id_).Value().pauseRequested_);
         for (int I = 0; I < List->topLevelItemCount(); ++I)
             if (List->topLevelItem(I)->data(0, Qt::UserRole).toString().toStdString() == B.Value().id_) List->setCurrentItem(List->topLevelItem(I));
-        QTRY_VERIFY(ManagerCancel->isEnabled()); ManagerCancel->click();
+        QTRY_VERIFY(ManagerCancel->isEnabled()); ManagerCancel->trigger();
         Background->click(); Manager->hide();
         QTRY_VERIFY(A.Value().completion_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);
         QTRY_VERIFY(B.Value().completion_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready);

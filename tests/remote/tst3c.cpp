@@ -43,6 +43,7 @@ int main(int argc, char **argv)
     Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
     auto Options = Item["advanced"].toObject();
     Options["allowExec"] = false;
+    Options["parallel"] = 3;
     Item["advanced"] = Options;
     Item["port"] = S.port_;
     CHECK(Write(D.path(), {Item}));
@@ -218,5 +219,99 @@ int main(int argc, char **argv)
     CHECK(!Run(Request(Input, Root, "lost", hc::operations::FileOperation::Move)).empty());
     CHECK(In.exists() && Host.Stat(Remote("lost"), {}).HasValue());
     CHECK(S.Count("sftp-drop") == 8);
+    // 첫 묶음을 쓰다가 연결이 끊겨도 원본과 이전 임시 파일을 보존한다.
+    FileOperationRequest Group;
+    Group.destination_ = Root;
+    Group.destinationWriter_ = Route(Root).writer_;
+    auto Seed = [&](QString Prefix) {
+        Group.sources_.clear();
+        for (int I = 0; I < 6; ++I)
+        {
+            auto Name = Prefix + QString::number(I);
+            QFile SourceFile(D.filePath(Name));
+            if (!SourceFile.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+                SourceFile.write(QByteArray(4096, char(I))) != 4096) return false;
+            SourceFile.close();
+            Group.sources_.push_back(Source(Local(Name)));
+        }
+        return true;
+    };
+    CHECK(Seed("group-"));
+    CHECK(Run(Group).empty());
+    CHECK(S.Count("group-open-3") == 1 && S.Count("sftp-drop") == 9);
+    CHECK(S.Count("cleaned-group") == 3);
+    FileOperationRequest BackGroup;
+    CHECK(QDir(D.path()).mkdir("returned"));
+    BackGroup.destination_ = Local("returned");
+    BackGroup.destinationWriter_ = Route(BackGroup.destination_).writer_;
+    for (int I = 0; I < 6; ++I)
+        BackGroup.sources_.push_back(Source(Remote("group-" + QByteArray::number(I))));
+    CHECK(Run(BackGroup).empty() && S.Count("group-read-3") == 2);
+    for (int I = 0; I < 6; ++I)
+    {
+        QFile OriginalFile(D.filePath(QString("group-%1").arg(I)));
+        QFile Returned(D.filePath(QString("returned/group-%1").arg(I)));
+        CHECK(OriginalFile.open(QIODevice::ReadOnly) && Returned.open(QIODevice::ReadOnly));
+        CHECK(OriginalFile.readAll() == QByteArray(4096, char(I)) && Returned.readAll() == QByteArray(4096, char(I)));
+    }
+    CHECK(Seed("group-ok-") && Run(Group).empty());
+    CHECK(S.Count("group-published") == 6);
+    Group.conflict_ = ConflictPolicy::Skip;
+    CHECK(Run(Group).empty() && S.Count("group-published") == 6);
+    auto ExistingGroup = Group.sources_;
+    CHECK(Seed("group-ok-mixed-"));
+    Group.sources_[0] = ExistingGroup[0];
+    Group.sources_[3] = ExistingGroup[3];
+    CHECK(Run(Group).empty() && S.Count("group-published") == 10);
+    Group.conflict_ = ConflictPolicy::Ask;
+    CHECK(Seed("group-ok-partial-") && Run(Group).empty());
+    CHECK(S.Count("group-published") == 14 && S.Count("cleaned-unknown") == 1);
+    CHECK(Seed("group-limit-") && Run(Group).empty());
+    CHECK(S.Count("group-limit") == 2);
+    CHECK(Seed("group-race-") && Run(Group) == "save.changed");
+    auto Added = Host.Stat(Remote("group-race-0"), {});
+    CHECK(Added.HasValue() && Added.Value().size_ == 5);
+    CHECK(!Host.Stat(Remote("group-race-1"), {}).HasValue());
+    CHECK(Seed("group-lost-") && Run(Group) == "save.publication-unconfirmed");
+    CHECK(Host.Stat(Remote("group-lost-0"), {}).HasValue());
+    CHECK(Host.Stat(Remote("group-lost-1"), {}).HasValue());
+    CHECK(!Host.Stat(Remote("group-lost-2"), {}).HasValue());
+    auto AtBoundary = [&](FileOperationRequest Copy, QByteArray Event, bool Offline) {
+        OperationContext C;
+        C.flushFileContents_ = true;
+        auto Ticket = SubmitFileOperation(Scheduler, std::move(Copy), C);
+        if (!Ticket.HasValue()) return false;
+        auto& Handle = Ticket.Value();
+        auto Until = std::chrono::steady_clock::now() + 12s;
+        while (!S.Count(Event))
+            if (Handle.completion_.wait_for(0s) == std::future_status::ready || std::chrono::steady_clock::now() >= Until)
+                return false;
+        qInfo() << "cancel at" << Event;
+        if (!Scheduler.Cancel(Handle.id_).HasValue()) return false;
+        if (Offline) S.Stop();
+        else if (S.process_.write("\n") != 1 || !S.process_.waitForBytesWritten(3000)) return false;
+        if (Handle.completion_.wait_for(15s) != std::future_status::ready) {
+            qWarning() << "cleanup timeout" << Event;
+            return false;
+        }
+        const auto& Result = Handle.completion_.get();
+        qInfo() << Event << StateName(Result.snapshot_.state_) << (Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "-");
+        for (const auto& Error : Result.cleanupErrors_) qInfo() << "cleanup" << Error.code_.c_str();
+        if (Offline) return !Result.cleanupErrors_.empty();
+        auto Missing = [&](QByteArray Name) {
+            auto E = Host.Stat(Remote(Name), {});
+            return !E.HasValue() && E.Failure().category_ == ErrorCategory::NotFound;
+        };
+        return Result.snapshot_.state_ == JobState::Cancelled && Result.cleanupErrors_.empty()
+            && Missing(Event) && Missing("." + Event + ".hc-part");
+    };
+    auto Block = Request(Local("group-0"), Root, "cancel-block");
+    Block.copyOptions_.verify_ = false;
+    auto Flush = Block;
+    Flush.destinationName_ = "cancel-fsync";
+    bool FlushOk = AtBoundary(Flush, "cancel-fsync", false);
+    bool BlockOk = AtBoundary(Block, "cancel-block", false);
+    CHECK(Seed("group-cancel-") && AtBoundary(Group, "cancel-disconnected", true));
+    CHECK(BlockOk && FlushOk);
     return 0;
 }

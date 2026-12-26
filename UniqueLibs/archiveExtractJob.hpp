@@ -20,6 +20,9 @@ struct ExtractRequest {
     std::map<std::string, std::vector<std::string>> members_;
     storage::PasswordPrompt saved_;
     bool preserveTime_ = true;
+    std::string destinationName_;
+    bool verify_ = false;
+    std::uint64_t bytesPerSecondLimit_ = 0;
 };
 storage::Result<PreparedJob> PrepareExtract(ExtractRequest Request, storage::OperationContext Context = {});
 }

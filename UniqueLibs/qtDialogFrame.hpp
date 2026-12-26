@@ -35,6 +35,20 @@ struct DialogFrameOptions
     bool header_ = true;
     bool caption_ = true;                               // the header band is the title bar (board option B)
     bool minimize_ = true;
+    bool connectionQuestion_ = false;
+};
+
+// 접속 질문은 짧은 ‘예’, ‘취소’도 글자 양쪽 16 px와 테두리만큼만 차지한다.
+class ConnectionButton final : public QPushButton
+{
+public:
+    using QPushButton::QPushButton;
+    QSize sizeHint() const override
+    {
+        auto Size = QPushButton::sizeHint();
+        Size.setWidth(fontMetrics().size(Qt::TextShowMnemonic, text()).width() + 2 * (16 + 1));
+        return Size;
+    }
 };
 
 /// 대화상자 골격 치수. 종이색은 Carbon 시안 결정 2(SPEC 규칙 7, hc-carbon-v11.css .dh · .db · .df):
@@ -149,7 +163,7 @@ inline QHBoxLayout* ApplyDialogFrame( QDialog* Dialog, const DialogFrameOptions&
     // Changing flags recreates the window, which must not happen while a dialog is being shown.
     if( Dialog->windowFlags().testFlag( Qt::WindowContextHelpButtonHint ) && !Dialog->testAttribute( Qt::WA_WState_Created ) )
         Dialog->setWindowFlag( Qt::WindowContextHelpButtonHint, false );
-    new detail::DialogKeyboardFocus(Dialog);
+    if (!Options.connectionQuestion_) new detail::DialogKeyboardFocus(Dialog);
     auto* Body = new QWidget( Dialog ); Body->setObjectName( QStringLiteral( "hc.dialog.body" ) );
     // setLayout takes the layout out of the dialog and moves its widgets into the body.
     if( auto* Content = Dialog->layout() ) Body->setLayout( Content );
@@ -169,7 +183,7 @@ inline QHBoxLayout* ApplyDialogFrame( QDialog* Dialog, const DialogFrameOptions&
         Row->setContentsMargins( Metrics.footer_ );
     } );
     Layout->addWidget( Footer );
-    InstallDialogOutline(Dialog);
+    InstallDialogOutline(Dialog, Options.connectionQuestion_);
     return Row;
 }
 

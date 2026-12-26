@@ -122,7 +122,7 @@ namespace hc::document
                 Key->setPalette(Palette);
                 Facts->addWidget(Key, Row, 0);
                 auto *Content = Label(Value);
-                if (!Row) Content->setFont(fm::style::monoFontDelta());
+                if (!Row) Content->setFont(fm::style::monoFontDelta(2));
                 Facts->addWidget(Content, Row, 1);
             };
             Add(0, QObject::tr("권한"), Doc.server_.peer_ ? QObject::tr("읽기 전용") : Known ? Mode : "—");

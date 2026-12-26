@@ -156,7 +156,6 @@ private:
     void openIso(bool Inspect);
     void openArchive(std::string InitialFormat = {});
     void extractArchive();
-    void extractOnPeer(const hc::storage::CommandContext& Context, std::vector<hc::operations::OperationSource> Sources, const QStringList& Names);
     void submitOnPeer(hc::remote::panel::PeerWork Work, const hc::storage::CommandContext& Context, const QString& Title, std::vector<hc::storage::Locator> Affected);
     void openSearch();
     CFSModel* findModel(const std::string& TabId) const;

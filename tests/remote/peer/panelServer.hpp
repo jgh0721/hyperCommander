@@ -24,6 +24,8 @@ public:
         CHECK(peer::Engine() && work_.isValid() && host_.Make() && user_.Make() && QDir(Settings).exists());
         id_ = Config["id"].toString();
         fakes_ = Config["jobs"].toArray();
+        full_ = Config["full"].toBool();
+        readDelay_ = Config["readDelay"].toInt();
         QList<peer::policy::Root> Roots;
         QStringList Folders;
         for (const auto& Value : Config["drives"].toArray()) {
@@ -245,6 +247,9 @@ private:
             const auto R = F.kind_ == Kind::Request ? Request::Parse(F.Fields()) : std::nullopt;
             if (!R) return Previous(Who, Channel, F, Stop, Emit);
             { std::lock_guard Guard(mutex_); ++counts_[R->op_]; }
+            if (full_ && R->op_ == "fs.write")
+                return Frame{Kind::Error, F.request_, 0, 0, Encode(peer::policy::FileError(ERROR_DISK_FULL).Fields())};
+            if (readDelay_ && R->op_ == "fs.read") Sleep(DWORD(readDelay_));
             if (auto Reply = script(*R, F.request_, Stop)) return *Reply;
             const bool Drives = R->op_ == "fs.list" && R->args_.value(1) == "hc://" + id_ + "/";
             auto Answer = Previous(Who, Channel, renamed(F).value_or(F), Stop, !Drives ? Emit : peer::Options::Publish([&](QCborMap Event) {
@@ -276,6 +281,8 @@ private:
     QString id_;
     QList<QJsonObject> drives_;
     std::unique_ptr<pair::Registry> store_;
+    bool full_ = false;
+    int readDelay_ = 0;
     std::atomic_bool held_{false};
     hc::operations::JobScheduler scheduler_{std::make_shared<hc::commands::EventHub>(), 4};
     peer::Options options_;

@@ -338,7 +338,7 @@ BatchRenameDialog::BatchRenameDialog(const QStringList& Paths, bool Supported, Q
     buildRules(); buildPreview(); buildTokens();
     auto* Note = new QLabel(InArchive
         ? tr("압축 파일의 변경을 작업 하나로 적용합니다. 실행하면 이 자리에 진행 상태를 표시합니다.")
-        : tr("최대 100,000개를 계획합니다. 작업 관리자에서 일시 정지·취소할 수 있으며 이력은 재시작 후에도 유지됩니다. 중단된 작업은 이력에서 이어 실행하거나 원래 이름으로 복구하세요."), this);
+        : tr("최대 100,000개를 계획합니다. 작업 관리자에서 일시 중지·취소할 수 있으며 이력은 재시작 후에도 유지됩니다. 중단된 작업은 이력에서 이어 실행하거나 원래 이름으로 복구하세요."), this);
     Note->setWordWrap(true); Note->setObjectName("hc.rename.note");
     // The note and the progress share one place, so a running job moves neither the table nor the buttons.
     noteRow_ = new QStackedWidget(this); noteRow_->addWidget(Note);

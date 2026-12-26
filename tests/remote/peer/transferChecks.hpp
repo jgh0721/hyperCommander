@@ -16,7 +16,8 @@ namespace hc::remote::test
 // registered key and policy are used by a fresh process on the same port.
 struct TransferProbe
 {
-    QSemaphore interrupted_;
+    QSemaphore interrupted_, reply_;
+    std::atomic<int> hold_{0};
     std::atomic<bool> armed_{false}, restarted_{false};
     std::atomic<qint64> offset_{-1}, requests_{0}, resumes_{0};
     bool write_ = false;
@@ -25,9 +26,11 @@ struct TransferProbe
     {
         O.execute_ = [this, Execute = O.execute_](const peer::Principal& Who, const QString& Channel, const Frame& F,
             std::stop_token Stop, const peer::Options::Publish& Emit) {
+            bool Hold = hold_ == 2 && F.kind_ == Kind::End;
             if (F.kind_ == Kind::Request) {
                 ++requests_;
                 auto R = Request::Parse(F.Fields());
+                if (hold_ == 3 && R && R->op_ == "fs.write" && R->args_.value(3) == 3) Hold = true;
                 if (R && R->op_ == "fs.write" && R->args_.value(3) == 7) ++resumes_;
                 if (R && (write_ ? R->op_ == "fs.write" && R->args_.value(3) == 2
                                   : R->op_ == "fs.read" && R->args_.value(4).toInteger() > 0)) {
@@ -41,7 +44,12 @@ struct TransferProbe
                     }
                 }
             }
-            return Execute(Who, Channel, F, Stop, Emit);
+            auto Answer = Execute(Who, Channel, F, Stop, Emit);
+            if (Hold && Answer.kind_ == Kind::Response) {
+                interrupted_.release();
+                reply_.tryAcquire(1, 12000);
+            }
+            return Answer;
         };
     }
 };
@@ -160,7 +168,8 @@ inline int transferChecks(QString Mode, const Location& Root, const QString& Dir
                     Sleep(1);
                 }
             });
-            CHECK(Restart());
+            if (Probe.hold_) Probe.reply_.release();
+            else CHECK(Restart());
             if (ChangeLocal) {
                 for (int I = 0; I < 1000 && !Changed; ++I) Sleep(2);
                 CHECK(Changed);
@@ -256,6 +265,16 @@ inline int transferChecks(QString Mode, const Location& Root, const QString& Dir
                     << "MiB/s" << Size * 1000.0 / Times.last() << Size * 1000.0 / Times[1] << Size * 1000.0 / Times.first();
         }
         return 0;
+    }
+    if (Mode == "cancel-up") {
+        // Hold the acknowledgement after the receiver wrote the block or closed the file.
+        for (int Action : {2, 3}) {
+            Probe.hold_ = Action;
+            CHECK(!Copy({Native(LocalPath)}, Root, "data.bin", false));
+            CHECK(!QFileInfo::exists(OnB));
+            CHECK(QDir(Dir).entryList({"*.hc-part"}, QDir::Files | QDir::Hidden).isEmpty());
+        }
+        Probe.hold_ = 0;
     }
     Probe.armed_ = Mode != "relay";
     CHECK(!Copy({Upload ? Native(LocalPath) : Remote}, Upload ? Root : Here, "data.bin"));

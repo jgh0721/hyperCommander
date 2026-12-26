@@ -35,8 +35,9 @@ int main(int Argc, char** Argv)
     Theme.setScheme(App.arguments().contains("dark") ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
     QFontDatabase::addApplicationFont("tools/d2coding/D2Coding-Regular.ttf");
     QFontDatabase::addApplicationFont("tools/d2coding/D2Coding-Bold.ttf");
-    hc::tests::CaptureFonts Fonts(true);
-    VERIFY(QApplication::font().family() == "Malgun Gothic" && QApplication::font().pixelSize() == 15);
+    const bool Large = App.arguments().contains("large");
+    hc::tests::CaptureFonts Fonts(true, Large ? 20 : 15);
+    VERIFY(QApplication::font().family() == "Malgun Gothic" && QApplication::font().pixelSize() == (Large ? 20 : 15));
     static_assert(RetryDelay(0) == 2000 && RetryDelay(599999) == 2000 && RetryDelay(600000) == 30000);
     UpdateBand Band;
     VERIFY(Band.Apply({{1, "peer.updating"}}, "B") && Band.visible_ && !Band.late_);
@@ -44,9 +45,16 @@ int main(int Argc, char** Argv)
     VERIFY(Band.Apply({{1, "peer.reconnected"}}, "B") && !Band.visible_);
     QTemporaryDir Profile;
     VERIFY(Profile.isValid());
-    auto Save = [](QWidget* View, QString Name) {
+    auto Save = [Large](QWidget* View, QString Name) {
         View->show();
         QTest::qWait(50);
+        if (auto* Footer = View->findChild<QWidget*>("hc.dialog.footer")) {
+            if ((!Large && (View->width() != 640 || Footer->height() != 64)) || View->contentsMargins().left() != 1) return false;
+            for (auto* Button : Footer->findChildren<QPushButton*>())
+                if ((Large ? Button->height() < Button->fontMetrics().height() : Button->height() != 32)
+                    || Button->width() != Button->fontMetrics().size(Qt::TextShowMnemonic, Button->text()).width() + 34)
+                    return false;
+        }
         auto Directory = qEnvironmentVariable("HC_PEER_CAPTURE");
         return Directory.isEmpty() || (QDir().mkpath(Directory) && View->grab().save(Directory + "/" + Name + ".png"));
     };
@@ -153,6 +161,7 @@ int main(int Argc, char** Argv)
     QTest::keyClick(Scope, Qt::Key_Down);
     VERIFY(Count == 2 && First != Text);
     VERIFY(Save(Code.get(), "Code"));
+    VERIFY(qobject_cast<QPushButton*>(Code->focusWidget()) && !Scope->hasFocus());
     auto* Display = VisibleLabel(Code.get(), Text);
     VERIFY(Display && Display->font().bold());
     Code->reject();

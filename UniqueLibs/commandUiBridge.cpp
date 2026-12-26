@@ -2936,6 +2936,43 @@ void CommandUiBridge::PromptArchive(bool Extract, const QModelIndex& Index) {
     const QScopedValueRollback<QPersistentModelIndex> Scope(commandIndex_, Index);
     if (Extract) extractArchive(); else openArchive();
 }
+static auto ArchiveReaders(const Locator& Target)
+{
+    // Snapshot configured priority and review approvals before entering the
+    // worker. A settings edit cannot redirect an already submitted job.
+    struct Choice { QString path_; QStringList extensions_; std::shared_ptr<hc::plugins::IArchiveBackend> backend_; QJsonValue applicationRule_; bool sevenZip_; };
+    std::vector<Choice> Choices;
+    for (const auto& Spec : TyStPlugInMgr::GetInstance()->RetrieveWCX()) {
+        auto Plugin = Spec.FileFullPath; Plugin.replace("%COMMANDER_PATH%", QCoreApplication::applicationDirPath(), Qt::CaseInsensitive);
+        if (QDir::isRelativePath(Plugin)) Plugin = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(Plugin);
+        if ((Spec.hostEnabled_ && Plugin.endsWith(".wcx", Qt::CaseInsensitive)) || (!Spec.hostEnabled_ && !Plugin.endsWith("64", Qt::CaseInsensitive) && QFileInfo::exists(Plugin+"64"))) Plugin += "64";
+        std::shared_ptr<hc::plugins::IArchiveBackend> Backend;
+        if (Spec.hostEnabled_) {
+            hc::plugins::ApprovedWcxOptions Options; Options.executable_ = QCoreApplication::applicationDirPath()+"/hc-plugin-host-x64.exe";
+            Options.binaryPath_ = Plugin; Options.manifestPath_ = Spec.hostManifest_; Options.approval_ = Spec.hostApproval_; Options.passwordPrompt_ = hc::plugins::AskArchivePassword;
+            Backend = hc::plugins::MakeApprovedWcxBackend(std::move(Options));
+        } else Backend = hc::plugins::MakeInProcessWcxBackend(Plugin.toStdString());
+        Choices.push_back({Plugin, Spec.Exts, std::move(Backend), Spec.applicationRule_, Spec.hostEnabled_ && Spec.hostApproval_.reviewed_.format_ == hc::plugins::PluginFormat::SevenZip});
+    }
+    return [Choices = std::move(Choices), Temporary = Target.kind_==LocatorKind::Local ? Target.root_ : std::string{}](const EntrySnapshot& Entry) {
+        std::vector<std::shared_ptr<IStorageProvider>> Readers; const auto Extension = QFileInfo(QString::fromStdString(Entry.name_)).suffix();
+        for (const auto& Choice : Choices) {
+            const auto Name = QString::fromStdString(Entry.name_);
+            bool Supported = Choice.extensions_.contains(Extension, Qt::CaseInsensitive);
+            for (const auto& Ext : Choice.extensions_) if (Name.endsWith('.' + Ext, Qt::CaseInsensitive)) Supported = true;
+            if (!Supported && Choice.sevenZip_) Supported = hc::plugins::IsArchiveVolumeName(Name);
+            if (!Supported) continue;
+            const auto Rule = hc::plugins::PluginApplicationRule::Parse(Choice.applicationRule_);
+            if (!Rule.HasValue() || !Rule.Value().NameOnly()) continue;
+            const auto Match = Rule.Value().Matches(QString::fromStdString(Entry.name_));
+            if (!Match.HasValue() || !Match.Value()) continue;
+            if (Choice.sevenZip_ && !hc::plugins::BuiltinArchiveAllowed(Rule.Value(), Name)) continue;
+            Readers.push_back(MakeWcxReadProvider(Choice.path_.toStdString(), {LocatorKind::Archive, Entry.locator_.root_, {{"wcx", "/"}}}, Temporary, Choice.backend_, {}, true));
+        }
+        return Readers;
+    };
+}
+
 void CommandUiBridge::extractArchive() {
     const auto Context = captureFiles(commandIndex(), false); auto* Model = findModel(Context.tabId_);
     if (!Model || !Model->GetRoot() || !Model->ProviderEnabled() || !Model->CanUseSnapshot()) return;
@@ -2959,66 +2996,65 @@ void CommandUiBridge::extractArchive() {
     if (Sources.empty() && !Context.selectionManifest_) { hc::ui::MessageDialog::information(main_, tr("파일 압축 해제"), tr("압축 파일이나 내부 항목을 먼저 선택하세요.")); return; }
     auto Destination = QString::fromStdString(Context.location_.root_); if (Inside) Destination = QFileInfo(Destination).absolutePath();
     if (Model->IsSearchResults() && !Sources.empty()) Destination = QFileInfo(QString::fromStdString(Sources.front().entry_.locator_.root_)).absolutePath();
-    if (OnPeer) { extractOnPeer(Context, std::move(Sources), Names); return; }
-    const auto RelativeBase = Destination;
+    namespace R = hc::remote::panel;
+    auto Initial = OnPeer ? R::Outside(Context.location_) : Context.location_;
+    const auto RelativeBase = OnPeer ? R::FolderOnPc(Context.location_) : Destination;
+    if (OnPeer) Destination = R::Label(Initial, {}, true);
     for (auto* Other : main_->findChildren<CmpPanel*>()) if (Other != PanelOf(Model)) if (auto* Target = PanelModel(Other); Target && Target->GetRoot() && !Target->IsSearchResults()) {
-        const auto Location = Target->WorkspaceLocation(); if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb) Destination = QString::fromStdString(Location.root_);
+        const auto Location = Target->WorkspaceLocation();
+        if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb ||
+            (Location.kind_ == LocatorKind::Plugin && R::IsPeer(Location) && !R::Path(Location).section('/', 3, 3).isEmpty())) {
+            Initial = Location;
+            Destination = R::HistoryText(Location);
+        }
     }
     const bool BrowseRoot = Inside && !Context.selectionManifest_ && Sources.size() == 1 && Sources.front().entry_.hints_.contains("virtualArchiveRoot");
-    hc::ui::ArchiveExtractDialog Dialog(Names, Destination, Inside && !BrowseRoot, main_, RelativeBase); if (Dialog.exec() != QDialog::Accepted) return;
-    const auto Path = Dialog.Destination(); Locator Target{(Path.startsWith("//") && (!Path.startsWith("//?/") || Path.startsWith("//?/UNC/", Qt::CaseInsensitive))) ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
-    auto Native = MakeNativeReadProvider(Target.kind_); auto Writer = MakeNativeWritableStorage(Target.kind_, Native);
+    hc::ui::ArchiveExtractDialog Dialog(Names, Destination, Inside && !BrowseRoot, main_, RelativeBase,
+        OnPeer ? R::PcLabel(R::Id(Context.location_)) : QString(), R::DestinationResolver(Context.location_, Initial));
+    if (Dialog.exec() != QDialog::Accepted) return;
+    const auto Chosen = Dialog.Target();
+    const auto Path = Chosen.path_;
+    if (Path.isEmpty() || !Chosen.error_.isEmpty()) return;
+    Locator Target{Path.startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
+    if (!Chosen.id_.isEmpty()) {
+        const auto At = R::OnPc(Chosen.id_, Path);
+        if (!At) return;
+        Target = *At;
+    }
+    if (Chosen.same_) {
+        std::vector<EntrySnapshot> Entries;
+        for (auto& Source : Sources) Entries.push_back(std::move(Source.entry_));
+        if (BrowseRoot) {
+            auto& At = Entries.front().locator_; At.nesting_.clear(); At.kind_ = LocatorKind::Plugin;
+            Entries.front().hints_.erase("peerExpected");
+        }
+        auto Work = R::ExtractWork(Context.location_, std::move(Entries), Context.selectionManifest_,
+            {Target, Dialog.Conflict(), Dialog.IncludePattern(), Dialog.SeparateFolders(), Dialog.PreservePaths()});
+        Work.foreground_ = !Dialog.Background();
+        submitOnPeer(std::move(Work), Context, tr("파일 압축 해제"), {Target, hc::remote::Parent(Target).value_or(Target)});
+        return;
+    }
+    auto& Sessions = R::Sessions::Shared();
+    if (R::IsPeer(Target)) Sessions.Ensure(hc::settings::Paths().directory_);
+    auto Route = Sessions.Route(Target, {});
+    if (!Route.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축 해제"), hc::ui::ErrorText(Route.Failure())); return; }
+    auto Writer = Route.Value().writer_;
     const auto Conflict = Dialog.Conflict() == "replace" ? hc::operations::ConflictPolicy::Replace : Dialog.Conflict() == "skip" ? hc::operations::ConflictPolicy::Skip : hc::operations::ConflictPolicy::Ask;
     OperationContext Operation; Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
-    if (hc::storage::native::ServerLocation(Target)) Operation.fileCopyWorkers_ = 0; // several files at once to a server
+    if (OnPeer || R::IsPeer(Target) || hc::storage::native::ServerLocation(Target)) Operation.fileCopyWorkers_ = 0; // several files at once to a server
     Result<hc::operations::PreparedJob> Prepared = Error{ErrorCategory::Internal, "extract-prepare"};
-    if (BrowseRoot) {
-        hc::operations::ExtractRequest Request; Request.archives_ = Sources; Request.sourceRoot_ = Context.location_;
-        Request.destination_ = Target; Request.writer_ = Writer; Request.conflict_ = Conflict; Request.separateFolders_ = Dialog.SeparateFolders(); Request.preservePaths_ = Dialog.PreservePaths(); Request.includePattern_ = Dialog.IncludePattern().toStdString(); Request.elevation_ = fileJobs_->ElevationService();
-        Request.readers_ = [Reader = Sources.front().reader_](const EntrySnapshot&) { return std::vector<std::shared_ptr<IStorageProvider>>{Reader}; };
-        Prepared = hc::operations::PrepareExtract(std::move(Request), Operation);
-    } else if (Inside) {
+    if (Inside && !BrowseRoot && !OnPeer) {
         hc::operations::FileOperationRequest Copy; Copy.sources_ = std::move(Sources); Copy.selection_ = Context.selectionManifest_; Copy.selectionRoot_ = Context.location_;
         Copy.preservePaths_ = Dialog.PreservePaths(); Copy.includePattern_ = Dialog.IncludePattern().toStdString();
         Copy.destination_ = Target; Copy.destinationWriter_ = Writer; Copy.conflict_ = Conflict; Copy.createParents_ = true; Copy.elevation_ = fileJobs_->ElevationService();
         Prepared = hc::operations::PrepareFileOperation(std::move(Copy), Operation);
         if (Prepared.HasValue()) Prepared.Value().task_ = std::make_unique<hc::operations::ProviderInteractionTask>(std::move(Prepared.Value().task_));
     } else {
-        // Snapshot configured priority and review approvals before entering the
-        // worker. A settings edit cannot redirect an already submitted job.
-        struct Choice { QString path_; QStringList extensions_; std::shared_ptr<hc::plugins::IArchiveBackend> backend_; QJsonValue applicationRule_; bool sevenZip_; };
-        std::vector<Choice> Choices;
-        for (const auto& Spec : TyStPlugInMgr::GetInstance()->RetrieveWCX()) {
-            auto Plugin = Spec.FileFullPath; Plugin.replace("%COMMANDER_PATH%", QCoreApplication::applicationDirPath(), Qt::CaseInsensitive);
-            if (QDir::isRelativePath(Plugin)) Plugin = QDir(QCoreApplication::applicationDirPath()).absoluteFilePath(Plugin);
-            if ((Spec.hostEnabled_ && Plugin.endsWith(".wcx", Qt::CaseInsensitive)) || (!Spec.hostEnabled_ && !Plugin.endsWith("64", Qt::CaseInsensitive) && QFileInfo::exists(Plugin+"64"))) Plugin += "64";
-            std::shared_ptr<hc::plugins::IArchiveBackend> Backend;
-            if (Spec.hostEnabled_) {
-                hc::plugins::ApprovedWcxOptions Options; Options.executable_ = QCoreApplication::applicationDirPath()+"/hc-plugin-host-x64.exe";
-                Options.binaryPath_ = Plugin; Options.manifestPath_ = Spec.hostManifest_; Options.approval_ = Spec.hostApproval_; Options.passwordPrompt_ = hc::plugins::AskArchivePassword;
-                Backend = hc::plugins::MakeApprovedWcxBackend(std::move(Options));
-            } else Backend = hc::plugins::MakeInProcessWcxBackend(Plugin.toStdString());
-            Choices.push_back({Plugin, Spec.Exts, std::move(Backend), Spec.applicationRule_, Spec.hostEnabled_ && Spec.hostApproval_.reviewed_.format_ == hc::plugins::PluginFormat::SevenZip});
-        }
         hc::operations::ExtractRequest Request; Request.archives_ = std::move(Sources); Request.selection_ = Context.selectionManifest_; Request.sourceRoot_ = Context.location_;
         Request.destination_ = Target; Request.writer_ = Writer; Request.conflict_ = Conflict; Request.separateFolders_ = Dialog.SeparateFolders(); Request.preservePaths_ = Dialog.PreservePaths(); Request.includePattern_ = Dialog.IncludePattern().toStdString(); Request.elevation_ = fileJobs_->ElevationService();
-        Request.readers_ = [Choices = std::move(Choices), Temporary = Target.kind_==LocatorKind::Local ? Target.root_ : std::string{}](const EntrySnapshot& Entry) {
-            std::vector<std::shared_ptr<IStorageProvider>> Readers; const auto Extension = QFileInfo(QString::fromStdString(Entry.name_)).suffix();
-            for (const auto& Choice : Choices) {
-                const auto Name = QString::fromStdString(Entry.name_);
-                bool Supported = Choice.extensions_.contains(Extension, Qt::CaseInsensitive);
-                for (const auto& Ext : Choice.extensions_) if (Name.endsWith('.' + Ext, Qt::CaseInsensitive)) Supported = true;
-                if (!Supported && Choice.sevenZip_) Supported = hc::plugins::IsArchiveVolumeName(Name);
-                if (!Supported) continue;
-                const auto Rule = hc::plugins::PluginApplicationRule::Parse(Choice.applicationRule_);
-                if (!Rule.HasValue() || !Rule.Value().NameOnly()) continue;
-                const auto Match = Rule.Value().Matches(QString::fromStdString(Entry.name_));
-                if (!Match.HasValue() || !Match.Value()) continue;
-                if (Choice.sevenZip_ && !hc::plugins::BuiltinArchiveAllowed(Rule.Value(), Name)) continue;
-                Readers.push_back(MakeWcxReadProvider(Choice.path_.toStdString(), {LocatorKind::Archive, Entry.locator_.root_, {{"wcx", "/"}}}, Temporary, Choice.backend_, {}, true));
-            }
-            return Readers;
-        };
+        if (BrowseRoot && !OnPeer)
+            Request.readers_ = [Reader = Request.archives_.front().reader_](const EntrySnapshot&) { return std::vector<std::shared_ptr<IStorageProvider>>{Reader}; };
+        else Request.readers_ = ArchiveReaders(Target);
         Prepared = hc::operations::PrepareExtract(std::move(Request), Operation);
     }
     if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축 해제"), hc::ui::ErrorText(Prepared.Failure())); return; }
@@ -3026,7 +3062,9 @@ void CommandUiBridge::extractArchive() {
     Prepared.Value().request_.metadata_.kind_ = hc::operations::JobKind::Extract;
     auto Submitted = fileJobs_->Submit(std::move(Prepared.Value()), tr("파일 압축 해제"), {}, {}, Dialog.Background());
     if (!Submitted.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축 해제"), hc::ui::ErrorText(Submitted.Failure())); return; }
-    auto Parent = Target; Parent.root_ = QFileInfo(Path).absolutePath().toStdString();
+    auto Parent = Target;
+    if (R::IsPeer(Target)) Parent = hc::remote::Parent(Target).value_or(Target);
+    else Parent.root_ = QFileInfo(Path).absolutePath().toStdString();
     affectedLocations_[Submitted.Value().id_] = {Target, Parent};
     rememberJobSelection(Submitted.Value().id_, Context);
 }
@@ -3058,7 +3096,8 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     std::vector<EntrySnapshot> Preview;
     for(const auto& Source:Sources){if(Preview.size()==128)break;Preview.push_back(Source.entry_);}
     if(Context.selectionManifest_){auto Page=Context.selectionManifest_->Read(0,std::min<uint64_t>(Count,128),{});if(Page.HasValue())Preview=std::move(Page.Value().entries_);}
-    hc::archive::CreationDialog Dialog(hc::settings::AppSettings(), SourceLocation, Directory, Count, main_, InitialFormat, std::move(Preview), Computer);
+    hc::archive::CreationDialog Dialog(hc::settings::AppSettings(), SourceLocation, Directory, Count, main_, InitialFormat, std::move(Preview), Computer,
+        hc::remote::panel::DestinationResolver(SourceLocation, SourceLocation), !hc::remote::panel::ReadOnlyReason(SourceLocation).isEmpty());
     if (Dialog.exec() != QDialog::Accepted) return;
     hc::archive::CreateJobRequest Request; Request.value_ = Dialog.Request(); Request.creator_ = Dialog.Creator();
     Request.sources_ = std::move(Sources); Request.selection_ = Context.selectionManifest_;
@@ -3068,7 +3107,10 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     OperationContext Operation; Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
     auto Secret = Dialog.TakePassword();
     const bool Protected = Secret.has_value();
-    if (!Computer.isEmpty()) {
+    namespace R = hc::remote::panel;
+    const auto Chosen = Dialog.Target();
+    if (!Chosen.error_.isEmpty() || Chosen.path_.isEmpty()) return;
+    if (Chosen.same_) {
         auto Work = hc::remote::panel::ArchiveWork(Context.location_, Request.value_, Request.selection_, std::move(Secret));
         if (!Work) { hc::ui::MessageDialog::information(main_, tr("파일 압축"), tr("%1의 폴더를 D:\\폴더처럼 입력하세요.").arg(Computer)); return; }
         Work->foreground_ = !Dialog.Background();
@@ -3077,16 +3119,32 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
         submitOnPeer(std::move(*Work), Context, tr("파일 압축"), {Folder});
         return;
     }
+    if (!Chosen.id_.isEmpty()) {
+        const auto Target = R::OnPc(Chosen.id_, QString::fromStdString(Request.value_.output_.root_));
+        if (!Target) return;
+        auto& Sessions = R::Sessions::Shared();
+        Sessions.Ensure(hc::settings::Paths().directory_);
+        auto Route = Sessions.Route(*Target, {});
+        if (!Route.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Route.Failure())); return; }
+        Request.value_.output_ = *Target;
+        Request.outputWriter_ = Route.Value().writer_;
+    }
+    if (!Computer.isEmpty() && Request.value_.deleteSources_) Request.removalWriter_ = Model->GetRoot()->WriteProvider();
     auto Prepared = hc::archive::PrepareCreation(Request, Operation, std::move(Secret));
     if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("파일 압축"), hc::ui::ErrorText(Prepared.Failure())); return; }
-    auto Affected = Request.value_.output_; const auto Path = QString::fromStdString(Affected.root_);
-    if (!Request.value_.composition_.separateArchives_) Affected.root_ = QFileInfo(Path).absolutePath().toStdString();
+    auto Affected = Request.value_.output_;
+    const auto Path = R::IsPeer(Affected) ? R::PcFolder(Affected) : QString::fromStdString(Affected.root_);
+    if (!Request.value_.composition_.separateArchives_) {
+        if (R::IsPeer(Affected)) Affected = hc::remote::Parent(Affected).value_or(Affected);
+        else Affected.root_ = QFileInfo(Path).absolutePath().toStdString();
+    }
     std::vector<Locator> AffectedLocations{Affected};
     if (Request.value_.deleteSources_) {
         if (Request.selection_) AffectedLocations.push_back(Request.value_.sourceRoot_);
         for (const auto& Source : Request.sources_) {
             auto Parent = Source.entry_.locator_;
-            Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString();
+            if (R::IsPeer(Parent)) Parent = hc::remote::Parent(Parent).value_or(Parent);
+            else Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString();
             if (std::ranges::find(AffectedLocations, Parent) == AffectedLocations.end())
                 AffectedLocations.push_back(std::move(Parent));
         }
@@ -3757,17 +3815,23 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         DialogRequest.copyEngine_ = !Archive && (Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy");
         auto Default = Archive ? QString::fromStdString(Destination.nesting_.back().entry_) : QString::fromStdString(Destination.root_);
         const bool ToPeer = hc::remote::panel::IsPeer(Destination);
-        if (const auto Reason = hc::remote::panel::ReadOnlyReason(Destination); !Reason.isEmpty()) {
+        if (NameOnly || Archive) if (const auto Reason = hc::remote::panel::ReadOnlyReason(Destination); !Reason.isEmpty()) {
             hc::ui::MessageDialog::information(main_, tr("파일 작업을 시작할 수 없습니다"), Reason); return;
         }
         if (ToPeer && !Archive) Default = hc::remote::panel::Label(Destination, {}, true);
-        // 두 위치가 같은 PC일 때만 그 PC가 혼자 실행한다.
-        if (!ToPeer || Archive || hc::remote::panel::Id(Destination) != SourcePc) DialogRequest.computer_.clear();
+        const bool ChoosePc = !NameOnly && !Archive && (ToPeer || Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
+        if (ChoosePc) DialogRequest.resolve_ = hc::remote::panel::DestinationResolver(Invocation.context_.location_, Destination);
+        else if (!ToPeer || Archive) DialogRequest.computer_.clear();
+        if (Archive && ToPeer && hc::remote::panel::Id(Destination) != SourcePc) {
+            hc::ui::MessageDialog::information(main_, tr("파일 작업을 시작할 수 없습니다"), tr("다른 PC에서 연 압축 파일에는 그 PC의 파일만 추가할 수 있습니다."));
+            return;
+        }
         if (NameOnly) Default = Id == "hc.file.mkdir" ? tr("새 폴더") : DialogRequest.names_.value(0);
         DialogRequest.initialValue_ = Default;
         DialogRequest.relativeBase_ = FromBin ? Default : DialogRequest.nativeSource_ ? DialogRequest.source_
             : Invocation.context_.location_.kind_ == LocatorKind::Archive && SourcePc.isEmpty() ? QFileInfo(DialogRequest.source_).absolutePath() : Default;
-        DialogRequest.nativeDestination_ = (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
+        if (ChoosePc && !SourcePc.isEmpty()) DialogRequest.relativeBase_ = hc::remote::panel::FolderOnPc(Invocation.context_.location_);
+        DialogRequest.nativeDestination_ = ChoosePc || (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
         DialogRequest.providerKey_ = Destination.kind_ == LocatorKind::Local ? "local" : Destination.kind_ == LocatorKind::Smb ? "smb" : "";
         hc::ui::FileOperationDialog Dialog(DialogRequest, main_);
         if (auto* Policy = Dialog.findChild<QComboBox*>("hc.operation.conflict")) {
@@ -3788,7 +3852,19 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         if (DialogRequest.flatFolders_ > 0) Invocation.parameters_["keepStructure"] = Dialog.KeepStructure();
 
         if (!NameOnly) Invocation.parameters_["conflict"] = Dialog.Conflict().toStdString();
-        if (Destination.kind_ == LocatorKind::Plugin && hc::remote::panel::IsRemote(Destination))
+        if (ChoosePc) {
+            const auto Chosen = Dialog.Destination();
+            if (Chosen.path_.isEmpty() || !Chosen.error_.isEmpty()) return;
+            if (!Chosen.id_.isEmpty()) {
+                const auto Target = hc::remote::panel::OnPc(Chosen.id_, Chosen.path_);
+                if (!Target) return;
+                Invocation.parameters_["destination"] = Serialize(*Target);
+            } else {
+                Invocation.parameters_["destination"] = QDir::toNativeSeparators(Chosen.path_).toStdString();
+                Invocation.parameters_["recentProvider"] = std::string(Chosen.path_.startsWith("//") ? "smb" : "local");
+            }
+        }
+        else if (Destination.kind_ == LocatorKind::Plugin && hc::remote::panel::IsRemote(Destination))
         {
             namespace R = hc::remote::panel;
             const auto Section = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
@@ -3846,14 +3922,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
                 Invocation.parameters_["destinationLocation"] = Serialize(Destination);
             }
         }
-        else {
-            const auto Target = Dialog.ResolvedTarget();
-            Invocation.parameters_["destination"] = Target.toStdString();
-            if (!NameOnly) {
-                const bool Unc = Target.startsWith("\\\\") && (!Target.startsWith("\\\\?\\") || Target.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive));
-                Invocation.parameters_["recentProvider"] = std::string(Unc ? "smb" : "local");
-            }
-        }
+        else Invocation.parameters_["destination"] = Dialog.ResolvedTarget().toStdString();
     }
     submitFileInvocation(std::move(Invocation), Id);
 }
@@ -4562,7 +4631,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         if (RenameToOtherFolder) Request.operation_ = hc::operations::FileOperation::Move;
     }
     const bool OnPeer = hc::remote::panel::IsPeer(Invocation.context_.location_);
-    if (OnPeer && Flag("targetIsName") && hc::remote::panel::IsPeer(Request.destination_)) {
+    if (Flag("targetIsName") && hc::remote::panel::IsPeer(Request.destination_)) {
         const auto Folder = hc::remote::Parent(Request.destination_);
         if (!Folder || Request.selection_ || Request.sources_.size() != 1) return Error{ErrorCategory::InvalidRequest, "single-source-name-required"};
         Request.destinationName_ = hc::remote::panel::LastSegment(Request.destination_, {}).toStdString(); Request.destination_ = *Folder;
@@ -4632,6 +4701,13 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         return Target;
     };
     const auto DestinationWriter = [&]() -> Result<std::shared_ptr<IWritableStorage>> {
+            if (Request.destination_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsPeer(Request.destination_)) {
+                auto& Sessions = hc::remote::panel::Sessions::Shared();
+                Sessions.Ensure(hc::settings::Paths().directory_);
+                auto Route = Sessions.Route(Request.destination_, {});
+                if (!Route.HasValue()) return Route.Failure();
+                return Route.Value().writer_;
+            }
             if (Request.destination_.kind_ == LocatorKind::Plugin)
             {
                 auto* Target = Model;
@@ -4667,6 +4743,21 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         && !SameArchiveContainer(Request.destination_, Invocation.context_.location_);
     const bool ArchiveMutation = Request.destination_.kind_ == LocatorKind::Archive
         || (Kind == LocatorKind::Archive && Request.operation_ != hc::operations::FileOperation::Copy);
+    std::optional<hc::remote::panel::PeerWork> RemoveMembers;
+    if (OnPeer && Kind == LocatorKind::Archive && Request.operation_ == hc::operations::FileOperation::Move
+        && (NativeTarget || (Request.destination_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsPeer(Request.destination_)))) {
+        // 선택한 버전 전체를 옮길 때만, 꺼내기가 전부 성공한 뒤 그 PC에 원본 삭제를 맡긴다.
+        if (Invocation.context_.location_.nesting_.size() != 1 || Request.includePattern_ != "*" || !Request.preservePaths_
+            || std::ranges::any_of(Request.sources_, [](const auto& Source) {
+                return !Source.entry_.hints_.contains("peerExpected") || Source.entry_.hints_.contains("virtualArchiveRoot");
+            })) return Error{ErrorCategory::Unsupported, "archive-copy-options-pending"};
+        Request.operation_ = hc::operations::FileOperation::Delete;
+        RemoveMembers = hc::remote::panel::PeerWork::Of(Request);
+        if (!RemoveMembers) return Error{ErrorCategory::Unsupported, "archive-copy-options-pending"};
+        RemoveMembers->correlationId_.clear();
+        RemoveMembers->foreground_ = !Background;
+        Request.operation_ = hc::operations::FileOperation::Copy;
+    }
     auto PeerJob = hc::remote::panel::PeerWork::Of(Request);
     if (!PeerJob && (CrossMove || ArchiveMutation) && (!Request.copyOptions_.metadata_ || Request.copyOptions_.verify_ || Request.copyOptions_.acl_ || Request.copyOptions_.streams_
         || Request.includePattern_ != "*" || Request.bytesPerSecondLimit_)) return Error{ErrorCategory::Unsupported, "archive-copy-options-pending"};
@@ -4674,6 +4765,31 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     {
         PeerJob->deferred_ = Deferred; PeerJob->foreground_ = !Deferred && !Background;
         Started = fileJobs_->Submit(std::move(*PeerJob), ShowForeground);
+    }
+    else if (OnPeer && Kind == LocatorKind::Archive && Request.operation_ == hc::operations::FileOperation::Copy
+        && (NativeTarget || (Request.destination_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsPeer(Request.destination_))))
+    {
+        auto Writer = DestinationWriter();
+        if (!Writer.HasValue()) return Writer.Failure();
+        ExtractRequest Extract;
+        Extract.sourceRoot_ = Invocation.context_.location_;
+        Extract.archives_ = std::move(Request.sources_); Extract.selection_ = Request.selection_;
+        Extract.destination_ = Request.destination_; Extract.writer_ = Writer.Value();
+        Extract.readers_ = ArchiveReaders(Request.destination_);
+        Extract.separateFolders_ = false; Extract.conflict_ = Request.conflict_;
+        Extract.includePattern_ = Request.includePattern_; Extract.preservePaths_ = Request.preservePaths_;
+        Extract.preserveTime_ = Request.copyOptions_.metadata_;
+        Extract.destinationName_ = Request.destinationName_; Extract.verify_ = Request.copyOptions_.verify_;
+        Extract.bytesPerSecondLimit_ = Request.bytesPerSecondLimit_; Extract.elevation_ = fileJobs_->ElevationService();
+        auto Operation = Invocation.operation_;
+        Operation.fileCopyWorkers_ = 0;
+        Operation.passwordPrompt_ = hc::plugins::AskArchivePassword;
+        auto Prepared = PrepareExtract(std::move(Extract), Operation);
+        if (!Prepared.HasValue()) return Prepared.Failure();
+        Prepared.Value().request_.deferred_ = Deferred;
+        Prepared.Value().request_.correlationId_ = Invocation.correlationId_;
+        Prepared.Value().request_.metadata_.kind_ = JobKind::Copy;
+        Started = fileJobs_->Submit(std::move(Prepared.Value()), tr("파일 복사"), {}, {}, Background, ShowForeground);
     }
     else if (CrossMove)
     {
@@ -4734,6 +4850,14 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
     }
     if (!Started.HasValue()) return Started.Failure();
     affectedLocations_.emplace(Started.Value().id_, std::move(Affected));
+    if (RemoveMembers) {
+        jobCompletions_[Started.Value().id_] = [this, Work = std::move(*RemoveMembers), Context = Invocation.context_](const JobResult& Result) mutable {
+            const auto& Job = Result.snapshot_;
+            if (Job.state_ != JobState::Completed || Job.cancelRequested_ || Job.error_ || Job.skippedItems_ || Job.failedItems_
+                || !Job.completedItems_ || !Result.cleanupErrors_.empty()) return;
+            submitOnPeer(std::move(Work), Context, tr("압축 파일에서 삭제"), {Context.location_, hc::remote::panel::Outside(Context.location_)});
+        };
+    }
     if (auto Node = pendingCompletions_.extract(Invocation.correlationId_); !Node.empty()) jobCompletions_[Started.Value().id_] = std::move(Node.mapped());
     rememberJobSelection(Started.Value().id_, Invocation.context_);
     if (Flag("openCreated") && Invocation.id_ == "hc.file.mkdir" && NativeTarget)

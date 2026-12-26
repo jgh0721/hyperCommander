@@ -220,7 +220,8 @@ public:
     }
 
     // Null: leave the window open. Empty: accept what the window proposes.
-    QString input_, mask_, pack_;
+    QString input_, mask_, pack_, output_;
+    std::function<void(QDialog*)> configure_, capture_;
     bool permanent_ = false;
     std::optional<hc::operations::InteractionChoice> choice_;
     QString answer_;
@@ -240,8 +241,10 @@ private:
             if ((Name == "hc.dialog.fileOperation" || Name == "hc.archive.extract" || Name == "hc.newFile") && !input_.isNull()) {
                 auto* Input = Ask->findChild<QLineEdit*>(Name == "hc.archive.extract" ? "hc.archive.extract.path" : Name == "hc.newFile" ? "hc.newFile.name" : "hc.operation.editor");
                 if (Input && !input_.isEmpty() && Input->text() != input_) Input->setText(input_);
+                if (configure_) std::exchange(configure_, {})(Ask);
                 if (auto* Permanent = Ask->findChild<QRadioButton*>("hc.operation.permanent"); Permanent && permanent_) Permanent->setChecked(true);
-                if (!Go || !Go->isEnabled()) continue;
+                if (!Go || !Go->isEnabled()) { stale(Ask); continue; }
+                if (capture_) std::exchange(capture_, {})(Ask);
                 windows_ << texts(Ask);
                 input_ = QString();
                 ++accepted_;
@@ -250,20 +253,24 @@ private:
                 auto* Input = Ask->findChild<QLineEdit*>("hc.rename.mask");
                 if (!Input || !Input->isEnabled()) continue;
                 if (Input->text() != mask_) { Input->setText(mask_); continue; }
-                if (!Go || !Go->isEnabled()) continue;
+                if (!Go || !Go->isEnabled()) { stale(Ask); continue; }
                 mask_.clear();
                 ++accepted_;
                 Go->click();
             } else if (Name == "hc.archive.create" && !pack_.isNull()) {
+                if (!output_.isEmpty()) Ask->findChild<QLineEdit*>("hc.archive.create.path")->setText(output_);
+                if (configure_) std::exchange(configure_, {})(Ask);
                 // Pack is the password of the new archive. Empty: none.
                 auto* Encrypt = Ask->findChild<QCheckBox*>("hc.archive.create.encrypt");
-                if (!pack_.isEmpty() && Encrypt && Encrypt->isEnabled() && !Encrypt->isChecked()) {
+                if (Encrypt && Encrypt->isEnabled() && pack_.isEmpty()) Encrypt->setChecked(false);
+                if (!pack_.isEmpty() && Encrypt && Encrypt->isEnabled() && (!Encrypt->isChecked() || Ask->findChild<QLineEdit*>("hc.archive.create.password")->text().isEmpty())) {
                     Encrypt->setChecked(true);
                     for (const auto* Box : {"hc.archive.create.password", "hc.archive.create.confirm"}) Ask->findChild<QLineEdit*>(Box)->setText(pack_);
                     continue;
                 }
                 auto* Submit = Ask->findChild<QPushButton*>("hc.archive.create.submit");
                 if (!Submit || !Submit->isEnabled()) { stale(Ask); continue; }
+                if (capture_) std::exchange(capture_, {})(Ask);
                 pack_ = QString();
                 ++accepted_;
                 Submit->click();

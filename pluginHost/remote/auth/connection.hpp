@@ -388,6 +388,7 @@ namespace hc::remote
             C.wake = Interrupted.value_;
             auto Wake = [&] { SetEvent(Interrupted.value_); };
             std::stop_callback Closing(stop_, Wake), Stopping(W.cancel_.get_token(), Wake);
+            F.parallel_ = Settings["parallel"].toInt(1);
             F.shells_ = [this] { ServeShells(); };
             F.yield_ = [&](bool InCommand) {
                 ServeShells();

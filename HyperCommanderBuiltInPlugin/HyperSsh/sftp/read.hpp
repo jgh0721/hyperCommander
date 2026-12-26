@@ -241,6 +241,8 @@ struct Files
             R.count = uint32_t(sftp_server_version(session_.get()));
             return SSH_FX_OK;
         }
+        if (R.op == HC_SFTP_STAGE_GROUP || R.op == HC_SFTP_READ_GROUP)
+            return group(reinterpret_cast<HcSftpGroup &>(R));
         if (R.op == HC_SFTP_CLOSE)
         {
             if (R.flags == 1)
