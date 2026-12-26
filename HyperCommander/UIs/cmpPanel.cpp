@@ -669,6 +669,7 @@ void CmpPanel::RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJso
             State->workspace_ = Tab; State->pending_ = true; State->restoreSelection_ = true;
             vecTabStates.append(State);
             ui.tabWidget->addTab(new QWidget(this), RemotePanel::StoredPath(Tab.location_));
+            applyPendingTitle(State->Index);
         }
     }
     { QSignalBlocker Blocker(ui.tabWidget); ui.tabWidget->setCurrentIndex(Pane.active_); }
@@ -1249,6 +1250,29 @@ void CmpPanel::applySystemTitle( int Index )
     if( ui.tabWidget->tabToolTip( Index ) != Tip ) ui.tabWidget->setTabToolTip( Index, Tip );
 }
 
+// 되살렸지만 아직 열지 않은 탭이 열 도구의 종류. 도구가 아니거나 이미 연 탭이면 비어 있다.
+QString CmpPanel::pendingSystemKind(int Index) const
+{
+    const auto State = vecTabStates.value(Index);
+    if (!State || !State->pending_) return {};
+    // []로 읽으면 없는 키가 생겨 저장할 상태가 바뀐다.
+    const auto Kind = State->workspace_.view_.value("system").toObject().value("kind").toString();
+    if (Kind == "tag") return hc::tag::TagView::Enabled() ? Kind : QString{};
+    return QStringList{"processes", "services", "environment", "registry"}.contains(Kind) ? Kind : QString{};
+}
+
+// 뷰와 모델은 탭을 고를 때 만든다. 그전에도 열었을 때와 같은 이름을 보인다.
+// 저장된 글자만 보고 정한다. 끊긴 네트워크 위치에 묻지 않는다.
+void CmpPanel::applyPendingTitle(int Index)
+{
+    const auto Kind = pendingSystemKind(Index);
+    const auto Tool = Kind == "processes" ? tr("프로세스") : Kind == "services" ? tr("서비스")
+        : Kind == "environment" ? tr("환경 변수") : Kind == "registry" ? tr("레지스트리") : QString{};
+    if (Tool.isEmpty()) { restoreFileTitle(Index); return; }
+    ui.tabWidget->setTabText(Index, Tool);
+    ui.tabWidget->setTabToolTip(Index, Tool);
+}
+
 void CmpPanel::restoreFileTitle( int Index )
 {
     if( Index < 0 || Index >= vecTabStates.size() )
@@ -1261,9 +1285,19 @@ void CmpPanel::restoreFileTitle( int Index )
         ui.tabWidget->setTabToolTip(Index, RemotePanel::Readable(RemotePanel::Path(Where)));
         return;
     }
-    const auto Path = !Model || State->pending_ || Model->HasPlaceholder() ? QString::fromStdString( State->workspace_.location_.root_ ) : Model->GetCurrentPathWithRoot();
+    const bool Stored = !Model || State->pending_ || Model->HasPlaceholder();
+    // 셸 위치는 이름이 아니라 CLSID로 저장된다. 열었을 때처럼 맨 위 위치로 적는다.
+    const auto Path = !Stored ? Model->GetCurrentPathWithRoot() : State->workspace_.location_.kind_ == hc::storage::LocatorKind::Shell
+        ? QStringLiteral("\\") : QString::fromStdString( State->workspace_.location_.root_ );
     if (setPluginTabText(Index, Path)) return;
-    const auto Label = QDir::fromNativeSeparators( Path ).section( '/', -1 );
+    auto Label = QDir::cleanPath( QDir::fromNativeSeparators( Path ) ).section( '/', -1 );
+    if( Stored )
+    {
+        // 압축 파일 안이면 가장 안쪽 폴더의 이름이다. 압축 파일의 맨 위는 그 압축 파일의 이름이다.
+        for( const auto& Hop : State->workspace_.location_.nesting_ )
+            if( const auto Inner = QString::fromStdString( Hop.entry_ ).split( '/', Qt::SkipEmptyParts ); !Inner.isEmpty() ) Label = Inner.last();
+        if( const auto Bin = hc::recycle::StoredTitle( State->workspace_.location_ ); !Bin.isEmpty() ) Label = Bin;
+    }
     ui.tabWidget->setTabText( Index, Label.isEmpty() ? QDir::toNativeSeparators( Path ) : Label );
     ui.tabWidget->setTabToolTip( Index, QDir::toNativeSeparators( Path ) );
 }
@@ -3272,8 +3306,9 @@ void CmpPanel::syncPanelChrome()
         if (const auto* Quick = qobject_cast<const CQuickView*>(State.QuickView); Quick && !Quick->Title().isEmpty())
             return Quick->IsModified() ? fm::style::Glyph::File : fm::style::Glyph::Eye;
         if (Terminal(Index)) return fm::style::Glyph::Terminal;
-        if (State.tool_ || TagEditor(Index)) return fm::style::Glyph::Tag;
-        if (State.SystemView || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
+        const auto Pending = pendingSystemKind(Index);
+        if (State.tool_ || TagEditor(Index) || Pending == "tag") return fm::style::Glyph::Tag;
+        if (State.SystemView || !Pending.isEmpty() || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
             return fm::style::Glyph::None;
         if (State.searchOrigin_ && !(State.Model && static_cast<const CFSModel*>(State.Model)->IsFlatListing()))
             return fm::style::Glyph::Search;

@@ -611,7 +611,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"remotePeerCrossUi", "remoteArchiveIntoUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
+            const QStringList Allowed{"remotePeerCrossUi", "remoteArchiveIntoUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -2117,6 +2117,81 @@ private slots:
         State.left_.tabs_[State.left_.active_].view_["system"] = QJsonObject{{"kind", "services"}, {"stateFilter", 1}};
         main_->RestoreWorkspace(State);
         QTRY_VERIFY(Left->SystemView() && Left->SystemView()->ViewKind() == CSystemView::Kind::Services);
+    }
+
+    void pendingTabTitlesUi()
+    {
+        // 재시작하면 앞 탭만 열고 나머지는 고를 때 연다. 열지 않은 탭도 이름과 아이콘이 열었을 때와 같아야 한다.
+        using namespace hc::storage;
+        using fm::style::Glyph;
+        auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Restore = qScopeGuard([&] { main_->RestoreWorkspace(Workspace); Settings.Replace(Before); });
+        {
+            auto General = Settings.Read(hc::settings::Section::General).toObject();
+            auto Process = General["processService"].toObject(); Process["autoStartHelper"] = false; General["processService"] = Process;
+            QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        }
+        auto* Panel = main_->findChild<CmpPanel*>("cmpLeftPanel"); QVERIFY(Panel);
+        auto* Strip = Panel->findChild<fm::ui::PanelTabStrip*>("hc.panelTabs"); auto* Pages = Panel->findChild<QTabWidget*>("tabWidget"); QVERIFY(Strip && Pages);
+        const QString Name = "[완결] [아라카와 히로무] 강철의 연금술사(완전판, eBook)";
+        QTemporaryDir Directory; QVERIFY(Directory.isValid() && QDir(Directory.path()).mkpath("추천/" + Name));
+        const auto Folder = QDir::toNativeSeparators(Directory.filePath("추천/" + Name));
+        const auto Drive = QDir::toNativeSeparators(QDir::rootPath()); const auto Letter = Drive.left(2);
+        struct Row { Locator at_; QString kind_, title_; Glyph glyph_; bool open_; };
+        const auto Local = [](const QString& Path) { return Locator{LocatorKind::Local, Path.toStdString()}; };
+        const auto Packed = [&](const std::string& Inner) { auto At = Local(Drive + "books\\책.zip"); At.kind_ = LocatorKind::Archive; At.nesting_ = {{"wcx", Inner}}; return At; };
+        const QList<Row> Rows{
+            {Local(QDir::toNativeSeparators(Directory.path())), {}, {}, Glyph::Folder, false},
+            {Local(Drive), "processes", "프로세스", Glyph::None, true},
+            {Local(Drive), {}, Drive, Glyph::Drive, true},
+            {Local(Drive), "services", "서비스", Glyph::None, true},
+            {Local(Drive), "environment", "환경 변수", Glyph::None, true},
+            {Local(Drive), "registry", "레지스트리", Glyph::None, true},
+            {Local(Folder), {}, Name, Glyph::Folder, true},
+            // 이 서버는 없다. 이름을 정하느라 묻지도, 이 시험에서 열지도 않는다.
+            {{LocatorKind::Smb, ("\\\\hc-none.invalid\\Comics\\추천\\" + Name).toStdString()}, {}, Name, Glyph::Network, false},
+            {{LocatorKind::Smb, "\\\\hc-none.invalid\\Pubs\\"}, {}, "Pubs", Glyph::Network, false},
+            {Packed("/"), {}, "책.zip", Glyph::Folder, false},
+            {Packed(QString("/1권/그림").toStdString()), {}, "그림", Glyph::Folder, false},
+            {Local(Letter + "\\$Recycle.Bin"), {}, "휴지통 (" + Letter + ")", Glyph::Trash, true},
+            {{LocatorKind::Shell, hc::recycle::ShellLocation}, {}, "휴지통 (전체)", Glyph::Trash, true},
+            {{LocatorKind::Shell, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"}, {}, "\\", Glyph::Folder, true},
+        };
+        auto State = main_->CaptureWorkspace(); State.left_.tabs_.clear(); State.left_.active_ = 0;
+        for (const auto& Row : Rows) {
+            hc::workspace::TabState Tab; Tab.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces); Tab.location_ = Row.at_;
+            if (!Row.kind_.isEmpty()) Tab.view_["system"] = QJsonObject{{"kind", Row.kind_}};
+            State.left_.tabs_.append(Tab);
+        }
+        const auto Size = main_->size(); const auto Narrow = qScopeGuard([&] { main_->resize(Size); });
+        main_->resize(2600, Size.height());
+        QElapsedTimer Clock; Clock.start();
+        main_->RestoreWorkspace(State);
+        const auto Elapsed = Clock.elapsed();
+        const auto Shown = [&](int Index) { return QString("%1: '%2' / %3").arg(Index).arg(Strip->tabBar()->tabText(Index)).arg(int(Strip->tabGlyph(Index))).toUtf8(); };
+        for (int Index = 1; Index < Rows.size(); ++Index) {
+            QVERIFY2(!Panel->GetFocusView(Index), Shown(Index));
+            QVERIFY2(Strip->tabBar()->tabText(Index) == Rows[Index].title_ && Strip->tabGlyph(Index) == Rows[Index].glyph_, Shown(Index));
+        }
+        qInfo("restored %d tabs in %lld ms", int(Rows.size()), Elapsed);
+        const auto Images = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        QTest::qWait(150);
+        if (!Images.isEmpty()) QVERIFY(Strip->grab().save(QDir(Images).filePath("pending-tabs.png")));
+        // 배치한 뒤에도 열지 않은 탭은 그대로다.
+        for (int Index = 1; Index < Rows.size(); ++Index) QVERIFY2(!Panel->GetFocusView(Index) && Strip->tabBar()->tabText(Index) == Rows[Index].title_, Shown(Index));
+        // 저장만 다시 하면 열지 않은 도구 탭의 종류가 그대로 남는다.
+        QCOMPARE(Panel->CaptureWorkspace().tabs_[1].view_["system"].toObject()["kind"].toString(), QString("processes"));
+        for (int Index = 1; Index < Rows.size(); ++Index) {
+            if (!Rows[Index].open_) continue;
+            Pages->setCurrentIndex(Index);
+            const bool Tool = !Rows[Index].kind_.isEmpty();
+            QCOMPARE(Panel->HasSystemToolView(Index), Tool);
+            // 목록을 다 읽어야 연 탭의 이름이 정해진다. 도구 탭에는 목록이 없다.
+            if (!Tool) QVERIFY2(QTest::qWaitFor([&] { return model(Panel) && !model(Panel)->IsLoading(); }, 15000), Shown(Index));
+            QTest::qWait(50);
+            QTRY_VERIFY2(Strip->tabBar()->tabText(Index) == Rows[Index].title_ && Strip->tabGlyph(Index) == Rows[Index].glyph_, Shown(Index));
+        }
     }
 
     void audioNormalizationUi()

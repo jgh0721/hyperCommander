@@ -32,6 +32,8 @@ namespace hc::recycle
         bool IsList() const { return kind_ == Kind::Drive || kind_ == Kind::Everywhere || kind_ == Kind::Others; }
     };
     PanelView ViewOf(const CFSModel* Model);
+    // 아직 열지 않은 탭의 이름. 저장된 위치만 보고 정하며, 휴지통 보기로 열 위치가 아니면 비어 있다.
+    QString StoredTitle(const hc::storage::Locator& At);
 
     // 새 파일이 들어가면 안 되는 곳( 휴지통 폴더와 그 아래 전부 )인가.
     bool IsBinPath(const QString& Path);

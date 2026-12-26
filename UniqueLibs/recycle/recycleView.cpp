@@ -9,6 +9,8 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/builtInFsModel.hpp"
+#include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 
 /// 공통 라이브러리
 #include "commonLibs/cmnIncludeLibrary.hpp"
@@ -26,6 +28,21 @@ DECLARE_CMNLIBSV2_NAMESPACE
 namespace hc::recycle
 {
     using namespace hc::storage;
+    namespace
+    {
+        QString everywhereTitle() { return QObject::tr("휴지통 (전체)"); }
+        QString driveTitle(const QString& Volume) { return QObject::tr("휴지통 (%1)").arg(Volume.endsWith(u'\\') ? Volume.chopped(1) : Volume); }
+    }
+
+    QString StoredTitle(const Locator& At)
+    {
+        const bool Everywhere = IsShellBin(At);
+        const auto Here = At.kind_ == LocatorKind::Local && At.nesting_.empty() ? Locate(QString::fromStdString(At.root_)) : Place{};
+        if ((!Everywhere && !Here.IsView())
+            || !hc::settings::AppSettings().CommittedObject()["options"].toObject()["recycleView"].toBool(hc::defaults::DefaultValue("options/recycleView").toBool())) return {};
+        return Everywhere ? everywhereTitle() : driveTitle(Here.volume_);
+    }
+
     PanelView ViewOf(const CFSModel* Model)
     {
         PanelView View;
@@ -34,7 +51,7 @@ namespace hc::recycle
         const auto Bin = QObject::tr("휴지통");
         if (IsShellBin(At)) {
             if (!Model->UsesRecycleView()) return View;
-            View.kind_ = PanelView::Kind::Everywhere; View.title_ = QObject::tr("휴지통 (전체)");
+            View.kind_ = PanelView::Kind::Everywhere; View.title_ = everywhereTitle();
             View.crumbs_ = {{Bin, QString::fromLatin1(ShellLocation)}, {QObject::tr("모든 드라이브"), QString::fromLatin1(ShellLocation)}};
             return View;
         }
@@ -52,7 +69,7 @@ namespace hc::recycle
                 View.title_ = QObject::tr("다른 사용자 (%1)").arg(Drive);
                 View.crumbs_.push_back({QObject::tr("다른 사용자"), Root});
             } else {
-                View.kind_ = PanelView::Kind::Drive; View.title_ = QObject::tr("휴지통 (%1)").arg(Drive);
+                View.kind_ = PanelView::Kind::Drive; View.title_ = driveTitle(Here.volume_);
             }
             return View;
         }

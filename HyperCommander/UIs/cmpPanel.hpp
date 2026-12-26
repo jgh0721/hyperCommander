@@ -362,6 +362,8 @@ private:
     void                            replacePage( int Index, QWidget* Page );
     void                            applySystemTitle( int Index );
     void                            restoreFileTitle( int Index );
+    QString                         pendingSystemKind( int Index ) const;
+    void                            applyPendingTitle( int Index );
     void                            restoreSystemView( int Index );
     void                            finishReveal( const TySpTabState& State );
     int                             retrieveCurrentIndex() const;
