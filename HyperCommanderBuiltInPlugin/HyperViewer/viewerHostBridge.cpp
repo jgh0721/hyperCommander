@@ -3,6 +3,7 @@
 #include "UniqueLibs/document/documentThemeAdapter.hpp"
 #include "UniqueLibs/document/hwpHostSession.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
+#include "UniqueLibs/document/imageUpscaleRuntime.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/inputIndicatorSettings.hpp"
 #include "hwpProductPolicy.hpp"
@@ -161,6 +162,8 @@ namespace hc::document
         if (QueryInformationJobObject(nullptr, JobObjectBasicUIRestrictions, &Restrictions, sizeof(Restrictions), nullptr))
             state_->window_->SetClipboardBroker((Restrictions.UIRestrictionsClass
                 & (JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_WRITECLIPBOARD)) != 0);
+        // Usually HyperCommander has fetched waifu2x's engine already. Another file manager may host this viewer alone.
+        QTimer::singleShot(3000, state_->window_.get(), [] { hc::document::ImageUpscaleRuntime::Instance().Ensure(); });
     }
 
     void ViewerHostBridge::Stop()

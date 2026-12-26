@@ -10,10 +10,6 @@
       "48788c4430343fedf4cfe91edc468386d96e10a417b8866211fd38f9f2b51756"
     ]
   },
-  "resignedVendorCertificates": {
-    "Libs/onnxruntime/onnxruntime.dll": ["b41c444f8cbd49d1b27cc2c76e0f3fb042bf9970b6b6f6b57fc8976514b03952"],
-    "Libs/onnxruntime/DirectML.dll": ["e4ab39116a7dc57d073164eb1c840b1fb8334a8c920b92efafea19112dce643b"]
-  },
   "requireTimestamp": true,
   "manifestAuthentication": "authenticode-catalog-sha256",
   "manifestName": "update-manifest.json",

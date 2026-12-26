@@ -1031,6 +1031,7 @@ bool ImageReadingView::requestUpscale(const Placement &P, const QRect &Tile)
                 tiles_.insert(CacheKey, new RenderedTile(std::move(Result.first)), qMax(1, int(Cost)));
             } else if (!Stop->stop_requested()) {
                 const auto State = ImageUpscaleErrorState(Result.second);
+                if (State == ImageUpscaleState::EngineMissing) ImageUpscaleRuntime::Instance().Ensure();
                 if (State == ImageUpscaleState::NoDevice || State == ImageUpscaleState::EngineMissing) upscaleError_ = Result.second;
                 else upscaleErrors_[Page] = Result.second;
             }

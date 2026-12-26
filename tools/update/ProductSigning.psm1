@@ -165,70 +165,14 @@ function Test-UpdatePe([string]$Path) {
         return $true
     } finally { $File.Dispose() }
 }
-# Get-AuthenticodeSignature prefers a catalog of this Windows installation over the signature inside the file.
-# The updater reads only the signature inside the file, so a file found in a catalog is read again that way.
-function Get-UpdateEmbeddedSignature([string]$Path) {
-    if (-not ('HyperCommander.EmbeddedSignature' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography.X509Certificates;
-namespace HyperCommander {
-    public sealed class EmbeddedSignature {
-        public int Status; public byte[] Certificate; public bool Timestamp;
-        [StructLayout(LayoutKind.Sequential)] struct FileInfo { public uint Size; [MarshalAs(UnmanagedType.LPWStr)] public string Path; public IntPtr File; public IntPtr Subject; }
-        [StructLayout(LayoutKind.Sequential)] struct TrustData { public uint Size; public IntPtr Policy, Sip; public uint Ui, Revocation, Choice; public IntPtr File; public uint Action; public IntPtr State, Url; public uint Flags, Context; public IntPtr Settings; }
-        [StructLayout(LayoutKind.Sequential)] struct Signer { public uint Size, TimeLow, TimeHigh, CertificateCount; public IntPtr Certificates; public uint Type; public IntPtr Info; public uint Error, CounterCount; public IntPtr Counters, Chain; }
-        [StructLayout(LayoutKind.Sequential)] struct ProviderCertificate { public uint Size; public IntPtr Context; }
-        [DllImport("wintrust.dll", ExactSpelling = true)] static extern int WinVerifyTrust(IntPtr Window, ref Guid Action, ref TrustData Data);
-        [DllImport("wintrust.dll", ExactSpelling = true)] static extern IntPtr WTHelperProvDataFromStateData(IntPtr State);
-        [DllImport("wintrust.dll", ExactSpelling = true)] static extern IntPtr WTHelperGetProvSignerFromChain(IntPtr Provider, uint Index, [MarshalAs(UnmanagedType.Bool)] bool Counter, uint CounterIndex);
-        public static EmbeddedSignature Read(string Path) {
-            var Result = new EmbeddedSignature(); var Action = new Guid("00AAC56B-CD44-11d0-8CC2-00C04FC295EE");
-            var Info = new FileInfo { Size = (uint)Marshal.SizeOf(typeof(FileInfo)), Path = Path };
-            var File = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(FileInfo)));
-            try {
-                Marshal.StructureToPtr(Info, File, false);
-                var Data = new TrustData { Size = (uint)Marshal.SizeOf(typeof(TrustData)), Ui = 2, Choice = 1, File = File, Action = 1 };
-                Result.Status = WinVerifyTrust(IntPtr.Zero, ref Action, ref Data);
-                try {
-                    var Provider = Data.State == IntPtr.Zero ? IntPtr.Zero : WTHelperProvDataFromStateData(Data.State);
-                    var Found = Provider == IntPtr.Zero ? IntPtr.Zero : WTHelperGetProvSignerFromChain(Provider, 0, false, 0);
-                    if (Found != IntPtr.Zero) {
-                        var First = (Signer)Marshal.PtrToStructure(Found, typeof(Signer));
-                        if (First.CertificateCount > 0) {
-                            var Leaf = (ProviderCertificate)Marshal.PtrToStructure(First.Certificates, typeof(ProviderCertificate));
-                            Result.Certificate = new X509Certificate2(Leaf.Context).RawData;
-                        }
-                        Result.Timestamp = First.CounterCount > 0;
-                    }
-                } finally { Data.Action = 2; WinVerifyTrust(IntPtr.Zero, ref Action, ref Data); }
-            } finally { Marshal.DestroyStructure(File, typeof(FileInfo)); Marshal.FreeHGlobal(File); }
-            return Result;
-        }
-    }
-}
-'@
-    }
-    return [HyperCommander.EmbeddedSignature]::Read([IO.Path]::GetFullPath($Path))
-}
 function Get-UpdateSignature([string]$Path) {
     $Signature = Get-AuthenticodeSignature -LiteralPath $Path
-    $Status = $Signature.Status.ToString(); $Type = $Signature.SignatureType.ToString(); $Stamped = $null -ne $Signature.TimeStamperCertificate
-    $Raw = if ($Signature.SignerCertificate) { $Signature.SignerCertificate.RawData } else { $null }
-    if ($Type -eq 'Catalog') {
-        $Embedded = Get-UpdateEmbeddedSignature $Path
-        if ($Embedded.Certificate) {
-            $Status = if ($Embedded.Status -eq 0) { 'Valid' } else { 'NotTrusted' }
-            $Type = 'Authenticode'; $Raw = $Embedded.Certificate; $Stamped = $Embedded.Timestamp
-        }
-    }
-    $Pin = ''
-    if ($Raw) {
+    $Pin = ''; $Cert = $Signature.SignerCertificate
+    if ($Cert) {
         $Sha = [Security.Cryptography.SHA256]::Create()
-        try { $Pin = [BitConverter]::ToString($Sha.ComputeHash($Raw)).Replace('-','').ToLowerInvariant() } finally { $Sha.Dispose() }
+        try { $Pin = [BitConverter]::ToString($Sha.ComputeHash($Cert.RawData)).Replace('-','').ToLowerInvariant() } finally { $Sha.Dispose() }
     }
-    return [pscustomobject]@{status=$Status;certificateSha256=$Pin;timestampPresent=$Stamped;signatureType=$Type}
+    return [pscustomobject]@{status=$Signature.Status.ToString();certificateSha256=$Pin;timestampPresent=($null -ne $Signature.TimeStamperCertificate);signatureType=$Signature.SignatureType.ToString()}
 }
 function Assert-UpdateSignature([string]$Path, [string]$RelativePath = '') {
     $Signature = Get-UpdateSignature $Path
@@ -274,15 +218,11 @@ function Set-UpdateProductSignature([string]$Path, [string]$RelativePath, [strin
     if (-not (Test-UpdatePe $Path) -and [IO.Path]::GetExtension($Path) -ine '.cat') { throw "Not a signing input: $RelativePath" }
     $Before = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
     $Current = Get-UpdateSignature $Path
-    # Released updaters pin only the product certificate. A vendor library listed in the policy is
-    # signed again, but only while it still carries exactly the certificate pinned there.
-    $Resigned = if ($RelativePath) { $Script:Policy.resignedVendorCertificates.PSObject.Properties[$RelativePath] } else { $null }
-    $Resign = $Resigned -and $Current.status -eq 'Valid' -and $Current.signatureType -eq 'Authenticode' -and $Current.certificateSha256 -in @($Resigned.Value)
-    if ($Current.status -eq 'Valid' -and -not $Resign) {
+    if ($Current.status -eq 'Valid') {
         $Result = Assert-UpdateSignature $Path $RelativePath
         return [pscustomobject]@{path=$RelativePath;sha256=$Before;originalSha256=$Before;signature=$Result;action='preserved'}
     }
-    if ($Current.status -ne 'NotSigned' -and -not $Resign) { throw "Refusing to overwrite invalid signature: $RelativePath ($($Current.status))" }
+    if ($Current.status -ne 'NotSigned') { throw "Refusing to overwrite invalid signature: $RelativePath ($($Current.status))" }
     [IO.Directory]::CreateDirectory($CacheRoot) | Out-Null
     $Key = $Script:Policy.productCertificateSha256[0] + '-' + $Before
     $Mutex = [Threading.Mutex]::new($false,('Local\hc-sign-' + $Key)); $Locked = $false

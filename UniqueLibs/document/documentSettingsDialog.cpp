@@ -7,6 +7,7 @@
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageUpscaler.hpp"
+#include "imageUpscaleRuntime.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "documentShortcutRegistry.hpp"
 #include "documentRecoveryMaintenance.hpp"
@@ -903,6 +904,25 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         }
         Combo(UpscaleCard, UpscaleKey + "model", tr("모델"), Names, Models);
         Note(UpscaleCard, tr("Anime4K는 빠르고 선이 또렷합니다. waifu2x CUNet은 흑백 만화를 원본에 더 가깝게 되살리지만 느립니다."));
+        auto* Row = new QWidget(this); auto* Fields = new QHBoxLayout(Row); Fields->setContentsMargins(0, 0, 0, 0);
+        auto* Engine = new QLabel(Row); Engine->setObjectName("upscaleEngineStatus"); Engine->setWordWrap(true);
+        auto* Again = new QPushButton(tr("다시 받기"), Row); Again->setObjectName("upscaleEngineRetry"); Again->setAutoDefault(false); fm::style::setSmall(Again);
+        Fields->addWidget(Engine, 1); Fields->addWidget(Again);
+        UpscaleCard->addRow(tr("waifu2x 엔진"), Row);
+        auto& Runtime = ImageUpscaleRuntime::Instance();
+        const auto Refresh = [Engine, Again, &Runtime] {
+            const auto State = Runtime.Current();
+            Engine->setText(State == ImageUpscaleRuntime::State::Ready ? tr("준비됨")
+                : State == ImageUpscaleRuntime::State::Failed ? tr("받지 못함 · %1").arg(Runtime.Error())
+                : State == ImageUpscaleRuntime::State::Missing ? tr("없음")
+                : Runtime.Percent() < 0 ? tr("받는 중") : tr("받는 중 · %1%").arg(Runtime.Percent()));
+            Again->setVisible(State == ImageUpscaleRuntime::State::Failed);
+        };
+        connect(&Runtime, &ImageUpscaleRuntime::Changed, Row, Refresh);
+        connect(Again, &QPushButton::clicked, Row, [&Runtime] { Runtime.Retry(); });
+        Runtime.Ensure();
+        Refresh();
+        Note(UpscaleCard, tr("Microsoft의 ONNX Runtime과 DirectML입니다. 처음 실행할 때 nuget.org와 Microsoft 서버에서 약 16 MB를 받아, 내용을 확인한 뒤 사용자 폴더에 둡니다. Anime4K는 이 파일 없이 동작합니다."));
         Combo(UpscaleCard, UpscaleKey + "scale", tr("업스케일 정도"), {tr("2배"), tr("3배 (기본값)"), tr("4배")}, {2, 3, 4});
         Note(UpscaleCard, tr("3배와 4배는 2배를 두 번 거쳐, 2배보다 5배쯤 오래 걸립니다."));
         QStringList Devices{tr("자동 · 가장 빠른 GPU")}; QVariantList Ids{QString()};

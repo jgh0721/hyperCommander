@@ -897,7 +897,10 @@ void QImageView::startUpscale(hc::document::ImageRenderRequest Request,const QSt
     connect(Watcher,&QFutureWatcherBase::finished,this,[this,Watcher,Key,Revision]{
         const auto Result=Watcher->result();hc::document::DeleteCompletedImageWork(Watcher);upscaling_=false;
         if(Result.error_.isEmpty()){upscaledKey_=Key;upscaledImage_=Result.image_;upscaledScale_=Result.scale_;}
-        else if(Result.error_!=QLatin1String("image-upscale-cancelled")&&Result.error_!=QLatin1String("image-render-cancelled")&&Revision==contentRevision_){upscaleError_=Result.error_;trackUpscale(false);}
+        else if(Result.error_!=QLatin1String("image-upscale-cancelled")&&Result.error_!=QLatin1String("image-render-cancelled")&&Revision==contentRevision_){
+            upscaleError_=Result.error_;trackUpscale(false);
+            if(hc::document::ImageUpscaleErrorState(upscaleError_)==hc::document::ImageUpscaleState::EngineMissing)hc::document::ImageUpscaleRuntime::Instance().Ensure();
+        }
         if(!m_displayImage.isNull()&&!pendingEdit_)updateDisplay();
         emit viewStateChanged();
     });

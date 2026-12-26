@@ -6,6 +6,7 @@
 #include "UniqueLibs/document/remotePath.hpp"
 #include "UniqueLibs/document/documentRecoveryMaintenance.hpp"
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
+#include "UniqueLibs/document/imageUpscaleRuntime.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include <QtConcurrentRun>
 #ifdef HC_INSPECTOR_ENABLED
@@ -449,6 +450,8 @@ int main(int Argc, char** Argv)
         (void)QtConcurrent::run([] {
             hc::scratch::RunStartupCleanup({hc::defaults::edit::HwpCacheDirectory()}, QDir(hc::defaults::edit::RstRuntimeDirectory()).filePath("shadow"));
         });
+        // waifu2x's engine for the image viewer is not part of the product. It is fetched once.
+        hc::document::ImageUpscaleRuntime::Instance().Ensure();
     });
 #ifdef HC_INSPECTOR_ENABLED
     hc::inspector::Install(&App);

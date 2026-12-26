@@ -17,8 +17,8 @@ namespace hc::layout
     inline constexpr auto ExifToolLibraries = "Libs/ExifTool";
     inline constexpr auto XmpLibraries = "Libs/XMPToolkit";
     inline constexpr auto ChromaprintLibraries = "Libs/Chromaprint";
-    // ONNX Runtime, DirectML and the waifu2x models of the image viewer's AI upscaling.
-    inline constexpr auto OnnxRuntimeLibraries = "Libs/onnxruntime";
+    // The waifu2x models of the image viewer's AI upscaling. Their engine is downloaded, see ImageUpscaleRuntime.
+    inline constexpr auto ImageUpscaleModels = "Libs/ImageUpscale";
     inline constexpr auto IsoImagePackage    = "Addons/WCX/IsoImage";
     inline constexpr auto SevenZipPackage    = "Third-Party/SevenZip";
     inline constexpr auto AlzEggPackage      = "Third-Party/AlzEgg";

@@ -648,6 +648,7 @@ namespace hc::document
         auto* Panel = Tool("adjust", tr("화질 패널 (보기 품질 · AI 업스케일 · 화질 보정)"), Every, [this] { RunViewCommand("image.qualityPanel"); }, tr("화질"));
         Panel->setObjectName("imageQualityButton"); Panel->setCheckable(true);
         connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::Changed, chromeOwner_, [this] { syncImageChrome(); emit ViewStateChanged(); });
+        connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::EngineChanged, chromeOwner_, [this] { emit ViewStateChanged(); });
         auto *Mark=Tool("adjust", Reading->WatermarkStatus(), Books, [Reading] { Reading->RunCommand("image.watermarkToggle"); }, tr("워터마크"));
         Mark->setObjectName("readingWatermarkButton");
         Mark->setMenu(Watermark);

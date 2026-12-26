@@ -6,6 +6,7 @@
 #include "UniqueLibs/productDefaults.hpp"
 #include "commonLibs/remote/path/location.hpp"
 #include "UniqueLibs/remote/locationMime.hpp"
+#include "UniqueLibs/document/imageUpscaleRuntime.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/temporaryCleanup.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -641,6 +642,8 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     fileJobs_->SetBeforeMutation([Session = QPointer<hc::audio::AudioSession>(audio_)](const QStringList& Paths) { if (Session) Session->ReleaseIfTarget(Paths); });
     // 강제 종료로 남은 미리 듣기 임시 파일은 시작이 끝난 뒤 정리한다(계획 D20).
     QTimer::singleShot(3000, audio_, [Session = audio_] { Session->RecoverTemporaryFiles(); });
+    // waifu2x's engine for the image viewer is not part of the product. It is fetched once, after start-up.
+    QTimer::singleShot(3000, this, [] { hc::document::ImageUpscaleRuntime::Instance().Ensure(); });
     // The same for the viewers: ended processes' scratch folders, older releases' %TEMP% folders and lease copies
     // of archive/remote/HWP files whose viewer died. Only the product process, never a test that builds this bridge.
     if (!QStandardPaths::isTestModeEnabled() && QCoreApplication::applicationName() == "HyperCommander")

@@ -24,6 +24,7 @@
 #include <memory>
 #include "imageAdjustment.hpp"
 #include "imageUpscaler.hpp"
+#include "imageUpscaleRuntime.hpp"
 
 class QPainter;
 class QWidget;
@@ -46,6 +47,8 @@ namespace hc::document
         void Reload();
     signals:
         void Changed();
+        // waifu2x 를 받는 상태가 바뀌었다. 상태 글만 고치면 된다. 다 받으면 Changed 가 온다.
+        void EngineChanged();
     private:
         ImageUpscaleSettings();
         void store(const QString& Key, const QVariant& Value);
@@ -70,6 +73,8 @@ namespace hc::document
         Failed
     };
     ImageUpscaleState ImageUpscaleErrorState(const QString& Error);
+    // 'waifu2x 엔진을 받는 중 · 43%'. 준비되었으면 빈 글
+    QString ImageUpscaleEngineStatus();
 
     // 화면에 나온 그림 하나( 만화는 현재 쪽 )의 상태.
     struct ImageQualityStatus

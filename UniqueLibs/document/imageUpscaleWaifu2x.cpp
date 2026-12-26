@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "imageUpscaleEngine.hpp"
 /// 모듈
+#include "imageUpscaleRuntime.hpp"
 
 /// UIs
 
@@ -25,7 +26,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -33,30 +33,28 @@ namespace hc::document
 {
     namespace
     {
-        QString RuntimeFile(const QString& Name)
-        {
-            return QDir(QCoreApplication::applicationDirPath()).filePath(QString::fromLatin1(hc::layout::OnnxRuntimeLibraries) + QLatin1Char('/') + Name);
-        }
-        // Windows 도 onnxruntime.dll 과 DirectML.dll 을 가지고 있다. 함께 배포한 파일을 전체 경로로 먼저 올려 섞이지 않게 한다.
-        // 한 번 올린 라이브러리는 내리지 않는다. 만든 스레드가 남아 있을 수 있다.
+        // Windows 도 onnxruntime.dll 과 DirectML.dll 을 가지고 있다. 받아 둔 파일을 전체 경로로 먼저 올려 섞이지 않게 한다.
+        // 사용자 폴더의 파일이므로 올릴 때마다 내용을 확인하고, 다 올릴 때까지 바뀌지 않게 붙잡는다.
+        // 딸린 파일도 그 폴더에서 찾지 않는다. 필요한 것은 앞에서 이미 올렸고, 나머지는 Windows 의 것이다.
+        // 한 번 올린 라이브러리는 내리지 않는다. 만든 스레드가 남아 있을 수 있다. 실패는 기억하지 않는다: 곧 받을 수 있다.
         Ort::Env& Runtime()
         {
-            static std::once_flag Once;
+            static QMutex Mutex;
             static Ort::Env* Environment = nullptr;
-            std::call_once(Once, [] {
-                const auto Load = [](const QString& Name) {
-                    const auto Path = QDir::toNativeSeparators(RuntimeFile(Name)).toStdWString();
-                    return LoadLibraryExW(Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-                };
-                if (!Load(QStringLiteral("DirectML.dll"))) return;
-                const auto Module = Load(QStringLiteral("onnxruntime.dll"));
-                const auto Base = Module ? reinterpret_cast<const OrtApiBase*(ORT_API_CALL*)()>(GetProcAddress(Module, "OrtGetApiBase")) : nullptr;
-                const auto* Api = Base ? Base()->GetApi(ORT_API_VERSION) : nullptr;
-                if (!Api) return;
-                Ort::InitApi(Api);
-                Environment = new Ort::Env(ORT_LOGGING_LEVEL_FATAL, "HyperCommander");
-            });
-            if (!Environment) throw ImageUpscaleError("image-upscale-engine-missing");
+            const QMutexLocker Guard(&Mutex);
+            if (Environment) return *Environment;
+            HMODULE Module = nullptr;
+            for (const auto& File : ImageUpscaleRuntime::Files()) {
+                const auto Path = QDir(ImageUpscaleRuntime::Directory()).filePath(File.name_);
+                const auto Lock = ImageUpscaleRuntime::Verify(Path, File);
+                Module = Lock ? LoadLibraryExW(QDir::toNativeSeparators(Path).toStdWString().c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32) : nullptr;
+                if (!Module) throw ImageUpscaleError("image-upscale-engine-missing");
+            }
+            const auto Base = reinterpret_cast<const OrtApiBase*(ORT_API_CALL*)()>(GetProcAddress(Module, "OrtGetApiBase"));
+            const auto* Api = Base ? Base()->GetApi(ORT_API_VERSION) : nullptr;
+            if (!Api) throw ImageUpscaleError("image-upscale-failed");
+            Ort::InitApi(Api);
+            Environment = new Ort::Env(ORT_LOGGING_LEVEL_FATAL, "HyperCommander");
             return *Environment;
         }
         // waifu2x CUNet( art, 잡음 1, 2배 ). 합성곱에 여백이 없어 입력 둘레 18화소가 결과에서 빠진다.
@@ -125,7 +123,7 @@ namespace hc::document
             {
                 const auto Text = QString::fromUtf8(Error.what());
                 qWarning("waifu2x: %s", Error.what());
-                if (Error.GetOrtErrorCode() == ORT_NO_SUCHFILE) throw ImageUpscaleError("image-upscale-engine-missing");
+                if (Error.GetOrtErrorCode() == ORT_NO_SUCHFILE) throw ImageUpscaleError("image-upscale-model-missing");
                 throw ImageUpscaleError(Text.contains(QLatin1String("8007000E"), Qt::CaseInsensitive) || Text.contains(QLatin1String("memory"), Qt::CaseInsensitive)
                     ? "image-upscale-memory" : "image-upscale-failed");
             }
@@ -144,7 +142,8 @@ namespace hc::document
                 // 입력 크기를 고정하면 그래프를 한 번만 컴파일한다.
                 for (const auto& [Name, Size] : {std::pair{"batch_size", 1}, std::pair{"input_height", int(Tile)}, std::pair{"input_width", int(Tile)}})
                     Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(Options, Name, Size));
-                const auto Path = QDir::toNativeSeparators(RuntimeFile(Model)).toStdWString();
+                const auto Path = QDir::toNativeSeparators(QDir(QCoreApplication::applicationDirPath())
+                    .filePath(QLatin1String(hc::layout::ImageUpscaleModels) + QLatin1Char('/') + Model)).toStdWString();
                 session_ = std::make_unique<Ort::Session>(Environment, Path.c_str(), Options);
                 Ort::AllocatorWithDefaultOptions Allocator;
                 inputName_ = session_->GetInputNameAllocated(0, Allocator).get();

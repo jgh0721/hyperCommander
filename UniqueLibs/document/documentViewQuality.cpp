@@ -69,6 +69,7 @@ namespace hc::document
         connect(reading_, &ImageReadingView::Changed, qualityPanel_, &ImageQualityPanel::Refresh);
         connect(image_, &QImageView::viewStateChanged, qualityPanel_, &ImageQualityPanel::Refresh);
         connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::Changed, qualityPanel_, &ImageQualityPanel::Refresh);
+        connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::EngineChanged, qualityPanel_, &ImageQualityPanel::Refresh);
         if (!upscalerKeeper_) upscalerKeeper_ = new ImageUpscalerKeeper(this);
     }
     bool DocumentViewPane::qualityPanelShown() const { return qualityPanel_ && !qualityPanel_->isHidden(); }

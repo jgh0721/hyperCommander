@@ -456,7 +456,8 @@ namespace hc::document
         if (Code == QLatin1String("image-export-memory") || Code == QLatin1String("image-upscale-memory")) return Tr("메모리가 모자랍니다.");
         if (Code == QLatin1String("image-export-internal")) return Tr("그림을 변환하지 못했습니다.");
         if (Code == QLatin1String("image-export-damaged")) return Tr("손상된 파일에서 읽을 수 있는 부분만 저장했습니다.");
-        if (Code == QLatin1String("image-upscale-engine-missing")) return Tr("AI 업스케일 파일이 없거나 손상되었습니다. HyperCommander를 다시 설치하십시오.");
+        if (Code == QLatin1String("image-upscale-engine-missing")) return Tr("waifu2x 엔진을 열지 못했습니다. 설정의 이미지 뷰어에서 상태를 확인하십시오.");
+        if (Code == QLatin1String("image-upscale-model-missing")) return Tr("waifu2x 모델 파일이 없습니다. HyperCommander를 다시 설치하십시오.");
         if (Code == QLatin1String("image-upscale-no-device")) return Tr("AI 업스케일을 계산할 장치가 없습니다.");
         if (Code.startsWith(QLatin1String("image-upscale-"))) return Tr("AI 계산에 실패했습니다.");
         return Tr("이미지를 읽지 못했습니다. (%1)").arg(Code);

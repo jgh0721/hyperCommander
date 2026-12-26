@@ -17,6 +17,7 @@
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtCore/private/qzipreader_p.h>
@@ -27,6 +28,7 @@
 #include <fmwidgets/SegmentedControl.h>
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "UniqueLibs/document/documentViewPane.hpp"
+#include "UniqueLibs/document/documentSettingsDialog.hpp"
 #include "UniqueLibs/document/documentStatusBar.hpp"
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "UniqueLibs/document/imageAdjustment.hpp"
@@ -131,6 +133,18 @@ private slots:
         QVERIFY(settings_.isValid());
         qApp->setProperty("documentViewsConfigDir", settings_.path());
         device_ = qgetenv("HC_IMAGE_UPSCALE_DEVICE");
+        // waifu2x 의 엔진. 제품은 내려받지만 시험은 빌드가 확인한 파일을 쓴다. 다른 컴퓨터에서는 폴더를 환경 변수로 준다.
+        if (!qEnvironmentVariableIsSet("HC_IMAGE_UPSCALE_RUNTIME_DIR")) {
+            qputenv("HC_IMAGE_UPSCALE_RUNTIME_DIR", HC_UPSCALE_RUNTIME);
+            QVERIFY(QDir().mkpath(ImageUpscaleRuntime::Directory()));
+            const auto Sources = QStringLiteral(HC_UPSCALE_LIBRARIES).split('|');
+            for (const auto& File : ImageUpscaleRuntime::Files()) {
+                const auto Target = QDir(ImageUpscaleRuntime::Directory()).filePath(File.name_);
+                for (const auto& Source : Sources) if (!QFile::exists(Target)) QFile::copy(Source + File.name_, Target);
+                QVERIFY2(QFile::exists(Target), qPrintable(File.name_));
+            }
+        }
+        QCOMPARE(ImageUpscaleRuntime::Instance().Current(), ImageUpscaleRuntime::State::Ready);
     }
     void cleanup()
     {
@@ -669,8 +683,22 @@ private slots:
         Settings.SetEnabled(Book, false);
         QTRY_VERIFY_WITH_TIMEOUT(!Busy(), 20000);
         auto* View = Target->SceneViewport(); QVERIFY(View);
-        const auto Screen = [&] { return View->grab().toImage(); };
-        const auto Before = Screen();
+        // 그림만 찍는다. 만화 위에 겹치는 읽기 도구 막대는 잠시 뒤 저절로 숨어 같은 그림을 다르게 만든다.
+        const auto Screen = [&] {
+            if (!Book) return View->grab().toImage();
+            QImage Image(View->size(), QImage::Format_RGB32);
+            Image.fill(Qt::black);
+            View->render(&Image, {}, {}, QWidget::DrawWindowBackground);
+            return Image;
+        };
+        // 패널을 연 직후에는 그림 칸의 크기가 한 번 더 바뀔 수 있다. 화면이 멈춘 뒤의 그림을 기준으로 삼는다.
+        QImage Before;
+        for (int Same = 0, Turn = 0; Same < 5 && Turn < 200; ++Turn) {
+            const auto Now = Screen();
+            Same = !Busy() && Now == Before ? Same + 1 : 0;
+            Before = Now;
+            QTest::qWait(100);
+        }
         auto* Contrast = Panel->findChild<QWidget*>("imageAdjustment.contrast"); QVERIFY(Contrast);
         auto* Slider = Panel->findChild<QSlider*>("imageAdjustment.contrast.slider"); QVERIFY(Slider);
         Slider->setValue(Slider->maximum() / 2);
@@ -687,7 +715,9 @@ private slots:
         // 막대의 되돌리기
         auto* Reset = Panel->findChild<QToolButton*>("imageAdjustment.contrast.reset"); QVERIFY(Reset);
         Reset->click(); QVERIFY(Target->Adjustment().IsNeutral());
-        QTRY_VERIFY_WITH_TIMEOUT(!Busy() && Largest(Screen(), Before) == 0, 20000);
+        const bool Restored = QTest::qWaitFor([&] { return !Busy() && Largest(Screen(), Before) == 0; }, 20000);
+        if (const auto Folder = qEnvironmentVariable("HC_QUALITY_SHOTS"); !Restored && !Folder.isEmpty()) { Before.save(Folder + "/restore-before.png"); Screen().save(Folder + "/restore-after.png"); }
+        QVERIFY(Restored);
 
         // 보기 품질: 고른 필터가 화면에 나온다.
         Target->SetQualityFilter("pixels");
@@ -848,6 +878,53 @@ private slots:
         QCOMPARE(QDir::fromNativeSeparators(ImageExportOptions::Load().folder_), Out);
         Workspace.Handle({{"action", "close"}, {"documentId", Document(Workspace)["documentId"]}, {"discard", true}});
         QTRY_VERIFY_WITH_TIMEOUT(Workspace.IsIdle(), 20000);
+    }
+    void missingEngineIsShown()
+    {
+        auto& Runtime = ImageUpscaleRuntime::Instance();
+        const auto File = QDir(ImageUpscaleRuntime::Directory()).filePath(ImageUpscaleRuntime::Files().last().name_), Away = File + ".away";
+        QVERIFY(QFile::rename(File, Away)); // 이미 불러온 DLL 도 이름은 바꿀 수 있다
+        const auto Restore = qScopeGuard([&] { QFile::rename(Away, File); Runtime.Ensure(); });
+        Runtime.Ensure();
+        QCOMPARE(Runtime.Current(), ImageUpscaleRuntime::State::Missing);
+        ImageQualityStatus Status; Status.upscale_ = ImageUpscaleState::EngineMissing;
+        QCOMPARE(ImageUpscaleStatus(Status), QStringLiteral("AI 업스케일: waifu2x 엔진이 없음"));
+
+        QTemporaryDir Root;
+        DocumentSettingsDialog Preferences(Root.filePath("settings.json"), {});
+        auto* Engine = Preferences.findChild<QLabel*>("upscaleEngineStatus"); auto* Again = Preferences.findChild<QPushButton*>("upscaleEngineRetry");
+        QVERIFY(Engine && Again); QCOMPARE(Engine->text(), QStringLiteral("없음")); QVERIFY(Again->isHidden());
+        ImageExportInput Input;
+        Input.title_ = "그림"; Input.folder_ = Root.path();
+        Input.now_ << ImageExportSource{"그림", {}, {}, 1, [](std::stop_token) { return ImageExportRead{Drawing({90, 60})}; }};
+        ImageExportDialog Dialog(Input, nullptr);
+        Dialog.show();
+        auto* Model = Dialog.findChild<QComboBox*>("imageExport.model"); auto* Warning = Dialog.findChild<QLabel*>("imageExport.warning");
+        auto* Save = [&] { for (auto* Button : Dialog.findChildren<QPushButton*>()) if (Button->text().startsWith(QStringLiteral("저장(&S)"))) return Button; return static_cast<QPushButton*>(nullptr); }();
+        QVERIFY(Model && Warning && Save);
+        const auto Pick = [&](const char* Id) { Model->setCurrentIndex(Model->findData(QString::fromLatin1(Id))); emit Model->activated(Model->currentIndex()); };
+        Pick("none"); QTRY_VERIFY(Save->isEnabled()); QVERIFY(Warning->text().isEmpty());
+        auto* Facts = Dialog.findChild<QLabel*>("imageExport.facts"); QVERIFY(Facts);
+        QTRY_VERIFY_WITH_TIMEOUT(Facts->text().contains(QStringLiteral("90 × 60")), 10000);
+        Pick("waifu2x"); QVERIFY(!Save->isEnabled()); QVERIFY(Warning->text().contains(QStringLiteral("waifu2x 엔진이 없음")));
+        QTest::qWait(300); // 미리 보기도 안내로 바뀐다
+        Shot(&Dialog, "export-engine-missing");
+        // 다 받으면 저장이 저절로 풀리고, 엔진이 없어 필터로 그린 화면을 다시 그리게 알린다.
+        ImageUpscaleSettings::Instance().SetModel("waifu2x");
+        QSignalSpy Redraw(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::Changed);
+        QVERIFY(QFile::rename(Away, File));
+        Runtime.Ensure();
+        QCOMPARE(Runtime.Current(), ImageUpscaleRuntime::State::Ready);
+        QCOMPARE(Redraw.count(), 1);
+        QVERIFY(Save->isEnabled()); QVERIFY(Warning->text().isEmpty());
+        QCOMPARE(Engine->text(), QStringLiteral("준비됨"));
+        QVERIFY(ImageUpscaleStatus(Status).contains(QStringLiteral("엔진을 열지 못함")));
+        if (qEnvironmentVariableIsSet("HC_QUALITY_SHOTS")) {
+            for (QWidget* Page = Engine; Page && Page != &Preferences; Page = Page->parentWidget())
+                if (auto* Stack = qobject_cast<QStackedWidget*>(Page->parentWidget())) Stack->setCurrentWidget(Page);
+            Preferences.resize(1000, 900); Preferences.show(); QTest::qWait(200);
+            Shot(&Preferences, "settings");
+        }
     }
     void pagePicker()
     {

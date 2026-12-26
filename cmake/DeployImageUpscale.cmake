@@ -1,18 +1,11 @@
 include("${CMAKE_CURRENT_LIST_DIR}/ProductLayout.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/ProductSigning.cmake")
-set(Destination "${ROOT}/${HC_LAYOUT_OnnxRuntimeLibraries}")
+set(Destination "${ROOT}/${HC_LAYOUT_ImageUpscaleModels}")
 set(Notices "${ROOT}/${HC_LAYOUT_Licenses}")
 file(MAKE_DIRECTORY "${Destination}" "${Notices}/onnxruntime" "${Notices}/DirectML" "${Notices}/Anime4K" "${Notices}/waifu2x")
-file(COPY_FILE "${ONNXRUNTIME}/runtimes/win-x64/native/onnxruntime.dll" "${Destination}/onnxruntime.dll" ONLY_IF_DIFFERENT)
-file(COPY_FILE "${DIRECTML}/bin/x64-win/DirectML.dll" "${Destination}/DirectML.dll" ONLY_IF_DIFFERENT)
 foreach(Model IN ITEMS waifu2x-cunet-x2.onnx waifu2x-cunet-x2-fp16.onnx)
     file(COPY_FILE "${SOURCE}/${Model}" "${Destination}/${Model}" ONLY_IF_DIFFERENT)
 endforeach()
-# Released updaters accept only the product signature on a program file. The archives are pinned by hash,
-# and the signing policy replaces exactly the Microsoft certificates it lists for these two paths.
-foreach(Name IN ITEMS onnxruntime.dll DirectML.dll)
-    hc_sign_packaged_file("${Destination}/${Name}" "${HC_LAYOUT_OnnxRuntimeLibraries}/${Name}")
-endforeach()
+# The engine itself is downloaded by the program. Its terms are shown with the other notices.
 file(COPY_FILE "${ONNXRUNTIME}/LICENSE" "${Notices}/onnxruntime/LICENSE.txt" ONLY_IF_DIFFERENT)
 file(COPY_FILE "${ONNXRUNTIME}/ThirdPartyNotices.txt" "${Notices}/onnxruntime/ThirdPartyNotices.txt" ONLY_IF_DIFFERENT)
 foreach(Name IN ITEMS LICENSE.txt LICENSE-CODE.txt ThirdPartyNotices.txt)

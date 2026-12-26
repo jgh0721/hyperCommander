@@ -585,6 +585,7 @@ target_link_libraries(HyperCommander
         Qt6::GuiPrivate
         Qt6::WidgetsPrivate
         hc_viewer_qt hc_document_open
+        hc_image_upscale_runtime
         hc_file_locks
         hc_wcx_backend
         hc_plugin_process

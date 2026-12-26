@@ -447,6 +447,13 @@ namespace hc::defaults::edit
         if (!Override.isEmpty() && QDir::isAbsolutePath(Override)) return QDir::cleanPath(Override);
         return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/HyperCommander/ComicCache";
     }
+    // DirectML and ONNX Runtime for the image viewer's waifu2x, downloaded once per user. Their content is checked on every load.
+    inline QString ImageUpscaleRuntimeDirectory()
+    {
+        const auto Override = qEnvironmentVariable("HC_IMAGE_UPSCALE_RUNTIME_DIR");
+        if (!Override.isEmpty() && QDir::isAbsolutePath(Override)) return QDir::cleanPath(Override);
+        return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/HyperCommander/OnnxRuntime";
+    }
     inline QString HwpCacheDirectory()
     { return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/rhwp"; }
     inline QString TextBackupDirectory()

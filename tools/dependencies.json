@@ -92,7 +92,7 @@
       "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg",
       "root": "cmake",
       "inputs": ["ImageUpscale.cmake", "DeployImageUpscale.cmake"],
-      "note": "Separate DLL, signed again with the product certificate. SHA-256 57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
+      "note": "Headers at build time. The program downloads the DLL from this package. SHA-256 57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
     },
     {
       "name": "DirectML",
@@ -101,7 +101,16 @@
       "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
       "root": "cmake",
       "inputs": ["ImageUpscale.cmake", "DeployImageUpscale.cmake"],
-      "note": "Separate DLL, signed again with the product certificate. SHA-256 4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+      "note": "Headers at build time. The program downloads the DLL from this package. SHA-256 4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+    },
+    {
+      "name": "Microsoft Visual C++ Runtime (for ONNX Runtime)",
+      "version": "14.44.35211",
+      "license": "Microsoft Visual Studio 2022 distributable code",
+      "source": "https://download.visualstudio.microsoft.com/download/pr/45d3b8dd-bced-4b37-9974-142f748d710c/4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5/Microsoft.VC.14.44.17.14.CRT.Redist.X64.base.vsix",
+      "root": "cmake",
+      "inputs": ["ImageUpscale.cmake"],
+      "note": "Not in the product. The program downloads four DLLs from this package. SHA-256 4aaf54db0bfc9435f7c3660e1a00237a4b556042bfeea64bde44c2e0194e6ee5"
     },
     {
       "name": "Anime4K",

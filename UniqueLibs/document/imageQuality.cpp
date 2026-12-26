@@ -33,7 +33,15 @@ namespace hc::document
         constexpr char AdjustmentProperty[] = "hc.imageAdjustment", FilterProperty[] = "hc.imageFilter";
         QString Tr(const char* Text) { return QCoreApplication::translate("ImageQuality", Text); }
     }
-    ImageUpscaleSettings::ImageUpscaleSettings() { read(); }
+    ImageUpscaleSettings::ImageUpscaleSettings()
+    {
+        connect(&ImageUpscaleRuntime::Instance(), &ImageUpscaleRuntime::Changed, this, [this] {
+            if (options_.model_ != QLatin1String("waifu2x")) return;
+            // 엔진이 없어 필터로 그린 그림을 다시 그린다.
+            if (ImageUpscaleRuntime::Instance().Current() == ImageUpscaleRuntime::State::Ready) emit Changed(); else emit EngineChanged();
+        });
+        read();
+    }
     ImageUpscaleSettings& ImageUpscaleSettings::Instance()
     {
         static ImageUpscaleSettings Settings;
@@ -50,6 +58,7 @@ namespace hc::document
             : hc::defaults::edit::ViewValue("imageView/upscale/model").toString();
         options_.scale_ = std::clamp(Value("scale").toInt(), 2, 4);
         options_.device_ = Value("device").toString();
+        if (options_.model_ == QLatin1String("waifu2x") && (books_ || images_)) ImageUpscaleRuntime::Instance().Ensure();
         return Before != std::tuple(books_, images_, prefetch_, showTool_, options_.Key(), options_.device_);
     }
     void ImageUpscaleSettings::Reload() { if (read()) emit Changed(); }
@@ -68,6 +77,18 @@ namespace hc::document
         if (Error == QLatin1String("image-upscale-engine-missing")) return ImageUpscaleState::EngineMissing;
         if (Error == QLatin1String("image-upscale-memory")) return ImageUpscaleState::Memory;
         return ImageUpscaleState::Failed;
+    }
+    QString ImageUpscaleEngineStatus()
+    {
+        const auto& Runtime = ImageUpscaleRuntime::Instance();
+        switch (Runtime.Current()) {
+        case ImageUpscaleRuntime::State::Ready: return {};
+        case ImageUpscaleRuntime::State::Downloading:
+            return Runtime.Percent() < 0 ? Tr("waifu2x 엔진을 받는 중") : Tr("waifu2x 엔진을 받는 중 · %1%").arg(Runtime.Percent());
+        case ImageUpscaleRuntime::State::Failed: return Tr("waifu2x 엔진을 받지 못함");
+        case ImageUpscaleRuntime::State::Missing: break;
+        }
+        return Tr("waifu2x 엔진이 없음");
     }
     QString ImageFilterName(const QString& Id)
     {
@@ -100,7 +121,10 @@ namespace hc::document
         case ImageUpscaleState::Animated: return Tr("AI 업스케일: 움직이는 이미지라 쓰지 않음");
         case ImageUpscaleState::Editing: return Tr("AI 업스케일: 편집 중이라 쓰지 않음");
         case ImageUpscaleState::NoDevice: return Tr("AI 업스케일: 쓸 수 없음 · GPU 없음");
-        case ImageUpscaleState::EngineMissing: return Tr("AI 업스케일: 쓸 수 없음 · 설치된 파일이 손상됨");
+        case ImageUpscaleState::EngineMissing: {
+            const auto Engine = ImageUpscaleEngineStatus();
+            return Engine.isEmpty() ? Tr("AI 업스케일: 쓸 수 없음 · 엔진을 열지 못함") : Tr("AI 업스케일: %1").arg(Engine);
+        }
         case ImageUpscaleState::Memory: return Tr("AI 업스케일: 쓰지 않음 · 메모리 부족");
         case ImageUpscaleState::Failed: return Tr("AI 업스케일: 이 이미지는 처리하지 못함");
         }

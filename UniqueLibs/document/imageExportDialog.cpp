@@ -139,6 +139,7 @@ namespace hc::document
         refresh_.setInterval(120);
         connect(&refresh_, &QTimer::timeout, this, &ImageExportDialog::showPart);
         load(ImageExportOptions::Load());
+        if (Options().NeedsEngine()) ImageUpscaleRuntime::Instance().Ensure();
         if (input_.pages_ == nullptr && !input_.file_.isEmpty()) listFolder();
         openPreviewSource();
         changed();
@@ -228,6 +229,13 @@ namespace hc::document
         model_ = Combo("model", tr("업스케일"), {});
         for (const auto& Model : ImageUpscaler::Models()) model_->addItem(ImageUpscaler::ModelName(Model), Model);
         model_->addItem(tr("AI 없이 필터만"), QStringLiteral("none"));
+        // 직접 골랐으면 지난번에 실패했어도 바로 다시 받는다.
+        connect(model_, &QComboBox::activated, this, [this] { if (Options().NeedsEngine()) ImageUpscaleRuntime::Instance().Retry(); });
+        connect(&ImageUpscaleRuntime::Instance(), &ImageUpscaleRuntime::Changed, this, [this] {
+            if (!Options().NeedsEngine()) return;
+            // 엔진 없이 그린 미리 보기를 다시 그린다.
+            if (ImageUpscaleRuntime::Instance().Current() == ImageUpscaleRuntime::State::Ready) changed(); else refresh();
+        });
         scaleChoice_ = Segments("scale", tr("업스케일 정도"), {tr("2배"), tr("3배"), tr("4배")});
         connect(scaleChoice_, &fm::ui::SegmentedControl::currentIndexChanged, this, &ImageExportDialog::changed);
         Row(tr("업스케일"), {model_, scaleChoice_});
@@ -483,9 +491,13 @@ namespace hc::document
         facts_->setText(Lines.join(QLatin1Char('\n')));
         const auto Output = source_.isNull() ? QSize() : Values.OutputSize(source_.size());
         const bool Short = Error.isEmpty() && Values.Enlarges() && Output.width() > source_.width() * Values.scale_;
-        warning_->setText(!Error.isEmpty() ? Error : Short ? tr("모자란 크기는 필터로 더 키웁니다.") : QString());
-        warning_->setProperty("error", !Error.isEmpty());
-        save_->setEnabled(Error.isEmpty() && Count > 0);
+        // 받는 동안에는 저장만 막는다. 다 받으면 저절로 풀린다.
+        const auto Engine = Values.NeedsEngine() ? ImageUpscaleEngineStatus() : QString();
+        const auto Reason = ImageUpscaleRuntime::Instance().Error();
+        warning_->setText(!Error.isEmpty() ? Error : !Engine.isEmpty() ? (Reason.isEmpty() ? Engine : tr("%1: %2").arg(Engine, Reason))
+            : Short ? tr("모자란 크기는 필터로 더 키웁니다.") : QString());
+        warning_->setProperty("error", !Error.isEmpty() || !Reason.isEmpty());
+        save_->setEnabled(Error.isEmpty() && Engine.isEmpty() && Count > 0);
     }
     void ImageExportDialog::openPreviewSource()
     {
@@ -513,6 +525,8 @@ namespace hc::document
         const auto Values = Options();
         const auto Output = source_.isNull() ? QSize() : Values.OutputSize(source_.size());
         if (Output.isEmpty() || !Values.Problem(source_.size()).isEmpty()) return;
+        // 엔진을 다 받으면 changed() 가 다시 부른다.
+        if (Values.NeedsEngine() && !ImageUpscaleEngineStatus().isEmpty()) { preview_->Show({}, {}, tr("변환 뒤"), tr("waifu2x 엔진이 준비되면 보여 줍니다.")); return; }
         // 그리는 동안 바뀐 값은 끝난 뒤에 한 번 더 그린다.
         if (preview_->property("busy").toBool()) { preview_->setProperty("again", true); return; }
         preview_->setProperty("busy", true);

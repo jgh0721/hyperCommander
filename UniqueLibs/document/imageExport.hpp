@@ -49,6 +49,8 @@ namespace hc::document
         QSize sample_;          // 책 이름의 {배율} 을 셈할 대표 쪽의 크기
 
         bool Enlarges() const { return model_ != QLatin1String("none"); }
+        // 따로 받는 엔진( ImageUpscaleRuntime )이 있어야 한다
+        bool NeedsEngine() const { return model_ == QLatin1String("waifu2x"); }
         QJsonObject Json() const;
         static ImageExportOptions FromJson(const QJsonObject& Object);
         static ImageExportOptions Load();
