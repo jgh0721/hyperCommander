@@ -768,8 +768,12 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
         DecodeTrace.AddBytes(Content.bytes_.size());
         if((Preview || DisplayBounds.isValid()) && Page.subpage_==0) {
             QSize Original;
-            auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Content.bytes_,
-                DisplayBounds.isValid() ? PageDecodeSize(Reader.effectiveSize(), DisplayBounds) : QSize(1024, 1024), &Original);
+            const auto Whole = Reader.effectiveSize();
+            const auto Detailed = PageDecodeSize(Whole, DisplayBounds * DisplayDecodeReserve);
+            if (Preview && DisplayBounds.isValid())
+                if (auto Quick = ImagePartialDecoder::DecodeQuickPreview(Content.bytes_, PageDecodeSize(Whole, DisplayBounds), Detailed); !Quick.isNull())
+                    Preview(std::move(Quick));
+            auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Content.bytes_, DisplayBounds.isValid() ? Detailed : QSize(1024, 1024), &Original);
             if (!Scaled.isNull()) {
                 if (Preview) Preview(Scaled);
                 if (DisplayBounds.isValid() && Original.isValid() && Original != Scaled.size()) {

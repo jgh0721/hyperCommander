@@ -19,7 +19,7 @@ namespace hc::document
     /// One file read or write shown over the left of the status bar (plan 261104 §7).
     struct DocumentProgress
     {
-        enum class Kind { None, Read, Save, Reinterpret, EpubSave };
+        enum class Kind { None, Read, Save, Reinterpret, EpubSave, Export };
         Kind kind_ = Kind::None;
         QString token_;                     // tab id + operation generation; another value is another operation
         QString label_;                     // text inside the bar

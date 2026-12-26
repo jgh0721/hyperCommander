@@ -61,6 +61,7 @@
 #include "UniqueLibs/document/imagePartialDecoder.hpp"
 #include "UniqueLibs/document/loadingImageFrame.hpp"
 #include "UniqueLibs/document/imageReadingView.hpp"
+#include "UniqueLibs/document/imageQualityPanel.hpp"
 #include "UniqueLibs/document/imageWatermark.hpp"
 #include <QCheckBox>
 #include <QLockFile>
@@ -332,6 +333,8 @@ class ImageReadingTests : public QObject
         QVERIFY(settings_.isValid());
         QVERIFY(comicCache_.isValid());
         qputenv("HC_COMIC_CACHE_DIR", comicCache_.path().toUtf8());
+        // These tests look at the pixels of the chosen filter. tstImageQuality covers the AI model.
+        qputenv("HC_IMAGE_UPSCALE_DEVICE", "none");
     }
     void remoteBookKeepsALocalCopy()
     {
@@ -1588,7 +1591,7 @@ class ImageReadingTests : public QObject
     void addedKernelsAndIdentity()
     {
         const auto Filters = ImageFilterRegistry::Filters();
-        QCOMPARE(Filters.size(), size_t(9));
+        QCOMPARE(Filters.size(), size_t(10));
         const std::pair<QString, int> Splines[] = {{"spline16", 2}, {"spline36", 3}, {"spline64", 4}};
         for (const auto &[Name, Radius] : Splines)
         {
@@ -2464,7 +2467,7 @@ private slots:
         QFile File(Path);QVERIFY(File.open(QIODevice::ReadOnly));const auto Bytes=File.readAll();File.close();
         ImageDecodeCache::Clear();int Previews=0;
         const auto Input=ReadDocumentFile(Path,{},false,[&](QImage Image){
-            ++Previews;QVERIFY(!Image.isNull());QVERIFY(Image.width()<=1024);QVERIFY(Image.height()<=1024);
+            ++Previews;QVERIFY(!Image.isNull());QVERIFY(Image.width()<=1024*DisplayDecodeReserve);QVERIFY(Image.height()<=1024*DisplayDecodeReserve);
         });
         QVERIFY(Input.HasValue());QVERIFY(Previews>0);QCOMPARE(Input.Value().image_.size(),Original.size());
         QCOMPARE(Input.Value().bytes_,Bytes);QCOMPARE(Input.Value().hash_,QCryptographicHash::hash(Bytes,QCryptographicHash::Sha256));
@@ -2891,7 +2894,8 @@ private slots:
         QList<QImage> Previews;
         const auto Result=ReadDocumentFile(Path,{},false,[&](QImage Image){Previews.append(Image);},{600,400});
         QVERIFY(Result.HasValue());QCOMPARE(Result.Value().image_.size(),QSize(2400,1600));
-        QCOMPARE(Previews.size(),1);QCOMPARE(Previews.front().size(),QSize(600,400));
+        // Twice the display, so that the chosen filter does the last reduction.
+        QCOMPARE(Previews.size(),1);QCOMPARE(Previews.front().size(),QSize(1200,800));
         QCOMPARE(Result.Value().image_,QImage(Path));
     }
     void inFlightPrefetchCanBeClaimed()
@@ -3021,7 +3025,7 @@ private slots:
             const bool Deferred=(I+J)%2;ImageDecodeCache::Clear();QElapsedTimer Timer;Timer.start();
             const auto Result=ReadDocumentFile(Path,{},Deferred,[](QImage){},{1500,1000},{},{},Deferred);
             const double Ms=Timer.nsecsElapsed()/1e6;QVERIFY(Result.HasValue());
-            QCOMPARE(Result.Value().image_.size(),Deferred?QSize(1500,1000):QSize(6000,4000));
+            QCOMPARE(Result.Value().image_.size(),Deferred?QSize(3000,2000):QSize(6000,4000));
             if(I)(Deferred?Viewer:Editor).append(Ms);
         }
         std::sort(Viewer.begin(),Viewer.end());std::sort(Editor.begin(),Editor.end());
@@ -3035,13 +3039,13 @@ private slots:
         auto Book=OpenImageBook(Root.path());QVERIFY(Book.HasValue());
         const auto Page=ReadImagePage(Book.Value(),0,{},{},{},QSize(600,400));
         QVERIFY(Page.HasValue());QVERIFY(Page.Value().warning_.isEmpty());
-        QCOMPARE(Page.Value().image_.size(),QSize(600,400));QCOMPARE(Page.Value().SourceSize(),QSize(2400,1600));
+        QCOMPARE(Page.Value().image_.size(),QSize(1200,800));QCOMPARE(Page.Value().SourceSize(),QSize(2400,1600));
         ImageDecodeCache::Clear();
         QThreadPool Pool;ImageDecodeCache::Prefetch({Path},{},&Pool,QSize(600,400));Pool.waitForDone();
         auto Result=ReadDocumentFile(Path,{},true,{},QSize(600,400),{},{},true);
         QVERIFY(Result.HasValue());
         const auto& Input=Result.Value();
-        QCOMPARE(Input.image_.size(),QSize(600,400));
+        QCOMPARE(Input.image_.size(),QSize(1200,800));
         QCOMPARE(Input.deferredOriginalSize_,QSize(2400,1600));
         QImageView View;
         View.LoadContent(Input.image_,Path,false);
@@ -3253,7 +3257,7 @@ private slots:
             QScopedPointer<QMenu> Menu(Lone.CreateContextMenu());
             QStringList Items;
             for (auto* Action : Menu->actions()) Items << (Action->isSeparator() ? QString("|") : Action->text());
-            QCOMPARE(Items, (QStringList{"확대", "축소", "맞춤", "|", "시계 방향 90°", "반시계 방향 90°", "뒤집기", "|",
+            QCOMPARE(Items, (QStringList{"확대", "축소", "맞춤", "보기 품질", "AI 업스케일", "화질 보정", "변환해서 저장…", "|", "시계 방향 90°", "반시계 방향 90°", "뒤집기", "|",
                                          "이전 이미지", "다음 이미지", "|", "이미지 복사", "편집 모드", "전체 화면"}));
             QCOMPARE(Menu->findChild<QAction*>("imageContext.fit")->menu()->actions().size(), 5);
             QVERIFY(Menu->findChild<QAction*>("imageContext.fitWindow")->isChecked());
@@ -4032,128 +4036,100 @@ private slots:
         QTemporaryDir Root;
         const auto Path = Root.filePath("book");
         QVERIFY(QDir().mkpath(Path));
-        const auto Image = Picture(QColor(85, 120, 145));
+        const auto Image = Picture(QColor(85, 120, 145), {400, 900}); // Covers the middle of the window in every mode.
         QVERIFY(Image.save(Path + "/1.png"));
         QVERIFY(Image.save(Path + "/2.png"));
         const auto Book = OpenImageBook(Path);
         QVERIFY(Book.HasValue());
-        const auto Fields = {std::tuple{"brightness", .05, -1., 1.}, std::tuple{"contrast", 1.12, .1, 3.},
-                             std::tuple{"gamma", .85, .1, 5.}, std::tuple{"sharpness", .21, 0., 2.}};
+        // Records written before 2026-12 hold the values of the old scale. They keep their strength.
+        const auto OldConfig = qApp->property("documentViewsConfigDir");
+        QTemporaryDir Config;
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", OldConfig); });
         {
-            ImageReadingView Saved;
-            Saved.Load(Book.Value(), Image);
-            Saved.SetMode(ImageReadingView::Mode(Mode));
-            Saved.SetAdjustment("grayscale", 1);
-            Saved.SetAdjustment("invert", 1);
-            for (const auto &[Name, Initial, Minimum, Maximum] : Fields) Saved.SetAdjustment(Name, Initial);
-            Saved.SavePosition();
+            const QJsonObject Entry{{"revision", Book.Value()->revision_}, {"pageId", Book.Value()->pages_.front().id_}, {"mode", Mode}, {"modeOrigin", "user"},
+                {"brightness", .05}, {"contrast", 1.12}, {"gamma", .85}, {"sharpness", .21}, {"grayscale", true}, {"invert", true}};
+            QFile File(hc::defaults::edit::ImageReadingFile(Config.path()));
+            QVERIFY(File.open(QIODevice::WriteOnly));
+            File.write(QJsonDocument(QJsonObject{{Book.Value()->path_, Entry}}).toJson());
         }
+        ImageAdjustment Expected;
+        Expected.brightness_ = 10; Expected.contrast_ = 10; Expected.gamma_ = .85; Expected.sharpness_ = 13;
+        Expected.grayscale_ = Expected.invert_ = true;
 
         DocumentWorkspaceWidget Workspace(Root.filePath("recovery"));
-        Workspace.resize(850, 650);
+        Workspace.resize(1100, 750);
         Workspace.show();
         Workspace.Handle({{"action", "open"}, {"path", Path}});
         QTRY_VERIFY_WITH_TIMEOUT(Document(Workspace)["lifecycle"] == "ready", 20000);
         auto *Pane = Workspace.findChild<DocumentViewPane *>();
         QVERIFY(Pane);
         auto *Reader = Pane->findChild<ImageReadingView *>();
-        auto *Correct = Pane->findChild<QAction *>("readingCorrectButton");
-        QVERIFY(Reader && Correct && Correct->menu());
-        auto *ViewMenu = Workspace.findChild<QMenu *>("documentViewMenu");
-        QVERIFY(ViewMenu);
-        QMenu *Menu = nullptr;
-        for (auto *Action : ViewMenu->actions())
-            if (Action->isVisible() && Action->menu() == Correct->menu()) Menu = Action->menu();
-        QVERIFY(Menu);
+        auto *Panel = Pane->findChild<ImageQualityPanel *>();
+        auto *Toggle = Pane->findChild<QAction *>("imageQualityButton");
+        QVERIFY(Reader && Panel && Toggle);
         QCOMPARE(Reader->State()["mode"].toInt(), Mode);
-        auto *Gray = Menu->findChild<QAction *>("readingAdjustment.grayscale");
-        auto *Invert = Menu->findChild<QAction *>("readingAdjustment.invert");
+        QCOMPARE(Reader->Adjustment(), Expected);
+        Toggle->trigger();
+        QTRY_VERIFY(Panel->isVisible());
+        auto *Gray = Panel->findChild<QAbstractButton *>("imageAdjustment.grayscale");
+        auto *Invert = Panel->findChild<QAbstractButton *>("imageAdjustment.invert");
         QVERIFY(Gray && Gray->isChecked());
         QVERIFY(Invert && Invert->isChecked());
-        Reader->SetAdjustment("invert", 0);
+        Expected.invert_ = false;
+        Reader->SetAdjustment(Expected);
         QVERIFY(!Invert->isChecked());
 
         const auto Pixel = [&] {
             const auto Viewport = Reader->viewport()->grab().toImage();
             return Viewport.pixelColor(Viewport.rect().center());
         };
-        QTRY_VERIFY_WITH_TIMEOUT(Pixel().red() == Pixel().green() && Pixel().red() > 50 && Pixel().red() < 130, 20000);
-        for (const auto &[Name, Initial, Minimum, Maximum] : Fields)
-        {
-            auto *Action = Menu->findChild<QAction *>(QStringLiteral("readingAdjustment.") + QLatin1String(Name));
-            QVERIFY(Action);
-            Action->trigger();
-            auto *Dialog = Reader->findChild<QDialog *>("imageAdjustmentDialog");
-            QVERIFY(Dialog && Dialog->isVisible());
-            auto *Slider = Dialog->findChild<QSlider *>();
-            auto *Spin = Dialog->findChild<QDoubleSpinBox *>();
-            auto *Buttons = Dialog->findChild<QDialogButtonBox *>();
-            QVERIFY(Slider && Spin && Buttons);
-            QCOMPARE(Spin->value(), Initial);
-            QCOMPARE(Spin->minimum(), Minimum);
-            QCOMPARE(Spin->maximum(), Maximum);
-            QCOMPARE(Slider->value(), qRound(Initial * 100));
-            if (QString::fromLatin1(Name) == "brightness")
-            {
-                const auto Before = Pixel();
-                QStyleOptionSlider Option;
-                Option.initFrom(Slider);
-                Option.orientation = Qt::Horizontal;
-                Option.minimum = Slider->minimum();
-                Option.maximum = Slider->maximum();
-                Option.sliderPosition = Slider->sliderPosition();
-                const auto Handle = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, Slider);
-                QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Handle.center());
-                const QPoint Target(Slider->width() * 3 / 4, Handle.center().y());
-                QMouseEvent Drag(QEvent::MouseMove, Target, Slider->mapToGlobal(Target), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-                QApplication::sendEvent(Slider, &Drag);
-                QVERIFY(Slider->isSliderDown());
-                QCOMPARE(Spin->value(), Slider->value() / 100.);
-                QVERIFY(Pixel().red() > Before.red() + 20);
-                QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
-
-                QStyleOptionSpinBox SpinOption;
-                SpinOption.initFrom(Spin);
-                SpinOption.buttonSymbols = Spin->buttonSymbols();
-                SpinOption.stepEnabled = QAbstractSpinBox::StepUpEnabled | QAbstractSpinBox::StepDownEnabled;
-                const auto Up = Spin->style()->subControlRect(QStyle::CC_SpinBox, &SpinOption, QStyle::SC_SpinBoxUp, Spin);
-                const auto BeforeStep = Pixel();
-                const auto StepValue = Slider->value() + 1;
-                QTest::mouseClick(Spin, Qt::LeftButton, Qt::NoModifier, Up.center());
-                QCOMPARE(Slider->value(), StepValue);
-                QVERIFY(Pixel().red() > BeforeStep.red());
-            }
-            else
-                Slider->setValue(Slider->value() + 5);
-            QCOMPARE(Reader->State()[Name].toDouble(), Initial);
-            const auto Applied = Spin->value();
-            QTest::mouseClick(Buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
-            QTRY_VERIFY(!Reader->findChild<QDialog *>("imageAdjustmentDialog"));
-            QCOMPARE(Reader->State()[Name].toDouble(), Applied);
-
-            Action->trigger();
-            Dialog = Reader->findChild<QDialog *>("imageAdjustmentDialog");
-            QVERIFY(Dialog && Dialog->isVisible());
-            Spin = Dialog->findChild<QDoubleSpinBox *>();
-            QCOMPARE(Spin->value(), Applied);
-            Spin->setValue(Minimum);
-            QTest::keyClick(Dialog, Qt::Key_Escape);
-            QTRY_VERIFY(!Reader->findChild<QDialog *>("imageAdjustmentDialog"));
-            QCOMPARE(Reader->State()[Name].toDouble(), Applied);
+        QTRY_VERIFY_WITH_TIMEOUT(!Reader->IsBusy() && Pixel().red() == Pixel().green() && Pixel().red() > 50 && Pixel().red() < 150, 20000);
+        // Dragging a slider changes the picture at once and does not read or resample the page again.
+        auto *Slider = Panel->findChild<QSlider *>("imageAdjustment.brightness.slider");
+        auto *Number = Panel->findChild<QAbstractSpinBox *>("imageAdjustment.brightness.value");
+        QVERIFY(Slider && Number);
+        const auto Renders = Reader->State()["renderRequests"].toDouble();
+        const auto Before = Pixel();
+        QStyleOptionSlider Option;
+        Option.initFrom(Slider);
+        Option.orientation = Qt::Horizontal;
+        Option.minimum = Slider->minimum();
+        Option.maximum = Slider->maximum();
+        Option.sliderPosition = Slider->sliderPosition();
+        const auto Handle = Slider->style()->subControlRect(QStyle::CC_Slider, &Option, QStyle::SC_SliderHandle, Slider);
+        QTest::mousePress(Slider, Qt::LeftButton, Qt::NoModifier, Handle.center());
+        const QPoint Target(Slider->width() * 3 / 4, Handle.center().y());
+        QMouseEvent Drag(QEvent::MouseMove, Target, Slider->mapToGlobal(Target), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(Slider, &Drag);
+        QVERIFY(Slider->isSliderDown());
+        QVERIFY(Reader->Adjustment().brightness_ > 30);
+        QVERIFY(Pixel().red() > Before.red() + 20);
+        QCOMPARE(Reader->State()["renderRequests"].toDouble(), Renders);
+        QTest::mouseRelease(Slider, Qt::LeftButton, Qt::NoModifier, Target);
+        // One step of the number box is one step of the slider.
+        const auto Brightness = Reader->Adjustment().brightness_;
+        Number->stepUp();
+        QCOMPARE(Reader->Adjustment().brightness_, Brightness + 1);
+        for (const auto *Name : {"contrast", "gamma", "sharpness"}) {
+            auto *Other = Panel->findChild<QSlider *>(QStringLiteral("imageAdjustment.%1.slider").arg(QLatin1String(Name)));
+            QVERIFY2(Other, Name);
+            const auto Old = Reader->Adjustment();
+            Other->setValue(Other->value() + (Other->maximum() - Other->minimum()) / 10);
+            QVERIFY2(!(Reader->Adjustment() == Old), Name);
         }
+        const auto Chosen = Reader->Adjustment();
         Reader->SavePosition();
         ImageReadingView Reopened;
         Reopened.Load(Book.Value(), Image);
-        QVERIFY(Reopened.State()["grayscale"].toBool());
-        for (const auto &[Name, Initial, Minimum, Maximum] : Fields)
-            QCOMPARE(Reopened.State()[Name].toDouble(), Reader->State()[Name].toDouble());
+        QCOMPARE(Reopened.Adjustment(), Chosen);
 
-        auto *Reset = Menu->findChild<QAction *>("readingAdjustment.reset");
+        auto *Reset = Panel->findChild<QAbstractButton *>("imageAdjustment.resetAll");
         QVERIFY(Reset);
-        Reset->trigger();
+        Reset->click();
         QVERIFY(!Gray->isChecked());
-        for (const auto &[Name, Initial, Minimum, Maximum] : Fields)
-            QCOMPARE(Reader->State()[Name].toDouble(), hc::defaults::edit::ImageReading()[Name].toDouble());
+        QCOMPARE(Reader->Adjustment(), ImageAdjustment{});
+        QTRY_COMPARE_WITH_TIMEOUT(Pixel(), QColor(85, 120, 145), 20000);
     }
     void privateReadingIsScopedToItsView()
     {
@@ -4965,8 +4941,8 @@ private slots:
         QVERIFY(Top->geometry().top() >= 0 && Top->geometry().top() < 24);
         QVERIFY(Top->geometry().bottom() < Nav->mapTo(&W, QPoint(0, 0)).y());
         const QStringList Tools = Mode == 1
-            ? QStringList{"readingPageList", "readingSpreadButton", "readingDirectionButton", "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"}
-            : QStringList{"readingPageList", "readingGapButton", "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"};
+            ? QStringList{"readingPageList", "readingSpreadButton", "readingDirectionButton", "imageUpscaleButton", "imageQualityButton", "readingWatermarkButton", "readingBookmarkButton"}
+            : QStringList{"readingPageList", "readingGapButton", "imageUpscaleButton", "imageQualityButton", "readingWatermarkButton", "readingBookmarkButton"};
         QTRY_COMPARE(Fullscreen->State()["tools"].toVariant().toStringList(), Tools);
         const auto Buttons = Top->findChildren<QToolButton *>();
         for (const auto &Name : Tools) {
@@ -5119,11 +5095,11 @@ private slots:
         const auto Expected = [&] { return Webtoon
             ? QStringList{QStringLiteral("다음 화면"), QStringLiteral("이전 화면"), "|", QStringLiteral("이미지로 이동…"), "|",
                           QStringLiteral("맞춤"), QStringLiteral("이미지 간격"), "|", QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
-                          QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}
+                          QStringLiteral("이 이미지 다시 읽기"), QStringLiteral("보기 품질"), QStringLiteral("AI 업스케일"), QStringLiteral("화질 보정"), QStringLiteral("변환해서 저장…"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}
             : QStringList{QStringLiteral("열기…"), "|", QStringLiteral("다음 쪽"), QStringLiteral("이전 쪽"), "|", QStringLiteral("쪽으로 이동…"), QStringLiteral("페이지 목록…"), "|",
                           QStringLiteral("두 쪽 보기"), View.State()["rtl"].toBool() ? QStringLiteral("왼쪽←오른쪽") : QStringLiteral("왼쪽→오른쪽"), QStringLiteral("맞춤"), "|",
                           QStringLiteral("책갈피 저장"), QStringLiteral("책갈피로 이동…"), "|",
-                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("화질 보정"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}; };
+                          QStringLiteral("이 쪽 다시 읽기"), QStringLiteral("보기 품질"), QStringLiteral("AI 업스케일"), QStringLiteral("화질 보정"), QStringLiteral("변환해서 저장…"), QStringLiteral("워터마크 보정"), QStringLiteral("전체 화면")}; };
         std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
         QCOMPARE(Items(Menu.get()), Expected());
         QCOMPARE(Key(Menu.get(), "readingContext.next"), Native("Space"));
@@ -5139,10 +5115,9 @@ private slots:
         };
         const QStringList Fits = Webtoon ? QStringList{QStringLiteral("창에 맞춤"), QStringLiteral("너비 맞춤"), QStringLiteral("원본 크기")}
                                          : QStringList{QStringLiteral("창에 맞춤"), QStringLiteral("너비 맞춤"), QStringLiteral("높이 맞춤"), QStringLiteral("원본 크기")};
-        const QStringList Corrections = Webtoon ? QStringList{QStringLiteral("회색조"), QStringLiteral("색 반전")}
-                                                : QStringList{QStringLiteral("회색조"), QStringLiteral("색 반전"), QStringLiteral("밝기…")};
+        const QStringList Corrections{QStringLiteral("화질 패널 열기"), QStringLiteral("보정 모음"), "|", QStringLiteral("회색조"), QStringLiteral("색 반전"), "|", QStringLiteral("모두 처음 값으로")};
         QCOMPARE(Sub(Menu.get(), "readingContext.fit"), Fits);
-        QCOMPARE(Sub(Menu.get(), "readingContext.correct"), Corrections);
+        QCOMPARE(Sub(Menu.get(), "imageQuality.adjust"), Corrections);
         if (Webtoon) {
             QCOMPARE(Sub(Menu.get(), "readingContext.gap"), (QStringList{"0 px", "8 px", "16 px"}));
             QVERIFY(Menu->findChild<QAction *>("readingContext.fitOriginal")->isChecked());
@@ -5159,8 +5134,8 @@ private slots:
             Menu->findChild<QAction *>("readingContext.fitOriginal")->trigger();
             QCOMPARE(View.State()["fit"].toInt(), 0);
         }
-        Menu->findChild<QAction *>("readingContext.grayscale")->trigger();
-        QVERIFY(View.State()["grayscale"].toBool());
+        Menu->findChild<QAction *>("imageAdjust.grayscale")->trigger();
+        QVERIFY(View.Adjustment().grayscale_);
         // Host requests run after the menu has closed.
         QSignalSpy GoTo(&View, &ImageReadingView::GoToRequested), Full(&View, &ImageReadingView::FullscreenRequested);
         Menu->findChild<QAction *>("readingContext.goTo")->trigger();
@@ -5463,11 +5438,12 @@ private slots:
         View.GoTo(2); QTRY_COMPARE(View.State()["presentedPage"].toInt(),2);
         QCOMPARE(View.State()["renderRequests"].toDouble(),Renders);
         QCOMPARE(View.State()["sourceReads"].toDouble(),Reads);
-        View.SetAdjustment("invert",1); QTRY_VERIFY(!View.IsBusy());
+        {ImageAdjustment Value;Value.invert_=true;View.SetAdjustment(Value);} QTRY_VERIFY(!View.IsBusy());
         const auto Inverted=View.viewport()->grab().toImage();
         const auto Pixel=Inverted.pixelColor(Inverted.width()/4,Inverted.height()/2);
         QVERIFY(Pixel.red()>200 && Pixel.green()>200 && Pixel.blue()<30);
-        QVERIFY(View.State()["renderRequests"].toDouble()>Renders);
+        // The adjustment is applied to the finished tiles; nothing is resampled again.
+        QCOMPARE(View.State()["renderRequests"].toDouble(),Renders);
         View.GoTo(0); View.GoTo(2); View.GoTo(0); View.resize(1100,750);
         QTRY_COMPARE(View.State()["presentedPage"].toInt(),0); QTRY_VERIFY(!View.IsBusy());
         View.Cancel(); QTRY_VERIFY(!View.IsBusy());

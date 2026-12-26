@@ -2,6 +2,7 @@
 #include <functional>
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageBook.hpp"
+#include "imageQuality.hpp"
 #include "imageResampler.hpp"
 #include <QAbstractScrollArea>
 #include <QCache>
@@ -38,7 +39,7 @@ class ComicDirection final : public QObject
     bool rtl_;
 };
 
-class ImageReadingView final : public QAbstractScrollArea
+class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTarget
 {
     Q_OBJECT
     std::shared_ptr<QThreadPool> imagePool_ = ImageWorkerPool();
@@ -58,8 +59,23 @@ class ImageReadingView final : public QAbstractScrollArea
     void SetRightToLeft(bool Enabled);
     void SetCover(bool Enabled);
     void SetSplit(bool Enabled);
-    void SetAdjustment(const QString &Name, double Value);
-    void AddAdjustmentActions(QMenu *Menu);
+    bool IsBook() const override { return true; }
+    QString QualityFilter() const override { return filter_; }
+    void SetQualityFilter(const QString &Id) override { SetFilter(Id); }
+    ImageAdjustment Adjustment() const override { return adjustment_; }
+    void SetAdjustment(const ImageAdjustment &Value) override;
+    ImageCompare Compare() const override { return compare_; }
+    void SetCompare(ImageCompare Value) override;
+    ImageQualityStatus QualityStatus() const override;
+    QImage QualitySample(QSize Size) const override;
+    QWidget *SceneViewport() const override { return viewport(); }
+    QPointF SceneOrigin() const override;
+    QList<ImageSceneSlice> SceneSlices(const QRectF &Area) const override;
+    void ScrollScene(double Distance) override;
+    std::shared_ptr<ImageBook> Book() const { return book_; }
+    int CurrentPage() const { return index_; }
+    // The pages on screen: one, or both of a spread.
+    QList<int> ShownPages() const;
     void SetAutomaticNext(bool Enabled)
     {
         automaticNext_ = Enabled;
@@ -130,16 +146,26 @@ class ImageReadingView final : public QAbstractScrollArea
         QRectF rect_;
         QRect crop_;
     };
-    struct NumericAdjustment
+    // One rendered part of a page. The adjustment is applied to a copy, so moving a slider
+    // never reads or resamples the page again.
+    struct RenderedTile
     {
-        const char *name_;
-        double ImageReadingView::*value_;
-        int minimum_, maximum_; // Hundredths, the common unit of the slider and spin box.
+        QImage image_;      // Before the adjustment; covers area_.
+        QRect area_, tile_; // Output coordinates. A sharpened tile also holds the neighbours the filter reads.
+        double scale_ = 1;  // Screen pixels of one original pixel.
+        int upscale_ = 0;   // The factor of the AI model, 0 for the filter alone.
+        QString shownKey_;
+        QImage shown_;
+        QRect Inner() const { return tile_.translated(-area_.topLeft()); }
+        const QImage &Shown(const ImageAdjustment &Value, bool Parallel);
     };
-    static const std::array<NumericAdjustment, 4> numericAdjustments_;
-    QAction *addAdjustmentToggle(QMenu *Menu, const QString &Name, const QString &Label, bool ImageReadingView::*Value);
-    void showAdjustmentDialog(const NumericAdjustment &Adjustment, const QString &Label);
-    bool paintAdjustmentPreview(QPainter &Painter);
+    struct PresentedTile
+    {
+        QRectF rect_;
+        QImage image_, plain_; // With and without the adjustment.
+        QRectF source_;        // The part of plain_ that belongs to rect_.
+        int upscale_ = 0;
+    };
     QSizeF webtoonPageSize(const QSize &SourceSize) const;
     QList<Placement> webtoonPlacements(qreal Position, qreal Begin, qreal End, qreal Width) const;
     QList<Placement> placements(int Index = -1, bool FullWidth = false) const;
@@ -150,9 +176,22 @@ class ImageReadingView final : public QAbstractScrollArea
     // Full replaces a scaled first copy by the original, or by a copy of the given size.
     void requestSource(int Page, bool Full = false, QSize Decoded = {});
     void startReadingAnalysis();
-    QString renderKey(const Placement &Place, const QRect &Tile) const;
+    QString renderKey(const Placement &Place, const QRect &Tile, bool Upscaled = false) const;
+    QString renderKey(const Placement &Place, const QRect &Tile, bool Upscaled, bool Halo) const;
     QList<QRect> visibleTiles(const Placement &Place, const QRectF &Region) const;
+    int tileCost(const QRect &Tile) const;
+    int shownCost(const QList<Placement> &Places) const; // What the screen needs in tiles_, in KiB.
+    // The finished tile, or the one without the sharpening border until that is ready (Exact is false then).
+    RenderedTile *renderedTile(const Placement &Place, const QRect &Tile, bool Upscaled, bool *Exact = nullptr) const;
+    PresentedTile present(const Placement &Place, RenderedTile &Tile) const;
+    void paintTiles(QPainter &Painter);
     bool paintGroup(QPainter &Painter);
+    ImageRenderRequest renderRequest(const Placement &Place, const QRect &Tile, const ImagePageContent &Page) const;
+    ImageUpscaleState upscaleState(const Placement &Place) const;
+    // Starts at most one AI job; false when nothing had to be started for this tile.
+    bool requestUpscale(const Placement &Place, const QRect &Tile);
+    void stopUpscale();
+    void trackUpscale(bool Waiting);
     void beginTransition();
     void trimSourceWork();
     void forgetPassingErrors();
@@ -177,8 +216,8 @@ class ImageReadingView final : public QAbstractScrollArea
     int direction_ = 1;
     qreal webtoonLookahead_ = 1;
     QElapsedTimer scrollClock_;
-    struct PresentedTile { QRectF rect_; QImage image_; };
     QList<PresentedTile> presentedTiles_;
+    bool standIn_ = false; // The frame shows a tile whose exact version is still being made.
     int presentedPage_ = -1, presentedLastPage_ = -1;
     quint64 presentedGeneration_ = 0;
     QElapsedTimer transitionClock_;
@@ -201,7 +240,18 @@ class ImageReadingView final : public QAbstractScrollArea
     QVector<QSize> sizes_;
     QVector<qreal> webtoonTops_;
     mutable QCache<int, ImagePageContent> sources_{384 * 1024};
-    QCache<QString, QImage> tiles_{128 * 1024};
+    mutable QCache<QString, RenderedTile> tiles_{128 * 1024};
+    struct UpscaleWork
+    {
+        QString key_;
+        RenderWork work_;
+    };
+    std::shared_ptr<ImageUpscaler> upscaler_;
+    std::optional<UpscaleWork> upscaleWork_;
+    QHash<int, QString> upscaleErrors_; // Pages the model could not enlarge.
+    QString upscaleError_;              // No GPU or a damaged installation: true for every page.
+    QTimer upscaleTimer_;
+    bool upscaleSlow_ = false;
     QHash<QString, RenderWork> pending_;
     QHash<int, QString> pageErrors_, pageWarnings_;
     // Failed pages that may be read later, for example because the server did not answer in time.
@@ -226,13 +276,8 @@ class ImageReadingView final : public QAbstractScrollArea
     std::function<bool(int)> volumeNavigator_;
     bool volumePending_ = false, rebuilding_ = false;
     double zoom_ = hc::defaults::edit::ImageReading()["zoom"].toDouble();
-    double brightness_ = hc::defaults::edit::ImageReading()["brightness"].toDouble();
-    double contrast_ = hc::defaults::edit::ImageReading()["contrast"].toDouble();
-    double gamma_ = hc::defaults::edit::ImageReading()["gamma"].toDouble();
-    double sharpness_ = hc::defaults::edit::ImageReading()["sharpness"].toDouble();
-    bool grayscale_ = hc::defaults::edit::ImageReading()["grayscale"].toBool();
-    bool invert_ = hc::defaults::edit::ImageReading()["invert"].toBool();
-    std::optional<std::pair<double ImageReadingView::*, double>> adjustmentPreview_;
+    ImageAdjustment adjustment_;
+    ImageCompare compare_ = ImageCompare::Adjusted;
     qreal extent_ = 0;
     qreal width_ = 0;
     double relative_ = 0;

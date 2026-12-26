@@ -5,6 +5,7 @@
 #include "documentShortcutRegistry.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include "imageReadingNavigator.hpp"
+#include "imageQualityMenus.hpp"
 #include <QAction>
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "imageAsync.hpp"
@@ -21,7 +22,7 @@
 #include <QContextMenuEvent>
 #include "../../commonLibs/Qt/sha256.hpp"
 #include <QDir>
-#include <QDoubleSpinBox>
+
 #include <QFile>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -37,7 +38,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QScrollBar>
-#include <QSlider>
+
 #include <QWheelEvent>
 #include <QScopeGuard>
 #include <QtConcurrent>
@@ -54,87 +55,7 @@ namespace
 constexpr int ScrollRange = 1000000;
 constexpr int TileHeight = 1024;
 struct ImageProgress { std::mutex mutex_; QImage image_; QSize size_; };
-void Adjust(QImage &Image, double Brightness, double Contrast, double Gamma, bool Gray, bool Invert, double Sharp)
-{
-    if (!Brightness && Contrast == 1 && Gamma == 1 && !Gray && !Invert && !Sharp)
-        return;
-    Image = Image.convertToFormat(QImage::Format_RGBA8888);
-    const auto Original = Sharp > 0 ? Image : QImage{};
-    const auto Tone = [=](double V) {
-        V = std::clamp((V - .5) * Contrast + .5 + Brightness, 0., 1.);
-        if (Gamma != 1) V = std::pow(V, 1. / Gamma);
-        return Invert ? 1 - V : V;
-    };
-    static const auto Unit = [] {
-        std::array<double, 256> Values;
-        for (size_t I = 0; I < Values.size(); ++I) Values[I] = I / 255.;
-        return Values;
-    }();
-    std::array<double, 256> ToneTable;
-    for (size_t I = 0; I < ToneTable.size(); ++I) ToneTable[I] = Tone(Unit[I]);
-
-    // For integral strength, the sharpened channel lies on the 1/(9*255) grid.
-    // Preserve the old sum order wherever floating point can change byte rounding.
-    constexpr int Denominator = 9 * 255;
-    std::array<short, Denominator + 1> Sharpened;
-    const bool UseTable = (Sharp == 1 || Sharp == 2) && !Gray && Brightness == 0
-        && Contrast == 1 && Image.width() >= 3 && Image.height() >= 3 && Image.sizeInBytes() >= 16 * 1024;
-    const int Strength = Sharp == 2 ? 2 : 1;
-    if (UseTable) {
-        constexpr double Error = 64 * std::numeric_limits<double>::epsilon();
-        for (int I = 0; I <= Denominator; ++I) {
-            const auto V = double(I) / Denominator;
-            const int Low = qRound(Tone(V - Error) * 255);
-            const int High = qRound(Tone(V + Error) * 255);
-            Sharpened[I] = Low == High ? short(Low) : short(-1);
-        }
-    }
-    for (int Y = 0; Y < Image.height(); ++Y) {
-        auto *Row = Image.scanLine(Y);
-        const bool InteriorRow = Sharp > 0 && Y > 0 && Y + 1 < Image.height();
-        const auto *Above = InteriorRow ? Original.constScanLine(Y - 1) : nullptr;
-        const auto *Center = InteriorRow ? Original.constScanLine(Y) : nullptr;
-        const auto *Below = InteriorRow ? Original.constScanLine(Y + 1) : nullptr;
-        for (int X = 0; X < Image.width(); ++X) {
-            const bool Interior = InteriorRow && X > 0 && X + 1 < Image.width();
-            double Values[3];
-            for (int C = 0; C < 3; ++C) {
-                const auto P = qsizetype(X) * 4 + C;
-                const int Channel = Row[P];
-                if (!Interior) {
-                    Values[C] = ToneTable[Channel];
-                } else {
-                    if (UseTable) {
-                        const int Sum = Above[P-4] + Above[P] + Above[P+4] + Center[P-4] + Channel
-                            + Center[P+4] + Below[P-4] + Below[P] + Below[P+4];
-                        const int Index = 9 * Channel + Strength * (9 * Channel - Sum);
-                        const auto Byte = Sharpened[std::clamp(Index, 0, Denominator)];
-                        if (Byte >= 0) {
-                            Row[P] = uchar(Byte);
-                            continue;
-                        }
-                    }
-                    const double Blur = Unit[Above[P-4]] + Unit[Above[P]] + Unit[Above[P+4]]
-                        + Unit[Center[P-4]] + Unit[Channel] + Unit[Center[P+4]]
-                        + Unit[Below[P-4]] + Unit[Below[P]] + Unit[Below[P+4]];
-                    Values[C] = Tone(Unit[Channel] + Sharp * (Unit[Channel] - Blur / 9));
-                }
-                if (!Gray) Row[P] = uchar(qRound(Values[C] * 255));
-            }
-            if (Gray) {
-                const auto Luma = uchar(qRound((.2126 * Values[0] + .7152 * Values[1] + .0722 * Values[2]) * 255));
-                std::fill_n(Row + qsizetype(X) * 4, 3, Luma);
-            }
-        }
-    }
-}
 } // namespace
-const std::array<ImageReadingView::NumericAdjustment, 4> ImageReadingView::numericAdjustments_{{
-    {"brightness", &ImageReadingView::brightness_, -100, 100},
-    {"contrast", &ImageReadingView::contrast_, 10, 300},
-    {"gamma", &ImageReadingView::gamma_, 10, 500},
-    {"sharpness", &ImageReadingView::sharpness_, 0, 200},
-}};
 ComicDirection::ComicDirection()
     : defaultRtl_(AppSettings().value("imageView/comic/rtl").toBool()), rtl_(defaultRtl_)
 {
@@ -177,6 +98,18 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
                 changed();
             });
     connect(animation_, &ImageFramePlayer::Changed, this, &ImageReadingView::Changed);
+    connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::Changed, this, [this] {
+        // Another device or model may work where the last one failed.
+        upscaleError_.clear();
+        upscaleErrors_.clear();
+        stopUpscale();
+        if (book_ && !suspended_) changed();
+        else emit Changed();
+    });
+    // A shorter calculation never shows a message.
+    upscaleTimer_.setSingleShot(true);
+    upscaleTimer_.setInterval(300);
+    connect(&upscaleTimer_, &QTimer::timeout, this, [this] { upscaleSlow_ = true; emit Changed(); });
     watermarks_=new ImageWatermarkController(this);
     watermarkToolVisible_=AppSettings().value("imageView/watermark/showTool").toBool();
     setObjectName("imageReadingView");
@@ -314,7 +247,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
     renderRequests_ = sourceReads_ = presentedFrames_ = 0;
     pending_.clear();
-    pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();
+    pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();upscaleErrors_.clear();
     error_.clear();
     const bool Selected = book_ && book_->selectedPage_ >= 0;
     if (Selected) Start = book_->selectedPage_;
@@ -365,10 +298,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
         // Older webtoon records stored the selected fit in the shared field.
         const bool LegacyWebtoonFit = Entry["mode"].toInt() == Webtoon && Entry["fit"].isDouble();
         webtoonFit_ = qBound(0, Entry["webtoonFit"].toInt(LegacyWebtoonFit && fit_ != 0 ? 2 : webtoonFit_), 2);
-        for (const auto &Field : numericAdjustments_)
-            this->*Field.value_ = qBound(Field.minimum_ / 100., Entry[Field.name_].toDouble(Defaults[Field.name_].toDouble()), Field.maximum_ / 100.);
-        grayscale_ = Entry["grayscale"].toBool(hc::defaults::edit::ImageReading()["grayscale"].toBool());
-        invert_ = Entry["invert"].toBool(hc::defaults::edit::ImageReading()["invert"].toBool());
+        adjustment_ = Entry["adjustment"].isObject() ? ImageAdjustment::FromJson(Entry["adjustment"].toObject()) : ImageAdjustment::FromLegacy(Entry);
         automaticNext_ = Entry["automaticNext"].toBool(hc::defaults::edit::ImageReading()["automaticNext"].toBool());
         zoom_ = qBound(.1, Entry["zoom"].toDouble(hc::defaults::edit::ImageReading()["zoom"].toDouble()), 16.);
         const auto SavedFilter = Entry["filter"].toString(hc::defaults::edit::ImageReading()["filter"].toString());
@@ -410,7 +340,7 @@ void ImageReadingView::expandSubpages()
         const int TabPolicy = watermarks_->TabPolicy();
         Cancel();book_=std::move(Result.Value());index_=Index;currentSource_=Page;
         watermarks_->RestoreTabPolicy(TabPolicy);
-        sources_.clear();tiles_.clear();pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();
+        sources_.clear();tiles_.clear();pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();upscaleErrors_.clear();
         knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
         presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
         sizes_.fill(QSize(1000,1400),book_->pages_.size());
@@ -439,7 +369,7 @@ bool ImageReadingView::renderCurrent(const QString &Key, const RenderWork &Work)
     else if (Work.page_ < webtoonTops_.size())
         Places = webtoonPlacements(0, webtoonTops_[Work.page_], webtoonTops_[Work.page_], viewport()->width());
     return std::any_of(Places.cbegin(), Places.cend(), [&](const Placement &P) {
-        return P.page_ == Work.page_ && renderKey(P, Work.tile_) == Key;
+        return P.page_ == Work.page_ && (renderKey(P, Work.tile_) == Key || renderKey(P, Work.tile_, true) == Key);
     });
 }
 void ImageReadingView::invalidateRenders()
@@ -449,6 +379,7 @@ void ImageReadingView::invalidateRenders()
         At->stop_->request_stop();
         At = pending_.erase(At);
     }
+    if (upscaleWork_ && !renderCurrent(upscaleWork_->key_, upscaleWork_->work_)) stopUpscale();
     ++generation_;
     // Keep the last complete group and reusable renders while the next group
     // is prepared. The generation identifies work, not cached pixel identity.
@@ -461,6 +392,12 @@ void ImageReadingView::trimSourceWork()
     for (auto At = sourceStops_.begin(); At != sourceStops_.end(); ++At)
         if (At.key() < index_ - (book_ && book_->remote_ ? PagesAhead : 2) || At.key() > index_ + (book_ && book_->remote_ ? PagesAhead + 1 : 3))
             At.value()->request_stop();
+    // A page turned away does not hold the GPU. The page to come may already be in work.
+    if (upscaleWork_ && mode_ != Webtoon) {
+        const int Page = upscaleWork_->work_.page_, Count = groupCount(index_);
+        const int Next = direction_ > 0 ? index_ + Count : index_ - 2;
+        if ((Page < index_ || Page >= index_ + Count) && (Page < Next || Page > Next + 1)) stopUpscale();
+    }
 }
 
 // Once for every page turned, so that a server that is gone is not asked at every paint.
@@ -482,7 +419,7 @@ void ImageReadingView::Cancel()
     watermarks_->Reset();
     if (navigator_) navigator_->resetPreview();
     pendingMoves_.clear();
-    adjustmentPreview_.reset();
+    stopUpscale();
     for (const auto& Stop : sourceStops_) Stop->request_stop();
     sourceStops_.clear();
     for (const auto& Work : std::as_const(pending_)) Work.stop_->request_stop();
@@ -549,115 +486,163 @@ void ImageReadingView::Zoom(double Factor)
     rebuild();
     changed();
 }
-void ImageReadingView::SetAdjustment(const QString &Name, double Value)
+void ImageReadingView::SetAdjustment(const ImageAdjustment &Value)
 {
-    const auto Field = std::find_if(numericAdjustments_.begin(), numericAdjustments_.end(),
-        [&Name](const NumericAdjustment &Field) { return Name == QLatin1String(Field.name_); });
-    if (Field != numericAdjustments_.end())
-    {
-        auto &Current = this->*Field->value_;
-        Value = qBound(Field->minimum_ / 100., Value, Field->maximum_ / 100.);
-        if (Current == Value) return;
-        Current = Value;
-    }
-    else
-    {
-        auto *Current = Name == "grayscale" ? &grayscale_ : Name == "invert" ? &invert_ : nullptr;
-        if (!Current || *Current == (Value != 0)) return;
-        *Current = Value != 0;
-    }
-    invalidateRenders();
+    const auto Next = Value.Bounded();
+    if (adjustment_ == Next) return;
+    // Rendered pages stay as they are. Only the first sharpening needs tiles with a border.
+    const bool Border = (adjustment_.sharpness_ > 0) != (Next.sharpness_ > 0);
+    adjustment_ = Next;
+    if (Border) invalidateRenders();
     changed();
 }
-QAction *ImageReadingView::addAdjustmentToggle(QMenu *Menu, const QString &Name, const QString &Label, bool ImageReadingView::*Value)
+void ImageReadingView::SetCompare(ImageCompare Value)
 {
-    auto *Action = Menu->addAction(Label);
-    Action->setObjectName(QStringLiteral("readingAdjustment.") + Name);
-    Action->setCheckable(true);
-    const auto Sync = [this, Action, Value] { Action->setChecked(this->*Value); };
-    connect(this, &ImageReadingView::Changed, Action, Sync);
-    Sync();
-    connect(Action, &QAction::triggered, this, [this, Name](bool On) { SetAdjustment(Name, On ? 1 : 0); });
-    return Action;
+    if (compare_ == Value) return;
+    compare_ = Value;
+    viewport()->update();
+    emit Changed();
 }
-void ImageReadingView::AddAdjustmentActions(QMenu *Menu)
+const QImage &ImageReadingView::RenderedTile::Shown(const ImageAdjustment &Value, bool Parallel)
 {
-    addAdjustmentToggle(Menu, QStringLiteral("grayscale"), tr("회색조"), &ImageReadingView::grayscale_);
-    addAdjustmentToggle(Menu, QStringLiteral("invert"), tr("색 반전"), &ImageReadingView::invert_);
-    Menu->addSeparator();
-    const auto Labels = std::array{tr("밝기"), tr("대비"), tr("감마"), tr("선명화")};
-    for (size_t I = 0; I < numericAdjustments_.size(); ++I)
-    {
-        const auto &Field = numericAdjustments_[I];
-        const auto &Label = Labels[I];
-        auto *Action = Menu->addAction(Label + QChar(0x2026));
-        Action->setObjectName(QStringLiteral("readingAdjustment.") + QLatin1String(Field.name_));
-        connect(Action, &QAction::triggered, this, [this, Field, Label] { showAdjustmentDialog(Field, Label); });
+    const auto Key = Value.Key();
+    if (Key.isEmpty() && area_ == tile_) return image_;
+    if (!shown_.isNull() && shownKey_ == Key) return shown_;
+    auto Image = image_;
+    Value.Apply(Image, scale_, Parallel);
+    shown_ = area_ == tile_ ? Image : Image.copy(Inner());
+    shownKey_ = Key;
+    return shown_;
+}
+ImageReadingView::RenderedTile *ImageReadingView::renderedTile(const Placement &Place, const QRect &Tile, bool Upscaled, bool *Exact) const
+{
+    auto *Result = tiles_.object(renderKey(Place, Tile, Upscaled));
+    if (Exact) *Exact = Result != nullptr;
+    return Result ? Result : tiles_.object(renderKey(Place, Tile, Upscaled, adjustment_.sharpness_ <= 0));
+}
+ImageReadingView::PresentedTile ImageReadingView::present(const Placement &Place, RenderedTile &Tile) const
+{
+    const auto Dpr = devicePixelRatioF();
+    const QRectF Rect(Place.rect_.left() + Tile.tile_.x() / Dpr, Place.rect_.top() + Tile.tile_.y() / Dpr, Tile.tile_.width() / Dpr, Tile.tile_.height() / Dpr);
+    return {Rect, Tile.Shown(adjustment_, true), Tile.image_, Tile.Inner(), Tile.upscale_};
+}
+void ImageReadingView::paintTiles(QPainter &Painter)
+{
+    const auto Draw = [&](bool Plain) {
+        for (const auto &Tile : presentedTiles_)
+            if (Plain && !Tile.plain_.isNull()) Painter.drawImage(Tile.rect_, Tile.plain_, Tile.source_);
+            else Painter.drawImage(Tile.rect_, Tile.image_);
+    };
+    if (adjustment_.IsNeutral() || compare_ != ImageCompare::Split) {
+        Draw(!adjustment_.IsNeutral() && compare_ == ImageCompare::Original);
+        return;
     }
-    Menu->addSeparator();
-    auto *Reset = Menu->addAction(tr("보정 초기화"));
-    Reset->setObjectName(QStringLiteral("readingAdjustment.reset"));
-    connect(Reset, &QAction::triggered, this, [this] {
-        const auto Defaults = hc::defaults::edit::ImageReading();
-        for (const auto &Field : numericAdjustments_)
-            this->*Field.value_ = Defaults[Field.name_].toDouble();
-        grayscale_ = Defaults["grayscale"].toBool();
-        invert_ = Defaults["invert"].toBool();
-        invalidateRenders();
-        changed();
-    });
+    const QRect Area = viewport()->rect();
+    const int Middle = Area.center().x();
+    Painter.save();
+    Painter.setClipRect(QRect(Area.topLeft(), QPoint(Middle - 1, Area.bottom())));
+    Draw(true);
+    Painter.setClipRect(QRect(QPoint(Middle, Area.top()), Area.bottomRight()));
+    Draw(false);
+    Painter.restore();
+    PaintImageCompareLine(Painter, Area);
 }
-void ImageReadingView::showAdjustmentDialog(const NumericAdjustment &Adjustment, const QString &Label)
+ImageUpscaleState ImageReadingView::upscaleState(const Placement &Place) const
 {
-    auto *Dialog = new QDialog(this);
-    Dialog->setObjectName(QStringLiteral("imageAdjustmentDialog"));
-    Dialog->setAttribute(Qt::WA_DeleteOnClose);
-    Dialog->setWindowTitle(Label);
-
-    auto *Slider = new QSlider(Qt::Horizontal, Dialog);
-    Slider->setAccessibleName(Label);
-    Slider->setRange(Adjustment.minimum_, Adjustment.maximum_);
-    Slider->setMinimumWidth(220);
-    Slider->setPageStep(10);
-    auto *Spin = new QDoubleSpinBox(Dialog);
-    Spin->setAccessibleName(Label);
-    Spin->setDecimals(2);
-    Spin->setRange(Slider->minimum() / 100., Slider->maximum() / 100.);
-    Spin->setSingleStep(.01);
-    const auto Initial = this->*Adjustment.value_;
-    Spin->setValue(Initial);
-    Slider->setValue(qRound(Spin->value() * 100));
-    const auto InitialDisplay = Spin->value();
-
-    auto *Row = new QHBoxLayout;
-    Row->addWidget(Slider, 1);
-    Row->addWidget(Spin);
-    auto *Buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, Dialog);
-    auto *Layout = new QVBoxLayout(Dialog);
-    Layout->addLayout(Row);
-    Layout->addWidget(Buttons);
-    hc::ui::ApplyDialogFrame(Dialog, Buttons);
-    connect(Buttons, &QDialogButtonBox::accepted, Dialog, &QDialog::accept);
-    connect(Buttons, &QDialogButtonBox::rejected, Dialog, &QDialog::reject);
-    connect(Slider, &QSlider::valueChanged, Spin, [Spin](int Value) { Spin->setValue(Value / 100.); });
-    const auto Generation = bookGeneration_;
-    connect(Spin, &QDoubleSpinBox::valueChanged, Dialog, [this, Slider, Field = Adjustment.value_, Generation, InitialDisplay](double Value) {
-        const QSignalBlocker Block(Slider);
-        Slider->setValue(qRound(Value * 100));
-        if (Generation != bookGeneration_) return;
-        if (Value == InitialDisplay) adjustmentPreview_.reset();
-        else adjustmentPreview_ = std::pair{Field, Value};
-        viewport()->update();
-    });
-    connect(Dialog, &QDialog::finished, this, [this, Spin, Name = QString::fromLatin1(Adjustment.name_), Generation, InitialDisplay](int Result) {
-        if (Generation != bookGeneration_) return;
-        adjustmentPreview_.reset();
-        if (Result == QDialog::Accepted && Spin->value() != InitialDisplay) SetAdjustment(Name, Spin->value());
-        viewport()->update();
-    });
-    Spin->setFocus();
-    Spin->selectAll();
-    Dialog->open();
+    if (!ImageUpscaleSettings::Instance().Enabled(true)) return ImageUpscaleState::Off;
+    if (animationPage_ == Place.page_) return ImageUpscaleState::Animated;
+    // Rounding the page to whole pixels is not an enlargement.
+    const auto Output = Place.rect_.size() * devicePixelRatioF();
+    if (Output.width() <= Place.crop_.width() * 1.01 || Output.height() <= Place.crop_.height() * 1.01) return ImageUpscaleState::LargeEnough;
+    if (filter_ == QLatin1String("pixels")) return ImageUpscaleState::Pixels;
+    const auto Error = upscaleError_.isEmpty() ? upscaleErrors_.value(Place.page_) : upscaleError_;
+    return Error.isEmpty() ? ImageUpscaleState::Pending : ImageUpscaleErrorState(Error);
+}
+void ImageReadingView::stopUpscale()
+{
+    if (upscaleWork_) upscaleWork_->work_.stop_->request_stop();
+    trackUpscale(false);
+}
+void ImageReadingView::trackUpscale(bool Waiting)
+{
+    if (Waiting) { if (!upscaleTimer_.isActive() && !upscaleSlow_) upscaleTimer_.start(); return; }
+    upscaleTimer_.stop();
+    if (std::exchange(upscaleSlow_, false)) QTimer::singleShot(0, this, &ImageReadingView::Changed);
+}
+ImageQualityStatus ImageReadingView::QualityStatus() const
+{
+    ImageQualityStatus Status;
+    Status.filter_ = filter_;
+    if (!book_ || sizes_.isEmpty()) return Status;
+    const auto Places = placements();
+    const auto Current = std::find_if(Places.cbegin(), Places.cend(), [this](const Placement &Place) { return Place.page_ == index_; });
+    if (Current == Places.cend() || Current->crop_.isEmpty()) return Status;
+    Status.source_ = Current->crop_.size();
+    Status.output_ = (Current->rect_.size() * devicePixelRatioF()).toSize();
+    Status.upscale_ = upscaleState(*Current);
+    if (Status.upscale_ == ImageUpscaleState::Pending) {
+        for (const auto &Tile : presentedTiles_) Status.scale_ = qMax(Status.scale_, Tile.upscale_);
+        if (presentedPage_ != index_) Status.scale_ = 0;
+        if (Status.scale_) Status.upscale_ = ImageUpscaleState::Applied;
+        else if (upscaleSlow_) Status.upscale_ = ImageUpscaleState::Working;
+    }
+    const auto Enlarged = Status.source_ * qMax(1, Status.scale_);
+    Status.applied_ = ImageFilterRegistry::Resolve(filter_, QTransform::fromScale(double(Status.output_.width()) / Enlarged.width(),
+        double(Status.output_.height()) / Enlarged.height()), Enlarged).label_;
+    return Status;
+}
+QImage ImageReadingView::QualitySample(QSize Size) const
+{
+    const auto *Page = pageSource(index_);
+    if (!Page) return {};
+    const auto Places = placements();
+    const auto Current = std::find_if(Places.cbegin(), Places.cend(), [this](const Placement &Place) { return Place.page_ == index_; });
+    if (Current == Places.cend() || Current->rect_.isEmpty()) return {};
+    const auto Image = Page->originalSize_.isValid() ? CurrentImage() : watermarks_->Source(index_, Page->image_);
+    // The middle of what is on screen, in original pixels.
+    const auto Visible = Current->rect_.intersected(QRectF(viewport()->rect()));
+    const auto Middle = (Visible.isEmpty() ? Current->rect_ : Visible).center() - Current->rect_.topLeft();
+    const QPointF At(Current->crop_.x() + Middle.x() * Current->crop_.width() / Current->rect_.width(),
+                     Current->crop_.y() + Middle.y() * Current->crop_.height() / Current->rect_.height());
+    QRect Part(QPoint(), Size.boundedTo(Image.size()));
+    Part.moveCenter(At.toPoint());
+    Part.moveLeft(qBound(0, Part.left(), Image.width() - Part.width()));
+    Part.moveTop(qBound(0, Part.top(), Image.height() - Part.height()));
+    return Image.copy(Part);
+}
+QPointF ImageReadingView::SceneOrigin() const
+{
+    return {qreal(horizontalScrollBar()->value()), scrollPosition()};
+}
+QList<ImageSceneSlice> ImageReadingView::SceneSlices(const QRectF &Area) const
+{
+    QList<ImageSceneSlice> Slices;
+    if (!book_ || sizes_.isEmpty() || Area.isEmpty()) return Slices;
+    const auto Origin = SceneOrigin();
+    // A webtoon scene may reach past the strips that are laid out for the screen.
+    const auto Places = mode_ == Webtoon ? webtoonPlacements(Origin.y(), Area.top(), Area.bottom(), viewport()->width()) : placements();
+    for (const auto &Place : Places) {
+        if (!knownSizes_.contains(Place.page_) || pageErrors_.contains(Place.page_)) continue;
+        const auto Shown = Place.rect_.intersected(Area.translated(-Origin));
+        if (Shown.isEmpty()) continue;
+        const qreal X = Place.crop_.width() / Place.rect_.width(), Y = Place.crop_.height() / Place.rect_.height();
+        const auto Offset = Shown.translated(-Place.rect_.topLeft());
+        const QPoint First(qRound(Offset.left() * X), qRound(Offset.top() * Y)), Last(qRound(Offset.right() * X), qRound(Offset.bottom() * Y));
+        const auto Source = QRect(First, Last - QPoint(1, 1)).translated(Place.crop_.topLeft());
+        if (!Source.isEmpty()) Slices.append({Place.page_, Source, Shown.translated(Origin)});
+    }
+    return Slices;
+}
+void ImageReadingView::ScrollScene(double Distance)
+{
+    setScrollPosition(scrollPosition() + Distance);
+}
+QList<int> ImageReadingView::ShownPages() const
+{
+    QList<int> Pages;
+    if (mode_ == Webtoon || !book_) return {index_};
+    for (int N = 0; N < groupCount(index_); ++N) Pages.append(index_ + N);
+    return Pages;
 }
 qreal ImageReadingView::scrollPosition() const
 {
@@ -840,15 +825,20 @@ void ImageReadingView::rebuild(bool KeepAnchor)
         GoTo(index_, Old["relative"].toDouble());
     viewport()->update();
 }
-QString ImageReadingView::renderKey(const Placement &P, const QRect &Tile) const
+QString ImageReadingView::renderKey(const Placement &P, const QRect &Tile, bool Upscaled) const
+{
+    return renderKey(P, Tile, Upscaled, adjustment_.sharpness_ > 0);
+}
+QString ImageReadingView::renderKey(const Placement &P, const QRect &Tile, bool Upscaled, bool Halo) const
 {
     const auto Output = (P.rect_.size() * devicePixelRatioF()).toSize();
     QString Key = QString::number(bookGeneration_) + ':' + QString::number(P.page_) + ':' + QString::number(contentVersions_.value(P.page_));
     for (const int Value : {P.crop_.x(), P.crop_.y(), P.crop_.width(), P.crop_.height(), Output.width(), Output.height(),
                            Tile.x(), Tile.y(), Tile.width(), Tile.height()}) Key += ':' + QString::number(Value);
-    for (const double Value : {devicePixelRatioF(), brightness_, contrast_, gamma_, sharpness_}) Key += ':' + QString::number(Value, 'g', 17);
-    Key += ":wm" + QString::number(watermarks_->Version(P.page_));
-    return Key + ':' + filter_ + ':' + displayColorKey_ + (grayscale_ ? ":gray" : ":rgb") + (invert_ ? ":invert" : ":normal");
+    Key += ':' + QString::number(devicePixelRatioF(), 'g', 17) + ":wm" + QString::number(watermarks_->Version(P.page_)) + ':' + filter_ + ':' + displayColorKey_;
+    if (Halo) Key += ":halo";
+    if (Upscaled) { const auto &Options = ImageUpscaleSettings::Instance().Options(); Key += ":ai:" + Options.Key() + ':' + Options.device_; }
+    return Key;
 }
 const ImagePageContent* ImageReadingView::pageSource(int Page) const
 {
@@ -866,6 +856,7 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
     }
     QSize Bounds = Decoded;
     if (!Full && zoom_ <= 1) {
+        // The reader keeps up to twice these pixels, so that the last reduction belongs to the chosen filter.
         Bounds = (viewport()->size() * devicePixelRatioF()).expandedTo(QSize(512, 512))
             .boundedTo(QSize(4096, 4096));
         // Only a page fitted into the window is limited by both sides. A strip at
@@ -934,21 +925,35 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
             [Progress](QSize Size) { std::lock_guard Lock(Progress->mutex_); Progress->size_ = Size; },Bounds);
     }));
 }
+ImageRenderRequest ImageReadingView::renderRequest(const Placement &P, const QRect &Tile, const ImagePageContent &Page) const
+{
+    ImageRenderRequest R;
+    R.source_ = watermarks_->Source(P.page_, Page.image_);
+    R.sourceRect_ = P.crop_;
+    if (Page.originalSize_.isValid()) {
+        const auto ScaleX = qreal(R.source_.width()) / Page.originalSize_.width();
+        const auto ScaleY = qreal(R.source_.height()) / Page.originalSize_.height();
+        R.sourceRect_ = QRectF(P.crop_.x() * ScaleX, P.crop_.y() * ScaleY, P.crop_.width() * ScaleX, P.crop_.height() * ScaleY)
+            .toAlignedRect().intersected(R.source_.rect());
+        R.originalSize_ = P.crop_.size();
+    }
+    R.outputSize_ = (P.rect_.size() * devicePixelRatioF()).toSize();
+    R.targetColor_ = displayColor_;
+    R.filter_ = filter_;
+    R.traceSource_ = book_->path_ + "#" + QString::number(P.page_);
+    const int Halo = adjustment_.sharpness_ > 0 ? ImageAdjustment::MaxHalo : 0;
+    R.tile_ = Tile.adjusted(-Halo, -Halo, Halo, Halo).intersected(QRect(QPoint(), R.outputSize_));
+    R.sourceToOutput_.scale(double(R.outputSize_.width()) / R.sourceRect_.width(), double(R.outputSize_.height()) / R.sourceRect_.height());
+    return R;
+}
 void ImageReadingView::request(const Placement &P, const QRect &Tile)
 {
     const auto CacheKey = renderKey(P, Tile);
     if (suspended_ || pending_.contains(CacheKey) || pageErrors_.contains(P.page_) || tiles_.contains(CacheKey)) return;
     const auto* Page=pageSource(P.page_);
     if(!Page){requestSource(P.page_);return;}
-    const QImage Source=watermarks_->Source(P.page_,Page->image_);
-    auto Crop=P.crop_;
+    auto R = renderRequest(P, Tile, *Page);
     if(Page->originalSize_.isValid()) {
-        const auto Output=(P.rect_.size()*devicePixelRatioF()).toSize();
-        const auto ScaleX = qreal(Source.width()) / Page->originalSize_.width();
-        const auto ScaleY = qreal(Source.height()) / Page->originalSize_.height();
-        const auto PreviewCrop =
-            QRectF(Crop.x() * ScaleX, Crop.y() * ScaleY, Crop.width() * ScaleX, Crop.height() * ScaleY)
-                .toAlignedRect().intersected(Source.rect());
         const int Fit = mode_ == Webtoon ? webtoonFit_ : fit_;
         // A hidden reader can start a spread using the initial, much smaller
         // viewport. Refine small comic pages from the captured bytes so both
@@ -956,52 +961,92 @@ void ImageReadingView::request(const Placement &P, const QRect &Tile)
         const bool SmallComic = mode_ == Comic && !Page->bytes_.isEmpty() &&
             qint64(Page->originalSize_.width()) * Page->originalSize_.height() <= 2 * 1024 * 1024;
         if (zoom_ > 1 || Fit == 0 || SmallComic) {
-            if (Output.width() > PreviewCrop.width() + 1 || Output.height() > PreviewCrop.height() + 1) {
+            if (R.outputSize_.width() > R.sourceRect_.width() + 1 || R.outputSize_.height() > R.sourceRect_.height() + 1) {
                 requestSource(P.page_, true);
                 return;
             }
         } else {
             // The first copy fits the window of that moment. Follow a wider window,
             // but not every few pixels of a drag or of an appearing scroll bar.
-            const auto Decoded = PageDecodeSize(Page->originalSize_,
-                QSize(int(std::ceil(qreal(Output.width()) * Page->originalSize_.width() / qMax(1, P.crop_.width()))), 0));
-            if (Decoded.width() > Source.width() * 1.05) {
-                requestSource(P.page_, true, Decoded);
+            const auto Width = std::ceil(qreal(R.outputSize_.width()) * Page->originalSize_.width() / qMax(1, P.crop_.width()));
+            const auto Decoded = [&](double Reserve) { return PageDecodeSize(Page->originalSize_, QSize(int(Width * Reserve), 0)); };
+            if (Decoded(DisplayDecodeReserve * .75).width() > R.source_.width() * 1.05) {
+                requestSource(P.page_, true, Decoded(DisplayDecodeReserve));
                 return;
             }
         }
-        Crop = PreviewCrop;
     }
     if (workers_ >= 2) return;
     const auto Stop = std::make_shared<std::stop_source>();
     pending_.insert(CacheKey, {P.page_, Tile, Stop}); ++workers_; ++renderRequests_;
-    const auto Book = book_; const auto SourceGeneration = bookGeneration_;
-    const auto DisplayColor = displayColor_; const auto Filter = filter_;
-    const auto Output = (P.rect_.size() * devicePixelRatioF()).toSize();
-    const auto Bright = brightness_, Contrast = contrast_, Gamma = gamma_, Sharp = sharpness_;
-    const auto Gray = grayscale_, Invert = invert_;
-    auto* Watcher = new QFutureWatcher<ImageRenderResult>(this);
+    R.stop_ = Stop->get_token();
+    const auto SourceGeneration = bookGeneration_;
+    const double Scale = qMax(devicePixelRatioF(), double(R.outputSize_.width()) / qMax(1, P.crop_.width()));
+    using TileResult = std::pair<RenderedTile, QString>;
+    auto* Watcher = new QFutureWatcher<TileResult>(this);
     connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, CacheKey, Stop, SourceGeneration, Page=P.page_] {
         auto Result = Watcher->result(); DeleteCompletedImageWork(Watcher); --workers_;
         // The new book could not start its own work while this one held the place.
         if (SourceGeneration != bookGeneration_) { viewport()->update(); return; }
         if (const auto Work = pending_.constFind(CacheKey); Work != pending_.cend() && Work->stop_ == Stop) pending_.erase(Work);
-        if (Result.error_.isEmpty()) tiles_.insert(CacheKey, new QImage(Result.image_), qMax(1, int(Result.image_.sizeInBytes()/1024)));
-        else if (!Stop->stop_requested() && Result.error_ != "image-render-cancelled") pageErrors_[Page] = Result.error_;
+        if (Result.second.isEmpty()) {
+            const auto Cost = (Result.first.image_.sizeInBytes() + Result.first.shown_.sizeInBytes()) / 1024;
+            tiles_.insert(CacheKey, new RenderedTile(std::move(Result.first)), qMax(1, int(Cost)));
+        }
+        else if (!Stop->stop_requested() && Result.second != "image-render-cancelled") pageErrors_[Page] = Result.second;
         viewport()->update(); emit Changed();
     });
-    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [=] {
-        ImageRenderRequest R; R.source_ = Source; R.sourceRect_ = Crop; R.traceSource_ = Book->path_ + "#" + QString::number(P.page_);
-        R.targetColor_ = DisplayColor; R.outputSize_ = Output; R.filter_ = Filter; R.stop_ = Stop->get_token();
-        R.tile_ = Sharp > 0 ? Tile.adjusted(-1,-1,1,1).intersected(QRect(QPoint(), Output)) : Tile;
-        R.sourceToOutput_.scale(double(Output.width())/Crop.width(), double(Output.height())/Crop.height());
+    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [R = std::move(R), Tile, Scale, Value = adjustment_]() -> TileResult {
         auto Result = ResampleImage(R);
-        if (Result.error_.isEmpty()) {
-            Adjust(Result.image_, Bright, Contrast, Gamma, Gray, Invert, Sharp);
-            if (R.tile_ != Tile) Result.image_ = Result.image_.copy(QRect(Tile.topLeft()-R.tile_.topLeft(), Tile.size()));
-        }
-        return Result;
+        if (!Result.error_.isEmpty()) return {{}, Result.error_};
+        RenderedTile Done{Result.image_, R.tile_, Tile, Scale};
+        Done.Shown(Value, false);
+        return {std::move(Done), {}};
     }));
+}
+bool ImageReadingView::requestUpscale(const Placement &P, const QRect &Tile)
+{
+    const auto CacheKey = renderKey(P, Tile, true);
+    if (tiles_.object(CacheKey)) return false;
+    if (suspended_ || upscaleWork_) return true;
+    const auto *Page = pageSource(P.page_);
+    if (!Page) return true;
+    // The model needs every original pixel.
+    if (Page->originalSize_.isValid()) { requestSource(P.page_, true); return true; }
+    if (!upscaler_) upscaler_ = ImageUpscaler::Shared();
+    const auto Stop = std::make_shared<std::stop_source>();
+    upscaleWork_ = UpscaleWork{CacheKey, {P.page_, Tile, Stop}};
+    auto R = renderRequest(P, Tile, *Page);
+    R.stop_ = Stop->get_token();
+    const auto SourceGeneration = bookGeneration_;
+    const double Scale = qMax(devicePixelRatioF(), double(R.outputSize_.width()) / qMax(1, P.crop_.width()));
+    using TileResult = std::pair<RenderedTile, QString>;
+    auto *Watcher = new QFutureWatcher<TileResult>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, CacheKey, Stop, SourceGeneration, Page = P.page_] {
+        auto Result = Watcher->result(); DeleteCompletedImageWork(Watcher);
+        upscaleWork_.reset();
+        if (SourceGeneration == bookGeneration_) {
+            if (Result.second.isEmpty()) {
+                const auto Cost = (Result.first.image_.sizeInBytes() + Result.first.shown_.sizeInBytes()) / 1024;
+                tiles_.insert(CacheKey, new RenderedTile(std::move(Result.first)), qMax(1, int(Cost)));
+            } else if (!Stop->stop_requested()) {
+                const auto State = ImageUpscaleErrorState(Result.second);
+                if (State == ImageUpscaleState::NoDevice || State == ImageUpscaleState::EngineMissing) upscaleError_ = Result.second;
+                else upscaleErrors_[Page] = Result.second;
+            }
+        }
+        viewport()->update(); emit Changed();
+    });
+    // The view owns the upscaler; it waits for this job before it goes.
+    Watcher->setFuture(QtConcurrent::run(upscaler_->Pool(), [Upscaler = upscaler_.get(), R = std::move(R), Tile, Scale, Value = adjustment_,
+                                                              Options = ImageUpscaleSettings::Instance().Options()]() -> TileResult {
+        auto Result = Upscaler->Render(R, Options);
+        if (!Result.error_.isEmpty()) return {{}, Result.error_};
+        RenderedTile Done{Result.image_, R.tile_, Tile, Scale, Result.scale_};
+        Done.Shown(Value, false);
+        return {std::move(Done), {}};
+    }));
+    return true;
 }
 QList<QRect> ImageReadingView::visibleTiles(const Placement &P, const QRectF &Region) const
 {
@@ -1020,39 +1065,83 @@ QList<QRect> ImageReadingView::visibleTiles(const Placement &P, const QRectF &Re
     }
     return Tiles;
 }
+int ImageReadingView::tileCost(const QRect &Tile) const
+{
+    // KiB of the rendered pixels, and of the adjusted copy that is drawn.
+    const int Halo = adjustment_.sharpness_ > 0 ? 2 * ImageAdjustment::MaxHalo : 0;
+    const auto Pixels = qint64(Tile.width() + Halo) * (Tile.height() + Halo) + (adjustment_.IsNeutral() ? 0 : qint64(Tile.width()) * Tile.height());
+    return int(Pixels / 256) + 1;
+}
+int ImageReadingView::shownCost(const QList<Placement> &Places) const
+{
+    int Cost = 0;
+    for (const auto &P : Places) {
+        const int Copies = upscaleState(P) == ImageUpscaleState::Pending ? 2 : 1;
+        for (const auto &Tile : visibleTiles(P, viewport()->rect())) Cost += Copies * tileCost(Tile);
+    }
+    return Cost;
+}
 bool ImageReadingView::paintGroup(QPainter &Painter)
 {
     if (!knownSizes_.contains(index_)) requestSource(index_);
     if (!layoutReady(index_) && knownSizes_.contains(index_)) requestSource(index_+1);
     const auto Places = placements();
+    // What is on screen always fits. A tile dropped while it is needed would be rendered again without end.
+    const int Needed = shownCost(Places);
+    if (tiles_.maxCost() < Needed) tiles_.setMaxCost(Needed);
     bool Ready = layoutReady(index_); QString Error;
     QList<PresentedTile> Next;
-    const auto Dpr = devicePixelRatioF();
+    struct Part { const Placement* place_; QRect tile_; bool upscale_; };
+    QList<Part> Parts;
     for (const auto& P : Places) {
         if (pageErrors_.contains(P.page_)) { Error = pageErrors_.value(P.page_); Ready = false; continue; }
         if (!layoutReady(index_)) continue;
-        for (const auto& Tile : visibleTiles(P, viewport()->rect())) {
-            if (auto* Image = tiles_.object(renderKey(P,Tile)))
-                Next.append({QRectF(P.rect_.left()+Tile.x()/Dpr,P.rect_.top()+Tile.y()/Dpr,Tile.width()/Dpr,Tile.height()/Dpr),*Image});
-            else { Ready=false; request(P,Tile); }
-        }
+        const bool Upscale = upscaleState(P) == ImageUpscaleState::Pending;
+        for (const auto& Tile : visibleTiles(P, viewport()->rect())) Parts.append({&P, Tile, Upscale});
     }
+    // The enlarged picture replaces the filtered one as a whole. Later parts of the same page may come one by one.
+    const bool Enlarged = std::any_of(Parts.cbegin(), Parts.cend(), [](const Part& P) { return P.upscale_; }) &&
+        std::all_of(Parts.cbegin(), Parts.cend(), [this](const Part& P) { return !P.upscale_ || renderedTile(*P.place_, P.tile_, true); });
+    const bool Shown = presentedPage_ == index_ && std::any_of(presentedTiles_.cbegin(), presentedTiles_.cend(), [](const auto& Tile) { return Tile.upscale_ > 0; });
+    bool StandIn = false, Waiting = false;
+    for (const auto& P : std::as_const(Parts)) {
+        bool Exact = false;
+        auto* Tile = P.upscale_ && (Enlarged || Shown) ? renderedTile(*P.place_, P.tile_, true, &Exact) : nullptr;
+        if (P.upscale_ && !(Tile && Exact)) Waiting = true;
+        if (!Tile) {
+            Tile = renderedTile(*P.place_, P.tile_, false, &Exact);
+            if (!Exact) request(*P.place_, P.tile_);
+        }
+        if (Tile) { Next.append(present(*P.place_, *Tile)); StandIn |= !Exact; }
+        else Ready = false;
+    }
+    // After a zoom, give the model a moment before the picture turns soft again.
+    constexpr int HoldMs = 200;
+    if (Ready && Shown && Waiting && !Enlarged && transitionPending_ && transitionClock_.elapsed() < HoldMs) {
+        Ready = false;
+        QTimer::singleShot(HoldMs, viewport(), qOverload<>(&QWidget::update));
+        for (const auto& P : std::as_const(Parts)) if (P.upscale_ && requestUpscale(*P.place_, P.tile_)) break;
+    }
+    if (Ready) standIn_ = StandIn;
     if (Ready && !Next.isEmpty()) {
         const bool NewFrame = presentedGeneration_ != generation_ || presentedPage_ != index_ || transitionPending_;
         presentedTiles_ = std::move(Next); presentedPage_ = index_; presentedLastPage_ = index_;
         for (const auto& P : Places) presentedLastPage_ = qMax(presentedLastPage_,P.page_);
         presentedGeneration_ = generation_; transitionPending_ = false;
-        int Pinned=0; for (const auto& Tile : presentedTiles_) Pinned+=qMax(1,int(Tile.image_.sizeInBytes()/1024));
-        tiles_.setMaxCost(qMax(32*1024,160*1024-Pinned));
+        int Pinned=0; for (const auto& Tile : presentedTiles_) Pinned+=qMax(1,int((Tile.image_.sizeInBytes()+(Tile.plain_.cacheKey()==Tile.image_.cacheKey()?0:Tile.plain_.sizeInBytes()))/1024));
+        tiles_.setMaxCost(std::max({32*1024,160*1024-Pinned,Needed}));
         if (NewFrame) {
             ++presentedFrames_; lastTransitionMs_=transitionClock_.isValid()?transitionClock_.nsecsElapsed()/1e6:0;
             const auto Generation=generation_;
             QTimer::singleShot(0,this,[this,Generation] { if(Generation==generation_){emit FramePresented(presentedPage_);emit Changed();} });
         }
     }
+    if (Ready) {
+        for (const auto& P : std::as_const(Parts)) if (P.upscale_ && requestUpscale(*P.place_, P.tile_)) break;
+        trackUpscale(Waiting);
+    }
     bool PreviewShown = false;
-    const bool PreviewColorsMatch = brightness_ == 0 && contrast_ == 1 && gamma_ == 1 && sharpness_ == 0 && !grayscale_ && !invert_;
-    if (!Ready && PreviewColorsMatch && layoutReady(index_) && (presentedTiles_.isEmpty() || presentedPage_ != index_)) {
+    if (!Ready && adjustment_.IsNeutral() && layoutReady(index_) && (presentedTiles_.isEmpty() || presentedPage_ != index_)) {
         // Switch the whole spread together as soon as all its source previews are available.
         QList<QImage> Frames;
         for (const auto& P : Places) {
@@ -1073,8 +1162,7 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
             PreviewShown = true;
         }
     }
-    if (!PreviewShown)
-        for (const auto& Tile : presentedTiles_) Painter.drawImage(Tile.rect_,Tile.image_);
+    if (!PreviewShown) paintTiles(Painter);
     if (!Error.isEmpty()) {
         transitionPending_=false;
         const QRect Banner(0,0,viewport()->width(),64);Painter.fillRect(Banner,palette().brush(QPalette::Base));
@@ -1139,11 +1227,16 @@ void ImageReadingView::prefetch()
         if (book_ && book_->remote_ && sourceStops_.isEmpty() && (mode_ == Webtoon || !missingAhead())) startReadingAnalysis();
     });
     if (!book_->remote_) startReadingAnalysis();
+    // Only what fits beside the screen is made in advance. Otherwise finished tiles push each other out and the work never ends.
+    const auto Shown = placements();
+    int Used = shownCost(Shown);
+    const auto Fits = [&](const QRect &Tile) { Used += tileCost(Tile); return Used <= tiles_.maxCost(); };
+    bool Room = true;
     // Network reads must not wait for CPU tile refinement. Start nearby pages
     // before they enter the viewport; requestSource still limits I/O to two jobs.
     if (mode_ == Webtoon) {
         const QRectF Screen = viewport()->rect();
-        auto Places = placements();
+        auto Places = Shown;
         for (const auto &P : Places)
             if (P.rect_.intersects(Screen) && !pageSource(P.page_) && !pageErrors_.contains(P.page_)) {
                 requestSource(P.page_);
@@ -1162,13 +1255,26 @@ void ImageReadingView::prefetch()
             if (workers_ != 0) continue;
             auto Tiles = visibleTiles(P, Ahead);
             if (direction_ < 0) std::reverse(Tiles.begin(), Tiles.end());
-            for (const auto &Tile : Tiles)
-                if (!tiles_.contains(renderKey(P, Tile))) { request(P, Tile); return; }
+            for (const auto &Tile : Tiles) {
+                if (!(Room = Room && Fits(Tile))) break;
+                if (!tiles_.object(renderKey(P, Tile))) { request(P, Tile); return; } // Reading it also keeps it.
+            }
+        }
+        // The strip on screen first (paintEvent), then what the next step shows.
+        if (!Room || workers_ || upscaleWork_ || upscaleTimer_.isActive() || !ImageUpscaleSettings::Instance().Prefetch()) return;
+        for (const auto &P : Places) {
+            if (!P.rect_.intersects(Ahead) || pageErrors_.contains(P.page_) || upscaleState(P) != ImageUpscaleState::Pending) continue;
+            auto Tiles = visibleTiles(P, Ahead);
+            if (direction_ < 0) std::reverse(Tiles.begin(), Tiles.end());
+            for (const auto &Tile : Tiles) {
+                if (!Fits(Tile)) return;
+                if (requestUpscale(P, Tile)) return;
+            }
         }
         return;
     }
     if (!layoutReady(index_) || pageErrors_.contains(index_)) return;
-    for (const auto &P : placements())
+    for (const auto &P : Shown)
         if (!pageSource(P.page_)) return;
     if (!sourceStops_.isEmpty()) return;
     const int Next=index_+groupCount(index_), Previous=previousGroups_.value(index_,index_>=2 && groupCount(index_-2)==2 ? index_-2 : index_-1);
@@ -1182,9 +1288,19 @@ void ImageReadingView::prefetch()
         if (transitionPending_ || presentedPage_ != index_ || workers_) return;
         for (const auto& P : placements(Page)) {
             if (!pageSource(P.page_) && !pageErrors_.contains(P.page_)) { requestSource(P.page_); return; }
-            for (const auto& Tile : visibleTiles(P, viewport()->rect()))
-                if (!tiles_.contains(renderKey(P,Tile))) { request(P,Tile); if(workers_>=2)return; }
+            for (const auto& Tile : visibleTiles(P, viewport()->rect())) {
+                if (!(Room = Room && Fits(Tile))) break;
+                if (!tiles_.object(renderKey(P,Tile))) { request(P,Tile); if(workers_>=2)return; }
+            }
         }
+    }
+    // Enlarge the page to come once the page on screen is finished.
+    const int Ahead = Groups.first();
+    if (!Room || workers_ || upscaleWork_ || upscaleTimer_.isActive() || upscaleSlow_ || !ImageUpscaleSettings::Instance().Prefetch()
+        || Ahead < 0 || Ahead >= sizes_.size() || !layoutReady(Ahead)) return;
+    for (const auto& P : placements(Ahead)) {
+        if (pageErrors_.contains(P.page_) || !pageSource(P.page_) || upscaleState(P) != ImageUpscaleState::Pending) continue;
+        for (const auto& Tile : visibleTiles(P, viewport()->rect())) if (!Fits(Tile) || requestUpscale(P, Tile)) return;
     }
 }
 
@@ -1206,58 +1322,6 @@ std::optional<int> ImageReadingView::missingAhead() const
     return {};
 }
 
-bool ImageReadingView::paintAdjustmentPreview(QPainter &Painter)
-{
-    if (!adjustmentPreview_) return false;
-    const auto [Field, Value] = *adjustmentPreview_;
-    const auto PreviewValue = [this, Field, Value](double ImageReadingView::*Current) {
-        return Field == Current ? Value : this->*Current;
-    };
-    const auto Bright = PreviewValue(&ImageReadingView::brightness_);
-    const auto Contrast = PreviewValue(&ImageReadingView::contrast_);
-    const auto Gamma = PreviewValue(&ImageReadingView::gamma_);
-    const auto Sharp = PreviewValue(&ImageReadingView::sharpness_);
-    const QRectF Bounds = viewport()->rect();
-    if (Bounds.isEmpty()) return false;
-    // Limit the preview to visible pixels and cap its size independently of the
-    // source dimensions and screen DPI. Confirmed values use the normal tile renderer.
-    const auto Scale = qMin(1., 768. / qMax(Bounds.width(), Bounds.height()));
-    QList<PresentedTile> PreviewTiles;
-    for (const auto &Place : placements())
-    {
-        const auto Visible = Place.rect_.intersected(Bounds);
-        if (Visible.isEmpty()) continue;
-        const auto* Data=pageSource(Place.page_);
-        const auto Display=Data ? watermarks_->Source(Place.page_,Data->image_) : QImage{};
-        const auto* Source=&Display;
-        if (!Source || Source->isNull() || pageErrors_.contains(Place.page_)) return false;
-
-        const auto X = Place.crop_.width() / Place.rect_.width();
-        const auto Y = Place.crop_.height() / Place.rect_.height();
-        const QRectF Crop(Place.crop_.x() + (Visible.x() - Place.rect_.x()) * X,
-                          Place.crop_.y() + (Visible.y() - Place.rect_.y()) * Y,
-                          Visible.width() * X, Visible.height() * Y);
-        const auto Size = (Visible.size() * Scale).toSize().expandedTo(QSize(1, 1));
-        QImage Preview(Size, QImage::Format_ARGB32_Premultiplied);
-        if (Preview.isNull()) return false;
-        Preview.fill(Qt::transparent);
-        {
-            QPainter Draw(&Preview);
-            Draw.setCompositionMode(QPainter::CompositionMode_Source);
-            Draw.setRenderHint(QPainter::SmoothPixmapTransform);
-            const auto SX=qreal(Source->width())/Data->SourceSize().width(),SY=qreal(Source->height())/Data->SourceSize().height();
-            Draw.drawImage(QRectF(QPointF(), Size), *Source, QRectF(Crop.x()*SX,Crop.y()*SY,Crop.width()*SX,Crop.height()*SY));
-        }
-        const auto Profile = Source->colorSpace();
-        Preview.setColorSpace(Profile.colorModel() == QColorSpace::ColorModel::Rgb ? Profile : QColorSpace(QColorSpace::SRgb));
-        const auto Target = ImageEncodedColorSpace(*Source, Preview.colorSpace(), displayColor_);
-        Preview.convertToColorSpace(Target);
-        Adjust(Preview, Bright, Contrast, Gamma, grayscale_, invert_, Sharp);
-        PreviewTiles.append({Visible, std::move(Preview)});
-    }
-    for (const auto &Tile : PreviewTiles) Painter.drawImage(Tile.rect_, Tile.image_);
-    return !PreviewTiles.isEmpty();
-}
 void ImageReadingView::paintEvent(QPaintEvent *)
 {
     QTimer::singleShot(0,this,&ImageReadingView::prefetch);
@@ -1270,7 +1334,6 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         Painter.drawText(viewport()->rect(), Qt::AlignCenter, error_.isEmpty() ? tr("불러오는 중…") : error_);
         return;
     }
-    if (paintAdjustmentPreview(Painter)) return;
     if (mode_ != Webtoon) {
         paintGroup(Painter);
         if (!pageWarnings_.value(index_).isEmpty()) {
@@ -1279,30 +1342,46 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         }
         return;
     }
-    const qreal Dpr = devicePixelRatioF();
     QList<PresentedTile> Next;
-    bool Ready = true;
+    bool Ready = true, Waiting = false;
     QList<Placement> Errors;
-    for (const auto &P : placements())
+    std::optional<std::pair<Placement, QRect>> Upscale;
+    const auto Places = placements();
+    tiles_.setMaxCost(std::max(128 * 1024, shownCost(Places)));
+    for (const auto &P : Places)
     {
         const auto Visible = P.rect_.intersected(QRectF(viewport()->rect()));
         if (Visible.isEmpty()) continue;
         if (pageErrors_.contains(P.page_)) { Errors.append(P); continue; }
         auto Preview = previews_.value(P.page_);
         if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = watermarks_->Source(P.page_,Source->image_);
+        // An unadjusted copy would flash between the adjusted strips.
+        if (!adjustment_.IsNeutral()) Preview = {};
         if (!Preview.isNull()) Next.append({P.rect_, Preview});
+        const bool Wanted = upscaleState(P) == ImageUpscaleState::Pending;
         for (const auto &Tile : visibleTiles(P, viewport()->rect()))
         {
-            if (auto *Image = tiles_.object(renderKey(P, Tile)))
-                Next.append({QRectF(P.rect_.left() + Tile.x() / Dpr, P.rect_.top() + Tile.y() / Dpr,
-                                   Tile.width() / Dpr, Tile.height() / Dpr), *Image});
-            else
-            {
-                if (Preview.isNull()) Ready = false;
-                request(P, Tile);
+            bool Exact = false;
+            auto *Image = Wanted ? renderedTile(P, Tile, true, &Exact) : nullptr;
+            if (Wanted && !(Image && Exact)) { Waiting = true; if (!Upscale) Upscale = std::pair{P, Tile}; }
+            if (!Image) {
+                Image = renderedTile(P, Tile, false, &Exact);
+                if (!Exact) request(P, Tile);
             }
+            if (Image) Next.append(present(P, *Image));
+            else if (Preview.isNull()) Ready = false;
         }
     }
+    if (upscaleWork_) {
+        // A strip scrolled away does not hold the GPU.
+        const auto &Work = upscaleWork_->work_;
+        const auto Region = QRectF(viewport()->rect()).adjusted(0, -viewport()->height() * webtoonLookahead_, 0, viewport()->height() * webtoonLookahead_);
+        if (std::none_of(Places.cbegin(), Places.cend(), [&](const Placement &P) { return P.page_ == Work.page_ && visibleTiles(P, Region).contains(Work.tile_); }))
+            Work.stop_->request_stop();
+    }
+    // The filtered strip comes first; the model then works from the top of the screen down.
+    if (Ready && pending_.isEmpty() && Upscale) requestUpscale(Upscale->first, Upscale->second);
+    trackUpscale(Waiting);
     // A wheel step may expose a page whose network read has not completed.
     // Keep the last complete viewport until all visible pages have pixels,
     // rather than flashing the background between consecutive scroll frames.
@@ -1310,7 +1389,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         presentedTiles_ = std::move(Next);
         if (Ready) { presentedPage_ = index_; transitionPending_ = false; }
     }
-    for (const auto &Tile : presentedTiles_) Painter.drawImage(Tile.rect_, Tile.image_);
+    paintTiles(Painter);
     if (Ready) for (const auto &P : Errors) {
         Painter.setPen(palette().color(QPalette::Text));
         Painter.drawText(P.rect_.intersected(QRectF(viewport()->rect())), Qt::AlignCenter,
@@ -1717,12 +1796,8 @@ QJsonObject ImageReadingView::State() const
             {"openingVolume", volumePending_},
             {"fit", mode_ == Webtoon ? webtoonFit_ : fit_},
             {"gap", gap_},
-            {"brightness", brightness_},
-            {"contrast", contrast_},
-            {"gamma", gamma_},
-            {"sharpness", sharpness_},
-            {"grayscale", grayscale_},
-            {"invert", invert_},
+            {"adjustment", adjustment_.Json()},
+            {"upscaling", upscaleWork_.has_value()},
             {"bookmark", bookmark_},
             {"private", private_},
             {"rendering", IsBusy()},
@@ -1765,6 +1840,7 @@ void ImageReadingView::persist()
     }
     auto Entry = State();
     Entry.remove("rtl");
+    Entry.remove("upscaling");
     Entry["fit"] = fit_;
     Entry["webtoonFit"] = webtoonFit_;
     Entry["revision"] = book_->revision_;
@@ -1805,7 +1881,7 @@ bool ImageReadingView::IsBusy() const
         return !Window || !Window->handle() || QGuiApplication::platformName() != "windows" || IsWindowVisible(reinterpret_cast<HWND>(Window->winId()));
     };
     return (mode_ == Webtoon && workers_ > 0) || sourceStops_.contains(index_) || (groupCount(index_)==2 && sourceStops_.contains(index_+1))
-        || (!suspended_ && book_ && mode_!=Webtoon && transitionPending_ && CanPaint())
+        || (!suspended_ && book_ && mode_!=Webtoon && (transitionPending_ || standIn_) && CanPaint())
         || volumePending_ || animationPending_ || animation_->IsBusy();
 }
 void ImageReadingView::resetAnimation()
@@ -1944,11 +2020,7 @@ QMenu *ImageReadingView::CreateContextMenu(QWidget *Parent, std::optional<QPoint
     if (!RetryKey.isEmpty()) retry_->setText(retry_->text() + QLatin1Char('\t') + RetryKey);
     retry_->setEnabled(book_ != nullptr);
     Menu->addAction(retry_);
-    auto *Correct = Sub("correct", tr("화질 보정"));
-    addAdjustmentToggle(Correct, QStringLiteral("grayscale"), tr("회색조"), &ImageReadingView::grayscale_)->setObjectName("readingContext.grayscale");
-    addAdjustmentToggle(Correct, QStringLiteral("invert"), tr("색 반전"), &ImageReadingView::invert_)->setObjectName("readingContext.invert");
-    if (!Strip)
-        Add(Correct, "brightness", tr("밝기…"), {}, Later([this] { showAdjustmentDialog(numericAdjustments_.front(), tr("밝기")); }));
+    AddImageQualityMenus(Menu, this, [this](const QString &Id) { emit WorkspaceCommandRequested(Id); }, Bindings);
     watermarks_->Menu(Menu,Point,true);
     // In full screen the same entry leaves it (F11 toggles).
     Add(Menu, "fullscreen", window()->isFullScreen() ? tr("전체 화면 해제") : tr("전체 화면"),

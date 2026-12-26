@@ -13,6 +13,7 @@
 #include "pdf/QPDFView.h"
 #include "image/QImageView.h"
 #include "imageReadingView.hpp"
+#include "imageQualityMenus.hpp"
 #include "imageFramePlayer.hpp"
 #include "imageResampler.hpp"
 #include "epubProcessView.hpp"
@@ -472,6 +473,7 @@ namespace hc::document
         });
         Separator(Single);
         Item(tr("다른 형식으로 저장…"), "imageMenu.saveAs", Single, [this] { emit SaveRequested(); });
+        Item(tr("변환해서 저장…"), "imageMenu.export", Single, [this] { RunViewCommand("image.export"); }, "image.export");
         // Comic and webtoon
         Item(tr("첫 쪽"), "comicMenu.first", Comic, [Reading] { Reading->RunCommand("image.first"); }, "image.first");
         Item(tr("이전 쪽"), "comicMenu.previous", Comic, [Reading] { Reading->RunCommand("image.previous"); }, "image.previous");
@@ -504,6 +506,7 @@ namespace hc::document
         connect(Private, &QAction::triggered, Reading, &ImageReadingView::SetPrivate);
         Item(tr("이 쪽 다시 읽기"), "comicMenu.retry", Comic, [Reading] { Reading->RetryPage(); }, "image.retryPage");
         Item(tr("이 이미지 다시 읽기"), "webtoonMenu.retry", Webtoon, [Reading] { Reading->RetryPage(); }, "image.retryPage");
+        Item(tr("변환해서 저장…"), "readingMenu.export", Books, [this] { RunViewCommand("image.export"); }, "image.export");
         connect(Mode, &QMenu::aboutToShow, Private, [Book, AutoComic, AutoWebtoon, Private] {
             const auto State = Book();
             for (auto* Auto : {AutoComic, AutoWebtoon}) { const QSignalBlocker Block(Auto); Auto->setChecked(State["automaticNext"].toBool()); }
@@ -540,19 +543,16 @@ namespace hc::document
                 });
             }
         })->menuAction(), Every);
-        const auto Quality = [this, Image, Reading]() {
-            return RadioMenu(modeMenu_, tr("보기 품질"), [Image, Reading](QMenu* Menu) {
-                auto* Group = new QActionGroup(Menu);
-                QList<std::pair<QString, QString>> Filters{{QStringLiteral("auto"), tr("자동")}};
-                for (const auto& Filter : ImageFilterRegistry::Filters()) Filters.append({Filter.id_, Filter.label_});
-                const auto Current = Reading && !Reading->isHidden() ? Reading->State()["filter"].toString() : Image->DisplayFilter();
-                for (const auto& [Id, Label] : Filters) {
-                    auto* Row = Check(Menu, Label, Current == Id || (Current.isEmpty() && Id == QLatin1String("auto"))); Group->addAction(Row);
-                    QObject::connect(Row, &QAction::triggered, Menu, [Image, Reading, Id] { Image->SetDisplayFilter(Id); if (Reading) Reading->SetFilter(Id); });
-                }
-            });
-        };
-        View << Scoped(Quality()->menuAction(), Single);
+        // 보기 품질 · AI 업스케일 · 화질 보정: 세 보기 방식이 같은 메뉴를 쓴다. 열 때마다 보이는 뷰의 값으로 다시 채운다.
+        const ImageQualityCommand Command = [this](const QString& Id) { runQualityCommand(Id); };
+        auto* FilterMenu = RadioMenu(modeMenu_, tr("보기 품질"), [this, Command](QMenu* Menu) { FillImageFilterMenu(Menu, qualityTarget(), Command); });
+        auto* UpscaleMenu = RadioMenu(modeMenu_, tr("AI 업스케일"), [this, Command](QMenu* Menu) {
+            FillImageUpscaleMenu(Menu, qualityTarget(), Command, DocumentShortcutRegistry::Bindings(shortcutBindings_));
+        });
+        auto* AdjustMenu = RadioMenu(modeMenu_, tr("화질 보정"), [this, Command](QMenu* Menu) { FillImageAdjustmentMenu(Menu, qualityTarget(), Command); });
+        UpscaleMenu->menuAction()->setProperty("documentIconName", "ai");
+        AdjustMenu->menuAction()->setProperty("documentIconName", "adjust");
+        for (auto* Menu : {FilterMenu, UpscaleMenu, AdjustMenu}) View << Scoped(Menu->menuAction(), Every);
         View << Scoped(chromeAction(tr("이미지 간격…"), "webtoonView.gap", [this, Reading] {
             bool Ok = false;
             const int Value = hc::ui::InputDialog::getInt(this, tr("이미지 간격"), tr("간격 (DIP)"), Reading->State()["gap"].toInt(), 0, 200, 1, &Ok);
@@ -596,12 +596,8 @@ namespace hc::document
             }
         })->menuAction(), Every);
         View << Gap(Books);
-        auto* Correct = new QMenu(tr("화질 보정"), modeMenu_); Correct->menuAction()->setProperty("documentIconName", "adjust");
-        Reading->AddAdjustmentActions(Correct);
-        View << Scoped(Correct->menuAction(), Books);
         auto *Watermark=Reading->WatermarkMenu(modeMenu_);
         View << Scoped(Watermark->menuAction(), Books);
-        View << Scoped(Quality()->menuAction(), Books);
         contribution_.viewActions_ = View;
         contribution_.menu_ = modeMenu_;
 
@@ -645,8 +641,13 @@ namespace hc::document
         toolbar_->addAction(Direction);
         if (auto* Button = qobject_cast<QToolButton*>(toolbar_->widgetForAction(Direction))) Button->setToolButtonStyle(Qt::ToolButtonTextOnly);
         Line(Comic);
-        auto* CorrectButton = Tool("adjust", tr("화질 보정"), Books, {}, tr("화질 보정")); CorrectButton->setMenu(Correct); CorrectButton->setObjectName("readingCorrectButton");
-        if (auto* Button = qobject_cast<QToolButton*>(toolbar_->widgetForAction(CorrectButton))) Button->setPopupMode(QToolButton::InstantPopup);
+        // AI: 누르면 켜고 끄기, 옆의 화살표는 모델과 배율. 화질: 오른쪽 패널 열고 닫기.
+        auto* Upscale = Tool("ai", tr("AI 업스케일"), Every, [this] { RunViewCommand("image.upscaleToggle"); }, tr("AI"));
+        Upscale->setObjectName("imageUpscaleButton"); Upscale->setCheckable(true); Upscale->setMenu(UpscaleMenu);
+        if (auto* Button = qobject_cast<QToolButton*>(toolbar_->widgetForAction(Upscale))) Button->setPopupMode(QToolButton::MenuButtonPopup);
+        auto* Panel = Tool("adjust", tr("화질 패널 (보기 품질 · AI 업스케일 · 화질 보정)"), Every, [this] { RunViewCommand("image.qualityPanel"); }, tr("화질"));
+        Panel->setObjectName("imageQualityButton"); Panel->setCheckable(true);
+        connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::Changed, chromeOwner_, [this] { syncImageChrome(); emit ViewStateChanged(); });
         auto *Mark=Tool("adjust", Reading->WatermarkStatus(), Books, [Reading] { Reading->RunCommand("image.watermarkToggle"); }, tr("워터마크"));
         Mark->setObjectName("readingWatermarkButton");
         Mark->setMenu(Watermark);
@@ -682,6 +683,15 @@ namespace hc::document
         QList<QAction*> Scoped = modeMenu_->actions() + toolbar_->actions() + contribution_.viewActions_ + contribution_.editActions_;
         for (auto* Action : Scoped) if (viewKinds::Has(Action)) Action->setVisible(viewKinds::Applies(Action, Kind));
         const auto State = reading_->State();
+        const auto& Upscaling = ImageUpscaleSettings::Instance();
+        if (auto* Upscale = chromeOwner_->findChild<QAction*>("imageUpscaleButton")) {
+            const bool On = Upscaling.Enabled(qualityTarget()->IsBook());
+            Upscale->setVisible(viewKinds::Applies(Upscale, Kind) && Upscaling.ShowTool());
+            Upscale->setChecked(On);
+            Upscale->setText(On ? tr("AI %1배").arg(Upscaling.Options().scale_) : tr("AI"));
+            Upscale->setToolTip(tr("AI 업스케일 %1 · %2").arg(On ? tr("켜짐") : tr("꺼짐"), ImageUpscaler::ModelName(Upscaling.Options().model_)));
+        }
+        if (auto* Panel = chromeOwner_->findChild<QAction*>("imageQualityButton")) Panel->setChecked(qualityPanelShown());
         if (auto *Mark=chromeOwner_->findChild<QAction*>("readingWatermarkButton")) {
             Mark->setVisible(viewKinds::Applies(Mark,Kind) && reading_->WatermarkToolVisible());
             Mark->setText(reading_->WatermarkLabel());

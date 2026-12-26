@@ -436,18 +436,7 @@ namespace hc::document
                 Popup->AddNote(Popup->Root(), tr("보기 › 보기 방식과 같습니다."));
                 Popup->ShowAbove(); return;
             }
-            if (Id == "resample") {
-                auto* Popup = DocumentStatusPopup::Open(Anchor, tr("보기 품질 (리샘플링)"));
-                Popup->AddNote(Popup->Root(), tr("화면 표시용 확대·축소 필터입니다. 저장 결과에는 영향이 없습니다."));
-                QStringList Ids{QStringLiteral("auto")}; QList<QPair<QString, QString>> Items{{tr("자동"), {}}};
-                for (const auto& Filter : ImageFilterRegistry::Filters()) { Ids << Filter.id_; Items.append({Filter.label_, {}}); }
-                const auto Current = Book ? State["filter"].toString() : Image->DisplayFilter();
-                Popup->AddList(Popup->Root(), Items, qMax(0, int(Ids.indexOf(Current))), [Popup, Image, Reading, Ids, Done](int Index) {
-                    Image->SetDisplayFilter(Ids.value(Index)); if (Reading) Reading->SetFilter(Ids.value(Index));
-                    Popup->close(); Done();
-                });
-                Popup->ShowAbove(); return;
-            }
+            if (openQualityPicker(Id, Anchor)) return;
             if (Book && Id == "page") {
                 const bool Webtoon = State["mode"].toInt() == ImageReadingView::Webtoon;
                 const int Count = State["pageCount"].toInt();

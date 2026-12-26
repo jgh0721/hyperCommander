@@ -185,6 +185,12 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/documentViewPane.cpp ../UniqueLibs/document/documentViewPane.hpp
     ../UniqueLibs/document/documentViewKind.hpp
     ../UniqueLibs/document/documentViewMenus.cpp
+    ../UniqueLibs/document/documentViewQuality.cpp
+    ../UniqueLibs/document/imageQualityPanel.cpp ../UniqueLibs/document/imageQualityPanel.hpp
+    ../UniqueLibs/document/imageQualityDialogs.cpp ../UniqueLibs/document/imageQualityDialogs.hpp
+    ../UniqueLibs/document/imageExport.cpp ../UniqueLibs/document/imageExport.hpp
+    ../UniqueLibs/document/imageExportPicker.cpp ../UniqueLibs/document/imageExportPicker.hpp
+    ../UniqueLibs/document/imageExportDialog.cpp ../UniqueLibs/document/imageExportDialog.hpp
     ../UniqueLibs/document/documentStatusPickers.cpp
     ../UniqueLibs/document/documentStatusPopup.cpp ../UniqueLibs/document/documentStatusPopup.hpp
     ../UniqueLibs/document/documentProgressOverlay.cpp ../UniqueLibs/document/documentProgressOverlay.hpp

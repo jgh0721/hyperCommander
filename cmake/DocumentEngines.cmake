@@ -1,6 +1,7 @@
 include_guard(GLOBAL)
 include(FetchContent)
 include(${CMAKE_CURRENT_LIST_DIR}/TextEditorEngines.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/ImageUpscale.cmake)
 # PDFium is deliberately a DLL. Only its documented C API crosses the CRT boundary.
 FetchContent_Declare(hc_pdfium
     URL "https://github.com/bblanchon/pdfium-binaries/releases/download/chromium/8193/pdfium-win-x64.tgz"
@@ -24,7 +25,11 @@ list(REMOVE_ITEM MV_VIEWS "${SCI_PATCH_ROOT}/PlatQt.cpp")
 qt_add_library(hc_hypereditor STATIC ${MV_VIEWS} "${PROJECT_SOURCE_DIR}/HyperEditor/resources/HyperEditor.qrc"
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/portedViewAdapter.cpp"
     "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageResampler.cpp"
-    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageResampler.hpp")
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageResampler.hpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageAdjustment.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageAdjustment.hpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageQuality.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageQuality.hpp"
+    "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageQualityMenus.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageQualityMenus.hpp")
+hc_add_image_upscale(hc_hypereditor)
 target_include_directories(hc_hypereditor PUBLIC "${MV_ROOT}" PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor")
 target_link_libraries(hc_hypereditor PUBLIC hc_scintilla hc_lexilla hc_pdfium_runtime Qt6::PrintSupport Qt6::Svg Qt6::Concurrent PRIVATE Qt6::ZlibPrivate fmstyle Fm::widgets dwmapi runtimeobject imm32)
 target_compile_definitions(hc_hypereditor PRIVATE MV_DIRECT_SCINTILLA_HAS_LEXILLA_LEXERS=1 NOMINMAX)

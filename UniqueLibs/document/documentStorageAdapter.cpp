@@ -540,7 +540,10 @@ namespace hc::document
                 bool PreviewPublished=false;
                 if(Preview || DeferOriginal) {
                     ImageReader.setAutoTransform(true);
-                    auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Input.bytes_, PreviewBounds,
+                    const auto Detailed = PreviewBounds * DisplayDecodeReserve;
+                    if (Preview)
+                        if (auto Quick = ImagePartialDecoder::DecodeQuickPreview(Input.bytes_, PreviewBounds, Detailed); !Quick.isNull()) Preview(std::move(Quick));
+                    auto Scaled = ImagePartialDecoder::DecodeCompletePreview(Input.bytes_, Detailed,
                         DeferOriginal ? &Input.deferredOriginalSize_ : nullptr);
                     if (!Scaled.isNull()) {
                         if (Preview) { Preview(Scaled); PreviewPublished = true; }

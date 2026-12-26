@@ -59,6 +59,15 @@ namespace hc::document
                 *DeferredSize = Original;
             return Image;
         }
+        // The copy at Reserve times the screen takes longer to decode than one at screen size only for a large
+        // JPEG. Show the small one first there, so that turning pages quickly stays as quick as before.
+        static QImage DecodeQuickPreview(const QByteArray& Bytes, QSize Screen, QSize Detailed)
+        {
+            constexpr qint64 LargePixels = 8 * 1024 * 1024;
+            if (!Bytes.startsWith(QByteArray("\xff\xd8", 2)) || qint64(Detailed.width()) * Detailed.height() < LargePixels
+                || Detailed.width() < Screen.width() * 5 / 4) return {};
+            return DecodeCompletePreview(Bytes, Screen);
+        }
         // Only the display copy may lose data. Resume at restart markers,
         // where JPEG predictors reset, or end the scan after the usable prefix.
         static QImage RecoverJpeg(const QByteArray& Bytes, qsizetype BrokenScan)

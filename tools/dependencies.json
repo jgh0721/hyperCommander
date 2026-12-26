@@ -86,6 +86,42 @@
       "note": "separate DLL, no codecs (0-6). SHA-256 c9a00b0452f5c16d72ef71e5e40c0e90fbe2ad37148d27a1b2f9bb21546f5f03"
     },
     {
+      "name": "ONNX Runtime (DirectML)",
+      "version": "1.24.4",
+      "license": "MIT",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime.directml/1.24.4/microsoft.ml.onnxruntime.directml.1.24.4.nupkg",
+      "root": "cmake",
+      "inputs": ["ImageUpscale.cmake", "DeployImageUpscale.cmake"],
+      "note": "Separate DLL, signed again with the product certificate. SHA-256 57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681"
+    },
+    {
+      "name": "DirectML",
+      "version": "1.15.4",
+      "license": "Microsoft Software License Terms, Microsoft DirectX Machine Learning (DirectML)",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.ai.directml/1.15.4/microsoft.ai.directml.1.15.4.nupkg",
+      "root": "cmake",
+      "inputs": ["ImageUpscale.cmake", "DeployImageUpscale.cmake"],
+      "note": "Separate DLL, signed again with the product certificate. SHA-256 4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9"
+    },
+    {
+      "name": "Anime4K",
+      "version": "4.0.1",
+      "license": "MIT",
+      "source": "https://github.com/bloc97/Anime4K",
+      "root": ".",
+      "inputs": ["externalLibs/imageUpscale/anime4kX2.hlsl", "externalLibs/imageUpscale/LICENSE.Anime4K.txt", "tools/imageUpscale/anime4k_to_hlsl.py"],
+      "note": "Anime4K_Upscale_CNN_x2_VL converted to Direct3D 11 compute shaders."
+    },
+    {
+      "name": "waifu2x CUNet (nunif)",
+      "version": "waifu2x_onnx_models_20250502",
+      "license": "MIT",
+      "source": "https://github.com/nagadomi/nunif/releases/download/0.0.0/waifu2x_onnx_models_20250502.zip",
+      "root": ".",
+      "inputs": ["externalLibs/imageUpscale/waifu2x-cunet-x2.onnx", "externalLibs/imageUpscale/waifu2x-cunet-x2-fp16.onnx", "externalLibs/imageUpscale/LICENSE.waifu2x.txt", "tools/imageUpscale/waifu2x_for_directml.py"],
+      "note": "cunet/art noise1_scale2x with the negative pads replaced by slices. Source model SHA-256 8676098939edfb0fc7d7a40839ec650ba9412229f703a9eb04d8ed521938f824"
+    },
+    {
       "name": "ExifTool",
       "version": "13.68",
       "license": "Perl terms (Image::ExifTool), GPL-3.0 text and bundled Windows runtime notices",

@@ -140,6 +140,9 @@ namespace hc::defaults::edit
             {"image.fullscreen", QObject::tr("전체 화면 전환"), "F11", "image"},
             {"image.fullscreenAlternate", QObject::tr("전체 화면 전환 (보조 키)"), "Alt+Enter", "image", true},
             {"image.animation", QObject::tr("재생/정지"), "Alt+Pause", "image"},
+            {"image.upscaleToggle", QObject::tr("AI 업스케일 켜기/끄기"), "U", "image", true},
+            {"image.qualityPanel", QObject::tr("화질 패널 열기/닫기"), "", "image"},
+            {"image.export", QObject::tr("변환해서 저장"), "", "image"},
             {"image.basicFitWindow", QObject::tr("창에 맞춤"), "F", "image.basic", true},
             {"image.basicFitWidth", QObject::tr("너비 맞춤"), "W", "image.basic", true},
             {"image.basicFitHeight", QObject::tr("높이 맞춤"), "H", "image.basic", true},
@@ -340,6 +343,10 @@ namespace hc::defaults::edit
             {"epubEditor/requireEpubCheck", false},
             {"imageView/watermark/policy", 3}, {"imageView/watermark/defaultScope", 1},
             {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
+            // AI 업스케일: 만화 · 웹툰과 일반 이미지는 따로 켜고 끈다. 모델 · 배율 · 장치는 함께 쓴다.
+            {"imageView/upscale/books", true}, {"imageView/upscale/images", false},
+            {"imageView/upscale/model", "anime4k"}, {"imageView/upscale/scale", 3}, {"imageView/upscale/device", ""},
+            {"imageView/upscale/prefetch", true}, {"imageView/upscale/showTool", true},
             {"imageView/comic/rtl", true}, {"imageView/comic/coverAlone", false}, {"imageView/comic/cacheMegabytes", 2048},
             {"imageView/fullscreenRemember", true},
             {"imageView/fullscreenPinTop", false}, {"imageView/fullscreenPinBottom", false},
@@ -460,8 +467,30 @@ namespace hc::defaults::edit
     inline QJsonObject ImageReading()
     {
         return {{"split", false}, {"part", 0}, {"gap", 0}, {"fit", 1}, {"webtoonFit", 0},
-            {"brightness", 0}, {"contrast", 1}, {"gamma", 1}, {"sharpness", 0}, {"grayscale", false},
-            {"invert", false}, {"automaticNext", true}, {"zoom", 1}, {"filter", "auto"}, {"mode", 0}};
+            {"automaticNext", true}, {"zoom", 1}, {"filter", "auto"}, {"mode", 0}};
+    }
+    // 화질 보정의 처음 값. 밝기 · 대비 -100~100, 감마 0.20~5.00, 선명화 0~100, 반경 0.5~3.0, 경계값 0~20.
+    inline QJsonObject ImageAdjustment()
+    {
+        return {{"brightness", 0}, {"contrast", 0}, {"gamma", 1}, {"sharpness", 0}, {"radius", 1}, {"threshold", 1},
+            {"grayscale", false}, {"invert", false}};
+    }
+    // 내장 보정 모음: 이름과, 처음 값에서 달라지는 값.
+    inline QList<std::pair<QString, QJsonObject>> ImageAdjustmentPresets()
+    {
+        return {
+            {QObject::tr("만화 흑백"), {{"contrast", 20}, {"gamma", .85}, {"sharpness", 40}, {"grayscale", true}}},
+            {QObject::tr("오래된 스캔본"), {{"brightness", 10}, {"contrast", 35}, {"gamma", .8}, {"sharpness", 25}, {"threshold", 4}, {"grayscale", true}}},
+            {QObject::tr("웹툰 또렷하게"), {{"contrast", 15}, {"sharpness", 30}}},
+            {QObject::tr("사진 선명하게"), {{"contrast", 5}, {"sharpness", 35}, {"threshold", 2}}},
+        };
+    }
+    // 변환해서 저장 창의 처음 값.
+    inline QJsonObject ImageExport()
+    {
+        return {{"range", "page"}, {"model", "anime4k"}, {"scale", 3}, {"size", "scale"}, {"width", 1920}, {"height", 1080}, {"percent", 200},
+            {"filter", "auto"}, {"adjust", true}, {"format", "png"}, {"quality", 92}, {"container", "files"},
+            {"name", "{이름}_x{배율}"}, {"conflict", "number"}, {"folder", ""}};
     }
     inline QJsonValue ViewDefault(const QString& Key) { return QJsonValue::fromVariant(ViewValue(Key)); }
     inline int TextWrapMode(const QJsonObject& Text, bool ExistingSection)

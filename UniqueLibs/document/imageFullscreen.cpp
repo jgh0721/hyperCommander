@@ -613,12 +613,13 @@ void ImageFullscreen::syncTools(int Mode)
     // Reading tools are the document pane's shared actions, so text, checks, menus and visibility
     // follow the window toolbar. Without a pane (or an action) the tool is left out.
     static const QStringList ComicTools{"readingPageList", "readingSpreadButton", "readingDirectionButton",
-                                        "readingCorrectButton", "readingWatermarkButton", "readingBookmarkButton"};
-    static const QStringList WebtoonTools{"readingPageList", "readingGapButton", "readingCorrectButton", "readingWatermarkButton",
-                                          "readingBookmarkButton"};
+                                        "imageUpscaleButton", "imageQualityButton", "readingWatermarkButton", "readingBookmarkButton"};
+    static const QStringList WebtoonTools{"readingPageList", "readingGapButton", "imageUpscaleButton", "imageQualityButton",
+                                          "readingWatermarkButton", "readingBookmarkButton"};
+    static const QStringList ImageTools{"imageSlideshowButton", "imageUpscaleButton", "imageQualityButton"};
     QList<QAction *> Wanted;
-    if (auto *Pane = Mode >= 0 && bound_ ? bound_->parentWidget() : nullptr)
-        for (const auto &Name : Mode == ImageReadingView::Webtoon ? WebtoonTools : ComicTools)
+    if (auto *Pane = bound_ ? bound_->parentWidget() : nullptr)
+        for (const auto &Name : Mode < 0 ? ImageTools : Mode == ImageReadingView::Webtoon ? WebtoonTools : ComicTools)
         {
             auto &Found = shared_[Name];
             if (!Found)

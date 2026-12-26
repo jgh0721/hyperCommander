@@ -378,8 +378,8 @@ if(HC_BUILD_INSPECTOR OR HC_ENABLE_INSPECTOR_PROBE)
 endif()
 hc_finalize_qt_deployment()
 add_dependencies(HyperCommander hc_tag_notices)
-add_dependencies(hc_deploy hc_hyperssh_package hc_tag_package hc_tag_notices hc_iso_package hc_hyperviewer_package)
-
+add_dependencies(hc_deploy hc_hyperssh_package hc_tag_package hc_tag_notices hc_iso_package hc_hyperviewer_package
+    hc_image_upscale_package)
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
     # Build the maintained .vcxproj, not the generated CMake project. Keep its
     # objects, output, and CMake-built dependencies separate from normal builds.

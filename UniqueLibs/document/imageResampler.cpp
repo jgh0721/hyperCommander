@@ -223,7 +223,9 @@ namespace hc::document
                 {"spline16", "Spline16", 2, false, [](double X){return Spline(X,2);}},
                 {"spline36", "Spline36", 3, false, [](double X){return Spline(X,3);}},
                 {"spline64", "Spline64", 4, false, [](double X){return Spline(X,4);}},
-                {"ewaRobidouxSharp", "EWA RobidouxSharp", 2, true, [](double X){const double B=6/(13+7*std::sqrt(2.)),C=7/(2+12*std::sqrt(2.));return Cubic(X,B,C);}}
+                {"ewaRobidouxSharp", "EWA RobidouxSharp", 2, true, [](double X){const double B=6/(13+7*std::sqrt(2.)),C=7/(2+12*std::sqrt(2.));return Cubic(X,B,C);}},
+                // Exactly one source pixel for every output pixel. Resolve uses it for enlargement only.
+                {"pixels", "픽셀 그대로", .5, false, [](double X){return X>-.5&&X<=.5?1.:0.;}}
             };
             static const bool Marked=[] {for(auto& Item:Items)Item.threadSafe_=true;return true;}();Q_UNUSED(Marked);return Items;
         }
@@ -247,15 +249,28 @@ namespace hc::document
         for (const auto& Item : Registry()) if (Item.id_==Filter.id_) return false;
         Registry().push_back(std::move(Filter)); return true;
     }
-    ImageFilter ImageFilterRegistry::Resolve(const QString& Id, const QTransform& Transform, QSize SourceSize)
+    bool ImageFilterRegistry::Enlarges(const QTransform& Transform, QSize SourceSize, QSize OriginalSize)
+    {
+        double X=std::hypot(Transform.m11(),Transform.m12()),Y=std::hypot(Transform.m21(),Transform.m22());
+        if(!SourceSize.isEmpty()&&!OriginalSize.isEmpty()){
+            X*=double(SourceSize.width())/OriginalSize.width();
+            Y*=double(SourceSize.height())/OriginalSize.height();
+        }
+        return std::min(X,Y)>=1;
+    }
+    ImageFilter ImageFilterRegistry::Resolve(const QString& Id, const QTransform& Transform, QSize SourceSize, QSize OriginalSize)
     {
         const double X=std::hypot(Transform.m11(),Transform.m12()),Y=std::hypot(Transform.m21(),Transform.m22());
-        // Viewport dimensions are rounded to whole pixels. Treat that rounding
+        // Viewport dimensions are rounded to whole pixels, and so is a reduced decode. Treat that rounding
         // as uniform scaling so ordinary fit-to-window uses the separable path.
-        const double Tolerance=SourceSize.isEmpty()?0:std::min(.01*std::max(X,Y),.5/SourceSize.width()+.5/SourceSize.height());
+        const double Rounding=OriginalSize.isEmpty()||OriginalSize==SourceSize?.5:.5+.5*std::max(X,Y);
+        const double Tolerance=SourceSize.isEmpty()?0:std::min(.01*std::max(X,Y),Rounding/SourceSize.width()+Rounding/SourceSize.height());
         const bool NonUniform=!qFuzzyCompare(X,Y)&&std::abs(X-Y)>Tolerance;
-        const auto Chosen=Id=="auto" ? (NonUniform||std::abs(Transform.m12())>1e-9||std::abs(Transform.m21())>1e-9
-            ? QString("ewaRobidoux") : X<1 ? QString("lanczos3") : QString("mitchellNetravali")) : Id;
+        const bool Enlarged=Enlarges(Transform,SourceSize,OriginalSize);
+        QString Chosen=Id;
+        if(Id=="auto")Chosen=NonUniform||std::abs(Transform.m12())>1e-9||std::abs(Transform.m21())>1e-9
+            ? "ewaRobidoux" : Enlarged ? "mitchellNetravali" : "lanczos3";
+        else if(Id=="pixels"&&!Enlarged)Chosen="lanczos3";
         for (const auto& Filter:Filters()) if(Filter.id_==Chosen) return Filter;
         return {};
     }
@@ -267,6 +282,7 @@ namespace hc::document
         Key+=":"+QByteArray::number(Request.outputSize_.width())+":"+QByteArray::number(Request.outputSize_.height());
         Key+=":"+QByteArray::number(Request.tile_.x())+":"+QByteArray::number(Request.tile_.y())+":"+QByteArray::number(Request.tile_.width())+":"+QByteArray::number(Request.tile_.height());
         if(!Request.sourceRect_.isNull()){const auto R=Request.sourceRect_;Key+=":"+QByteArray::number(R.x())+":"+QByteArray::number(R.y())+":"+QByteArray::number(R.width())+":"+QByteArray::number(R.height());}
+        if(!Request.originalSize_.isEmpty())Key+=":original:"+QByteArray::number(Request.originalSize_.width())+":"+QByteArray::number(Request.originalSize_.height());
         Key+=":linear-premultiplied-v1";Key+=Request.source_.colorSpace().iccProfile();Key+=Request.targetColor_.iccProfile(); Key+=Request.transparentBoundary_ ? ":transparent" : ":clamp";
         return QString::fromLatin1(hc::crypto::Sha256::Hash(Key).toHex());
     }
@@ -280,7 +296,7 @@ namespace hc::document
         if(!Invertible) return {{},"image-render-singular-transform"};
         const QRect SourceRect=Request.sourceRect_.isNull()?Request.source_.rect():Request.sourceRect_;
         if(SourceRect.isEmpty() || !Request.source_.rect().contains(SourceRect))return {{},"image-render-source-rect"};
-        const auto Filter=ImageFilterRegistry::Resolve(Request.filter_,Request.sourceToOutput_,SourceRect.size());
+        const auto Filter=ImageFilterRegistry::Resolve(Request.filter_,Request.sourceToOutput_,SourceRect.size(),Request.originalSize_);
         if(!Filter.kernel_) return {{},"image-filter-unknown"};
         const QRect Full(QPoint(0,0),Size),Tile=Request.tile_.isEmpty()?Full:Request.tile_.intersected(Full);
         if(Tile.isEmpty()) return {{},"image-render-empty-tile"};

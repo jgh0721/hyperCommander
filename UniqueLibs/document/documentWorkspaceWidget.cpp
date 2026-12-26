@@ -547,6 +547,7 @@ namespace hc::document
         connect(progressOverlay_, &DocumentProgressOverlay::CancelRequested, this, [this](const QString& Token) {
             auto Tab = active(); if (!Tab || Tab->progress_.token_ != Token) return;
             progressOverlay_->SetCancelling(Token);
+            if (Tab->progress_.kind_ == DocumentProgress::Kind::Export) { Tab->pane_->CancelImageExport(); return; }
             if (auto* Cancel = findChild<QAction*>("cancelDocument")) Cancel->trigger();
         });
         connect(progressOverlay_, &DocumentProgressOverlay::DetailRequested, this, [this](const QString& Detail) {
@@ -837,6 +838,10 @@ namespace hc::document
             if (Scope == "explorer") return explorer_ && explorer_->OwnsShortcutFocus(Focus);
             if (Id.startsWith(QLatin1String("workspace."))) return !hosted_ || (Id == QLatin1String("workspace.openFolder") && explorer_);
             if (Id == QLatin1String("view.explorer")) return explorer_ != nullptr;
+            if ((Scope == "image" || Scope.startsWith("image.")) && Tab && Tab->pane_->PickingScene()) return false;
+            // 화질 패널 안에서는 화살표 · Space · 글자 키가 막대와 단추의 것이다.
+            if ((Scope == "image" || Scope.startsWith("image.")) && Within([](QWidget* Widget) { return Widget->objectName() == "imageQualityPanel"; })
+                && !QStringList{"image.upscaleToggle", "image.qualityPanel", "image.export", "image.zoomIn", "image.zoomOut", "image.zoomReset"}.contains(Id)) return false;
             if (Scope == "image" || Scope.startsWith("image.") || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->isAncestorOf(Focus) && !qobject_cast<QLineEdit*>(Focus)
                 && !qobject_cast<QAbstractSpinBox*>(Focus) && !qobject_cast<QComboBox*>(Focus) && Tab->pane_->CanRunViewCommand(Id);
             // SQLite: 작업 창이 포커스 자리(쿼리 편집기 · 그리드 · 스키마 트리)로 범위를 판정한다.
@@ -1377,6 +1382,8 @@ namespace hc::document
         ComicDirection::Instance().ApplyDefault(Views["imageView"].toObject()["comic"].toObject()["rtl"].toBool(
             hc::defaults::edit::ViewValue("imageView/comic/rtl").toBool()));
         const bool Cover = Views["imageView"].toObject()["comic"].toObject()["coverAlone"].toBool(hc::defaults::edit::ViewValue("imageView/comic/coverAlone").toBool());
+        ImageUpscaleSettings::Instance().Reload();
+        ReloadImageAdjustmentPresets();
         const bool ShowWatermark=Views["imageView"].toObject()["watermark"].toObject()["showTool"].toBool(true);
         for (auto *Reader : findChildren<ImageReadingView*>()) {
             if (Reader->State()["cover"].toBool()!=Cover) Reader->SetCover(Cover);
@@ -2061,10 +2068,20 @@ namespace hc::document
         connect(Pane,&DocumentViewPane::PreviewFullScreenRequested,this,[this,Tab]{if(active()==Tab && !Tab->closed_)togglePreviewFullscreen();});
         connect(Pane,&DocumentViewPane::WorkspaceCommandRequested,this,[this,Tab](const QString& Id){
             if(active()!=Tab || Tab->closed_)return;
-            if(Id=="app.settings.rst"){showPreferences();if(preferences_)preferences_->ShowPage(QStringLiteral("rst"));return;}
+            if(Id=="app.settings.rst"||Id=="app.settings.image"){showPreferences();if(preferences_)preferences_->ShowPage(Id.sliced(13));return;}
             if(Id=="app.settings.sqlite"||Id=="app.settings.sqliteKeys"){showPreferences();if(preferences_)preferences_->ShowPage(Id=="app.settings.sqlite"?QStringLiteral("sqlite"):QStringLiteral("sqlite-keys"));return;}
             // 미리보기에 포커스가 있을 때 눌린 창 단축키( 저장 · 새 문서 · 탭 이동 등 ).
             triggerCommand(Id);
+        });
+        // 변환해서 저장: 문서를 읽거나 저장하는 동안에는 그 진행 줄이 먼저다.
+        connect(Pane,&DocumentViewPane::ImageExportProgressed,this,[this,Tab](const DocumentProgress& Progress){
+            const auto Kind=Tab->progress_.kind_;
+            if(Tab->closed_ || (Kind!=DocumentProgress::Kind::None && Kind!=DocumentProgress::Kind::Export))return;
+            Tab->progress_=Progress;refreshProgress(Tab);
+        });
+        connect(Pane,&DocumentViewPane::ImageExportFinished,this,[this,Tab](const QString& Token,const DocumentProgressResult& Result){
+            if(Tab->progress_.token_==Token)Tab->progress_={};
+            if(!Tab->closed_ && progressOverlay_ && Tab==active() && progressOverlay_->CurrentToken()==Token)progressOverlay_->Finish(Token,Result);
         });
         connect(Pane,&DocumentViewPane::HostCommandRequested,this,[this,Tab](const QString& Id){runHostCommand(Tab,Id);});
         // 다른 파일을 열고 그 줄로 간다: 이미 열려 있으면 바로, 여는 중이면 다 읽은 뒤에.

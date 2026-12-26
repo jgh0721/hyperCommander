@@ -10,6 +10,7 @@
 #include "UniqueLibs/document/imageResolution.hpp"
 #include "UniqueLibs/document/imageDecodeCache.hpp"
 #include "UniqueLibs/document/imageColor.hpp"
+#include "UniqueLibs/document/imageQualityMenus.hpp"
 #include "UniqueLibs/document/documentShortcutRegistry.hpp"
 #include "core/AppSettings.h"
 #include "core/ToolbarIcons.h"
@@ -74,6 +75,7 @@ public:
     QSize canvasSize_;
     QPointF tileOrigin_;
     QImage source_;
+    std::function<void(QImage&)> adjust_;
 protected:
     void paintEvent(QPaintEvent* Event) override
     {
@@ -85,7 +87,19 @@ protected:
             const auto Missing=Event->region().subtracted(QRegion(QRectF(tileOrigin_,pixmap().deviceIndependentSize()).toAlignedRect()));
             if(!Missing.isEmpty()) {
                 Painter.save();Painter.setClipRegion(Missing);
-                Painter.drawImage(QRectF(QPointF(),QSizeF(canvasSize_)),source_);
+                if(adjust_) {
+                    // The strip a scroll has just uncovered must not flash without the adjustment.
+                    const auto Bounds=Missing.boundingRect();
+                    QImage Strip(Bounds.size()*devicePixelRatioF(),QImage::Format_RGBA8888_Premultiplied);
+                    Strip.setDevicePixelRatio(devicePixelRatioF());Strip.fill(Qt::transparent);
+                    {
+                        QPainter Copy(&Strip);Copy.translate(-Bounds.topLeft());
+                        Copy.drawImage(QRectF(QPointF(),QSizeF(canvasSize_)),source_);
+                    }
+                    adjust_(Strip);
+                    Painter.drawImage(Bounds.topLeft(),Strip);
+                }
+                else Painter.drawImage(QRectF(QPointF(),QSizeF(canvasSize_)),source_);
                 Painter.restore();
             }
             Painter.drawPixmap(tileOrigin_,pixmap());
@@ -188,6 +202,15 @@ QImageView::QImageView(QWidget* parent)
     setFocusPolicy(Qt::StrongFocus);
     renderTimer_.setSingleShot(true);renderTimer_.setInterval(16);
     connect(&renderTimer_,&QTimer::timeout,this,&QImageView::updateDisplay);
+    connect(&hc::document::ImageUpscaleSettings::Instance(),&hc::document::ImageUpscaleSettings::Changed,this,[this]{
+        // Another device or model may work where the last one failed.
+        upscaleError_.clear();upscaleStop_->request_stop();
+        if(isVisible())updateDisplay();
+        emit viewStateChanged();
+    });
+    // A shorter calculation never shows a message.
+    upscaleTimer_.setSingleShot(true);upscaleTimer_.setInterval(300);
+    connect(&upscaleTimer_,&QTimer::timeout,this,[this]{upscaleSlow_=true;emit viewStateChanged();});
     m_undoStack = new QUndoStack(this);
     m_undoStack->setUndoLimit(2);
     m_slideshowTimer = new QTimer(this);
@@ -227,7 +250,7 @@ QImageView::QImageView(QWidget* parent)
     }
 }
 
-QImageView::~QImageView() { renderStop_->request_stop();previewStop_->request_stop();directoryStop_->request_stop();editStop_->request_stop();stopSlideshow(); }
+QImageView::~QImageView() { renderStop_->request_stop();previewStop_->request_stop();directoryStop_->request_stop();editStop_->request_stop();upscaleStop_->request_stop();stopSlideshow(); }
 
 // ═══════════════════════════════════════════════════════════
 bool QImageView::openImage(const QImage& image, const QString& title)
@@ -238,7 +261,7 @@ bool QImageView::openImage(const QImage& image, const QString& title)
     stopSlideshow();
     directoryStop_->request_stop();++navigationGeneration_;directoryLoading_=false;pendingDirectorySteps_=0;
 
-    deferred_.reset();
+    deferred_.reset();animated_=false;
     m_originalImage = image;
     m_displayImage  = image;
     m_filePath.clear();
@@ -776,21 +799,174 @@ bool QImageView::saveAs(const QString& filePath, const char* format, int quality
 
 void QImageView::setModifiedState(bool modified)
 {
-    ++contentRevision_; renderedKey_.clear();renderError_.clear();renderStop_->request_stop();
+    ++contentRevision_; renderedKey_.clear();renderError_.clear();renderStop_->request_stop();upscaleStop_->request_stop();upscaleError_.clear();
     m_modified = modified;
     emit modifiedChanged(m_modified);
     emit ContentChanged();
 }
 
 // ═══════════════════════════════════════════════════════════
-QImage QImageView::scaledImage() const
+QImage QImageView::baseImage() const
 {
     if(m_displayImage.isNull()||!m_scrollArea)return {};
     auto Request=renderRequest();Request.targetColor_=hc::document::ImageDisplayColorSpace(screen());const auto Key=hc::document::ImageCacheKey(contentRevision_,Request,devicePixelRatioF());
+    if(!upscaledImage_.isNull()&&upscaledKey_==upscaleKey(Key)&&upscaleState(Request)==hc::document::ImageUpscaleState::Pending)return upscaledImage_;
     if(Key==renderedKey_&&!renderedImage_.isNull())return renderedImage_;
     Request.filter_="preview";
     if(hc::document::ImageCacheKey(contentRevision_,Request,devicePixelRatioF())==previewKey_)return previewImage_;
     return m_displayImage;
+}
+QImage QImageView::scaledImage() const { return adjusted(baseImage()); }
+hc::document::ImageAdjustment QImageView::Adjustment() const { return hc::document::WindowImageAdjustment(this); }
+void QImageView::SetAdjustment(const hc::document::ImageAdjustment& Value)
+{
+    const auto Next=Value.Bounded();
+    if(Adjustment()==Next)return;
+    hc::document::SetWindowImageAdjustment(this,Next);
+    updateDisplay();emit viewStateChanged();
+}
+void QImageView::SetCompare(hc::document::ImageCompare Value)
+{
+    if(compare_==Value)return;
+    compare_=Value;updateDisplay();emit viewStateChanged();
+}
+double QImageView::adjustmentScale() const
+{
+    const auto Original=ContentSize();
+    return qMax(devicePixelRatioF(),double(renderRequest().outputSize_.width())/qMax(1,Original.width()));
+}
+QImage QImageView::adjusted(const QImage& Image) const
+{
+    const auto Value=Adjustment();
+    if(Value.IsNeutral()||Image.isNull())return Image;
+    const auto Key=QString::number(Image.cacheKey())+':'+Value.Key();
+    if(Key!=adjustedKey_){auto Copy=Image;Value.Apply(Copy,adjustmentScale(),true);adjustedImage_=Copy;adjustedKey_=Key;}
+    return adjustedImage_;
+}
+QImage QImageView::compared(const QImage& Base,const QImage& Adjusted,const QRect& Tile) const
+{
+    using hc::document::ImageCompare;
+    if(compare_==ImageCompare::Adjusted||Adjustment().IsNeutral())return Adjusted;
+    if(compare_==ImageCompare::Original)return Base;
+    // The line stays in the middle of what is visible.
+    const auto Size=Adjusted.deviceIndependentSize();
+    const double Viewport=m_scrollArea->viewport()->width(),Origin=Tile.x()/devicePixelRatioF();
+    const double Whole=Tile.isEmpty()?Size.width():renderRequest().outputSize_.width()/devicePixelRatioF();
+    const double Middle=(m_fitMode==OriginalSize||!Tile.isEmpty())&&Whole>Viewport?m_scrollArea->horizontalScrollBar()->value()+Viewport/2-Origin:Whole/2-Origin;
+    auto Mixed=Adjusted.copy();
+    QPainter Painter(&Mixed);
+    Painter.setCompositionMode(QPainter::CompositionMode_Source);
+    Painter.setClipRect(QRectF(0,0,Middle,Size.height()));Painter.drawImage(0,0,Base);
+    Painter.setClipping(false);Painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+    const double Half=qMax(1.,qMin(Middle,Size.width()-Middle));
+    const double Top=Tile.isEmpty()?0:qMax(0.,m_scrollArea->verticalScrollBar()->value()-Tile.y()/devicePixelRatioF());
+    hc::document::PaintImageCompareLine(Painter,QRectF(Middle-Half,Top,2*Half,Size.height()-Top));
+    return Mixed;
+}
+hc::document::ImageUpscaleState QImageView::upscaleState(const hc::document::ImageRenderRequest& Request) const
+{
+    using hc::document::ImageUpscaleState;
+    if(!hc::document::ImageUpscaleSettings::Instance().Enabled(false))return ImageUpscaleState::Off;
+    if(animated_)return ImageUpscaleState::Animated;
+    const auto Original=ContentSize();
+    // Rounding to whole pixels is not an enlargement.
+    if(Request.outputSize_.width()<=Original.width()*1.01||Request.outputSize_.height()<=Original.height()*1.01)return ImageUpscaleState::LargeEnough;
+    if(filter_==QLatin1String("pixels"))return ImageUpscaleState::Pixels;
+    if(m_editTool!=None||m_compositeMode||pendingEdit_)return ImageUpscaleState::Editing;
+    return upscaleError_.isEmpty()?ImageUpscaleState::Pending:hc::document::ImageUpscaleErrorState(upscaleError_);
+}
+QString QImageView::upscaleKey(const QString& RenderKey) const
+{
+    const auto& Options=hc::document::ImageUpscaleSettings::Instance().Options();
+    return RenderKey+':'+Options.Key()+':'+Options.device_;
+}
+void QImageView::trackUpscale(bool Waiting)
+{
+    if(Waiting){if(!upscaleTimer_.isActive()&&!upscaleSlow_)upscaleTimer_.start();return;}
+    upscaleTimer_.stop();upscaleSlow_=false;
+}
+void QImageView::startUpscale(hc::document::ImageRenderRequest Request,const QString& Key)
+{
+    trackUpscale(true);
+    if(upscaling_){if(Key!=upscaleRunningKey_)upscaleStop_->request_stop();return;}
+    if(deferred_)return; // The original is on its way.
+    if(!upscaler_)upscaler_=hc::document::ImageUpscaler::Shared();
+    upscaling_=true;upscaleRunningKey_=Key;upscaleStop_=std::make_shared<std::stop_source>();Request.stop_=upscaleStop_->get_token();
+    const auto Revision=contentRevision_;
+    auto* Watcher=new QFutureWatcher<hc::document::ImageUpscaleResult>(this);
+    connect(Watcher,&QFutureWatcherBase::finished,this,[this,Watcher,Key,Revision]{
+        const auto Result=Watcher->result();hc::document::DeleteCompletedImageWork(Watcher);upscaling_=false;
+        if(Result.error_.isEmpty()){upscaledKey_=Key;upscaledImage_=Result.image_;upscaledScale_=Result.scale_;}
+        else if(Result.error_!=QLatin1String("image-upscale-cancelled")&&Result.error_!=QLatin1String("image-render-cancelled")&&Revision==contentRevision_){upscaleError_=Result.error_;trackUpscale(false);}
+        if(!m_displayImage.isNull()&&!pendingEdit_)updateDisplay();
+        emit viewStateChanged();
+    });
+    // The view owns the upscaler; it waits for this job before it goes.
+    Watcher->setFuture(QtConcurrent::run(upscaler_->Pool(),[Upscaler=upscaler_.get(),Request,Dpr=devicePixelRatioF(),Options=hc::document::ImageUpscaleSettings::Instance().Options()]{
+        auto Result=Upscaler->Render(Request,Options);Result.image_.setDevicePixelRatio(Dpr);return Result;
+    }));
+}
+hc::document::ImageQualityStatus QImageView::QualityStatus() const
+{
+    using hc::document::ImageUpscaleState;
+    hc::document::ImageQualityStatus Status;Status.filter_=filter_;
+    if(m_displayImage.isNull()||!m_scrollArea)return Status;
+    const auto Request=renderRequest();
+    Status.source_=ContentSize();Status.output_=Request.outputSize_;Status.upscale_=upscaleState(Request);
+    if(Status.upscale_==ImageUpscaleState::Pending){
+        if(shownUpscaled_==Request.outputSize_&&shownRevision_==contentRevision_){Status.upscale_=ImageUpscaleState::Applied;Status.scale_=upscaledScale_;}
+        else if(upscaleSlow_)Status.upscale_=ImageUpscaleState::Working;
+    }
+    const auto Enlarged=Status.source_*qMax(1,Status.scale_);
+    Status.applied_=hc::document::ImageFilterRegistry::Resolve(filter_,QTransform::fromScale(double(Status.output_.width())/Enlarged.width(),
+        double(Status.output_.height())/Enlarged.height()),Enlarged).label_;
+    return Status;
+}
+QImage QImageView::QualitySample(QSize Size) const
+{
+    const auto Image=Content();if(Image.isNull())return {};
+    const auto Output=QSizeF(renderRequest().outputSize_)/devicePixelRatioF();
+    const auto Viewport=QSizeF(m_scrollArea->viewport()->size());
+    const auto Middle=[](double Whole,double View,int Scroll,int Pixels){return Whole<=View?Pixels/2:qRound((Scroll+View/2)*Pixels/Whole);};
+    QRect Part(QPoint(),Size.boundedTo(Image.size()));
+    Part.moveCenter({Middle(Output.width(),Viewport.width(),m_scrollArea->horizontalScrollBar()->value(),Image.width()),
+                     Middle(Output.height(),Viewport.height(),m_scrollArea->verticalScrollBar()->value(),Image.height())});
+    Part.moveLeft(qBound(0,Part.left(),Image.width()-Part.width()));Part.moveTop(qBound(0,Part.top(),Image.height()-Part.height()));
+    return Image.copy(Part);
+}
+QPointF QImageView::SceneOrigin() const
+{
+    return {double(m_scrollArea->horizontalScrollBar()->value()),double(m_scrollArea->verticalScrollBar()->value())};
+}
+QList<hc::document::ImageSceneSlice> QImageView::SceneSlices(const QRectF& Area) const
+{
+    const auto Pixels=ContentSize();if(m_displayImage.isNull()||Pixels.isEmpty())return {};
+    // The canvas centres the picture when it is smaller than the area around it.
+    const auto Size=QSizeF(renderRequest().outputSize_)/devicePixelRatioF();
+    QRectF Picture(QPointF(m_imageLabel->mapTo(m_scrollArea->viewport(),QPoint())),QSizeF(m_imageLabel->size()));
+    Picture=QRectF(Picture.center()-QPointF(Size.width()/2,Size.height()/2),Size).translated(SceneOrigin());
+    const auto Shown=Picture.intersected(Area);if(Shown.isEmpty())return {};
+    const double X=Pixels.width()/Size.width(),Y=Pixels.height()/Size.height();
+    const auto Offset=Shown.translated(-Picture.topLeft());
+    const QPoint First(qRound(Offset.left()*X),qRound(Offset.top()*Y)),Last(qRound(Offset.right()*X),qRound(Offset.bottom()*Y));
+    const auto Source=QRect(First,Last-QPoint(1,1)).intersected(QRect(QPoint(),Pixels));
+    return Source.isEmpty()?QList<hc::document::ImageSceneSlice>{}:QList<hc::document::ImageSceneSlice>{{0,Source,Shown}};
+}
+void QImageView::ScrollScene(double Distance)
+{
+    auto* Bar=m_scrollArea->verticalScrollBar();Bar->setValue(Bar->value()+qRound(Distance));
+}
+std::function<QImage()> QImageView::ContentReader() const
+{
+    if(deferred_)return [Future=originalFuture()]{return Future.result();};
+    return [Image=m_displayImage]{return Image;};
+}
+void QImageView::showEvent(QShowEvent* Event)
+{
+    QBaseView::showEvent(Event);
+    // Another image of this window may have changed the filter or the adjustment, or the menu the AI setting.
+    if(const auto Filter=hc::document::WindowImageFilter(this);!Filter.isEmpty())SetDisplayFilter(Filter);
+    if(!m_displayImage.isNull()&&!renderTimer_.isActive())renderTimer_.start();
 }
 
 void QImageView::updateDisplay()
@@ -801,7 +977,17 @@ void QImageView::updateDisplay()
     hc::document::ImageTraceSpan DisplayTrace("view.publish");
     auto Request=renderRequest();Request.targetColor_=hc::document::ImageDisplayColorSpace(screen());const auto Key=hc::document::ImageCacheKey(contentRevision_,Request,devicePixelRatioF());
     Request.traceSource_=m_filePath;
-    if(deferred_ && (Request.outputSize_.width()>m_displayImage.width()+1 || Request.outputSize_.height()>m_displayImage.height()+1))requestOriginal();
+    // The reduced copy keeps twice the screen's pixels. Read the original once a larger window has used that up.
+    constexpr double Reserve=hc::document::DisplayDecodeReserve*.75;
+    if(deferred_ && Request.outputSize_.width()*Reserve>m_displayImage.width()+1 && Request.outputSize_.height()*Reserve>m_displayImage.height()+1)requestOriginal();
+    const bool Upscale=upscaleState(Request)==hc::document::ImageUpscaleState::Pending;
+    const auto UpscaledKey=Upscale?upscaleKey(Key):QString{};
+    const bool Upscaled=Upscale&&UpscaledKey==upscaledKey_&&!upscaledImage_.isNull();
+    if(!Upscale){trackUpscale(false);if(upscaling_)upscaleStop_->request_stop();}
+    if(Upscale&&!Upscaled&&shownUpscaled_==Request.outputSize_&&shownRevision_==contentRevision_&&!m_imageLabel->pixmap().isNull()){
+        // Only the visible part moved. The enlarged picture stays until its next part is ready.
+        startUpscale(Request,UpscaledKey);return;
+    }
     displayFinal_=Key==renderedKey_&&!renderedImage_.isNull();
     // A hidden host can initially have a tiny viewport. A failed render belongs
     // to that size/transform, and must not suppress rendering after presentation.
@@ -810,6 +996,7 @@ void QImageView::updateDisplay()
     const auto PreviewKey=hc::document::ImageCacheKey(contentRevision_,PreviewRequest,devicePixelRatioF());
     if(previewing_&&PreviewKey!=previewRunningKey_)previewStop_->request_stop();
     if(rendering_&&Key!=renderRunningKey_)renderStop_->request_stop();
+    if(!Upscaled) {
     const bool NeedsPreview=!Request.sourceToOutput_.isIdentity()
         && qint64(Request.source_.width())*Request.source_.height()>1024*1024;
     if(NeedsPreview&&PreviewKey!=previewKey_&&!previewing_){
@@ -844,20 +1031,38 @@ void QImageView::updateDisplay()
     if(!rendering_&&(!NeedsPreview||PreviewKey==previewKey_)&&Key!=renderedKey_&&renderError_.isEmpty()) {
         renderRunningKey_=Key;
         rendering_=true;renderStop_=std::make_shared<std::stop_source>();auto Work=Request;Work.targetColor_=hc::document::ImageDisplayColorSpace(screen());Work.stop_=renderStop_->get_token();
-        auto* Watcher=new QFutureWatcher<hc::document::ImageRenderResult>(this);
+        struct Rendered { hc::document::ImageRenderResult result_;QString key_;QImage adjusted_; };
+        auto* Watcher=new QFutureWatcher<Rendered>(this);
         connect(Watcher,&QFutureWatcherBase::finished,this,[this,Watcher,Key] {
-            const auto Result=Watcher->result();hc::document::DeleteCompletedImageWork(Watcher);rendering_=false;
+            const auto Done=Watcher->result();const auto& Result=Done.result_;hc::document::DeleteCompletedImageWork(Watcher);rendering_=false;
             if(!m_displayImage.isNull()&&Key==[this]{auto Request=renderRequest();Request.targetColor_=hc::document::ImageDisplayColorSpace(screen());return hc::document::ImageCacheKey(contentRevision_,Request,devicePixelRatioF());}()) {
-                renderError_=Result.error_;renderedKey_=Key;renderedImage_=Result.image_;renderedImage_.setDevicePixelRatio(devicePixelRatioF());
+                renderError_=Result.error_;renderedKey_=Key;renderedImage_=Result.image_;
+                if(!Done.key_.isEmpty()){adjustedKey_=Done.key_;adjustedImage_=Done.adjusted_;}
             }
             updateDisplay();
             emit viewStateChanged();
         });
-        Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Work]{return hc::document::ResampleImage(Work);}));
+        Watcher->setFuture(QtConcurrent::run(imagePool_.get(),[Work,Dpr=devicePixelRatioF(),Value=Adjustment(),Scale=adjustmentScale()]{
+            Rendered Done{hc::document::ResampleImage(Work)};
+            Done.result_.image_.setDevicePixelRatio(Dpr);
+            if(!Value.IsNeutral()&&!Done.result_.image_.isNull()){
+                Done.adjusted_=Done.result_.image_;Value.Apply(Done.adjusted_,Scale);
+                Done.key_=QString::number(Done.result_.image_.cacheKey())+':'+Value.Key();
+            }
+            return Done;
+        }));
     }
     if((Key!=renderedKey_||renderedImage_.isNull())&&(PreviewKey!=previewKey_||previewImage_.isNull()))return;
-    displayFinal_=Key==renderedKey_&&!renderedImage_.isNull();
-    QImage img = scaledImage();
+    }
+    displayFinal_=Upscaled||(Key==renderedKey_&&!renderedImage_.isNull());
+    if(Upscaled){shownUpscaled_=Request.outputSize_;shownRevision_=contentRevision_;trackUpscale(false);}
+    else {
+        shownUpscaled_={};
+        // The filtered picture is on screen first; the enlarged one replaces it.
+        if(Upscale&&displayFinal_)startUpscale(Request,UpscaledKey);
+    }
+    const auto Base=baseImage();
+    QImage img = compared(Base,adjusted(Base),Request.tile_);
     if (img.isNull()) img = m_displayImage;
 
     if (m_compositeMode) {
@@ -879,6 +1084,9 @@ void QImageView::updateDisplay()
         Canvas->canvasSize_=Request.outputSize_/devicePixelRatioF();
         Canvas->tileOrigin_=QPointF(Request.tile_.topLeft())/devicePixelRatioF();
         Canvas->source_=m_displayImage;
+        Canvas->adjust_={};
+        if(const auto Value=Adjustment();!Value.IsNeutral()&&compare_!=hc::document::ImageCompare::Original)
+            Canvas->adjust_=[Value,Scale=adjustmentScale()](QImage& Strip){Value.Apply(Strip,Scale,true);};
         m_scrollArea->setWidgetResizable(false);
         m_imageLabel->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed);
         m_imageLabel->setPixmap(pixmap);
@@ -1722,6 +1930,7 @@ QMenu* QImageView::CreateContextMenu(QWidget* Parent)
         FitGroup->addAction(Action);
     }
     Fit->setEnabled(HasImage);
+    if (HasImage) hc::document::AddImageQualityMenus(Menu, this, [this](const QString& Id) { emit ContextCommand(Id); }, Bindings);
     Menu->addSeparator();
 
     Add(Menu, "imageContext.rotateCw", tr("시계 방향 90°"), "rotate-cw", nullptr, [this] { rotateClockwise(); })->setEnabled(Idle);
@@ -1825,7 +2034,7 @@ bool QImageView::adoptOriginal()
     if(Full.isNull()){renderError_="image-original-decode-failed";return false;}
     deferred_.reset();
     m_displayImage=Full;m_originalImage=std::move(Full);
-    renderStop_->request_stop();previewStop_->request_stop();++contentRevision_;
+    renderStop_->request_stop();previewStop_->request_stop();upscaleStop_->request_stop();++contentRevision_;
     if (!renderTimer_.isActive()) renderTimer_.start();
     emit viewStateChanged();
     return true;
@@ -1858,11 +2067,16 @@ QByteArray QImageView::SerializeContent(const QByteArray& Format,int Quality) co
     return Writer.write(Content())?Bytes:QByteArray{};
 }
 void QImageView::CommitContent() {m_undoStack->setClean();m_modified=false;cleanModified_=false;}
-void QImageView::DisplayAnimationFrame(const QImage& Image){if(Image.isNull()||m_modified||rendering_||pendingEdit_)return;m_displayImage=Image;++contentRevision_;renderStop_->request_stop();renderedKey_.clear();renderError_.clear();updateDisplay();emit imageChanged();}
+void QImageView::DisplayAnimationFrame(const QImage& Image){if(Image.isNull()||m_modified||rendering_||pendingEdit_)return;animated_=true;m_displayImage=Image;++contentRevision_;renderStop_->request_stop();renderedKey_.clear();renderError_.clear();updateDisplay();emit imageChanged();}
+void QImageView::SetQualityFilter(const QString& Id)
+{
+    hc::document::SetWindowImageFilter(this,Id);SetDisplayFilter(Id);
+}
 void QImageView::SetDisplayFilter(const QString& Filter)
 {
     if(Filter!="auto") {bool Found=false;for(const auto& Item:hc::document::ImageFilterRegistry::Filters())Found|=Item.id_==Filter;if(!Found)return;}
-    filter_=Filter;renderError_.clear();renderedKey_.clear();renderStop_->request_stop();updateDisplay();
+    if(filter_==Filter)return;
+    filter_=Filter;renderError_.clear();renderedKey_.clear();shownUpscaled_={};renderStop_->request_stop();upscaleStop_->request_stop();updateDisplay();emit viewStateChanged();
 }
 bool QImageView::ApplyCrop(const QRect& Rect)
 {
@@ -1891,6 +2105,7 @@ bool QImageView::ApplyComposite(const QImage& Image,const QRectF& Rect,double An
 hc::document::ImageRenderRequest QImageView::renderRequest() const
 {
     hc::document::ImageRenderRequest Request;Request.source_=m_displayImage;Request.filter_=filter_;
+    if(deferred_)Request.originalSize_=deferred_->size_;
     const auto Viewport=m_scrollArea->viewport()->size().expandedTo(QSize(1,1));auto Logical=m_displayImage.size();
     switch(m_fitMode) {
     case OriginalSize:Logical=m_displayImage.size()*(m_zoomLevel/100);break;

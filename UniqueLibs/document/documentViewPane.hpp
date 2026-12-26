@@ -7,11 +7,14 @@
 #include "commonLibs/document/documentRecovery.hpp"
 #include "hwpOpenWindow.hpp"
 #include "documentToolPanel.hpp"
+#include "documentProgressOverlay.hpp"
+#include <QPointer>
 #include <QWidget>
 #include <QJsonObject>
 #include <functional>
 #include <optional>
 
+class QHBoxLayout;
 class QToolBar;
 class QMenu;
 class QTimer;
@@ -31,6 +34,14 @@ namespace hc::document
     class RstDocumentView;
     class EpubSourceEditor;
     class ImageReadingView;
+    class ImageQualityPanel;
+    class ImageQualityTarget;
+    class ImageUpscalerKeeper;
+    class ImageExportDialog;
+    class ImageExportJob;
+    struct ImageAdjustment;
+    struct ImageExportOptions;
+    struct ImageExportSource;
     class ImageFramePlayer;
     class PeerCanvas;
     class DocumentViewPane final : public QWidget
@@ -184,6 +195,8 @@ namespace hc::document
         void TextMetricsChanged();
         void OpenRequested(const QString& Path);
         void ArchiveImageStepRequested(int Direction);
+        void ImageExportProgressed(const hc::document::DocumentProgress& Progress);
+        void ImageExportFinished(const QString& Token, const hc::document::DocumentProgressResult& Result);
         // 다른 파일을 열고 그 줄로 간다( reST 개요 · 진단 · 참조 · 미리보기 클릭 ).
         void OpenAtRequested(const QString& Path, int Line);
         // 미리보기 전체 화면을 켜고 끈다( .md · .rst ).
@@ -206,6 +219,7 @@ namespace hc::document
         void EditEpubRequested();
     protected:
         void resizeEvent(QResizeEvent* Event) override;
+        void showEvent(QShowEvent* Event) override;
         bool eventFilter(QObject* Watched, QEvent* Event) override;
     private:
         QWidget* loadingPreview_ = nullptr;
@@ -243,6 +257,26 @@ namespace hc::document
         void buildImageChrome();
         // Image, comic and webtoon share one pane: titles and items follow Kind() (documentViewMenus.cpp).
         void syncImageChrome();
+        // 보기 품질 · AI 업스케일 · 화질 보정: 읽기 뷰와 일반 이미지 뷰 중 보이는 쪽을 다룬다(documentViewQuality.cpp).
+        ImageQualityTarget* qualityTarget() const;
+        void buildQualityPanel();
+        bool qualityPanelShown() const;
+        void showQualityPanel(bool Show);
+        void restoreQualityPanel();
+        bool runQualityCommand(const QString& Id);
+        bool openQualityPicker(const QString& Id, QWidget* Anchor);
+        QHBoxLayout* imageRow_ = nullptr;
+        ImageQualityPanel* qualityPanel_ = nullptr;
+        ImageUpscalerKeeper* upscalerKeeper_ = nullptr;
+        // 변환해서 저장: 창 → 장면 고르기 → 작업. 작업은 다음 이미지로 넘어가도 이어지고 탭을 닫으면 멈춘다.
+        void openExport();
+        void pickScene();
+        void startExport(const QList<ImageExportSource>& Items, const ImageExportOptions& Options, const ImageAdjustment& Adjustment, const QString& Title);
+        QString exportStatus() const;
+        QPointer<ImageExportDialog> exportDialog_;
+        QPointer<ImageExportJob> exportJob_;
+        QString exportToken_;
+        bool exportDone_ = false;
         // EPUB(B) menu, view items and the reader row of the EPUB toolbar (documentViewMenus.cpp).
         void buildEpubChrome(QToolBar* Bar);
         void resetChrome();
@@ -292,6 +326,9 @@ namespace hc::document
         QTimer* slideshow_ = nullptr;
         bool slideshowStep_ = false;
     public:
+        void CancelImageExport();
+        // 장면을 고르는 동안에는 이미지 단축키가 뷰로 가지 않는다.
+        bool PickingScene() const;
         void SetSlideshow(bool Running);
         bool SlideshowRunning() const;
     private:

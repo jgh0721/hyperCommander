@@ -6,6 +6,7 @@
 #include "text/searchHighlightStyle.hpp"
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include "imageUpscaler.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "documentShortcutRegistry.hpp"
 #include "documentRecoveryMaintenance.hpp"
@@ -889,6 +890,32 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         QTimer::singleShot(0, this, RefreshEnvironment);
     }
     auto* ImagePage = Page(tr("이미지 뷰어"), tr("이미지와 코믹 읽기 설정을 관리합니다."));
+    auto* UpscaleCard = Card(ImagePage, tr("AI 업스케일"));
+    const QString UpscaleKey = "documentViews/imageView/upscale/";
+    Check(UpscaleCard, UpscaleKey + "books", tr("만화 · 웹툰에서 사용"));
+    Check(UpscaleCard, UpscaleKey + "images", tr("일반 이미지에서 사용"));
+    Note(UpscaleCard, tr("켜면 원본이 화면에 보일 크기보다 작을 때만 AI로 키운 뒤, 고른 보기 품질로 화면에 맞춥니다. 파일은 바뀌지 않습니다."));
+    {
+        QStringList Names; QVariantList Models;
+        for (const auto& Model : ImageUpscaler::Models()) {
+            const bool Default = Model == hc::defaults::edit::ViewValue("imageView/upscale/model").toString();
+            Names << (Default ? tr("%1 (기본값)").arg(ImageUpscaler::ModelName(Model)) : ImageUpscaler::ModelName(Model)); Models << Model;
+        }
+        Combo(UpscaleCard, UpscaleKey + "model", tr("모델"), Names, Models);
+        Note(UpscaleCard, tr("Anime4K는 빠르고 선이 또렷합니다. waifu2x CUNet은 흑백 만화를 원본에 더 가깝게 되살리지만 느립니다."));
+        Combo(UpscaleCard, UpscaleKey + "scale", tr("업스케일 정도"), {tr("2배"), tr("3배 (기본값)"), tr("4배")}, {2, 3, 4});
+        Note(UpscaleCard, tr("3배와 4배는 2배를 두 번 거쳐, 2배보다 5배쯤 오래 걸립니다."));
+        QStringList Devices{tr("자동 · 가장 빠른 GPU")}; QVariantList Ids{QString()};
+        for (const auto& Device : ImageUpscaler::Devices()) { Devices << Device.name_; Ids << Device.id_; }
+        // 저장한 GPU 가 지금 없어도( 외장 GPU 등 ) 값을 잃지 않는다.
+        if (const auto Saved = settings::UnifiedConfig::Value(base_, {"documentViews", "imageView", "upscale", "device"}).toString(); !Saved.isEmpty() && !Ids.contains(Saved)) {
+            Devices << tr("연결되지 않은 GPU"); Ids << Saved;
+        }
+        Combo(UpscaleCard, UpscaleKey + "device", tr("계산 장치"), Devices, Ids);
+        Note(UpscaleCard, tr("이 컴퓨터에서 쓸 수 있는 GPU가 목록에 나옵니다. GPU가 없으면 waifu2x로 변환해 저장할 때만 CPU를 씁니다."));
+    }
+    Check(UpscaleCard, UpscaleKey + "prefetch", tr("다음 쪽을 미리 키우기"));
+    Check(UpscaleCard, UpscaleKey + "showTool", tr("도구 모음에 표시"));
     auto* ComicCard = Card(ImagePage, tr("코믹"));
     Combo(ComicCard, "documentViews/imageView/comic/rtl", tr("읽기 방향"),
           {tr("왼쪽←오른쪽"), tr("왼쪽→오른쪽")}, {true, false});

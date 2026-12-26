@@ -3,6 +3,8 @@
 #include <src/webp/decode.h>
 #include <png.h>
 #include "imageJpegPreview.hpp"
+#include <algorithm>
+#include <vector>
 #include <QImageIOHandler>
 #include <QImage>
 #include <QColorSpace>
@@ -372,6 +374,8 @@ struct StreamingPreview
     std::unique_ptr<hc::document::JpegStreamPreview> jpeg_;
     WebPIDecoder* webp_ = nullptr;
     int width_ = 0, height_ = 0, nextRow_ = 0, rows_ = 0;
+    // Premultiplied sums of the output row being filled and of the current source row.
+    std::vector<quint64> area_, line_;
     bool largePng_ = false, pngComplete_ = false;
     QIODevice* pixelSink_ = nullptr;
     ~StreamingPreview() {
@@ -391,12 +395,51 @@ struct StreamingPreview
         image_.fill(Qt::transparent);
         return true;
     }
+    // Each output pixel is the area average of the source pixels it covers. Keeping one source pixel
+    // and dropping the rest loses thin lines, and no later display filter can bring them back.
     void acceptRow(int Y,const uchar* Pixels) {
         rows_=Y+1;
-        if(nextRow_>=image_.height() || qint64(nextRow_)*height_/image_.height()!=Y)return;
-        auto* Out=image_.scanLine(nextRow_++);
-        for(int X=0;X<image_.width();++X)
-            std::memcpy(Out+4*X,Pixels+4*(qint64(X)*width_/image_.width()),4);
+        const int Width=image_.width(),Height=image_.height();
+        if(nextRow_>=Height)return;
+        if(Width==width_ && Height==height_) {
+            std::memcpy(image_.scanLine(nextRow_++),Pixels,size_t(Width)*4);
+            return;
+        }
+        // One source pixel spans Width units and one output pixel spans width_ units, so weights are exact integers.
+        area_.resize(size_t(Width)*4);
+        line_.assign(size_t(Width)*4,0);
+        for(int X=0;X<Width;++X) {
+            const qint64 Begin=qint64(X)*width_,End=Begin+width_;
+            const int First=int(Begin/Width),Last=int((End-1)/Width);
+            auto* Sum=line_.data()+size_t(X)*4;
+            const auto Add=[&](int Source,quint64 Weight) {
+                const auto* P=Pixels+qsizetype(Source)*4;
+                const quint64 Alpha=Weight*P[3];
+                Sum[0]+=Alpha*P[0];Sum[1]+=Alpha*P[1];Sum[2]+=Alpha*P[2];Sum[3]+=Alpha;
+            };
+            if(First==Last){Add(First,quint64(width_));continue;}
+            Add(First,quint64(qint64(First+1)*Width-Begin));
+            for(int Source=First+1;Source<Last;++Source)Add(Source,quint64(Width));
+            Add(Last,quint64(End-qint64(Last)*Width));
+        }
+        qint64 Begin=qint64(Y)*Height;
+        const qint64 End=Begin+Height;
+        while(Begin<End && nextRow_<Height) {
+            const qint64 RowEnd=qint64(nextRow_+1)*height_;
+            const auto Weight=quint64(std::min(End,RowEnd)-Begin);
+            for(size_t I=0;I<area_.size();++I)area_[I]+=Weight*line_[I];
+            Begin=std::min(End,RowEnd);
+            if(Begin<RowEnd)break;
+            const auto Total=quint64(width_)*quint64(height_);
+            auto* Out=image_.scanLine(nextRow_++);
+            for(int X=0;X<Width;++X) {
+                auto* Sum=area_.data()+size_t(X)*4;
+                const auto Alpha=Sum[3];
+                for(int C=0;C<3;++C)Out[4*X+C]=Alpha?uchar((Sum[C]+Alpha/2)/Alpha):0;
+                Out[4*X+3]=uchar((Alpha+Total/2)/Total);
+            }
+            std::fill(area_.begin(),area_.end(),0);
+        }
     }
     static void header(png_structp Reader,png_infop Info) {
         auto& S=*static_cast<StreamingPreview*>(png_get_progressive_ptr(Reader));

@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QFuture>
 #include <QJsonObject>
+#include "UniqueLibs/document/imageQuality.hpp"
 #include "UniqueLibs/document/imageResampler.hpp"
 #include <memory>
 #include <stop_token>
@@ -19,7 +20,7 @@
 
 class QMenu;
 
-class QImageView : public QBaseView
+class QImageView : public QBaseView, public hc::document::ImageQualityTarget
 {
     Q_OBJECT
     std::shared_ptr<QThreadPool> imagePool_ = hc::document::ImageWorkerPool();
@@ -41,6 +42,22 @@ public:
     QString RenderError() const { return renderError_; }
     void SetDisplayFilter(const QString& Filter);
     QString DisplayFilter() const { return filter_; }
+    // Screen only: neither editing nor saving uses the adjustment, the comparison or the AI model.
+    bool IsBook() const override { return false; }
+    QString QualityFilter() const override { return filter_; }
+    void SetQualityFilter(const QString& Id) override;
+    hc::document::ImageAdjustment Adjustment() const override;
+    void SetAdjustment(const hc::document::ImageAdjustment& Value) override;
+    hc::document::ImageCompare Compare() const override { return compare_; }
+    void SetCompare(hc::document::ImageCompare Value) override;
+    hc::document::ImageQualityStatus QualityStatus() const override;
+    QImage QualitySample(QSize Size) const override;
+    QWidget* SceneViewport() const override { return m_scrollArea->viewport(); }
+    QPointF SceneOrigin() const override;
+    QList<hc::document::ImageSceneSlice> SceneSlices(const QRectF& Area) const override;
+    void ScrollScene(double Distance) override;
+    /// Reads the current pixels, unsaved edits included, on any thread. A reduced copy waits for the original.
+    std::function<QImage()> ContentReader() const;
     bool ApplyCrop(const QRect& Rect);
     bool ApplyResize(const QSize& Size, const QString& Filter);
     bool ApplyComposite(const QImage& Image, const QRectF& Rect, double Angle);
@@ -145,6 +162,7 @@ protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void showEvent(QShowEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
 
 private:
@@ -186,6 +204,27 @@ private:
     std::optional<bool> editModeChecked_;
     void updateDisplay();
     QImage scaledImage() const;
+    QImage baseImage() const;
+    QImage adjusted(const QImage& Image) const;
+    double adjustmentScale() const;
+    QImage compared(const QImage& Base, const QImage& Adjusted, const QRect& Tile) const;
+    hc::document::ImageCompare compare_ = hc::document::ImageCompare::Adjusted;
+    mutable QString adjustedKey_;
+    mutable QImage adjustedImage_;
+    hc::document::ImageUpscaleState upscaleState(const hc::document::ImageRenderRequest& Request) const;
+    QString upscaleKey(const QString& RenderKey) const;
+    void startUpscale(hc::document::ImageRenderRequest Request, const QString& Key);
+    void trackUpscale(bool Waiting);
+    std::shared_ptr<hc::document::ImageUpscaler> upscaler_;
+    std::shared_ptr<std::stop_source> upscaleStop_ = std::make_shared<std::stop_source>();
+    bool upscaling_ = false, upscaleSlow_ = false, animated_ = false;
+    QString upscaleRunningKey_, upscaledKey_, upscaleError_;
+    QImage upscaledImage_;
+    int upscaledScale_ = 0;
+    // The picture on screen is an enlarged one of this size, and of which content.
+    QSize shownUpscaled_;
+    std::uint64_t shownRevision_ = 0;
+    QTimer upscaleTimer_;
     QPoint toImageCoord(const QPoint& widgetPos) const;
     QPoint toWidgetCoord(const QPoint& imagePos) const;
     QPointF toWidgetCoord(const QPointF& imagePos) const;

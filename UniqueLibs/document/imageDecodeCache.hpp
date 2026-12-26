@@ -162,7 +162,7 @@ namespace hc::document
                                             Input.hash_=Hash.Result();QBuffer Buffer(&Input.bytes_);Buffer.open(QIODevice::ReadOnly);QImageReader Reader(&Buffer);Reader.setAutoTransform(true);
                                             const auto Size=Reader.size();
                                             const auto Original=Reader.effectiveSize();
-                                            const bool Reduced=CanDeferOriginal(Reader.format().toLower()) && SetPreviewScale(Reader,Bounds);
+                                            const bool Reduced=CanDeferOriginal(Reader.format().toLower()) && SetPreviewScale(Reader,Bounds*DisplayDecodeReserve);
                                             const auto Output=Reduced ? Reader.scaledSize() : Size;
                                             if(!Output.isEmpty()&&quint64(Output.width())*quint64(Output.height())<=(256ULL*1024*1024)/8){
                                                 Input.image_=Reader.read();if(Reduced && Input.image_.size()!=Original)Input.originalSize_=Original;

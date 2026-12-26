@@ -22,6 +22,8 @@
 #include "documentThemeAdapter.hpp"
 #include "imageReadingView.hpp"
 #include "imageReadingNavigator.hpp"
+#include "imageExportDialog.hpp"
+#include "imageQualityPanel.hpp"
 #include "imageFramePlayer.hpp"
 #include "documentTextCodec.hpp"
 #include "textContextMenu.hpp"
@@ -142,6 +144,8 @@ namespace hc::document
         Preview->image_=Image;Preview->partial_=Partial;Preview->setProperty("partialImage",Partial);
         loadingPreview_->setGeometry(rect());loadingPreview_->show();loadingPreview_->raise();loadingPreview_->update();
     }
+    // 창 밖에 있던 뷰가 창에 들어오면 그 창에서 열어 둔 화질 패널을 따른다.
+    void DocumentViewPane::showEvent(QShowEvent* Event){QWidget::showEvent(Event);restoreQualityPanel();}
     void DocumentViewPane::resizeEvent(QResizeEvent* Event){QWidget::resizeEvent(Event);if(loadingPreview_)loadingPreview_->setGeometry(rect());if(textLoadingPreview_)textLoadingPreview_->setGeometry(rect());if(openError_)openError_->setGeometry(rect());}
     fm::ui::ErrorPanel* DocumentViewPane::ShowOpenError(const hc::ui::ErrorScreen& Screen)
     {
@@ -223,11 +227,15 @@ namespace hc::document
         if(epubEditor_){delete epubEditor_;epubEditor_=nullptr;}
         if(auto* EditBar=findChild<QToolBar*>("imageEditToolbar"))delete EditBar;
         if(animation_){delete animation_;animation_=nullptr;}
+        if(upscalerKeeper_)upscalerKeeper_->Hold();
+        delete exportDialog_;
+        if(qualityPanel_){delete qualityPanel_;qualityPanel_=nullptr;}
         if(reading_){delete reading_;reading_=nullptr;}
         if(markdown_){delete markdown_;markdown_=nullptr;view_=nullptr;text_=nullptr;}
         if(rst_){delete rst_;rst_=nullptr;view_=nullptr;text_=nullptr;}
         if (canvas_) { delete canvas_; canvas_ = nullptr; }
         if(view_) {delete view_;view_=nullptr;text_=nullptr;pdf_=nullptr;image_=nullptr;}
+        if(imageRow_){delete imageRow_;imageRow_=nullptr;}
         if(toolbar_) {delete toolbar_;toolbar_=nullptr;}
         if(hwp_){delete hwp_;hwp_=nullptr;}
         if(sqlite_){delete sqlite_;sqlite_=nullptr;}
@@ -440,9 +448,9 @@ namespace hc::document
             const auto OriginalActions=toolbar_->actions();
             if (Input.partialImage_)
                 toolbar_->addWidget(new QLabel(tr("손상된 JPEG의 일부만 표시됩니다."), toolbar_));
-            reading_=new ImageReadingView(this);reading_->hide();layout()->addWidget(reading_);
+            reading_=new ImageReadingView(this);reading_->hide();buildQualityPanel();
             // Reading context menu (plan 8.5): 쪽으로 이동… opens the page picker (a dialog in full screen), 전체 화면 toggles it.
-            connect(reading_,&ImageReadingView::WorkspaceCommandRequested,this,&DocumentViewPane::WorkspaceCommandRequested);
+            connect(reading_,&ImageReadingView::WorkspaceCommandRequested,this,[this](const QString& Id){if(!runQualityCommand(Id))emit WorkspaceCommandRequested(Id);});
             connect(reading_,&ImageReadingView::GoToRequested,this,[this]{emit StatusPickerRequested("page");});
             connect(reading_,&ImageReadingView::FullscreenRequested,this,&DocumentViewPane::FullscreenRequested);
             animation_=new ImageFramePlayer(this);connect(animation_,&ImageFramePlayer::Frame,image_,&QImageView::DisplayAnimationFrame);
@@ -500,7 +508,10 @@ namespace hc::document
             for(auto* A:toolbar_->actions())if(A->objectName().startsWith("imageFrame")){toolbar_->removeAction(A);ReadingOptions->addAction(A);}
             const auto AllActions=toolbar_->actions();for(int I=int(ReadingOptionsStart)-2;I<AllActions.size();++I){toolbar_->removeAction(AllActions[I]);ReadingOptions->addAction(AllActions[I]);}
             ReadingOptions->addSeparator();
-            reading_->AddAdjustmentActions(ReadingOptions);
+            {
+                auto* Panel=ReadingOptions->addAction(tr("화질 패널 열기"));Panel->setObjectName("readingQualityPanel");
+                connect(Panel,&QAction::triggered,this,[this]{runQualityCommand(QStringLiteral("image.qualityPanelOpen"));});
+            }
             ReadingOptions->addMenu(reading_->WatermarkMenu(ReadingOptions));
             ReadingOptions->addSeparator();
             
@@ -510,7 +521,7 @@ namespace hc::document
             Edit->setObjectName("imageEditMode");Edit->setProperty("documentIconName","annotation-freetext");
             Edit->setToolTip(tr("이미지 편집 도구모음 표시/숨기기"));Edit->setCheckable(true);Edit->setChecked(ImageEditing);image_->SetEditModeChecked(ImageEditing);
             // Canvas context menu items the view cannot run itself (편집 모드 · 전체 화면).
-            connect(image_,&QImageView::ContextCommand,this,[this,Edit](const QString& Id){if(Id==QLatin1String("image.editMode"))Edit->trigger();else if(Id==QLatin1String("image.fullscreen"))emit FullscreenRequested();});
+            connect(image_,&QImageView::ContextCommand,this,[this,Edit](const QString& Id){if(Id==QLatin1String("image.editMode"))Edit->trigger();else if(Id==QLatin1String("image.fullscreen"))emit FullscreenRequested();else runQualityCommand(Id);});
             if(auto* Button=qobject_cast<QToolButton*>(toolbar_->widgetForAction(Edit)))Button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
             connect(Edit,&QAction::toggled,this,[this,EditToolbar](bool Enabled){
                 EditToolbar->setVisible(Enabled);if(Enabled)SetSlideshow(false);image_->SetEditModeChecked(Enabled);
@@ -543,7 +554,7 @@ namespace hc::document
                 const int Width=hc::ui::InputDialog::getInt(this,tr("출력 크기"),tr("너비"),Current.width(),1,16384,1,&Accepted);if(!Accepted)return;
                 const int Height=hc::ui::InputDialog::getInt(this,tr("출력 크기"),tr("높이"),Current.height(),1,16384,1,&Accepted);if(Accepted)image_->ApplyResize(QSize(Width,Height),image_->DisplayFilter());
             });
-            Filters->hide();connect(Filters,&QComboBox::activated,image_,[this,Filters](int Index){image_->SetDisplayFilter(Filters->itemData(Index).toString());if(reading_)reading_->SetFilter(Filters->itemData(Index).toString());});
+            Filters->hide();connect(Filters,&QComboBox::activated,image_,[this,Filters](int Index){if(auto* Target=qualityTarget())Target->SetQualityFilter(Filters->itemData(Index).toString());});
             connect(reading_,&ImageReadingView::Changed,this,[this,Mode,Rtl,Cover,Split,Auto,Filters,Fit]{
                 if(!!reading_->isHidden()||!reading_->State()["pageCount"].toInt())return;const auto S=reading_->State();
                 const QSignalBlocker B1(Mode),B2(Rtl),B3(Cover),B4(Split),B5(Auto),B6(Filters),B7(Fit);
@@ -566,6 +577,7 @@ namespace hc::document
                     QDir::fromNativeSeparators(readingPath_).compare(Path, Qt::CaseInsensitive) != 0)
                     reading_->OpenPath(readingPath_, readingEntry_);
             }
+            restoreQualityPanel();
         }
         connect(view_,&QBaseView::OpenRequested,this,&DocumentViewPane::OpenRequested);
         connect(view_,&QBaseView::SaveRequested,this,&DocumentViewPane::SaveRequested);
@@ -759,7 +771,8 @@ namespace hc::document
         if(Id.startsWith("rst."))return rst_ && rst_->CanRun(Id);
         if(Id.startsWith("epubEdit.") || Id.startsWith("epubTree.") || Id.startsWith("epubSource."))return IsEpubEditing() && epubEditor_->CanRunCommand(Id);
         // Every image pane owns a reading view; a single image steps through its folder while it is hidden.
-        if(Id=="image.fullscreen" || Id=="image.animation")return image_ != nullptr;
+        if(Id=="image.fullscreen" || Id=="image.animation" || Id=="image.upscaleToggle" || Id=="image.qualityPanel")return image_ != nullptr;
+        if(Id=="image.export")return qualityTarget() && !property("hc.compactPreview").toBool() && !qualityTarget()->QualityStatus().source_.isEmpty();
         if(DocumentShortcutRegistry::ScopeOf(Id) == "image.basic")
             return image_ && reading_ && reading_->isHidden();
         if(Id.startsWith("image."))return image_ && reading_ && (!reading_->isHidden() || ((Id=="image.next" || Id=="image.previous") && !image_->IsEditing()));
@@ -823,6 +836,7 @@ namespace hc::document
         if(Id.startsWith("rst.")){rst_->Trigger(Id);return true;}
         if(Id.startsWith("epubEdit.") || Id.startsWith("epubTree.") || Id.startsWith("epubSource."))return epubEditor_->RunCommand(Id);
         if(Id=="image.animation"){if(auto* Play=findChild<QAction*>("imageAnimation"))Play->trigger();return true;}
+        if(Id=="image.upscaleToggle" || Id=="image.qualityPanel" || Id=="image.export")return runQualityCommand(Id);
         if (Id == "image.slideshow") { SetSlideshow(!SlideshowRunning()); return true; }
         if (Id == "image.basicFitWindow") { image_->setFitMode(QImageView::FitToWindow); return true; }
         if (Id == "image.basicFitWidth") { image_->setFitMode(QImageView::FitWidth); return true; }
@@ -1305,6 +1319,15 @@ namespace hc::document
         const auto Pick = [&](QString Id, QString Text, bool Essential = true, bool Trailing = false, QString Compact = {}, QString Detail = {}) {
             if(Text.isEmpty())return;Fields.append(DocumentStatusField{Id,Text,Compact,Detail,{},Essential,Trailing,true});
         };
+        // The same three fields for an image, a comic and a webtoon.
+        const auto PickQuality = [&] {
+            const auto* Target = qualityTarget();
+            const auto Status = Target->QualityStatus();
+            Pick("resample", ImageFilterStatus(Status), false);
+            Pick("upscale", ImageUpscaleStatus(Status), false);
+            Pick("adjustment", ImageAdjustmentStatus(Target->Adjustment()), false);
+            Pick("exportResult", exportStatus(), true, true);
+        };
         const auto Number = [](qint64 Value) { return QLocale().toString(Value); };
         if (canvas_) {
             const auto &Sheet = canvas_->sheet_;
@@ -1370,6 +1393,7 @@ namespace hc::document
             else Pick("spread",(State["mode"].toInt()==ImageReadingView::Comic?tr("두 쪽"):tr("한 쪽"))+" · "+Direction,true,true,State["rtl"].toBool()?tr("← 읽기"):tr("→ 읽기"));
             const QStringList Fits{tr("원본 크기"),tr("창에 맞춤"),tr("너비 맞춤"),tr("높이 맞춤")};
             Pick("fit",Fits.value(State["fit"].toInt()));
+            PickQuality();
             Add("bookmark",State["bookmark"].toObject().isEmpty()?tr("책갈피 없음"):tr("책갈피 있음"),false);
             const auto PageError = State["pageError"].toString();
             const auto ReaderError = State["error"].toString();
@@ -1384,9 +1408,7 @@ namespace hc::document
             const auto ZoomText=QString::number(image_->displayScalePercent(),'f',0)+" %";
             Pick("fit",ZoomText+" · "+Fits.value(int(image_->fitMode())),true,true,ZoomText);
             Pick("imageMode",tr("일반 이미지"),false);
-            const auto Filter=image_->DisplayFilter();QString FilterText=tr("자동");
-            for(const auto& Item:ImageFilterRegistry::Filters())if(Item.id_==Filter)FilterText=Item.label_;
-            Pick("resample",tr("보기 품질: %1").arg(FilterText),false);
+            PickQuality();
             if(animation_&&animation_->Supported()) {
                 Add("playing",animation_->Playing()?tr("재생 중"):tr("일시정지"),true,{},{},"status.play");
                 if(animation_->CurrentFrame()>=0)Add("frame",animation_->FrameCount()>0?tr("프레임 %1 / %2").arg(animation_->CurrentFrame()+1).arg(animation_->FrameCount()):tr("프레임 %1").arg(animation_->CurrentFrame()+1));
@@ -1542,7 +1564,7 @@ namespace hc::document
             else if(Action=="reading.page")reading_->GoTo(Request["page"].toInt(),Request["relative"].toDouble());
             else if(Action=="reading.next")reading_->Move(1,Request["onePage"].toBool());else if(Action=="reading.previous")reading_->Move(-1,Request["onePage"].toBool());
             else if(Action=="reading.rtl")reading_->SetRightToLeft(Request["enabled"].toBool());else if(Action=="reading.cover")reading_->SetCover(Request["enabled"].toBool());
-            else if(Action=="reading.split")reading_->SetSplit(Request["enabled"].toBool());else if(Action=="reading.adjust")reading_->SetAdjustment(Request["name"].toString(),Request["value"].toDouble());
+            else if(Action=="reading.split")reading_->SetSplit(Request["enabled"].toBool());
             else if(Action=="reading.zoom")reading_->Zoom(Request["factor"].toDouble(1));else if(Action=="reading.volume")reading_->OpenVolume(Request["direction"].toInt(1));
             else if(Action=="reading.gap")reading_->SetGap(Request["value"].toInt());else if(Action=="reading.bookmark")reading_->Bookmark();else if(Action=="reading.openBookmark")reading_->OpenBookmark();else if(Action=="reading.private")reading_->SetPrivate(Request["enabled"].toBool());
             else if(Action=="reading.fit")reading_->SetFit(Request["mode"].toInt());else return Error("reading-command");return {{"accepted",true}};
@@ -1584,7 +1606,13 @@ namespace hc::document
         else if(Action=="pdf.rotate"&&pdf_)pdf_->RotateCurrentPage(static_cast<QPDFView::RotationAngle>(Request["angle"].toInt()));
         else if(Action=="pdf.annotate"&&pdf_){if(!pdf_->AddAnnotation(Request["page"].toInt(),Request["kind"].toString(),QRectF(Request["x"].toDouble(),Request["y"].toDouble(),Request["width"].toDouble(),Request["height"].toDouble()),Request["text"].toString()))return Error("document-pdf-annotation");}
         else if(Action=="image.fit"&&image_){if(reading_&&!reading_->isHidden())reading_->SetFit(Request["mode"].toInt());else image_->setFitMode(static_cast<QImageView::FitMode>(qBound(0,Request["mode"].toInt(),4)));}
-        else if(Action=="image.filter"&&image_){image_->SetDisplayFilter(Request["filter"].toString());if(reading_)reading_->SetFilter(Request["filter"].toString());}
+        else if(Action=="image.filter"&&image_)qualityTarget()->SetQualityFilter(Request["filter"].toString());
+        // {"adjustment": {"contrast": 20}}: the values not named keep their present value.
+        else if(Action=="image.adjust"&&image_){
+            auto Value=qualityTarget()->Adjustment().Json();const auto Changes=Request["adjustment"].toObject();
+            for(auto It=Changes.begin();It!=Changes.end();++It)Value[It.key()]=It.value();
+            qualityTarget()->SetAdjustment(ImageAdjustment::FromJson(Value));
+        }
         else if(Action=="image.rotate"&&image_){if(Request["angle"].toInt()==90)image_->rotateClockwise();else if(Request["angle"].toInt()==-90)image_->rotateCounterClockwise();else return Error("document-image-rotation");}
         else if(Action=="image.flip"&&image_){if(Request["vertical"].toBool())image_->flipVertical();else image_->flipHorizontal();}
         else if(Action=="image.crop"&&image_){if(!image_->ApplyCrop(QRect(Request["x"].toInt(),Request["y"].toInt(),Request["width"].toInt(),Request["height"].toInt())))return Error("document-image-crop");}

@@ -13,6 +13,10 @@
 
 namespace hc::document
 {
+    // A reduced copy keeps this many times the screen's pixels in each direction. The filter the user chose
+    // then makes the last reduction; reading at screen size left it nothing to do.
+    inline constexpr int DisplayDecodeReserve = 2;
+
     inline bool CanDeferOriginal(const QByteArray& Format)
     {
         return Format=="jpeg" || Format=="jpg" || Format=="jp2" || Format=="j2k" || Format=="png";

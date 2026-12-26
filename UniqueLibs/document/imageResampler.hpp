@@ -26,7 +26,11 @@ namespace hc::document
     public:
         static std::vector<ImageFilter> Filters();
         static bool Register(ImageFilter Filter);
-        static ImageFilter Resolve(const QString& Id, const QTransform& Transform, QSize SourceSize = {});
+        // OriginalSize is the size of the same area before a reduced decode. The automatic choice compares
+        // the screen with the original, so reading a smaller copy never turns a reduction into an enlargement.
+        static ImageFilter Resolve(const QString& Id, const QTransform& Transform, QSize SourceSize = {}, QSize OriginalSize = {});
+        // Whether the area is shown larger than the original in Resolve's terms.
+        static bool Enlarges(const QTransform& Transform, QSize SourceSize = {}, QSize OriginalSize = {});
     };
     struct ImageRenderRequest
     {
@@ -42,6 +46,7 @@ namespace hc::document
         bool transparentBoundary_ = false;
         QColorSpace targetColor_;
         QRect sourceRect_; // Source coordinates of a split page; transforms are relative to its origin.
+        QSize originalSize_; // The original size of sourceRect_ when source_ was decoded smaller.
         bool forceScalar_ = false; // Reference path for numerical verification.
     };
     struct ImageRenderResult { QImage image_; QString error_; };
