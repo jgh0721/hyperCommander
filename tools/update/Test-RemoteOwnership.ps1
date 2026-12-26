@@ -43,6 +43,17 @@ try {
         }
         Write-Output "PASS $Case"
     }
+    # A signed package must not be older than the package folder it owns, except a local installation.
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'update-contract.json') -Destination (Join-Path $Temp 'tools/update/update-contract.json') -Force
+    $Since = ((Get-Content (Join-Path $PSScriptRoot 'update-contract.json') -Raw | ConvertFrom-Json).ownership | Where-Object { $_.directories -ccontains 'Addons/WFX/HyperSsh/' }).since
+    foreach ($Build in @(@('older release', '2026.12.24.1', 'OFF', $false), @('local installation', '2026.12.24.1', 'ON', $true), @('first release', $Since, 'OFF', $true))) {
+        & $CMake -DHC_SIGNING_SCRIPT=signed "-DPRODUCT_VERSION=$($Build[1])" "-DHC_LOCAL_INSTALL=$($Build[2])" -P $Check *> (Join-Path $Temp 'cmake.log')
+        if (($LASTEXITCODE -eq 0) -ne $Build[3]) {
+            Get-Content (Join-Path $Temp 'cmake.log')
+            throw "Policy mismatch $($Build[0]) (CMake $LASTEXITCODE)"
+        }
+        Write-Output "PASS $($Build[0])"
+    }
 } finally {
     if (Test-Path -LiteralPath $Temp) { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }

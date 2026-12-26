@@ -68,7 +68,9 @@ function(hc_read_update_ownership)
             if(DIR STREQUAL "${HC_LAYOUT_HyperTagPackage}/" AND SINCE STREQUAL "2026.12.15.1")
                 set(LEAVES hc_tag_core.dll hypertag.json source-lock.json)
             elseif(DIR STREQUAL "${HC_LAYOUT_HyperSshPackage}/" AND SINCE VERSION_GREATER "2026.12.24.1"
-                    AND (NOT HC_SIGNING_SCRIPT OR NOT PRODUCT_VERSION OR NOT SINCE VERSION_GREATER PRODUCT_VERSION))
+                    AND (HC_LOCAL_INSTALL OR NOT HC_SIGNING_SCRIPT OR NOT PRODUCT_VERSION OR NOT SINCE VERSION_GREATER PRODUCT_VERSION))
+                # A published package cannot be older than the paths it owns. A local installation is
+                # built from the work after a release and still has the version of that release.
                 set(LEAVES HyperSsh.dll HyperSsh.json source-lock.json)
             else()
                 message(FATAL_ERROR "Invalid plugin version: ${SINCE}")
