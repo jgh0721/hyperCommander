@@ -64,6 +64,27 @@ int unit()
     M = spec("rename");
     M.insert(4, QCborArray{Path{0, {"x"}}.Fields(), Path{0, {"y"}}.Fields()});
     CHECK(!JobSpec::Parse(Encode(M)));
+    // 압축 파일에 추가: 그 PC의 원본이나 먼저 보낸 임시 폴더 중 하나만 받는다. 압축 안의 폴더도 고를 수 있다.
+    const auto Adding = [&](QCborArray From, QCborMap More) {
+        auto V = header("addArchive");
+        if (!From.isEmpty()) V.insert(4, From);
+        V.insert(5, Path{0, {"a.zip"}, {"sub"}}.Fields());
+        for (auto I = More.cbegin(); I != More.cend(); ++I) V.insert(I.key(), QCborValue(I.value()));
+        return JobSpec::Parse(Encode(V)).has_value();
+    };
+    const QCborArray One{Path{0, {"x"}}.Fields()};
+    CHECK(Adding(One, {}) && Adding(One, {{18, true}}) && Adding({}, {{17, Token}}) && Adding(One, {{6, "skip"}}));
+    CHECK(!Adding({}, {}) && !Adding(One, {{17, Token}}) && !Adding({}, {{17, Token}, {18, true}}) && !Adding({}, {{18, true}}));
+    CHECK(!Adding({}, {{17, "../x"}}) && !Adding({}, {{17, 1}}) && !Adding(One, {{18, 1}}) && !Adding(One, {{10, "zip"}}));
+    for (auto Op : {"copy", "extract", "delete"}) {
+        M = spec(Op);
+        M.insert(18, true);
+        CHECK(!JobSpec::Parse(Encode(M)));
+        M.remove(18);
+        M.remove(4);
+        M.insert(17, Token);
+        CHECK(!JobSpec::Parse(Encode(M)));
+    }
     // 복사하면서 바꿀 이름은 항목이 하나일 때 폴더를 벗어나지 않는 이름만 받는다.
     for (auto Op : {"copy", "move"}) {
         M = spec(Op);

@@ -425,7 +425,9 @@ namespace hc::operations
                 renameRoots_.resize(request_.sources_.size());
                 for (std::size_t Root = 0; auto& Source : request_.sources_) {
                     PlannedItem Item{Source, request_.operation_ == FileOperation::Rename ? request_.destination_ : Child(Source.relativeParent_.empty() ? request_.destination_ : Child(request_.destination_, Source.relativeParent_),
-                        request_.destinationName_.empty() ? EntryLeaf(Source.entry_, request_.destination_) : request_.destinationName_)};
+                        !Source.targetName_.empty() ? Source.targetName_
+                        : request_.destinationName_.empty() ? EntryLeaf(Source.entry_, request_.destination_) : request_.destinationName_)};
+                    Item.replacementName_ = Source.targetName_;
                     Item.root_ = Root++; pending_.push_back(std::move(Item));
                 }
                 if (incrementalDelete_ && request_.confirmDelete_) phase_ = Phase::Confirm;
@@ -3469,7 +3471,7 @@ namespace hc::operations
         if ((!Request.destinationName_.empty() && (!SafeName(Request.destinationName_) || Request.sources_.size() != 1 || Request.selection_
                 || (Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move)))
             || (Request.createParents_ && (Request.operation_ == FileOperation::Delete || (!NativeFileKind(Request.destination_.kind_)
-                && !(RemoteFile(Request.destination_) && Request.destination_.root_.starts_with("hc://")))))
+                && !RemoteFile(Request.destination_))))
             || (Request.deleteMode_ != DeleteMode::Permanent && Request.deleteMode_ != DeleteMode::Recycle)
             || (Request.readOnly_ != ReadOnlyPolicy::Ask && Request.readOnly_ != ReadOnlyPolicy::Allow && Request.readOnly_ != ReadOnlyPolicy::Skip))
             return Error{ErrorCategory::InvalidRequest, "invalid-file-operation-policy"};
@@ -3477,6 +3479,9 @@ namespace hc::operations
             return Error{ErrorCategory::InvalidRequest, "invalid-copy-options"};
         // 상대 폴더는 대상 폴더 아래의 안전한 이름 구간만 허용한다(.. · 절대 경로 · 다른 드라이브 금지).
         for (const auto& Source : Request.sources_) {
+            if (!Source.targetName_.empty() && (!SafeName(Source.targetName_) || !Request.destinationName_.empty()
+                || (Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move)))
+                return Error{ErrorCategory::InvalidRequest, "invalid-operation-source"};
             if (Source.relativeParent_.empty()) continue;
             if ((Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move) || Request.selection_
                 || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb))
@@ -3549,10 +3554,11 @@ namespace hc::operations
             if (Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move)
             {
                 if (!InteractiveDownload && RemoteFile(Source.entry_.locator_) && NativeFileKind(Request.destination_.kind_)
-                    && !WindowsLeaf(Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_))
+                    && !WindowsLeaf(!Source.targetName_.empty() ? Source.targetName_ : Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_))
                     return Error{ErrorCategory::InvalidRequest, "windows-name-invalid"};
                 const auto Target = Child(Source.relativeParent_.empty() ? Request.destination_ : Child(Request.destination_, Source.relativeParent_),
-                    Request.destinationName_.empty() ? EntryLeaf(Source.entry_, Request.destination_) : Request.destinationName_);
+                    !Source.targetName_.empty() ? Source.targetName_
+                    : Request.destinationName_.empty() ? EntryLeaf(Source.entry_, Request.destination_) : Request.destinationName_);
                 if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
                 if (FixedOutputs && !PhasedOutputs && (Source.entry_.directory_ || Matches(Source.entry_.name_, Request.includePattern_)))
                     Job.resourceLanes_.push_back(LaneFor(Target));

@@ -29,6 +29,24 @@ namespace hc::operations
             }
             return false;
         }
+        class CopiedTask final : public IJobTask
+        {
+        public:
+            explicit CopiedTask(std::shared_ptr<const std::vector<ItemOutcome>> Items) : items_(std::move(Items)) {}
+            JobStep Advance(JobStepContext) override
+            {
+                JobStep Step{JobState::Running};
+                const auto End = std::min(items_->size(), next_ + 128);
+                Step.items_.assign(items_->begin() + std::ptrdiff_t(next_), items_->begin() + std::ptrdiff_t(End));
+                next_ = End;
+                if (next_ == items_->size()) Step.next_ = JobState::Completed;
+                return Step;
+            }
+            std::vector<Error> Finalize(JobState) override { return {}; }
+        private:
+            std::shared_ptr<const std::vector<ItemOutcome>> items_;
+            std::size_t next_ = 0;
+        };
         class MoveTask final : public IJobTask
         {
             struct Copied { ItemOutcome outcome_; std::size_t index_; bool preserveDirectory_ = false; std::string destination_; };
@@ -43,16 +61,18 @@ namespace hc::operations
                         Context.publishProgress_ = [this, Publish = Context.publishProgress_](JobProgress Progress) { shareBar(Progress); Publish(Progress); };
                     auto Step = copy_->Advance(Context);
                     if (Step.progress_) { shareBar(*Step.progress_); copiedProgress_ = *Step.progress_; }
-                    if (Step.item_)
-                    {
-                        if (Step.item_->source_)
+                    const auto Keep = [&](const ItemOutcome& Item, std::string Destination) {
+                        if (Item.source_)
                         {
-                            if (Step.item_->status_ == ItemOutcome::Status::Completed && Step.item_->destinationCommitted_)
-                                copied_.push_back({*Step.item_, emitted_, false, Step.progress_ ? Step.progress_->destination_ : std::string{}});
-                            else preserveParents(Step.item_->source_->locator_);
+                            if (Item.status_ == ItemOutcome::Status::Completed && Item.destinationCommitted_)
+                                copied_.push_back({Item, emitted_, false, std::move(Destination)});
+                            else preserveParents(Item.source_->locator_);
                         }
                         ++emitted_;
-                    }
+                    };
+                    if (Step.item_) Keep(*Step.item_, Step.progress_ ? Step.progress_->destination_ : std::string{});
+                    // Only the last of several results has its destination in the progress.
+                    for (const auto& Item : Step.items_) Keep(Item, {});
                     if (Step.next_ == JobState::Completed)
                     {
                         // Preserve this step's committed outcome even when a
@@ -135,7 +155,9 @@ namespace hc::operations
                 Context.operation_.reportProgress_ = [Base = copiedProgress_, Publish = Context.publishProgress_](const OperationContext::Progress& Value) {
                     auto Shown = Base; Shown.phase_ = JobPhase::RemovingSource;
                     Shown.bytesDone_ = Value.bytesDone_; Shown.bytesTotal_ = Value.bytesTotal_;
-                    if (Value.workTotal_.value_or(0))
+                    if (Value.workTotal_.value_or(0) && !Base.workTotal_)
+                    { Shown.workDone_ = Value.workDone_; Shown.workTotal_ = Value.workTotal_; }
+                    else if (Value.workTotal_.value_or(0))
                     {
                         const auto Half = Base.workTotal_ ? *Base.workTotal_ / 2 : *Value.workTotal_;
                         Shown.workTotal_ = Half * 2;
@@ -211,6 +233,24 @@ namespace hc::operations
     {
         if (RequiresGroupResolution(Request.conflict_))
             return Error{ErrorCategory::InvalidRequest,"rule-conflict"};
+        const auto ValidEndpoint = [](const ArchiveMoveEndpoint& Endpoint) {
+            return Endpoint.reader_ && Endpoint.begin_ && Endpoint.root_.kind_ == LocatorKind::Archive && !Endpoint.root_.root_.empty()
+                && !Endpoint.root_.nesting_.empty() && Endpoint.root_.nesting_.size() <= 8 && Endpoint.root_.nesting_.back().entry_ == "/";
+        };
+        if (Request.copied_)
+        {
+            const auto Foreign = [&](const ItemOutcome& Item) {
+                return Item.source_ && (Item.source_->id_.providerId_ != Request.sourceReader_->Id()
+                    || (Request.sourceArchive_ && !SameArchiveContainer(Item.source_->locator_, Request.sourceArchive_->root_)));
+            };
+            if (!Request.sourceReader_ || Request.copied_->empty()
+                || (Request.sourceArchive_ ? !ValidEndpoint(*Request.sourceArchive_) || Request.sourceArchive_->reader_ != Request.sourceReader_ : !Request.sourceWriter_)
+                || std::ranges::any_of(*Request.copied_, Foreign))
+                return Error{ErrorCategory::InvalidRequest, "invalid-move-operation"};
+            JobRequest Job; Job.operation_ = Context; Job.correlationId_ = Request.correlationId_;
+            auto Items = Request.copied_;
+            return PreparedJob{std::move(Job), std::make_unique<MoveTask>(std::move(Request), std::make_unique<CopiedTask>(std::move(Items)))};
+        }
         if (Request.selection_) {
             if (!Request.sources_.empty() || !Request.sourceReader_ || Request.selection_->Provider() != Request.sourceReader_
                 || !Request.selection_->Count() || Request.selection_->Count() > Request.maxEntries_ || Request.selectionRoot_.root_.empty()
@@ -223,10 +263,6 @@ namespace hc::operations
                     Request.sources_ = std::move(Entries); return PrepareMoveOperation(std::move(Request), Operation);
                 }, Limit)};
         }
-        const auto ValidEndpoint = [](const ArchiveMoveEndpoint& Endpoint) {
-            return Endpoint.reader_ && Endpoint.begin_ && Endpoint.root_.kind_ == LocatorKind::Archive && !Endpoint.root_.root_.empty()
-                && !Endpoint.root_.nesting_.empty() && Endpoint.root_.nesting_.size() <= 8 && Endpoint.root_.nesting_.back().entry_ == "/";
-        };
         if (!Request.sourceReader_ || Request.sources_.empty() || !Request.maxEntries_
             || Request.sources_.size() > Request.maxEntries_ || !Request.maxDepth_ || Request.maxDepth_ > 32 || !Request.maxBytes_
             || (Request.sourceArchive_ ? !ValidEndpoint(*Request.sourceArchive_) || Request.sourceArchive_->reader_ != Request.sourceReader_ : !Request.sourceWriter_)

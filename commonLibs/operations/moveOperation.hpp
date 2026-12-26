@@ -21,6 +21,10 @@ namespace hc::operations
         storage::Locator destination_;
         std::shared_ptr<storage::IWritableStorage> destinationWriter_;
         std::optional<ArchiveMoveEndpoint> destinationArchive_;
+        // The outcomes of a copy which already ended elsewhere, for example on the
+        // PC which owns the destination archive. Only the sources of its committed
+        // items are removed; sources_ and the destination are not used.
+        std::shared_ptr<const std::vector<ItemOutcome>> copied_;
         ConflictPolicy conflict_ = ConflictPolicy::Ask;
         bool createParents_ = false;
         std::string destinationName_;

@@ -1030,6 +1030,26 @@ int run(bool Unit)
         Removal.hops_ << "extra.txt";
         CHECK(!Finish(Start("removeArchive", Removal, {}), false));
         CHECK(!Reader->Resolve(*Parse(Uri(*Root) + "/plain.zip!/extra.txt"), {}).get().HasValue());
+        {
+            // Changing one of several packed files needs the password of the archive.
+            CHECK(QDir().mkdir(Dir + "/pair"));
+            for (const auto* Name : {"a.txt", "b.txt"}) {
+                QFile Member(Dir + "/pair/" + Name);
+                CHECK(Member.open(QIODevice::WriteOnly) && Member.write(Name) == 5);
+            }
+            const auto Locked = Path{0, {"locked.7z"}};
+            const auto Holds = [&](const char* Member) { return Reader->Resolve(*Parse(Uri(*Root) + "/locked.7z!/pair/" + Member), {}).get().HasValue(); };
+            CHECK(!Finish(Start("createArchive", Path{0, {"pair"}}, Locked, {{10, "7z"}, {14, QCborMap{{1, 1}, {8, true}, {9, false}}}}), false));
+            CHECK(Holds("a.txt") && Holds("b.txt"));
+            CHECK(!Finish(Start("addArchive", Path{0, {"pair"}}, Locked, {{6, "replace"}}), false));
+            auto Member = Locked;
+            Member.hops_ << "pair/a.txt";
+            CHECK(!Finish(Start("removeArchive", Member, {}), true));
+            CHECK(!Holds("a.txt") && Holds("b.txt"));
+            CHECK(!Finish(Start("extract", Locked, Out, {{6, "replace"}}), false));
+            QFile Rest(Dir + "/out/pair/b.txt");
+            CHECK(Rest.open(QIODevice::ReadOnly) && Rest.readAll() == "b.txt");
+        }
         QTemporaryDir Outside;
         CHECK(Outside.isValid() && !hc::links::Create(Outside.path(), Dir + "/outside", hc::links::Kind::Junction));
         CHECK(Start("extract", Plain, Path{0, {"outside"}}).kind_ == Kind::Error);
@@ -1069,6 +1089,77 @@ int run(bool Unit)
         CHECK(QDir().rmdir(Dir + "/folder/link"));
         CHECK(!Reader->Resolve(*Parse(Uri(*Root) + "/plain.zip!/folder/link/private.txt"), {}).get().HasValue());
         CHECK(!AddResult);
+        {
+            // Files of another PC wait in a folder next to the archive until they are part of it.
+            const auto Number = [] { return QUuid::createUuid().toString(QUuid::WithoutBraces); };
+            const auto Stage = [&](const QString& Id, const char* Action, Path At) {
+                return Call({"job.stage", B, 0, 30000, {{1, At.Fields()}, {2, Action}, {3, Id}}});
+            };
+            const auto Add = [&](QCborArray From, Path To, QCborMap Options) {
+                const auto Id = Number();
+                Options.insert(1, 1);
+                Options.insert(2, Id);
+                Options.insert(3, "addArchive");
+                if (!From.isEmpty()) Options.insert(4, From);
+                Options.insert(5, To.Fields());
+                auto R = Call({"job.submit", B, 0, 30000, {{1, Encode(Options)}}, Id});
+                QDeadlineTimer Limit(20000);
+                while (R.kind_ == Kind::Response && R.Fields().value(3).toInteger() < int(JobState::Completed) && !Limit.hasExpired())
+                    R = Call({"job.follow", B, 0, 30000, {{1, R.Fields().value(1)}, {2, "wait"}, {3, R.Fields().value(2)}}});
+                return R;
+            };
+            const auto State = [](const Frame& R) { return R.kind_ == Kind::Response ? JobState(R.Fields().value(3).toInteger()) : JobState::Failed; };
+            const auto Holds = [&](const char* Member) { return Reader->Resolve(*Parse(Uri(*Root) + "/plain.zip!/" + Member), {}).get().HasValue(); };
+            const auto Left = [&] {
+                return QDir(Dir).entryList({".hc-add-*"}, QDir::Dirs | QDir::Hidden).size() + QDir(T.filePath("history")).entryList({"*.hc-stage"}).size();
+            };
+            auto Writer = MakeWriter(E);
+            const auto Put = [&](Location At, QByteArray Data) {
+                auto File = Writer->BeginWrite(At, {}, {});
+                return File.HasValue() && File.Value()->Append(std::as_bytes(std::span(Data.constData(), size_t(Data.size()))), {}).HasValue()
+                    && File.Value()->Commit({}).HasValue();
+            };
+            const auto Id = Number();
+            const auto Opened = Stage(Id, "open", Plain);
+            const auto Leaf = Opened.Fields().value(1).toString();
+            CHECK(Opened.kind_ == Kind::Response && Leaf == ".hc-add-" + Id && QFileInfo(Dir + '/' + Leaf).isDir());
+            CHECK(GetFileAttributesW(reinterpret_cast<LPCWSTR>((Dir + '/' + Leaf).utf16())) & FILE_ATTRIBUTE_HIDDEN);
+            CHECK(Stage(Id, "open", Plain).Fields().value(1) == Leaf && Left() == 2);
+            for (const auto* Bad : {"", "..", "a/b"}) CHECK(Stage(Bad, "open", Plain).kind_ == Kind::Error);
+            CHECK(Stage(Number(), "list", Plain).kind_ == Kind::Error && Stage(Number(), "open", Path{9, {"x.zip"}}).kind_ == Kind::Error);
+            const auto Folder = *Child(*Root, Leaf.toUtf8());
+            CHECK(Put(*Child(Folder, "sent.txt"), "sent") && Writer->MakeDirectory(*Child(Folder, "sub"), {}).HasValue()
+                && Put(*Child(*Child(Folder, "sub"), "deep.txt"), "deep"));
+            // The folder is in use. It can neither be renamed away nor be deleted.
+            CHECK(!QDir().rename(Dir + '/' + Leaf, Dir + "/moved"));
+            const auto Added = Add({}, Plain, {{17, Id}});
+            CHECK(State(Added) == JobState::Completed && Holds("sent.txt") && Holds("sub/deep.txt"));
+            QStringList Places;
+            for (const auto& Row : Added.Fields().value(15).toArray()) Places << Row.toArray().at(5).toString();
+            CHECK(Places.contains("sent.txt") && Places.contains("sub/deep.txt"));
+            for (int I = 0; I < 50 && Left(); ++I) QThread::msleep(20);
+            CHECK(!Left());
+            const auto Gone = Add({}, Plain, {{17, Id}});
+            CHECK(Gone.kind_ == Kind::Error && Gone.Fields().value(2) == "peer.stage-missing");
+            const auto Unused = Number();
+            CHECK(Stage(Unused, "open", Plain).kind_ == Kind::Response && Put(*Child(*Child(*Root, (".hc-add-" + Unused).toUtf8()), "x"), "x"));
+            CHECK(Stage(Unused, "close", Plain).kind_ == Kind::Response && !Left());
+            // Files and members of the same PC need no such folder.
+            auto Sub = Plain;
+            Sub.hops_ << "sub";
+            CHECK(Extra.open(QIODevice::WriteOnly) && Extra.write("extra") == 5);
+            Extra.close();
+            CHECK(State(Add({Path{0, {"extra.txt"}}.Fields()}, Sub, {})) == JobState::Completed && Holds("sub/extra.txt") && Extra.exists());
+            CHECK(State(Add({Path{0, {"extra.txt"}}.Fields()}, Plain, {{18, true}})) == JobState::Completed && Holds("extra.txt") && !Extra.exists());
+            auto Inner = Plain;
+            Inner.hops_ << "sent.txt";
+            CHECK(State(Add({Inner.Fields()}, Sub, {{18, true}})) == JobState::Completed && Holds("sub/sent.txt") && !Holds("sent.txt"));
+            auto Foreign = Nested;
+            Foreign.hops_ << "link/evil.txt";
+            CHECK(State(Add({Foreign.Fields()}, Sub, {})) == JobState::Completed && Holds("sub/evil.txt"));
+            CHECK(State(Add({Foreign.Fields()}, Sub, {{18, true}})) != JobState::Completed);
+            CHECK(Reader->Resolve(*Parse(Uri(*Root) + "/nested.zip!/link/evil.txt"), {}).get().HasValue());
+        }
         Traffic += Status() - Before;
         qInfo() << "encrypted SSH bytes for archive jobs" << Traffic;
         CHECK(Traffic > 0 && Traffic <= 1000000);

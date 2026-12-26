@@ -20,7 +20,10 @@ namespace hc::remote::panel
     // 명령을 켜거나 끈다. 읽기만 허용해서 끈 명령은 설명 글로 이유를 보이고, 다시 켤 때 원래 글로 되돌린다.
     void EnableCommand(QAction *Command, const QString &Id, bool Enabled, const QString &Denied);
 
-    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial);
+    // Servers를 켜면 연결된 SSH 서버의 폴더도 '이름:/폴더'로 받는다.
+    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial, bool Servers = false);
+    // 대상 칸에서 고른 위치. 이 PC의 폴더면 비어 있다.
+    std::optional<storage::Locator> Chosen(const PcDestination &At);
     QString FolderOnPc(const storage::Locator &At);
     std::optional<storage::Locator> OnPc(const QString &Pc, const QString &Path);
     // 압축 파일 안이면 그 압축 파일이 든 폴더.

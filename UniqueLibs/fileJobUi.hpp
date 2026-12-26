@@ -51,6 +51,9 @@ public:
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false);
     // 다른 PC가 실행할 작업. 진행과 질문은 이 창에서 보이고 파일 내용은 오지 않는다.
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::remote::panel::PeerWork Work, bool ShowForeground = true);
+    // 다른 PC의 압축 파일에 넣을 항목을 이 PC가 먼저 보내는 작업. 보내기는 파일 복사와 같은 설정을 따른다.
+    hc::storage::Result<hc::operations::JobHandle> Submit(hc::remote::panel::PeerWork Work, hc::operations::FileOperationRequest Request,
+        hc::storage::OperationContext Context, bool ShowForeground = true);
     std::shared_ptr<hc::operations::IFileElevationService> ElevationService() const;
     // 삭제·이동·이름 변경 직전에 원본 경로를 알린다. 미리 듣기가 그 파일을 놓도록 쓴다.
     void SetBeforeMutation(std::function<void(const QStringList&)> Hook) { beforeMutation_ = std::move(Hook); }
@@ -70,6 +73,7 @@ public:
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:
+    static void transferSettings(hc::operations::FileOperationRequest& Request, hc::storage::OperationContext& Context);
     hc::storage::Result<hc::operations::JobHandle> track(hc::storage::Result<hc::operations::JobHandle> Submitted,
         hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true);
     void controlAll(hc::operations::JobControl Control);

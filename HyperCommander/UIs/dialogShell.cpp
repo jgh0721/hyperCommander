@@ -1087,7 +1087,7 @@ ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QStri
     summaryText_ = InsideArchive ? tr("압축 파일 안에서 선택한 항목을 꺼냅니다.") : tr("선택한 압축 파일을 대상 폴더에 풉니다.");
     auto* Card = new QWidget(this); auto* Form = new QFormLayout(Card); Form->setContentsMargins(0,0,0,0); Form->setRowWrapPolicy(QFormLayout::WrapLongRows); BodyLayout()->addWidget(Card);
     auto* Sources = new QLabel(Names.mid(0,3).join("\n") + (Names.size()>3 ? tr("\n외 %1개").arg(Names.size()-3) : QString{}), Card); Sources->setTextFormat(Qt::PlainText); Sources->setWordWrap(true); Sources->setToolTip(Names.join("\n")); Sources->setObjectName("hc.archive.extract.sources"); Form->addRow(tr("원본"), Sources);
-    auto* PathRow = new QHBoxLayout; destination_ = new QLineEdit(QDir::toNativeSeparators(Destination), Card); hc::theme::BindCodeFont(destination_); destination_->setObjectName("hc.archive.extract.path"); destination_->setAccessibleName(tr("압축 해제 대상 폴더")); PathRow->addWidget(destination_, 1);
+    auto* PathRow = new QHBoxLayout; destination_ = new QLineEdit(resolve_.path_ && resolve_.path_(Destination, {}).server_ ? Destination : QDir::toNativeSeparators(Destination), Card); hc::theme::BindCodeFont(destination_); destination_->setObjectName("hc.archive.extract.path"); destination_->setAccessibleName(tr("압축 해제 대상 폴더")); PathRow->addWidget(destination_, 1);
     auto* Browse = new fm::ui::Button(tr("찾아보기(&B)"), Card); Browse->setAutoDefault(false); PathRow->addWidget(Browse);
     auto* DestinationLabel = new QLabel(tr("대상 폴더(&D)"), Card); DestinationLabel->setBuddy(destination_); Form->addRow(DestinationLabel, PathRow);
     connect(Browse, &QPushButton::clicked, this, [this] { const auto Path = QFileDialog::getExistingDirectory(this, tr("압축 해제 대상 폴더"), Target().id_.isEmpty() ? this->Destination() : QDir::homePath()); if (!Path.isEmpty()) destination_->setText(QDir::toNativeSeparators(Path)); });
@@ -1102,7 +1102,15 @@ ArchiveExtractDialog::ArchiveExtractDialog(const QStringList& Names, const QStri
         accept();
     });
     auto* Resolved = new hc::qt::ElidedLabel(this); Resolved->setObjectName("hc.archive.extract.resolved"); BodyLayout()->addWidget(Resolved);
-    const auto UpdateResolved = [this, Resolved] { Resolved->SetText(tr("대상: %1").arg(QDir::toNativeSeparators(this->Destination()))); Resolved->setToolTip(tr("상대경로 기준: %1\n해석된 대상: %2").arg((computer_.isEmpty() ? QString() : computer_ + ' ') + QDir::toNativeSeparators(baseDirectory_),QDir::toNativeSeparators(this->Destination()))); };
+    const auto UpdateResolved = [this, Resolved] {
+        const auto At = Target();
+        const auto Shown = At.server_ ? At.Text() : QDir::toNativeSeparators(At.Text());
+        // 서버의 폴더는 '이름:/폴더', 다른 PC의 폴더는 '이름 D:\폴더'로 적는다.
+        const bool Server = !computer_.isEmpty() && baseDirectory_.startsWith('/') && !baseDirectory_.startsWith("//");
+        const auto Base = Server ? computer_ + ':' + baseDirectory_ : (computer_.isEmpty() ? QString() : computer_ + ' ') + QDir::toNativeSeparators(baseDirectory_);
+        Resolved->SetText(tr("대상: %1").arg(Shown));
+        Resolved->setToolTip(tr("상대경로 기준: %1\n해석된 대상: %2").arg(Base, Shown));
+    };
     connect(destination_, &QLineEdit::textChanged, this, UpdateResolved); UpdateResolved();
     auto* Note = new QLabel(tr("원본은 유지합니다. 파일 패턴은 세미콜론으로 구분합니다. 비밀번호가 필요하면 작업 중 입력을 요청합니다."), this); Note->setWordWrap(true); BodyLayout()->addWidget(Note); BodyLayout()->addStretch();
     AcceptButton()->setText(tr("압축 해제(&X)")); connect(destination_, &QLineEdit::textChanged, this, [this] { validate(); });

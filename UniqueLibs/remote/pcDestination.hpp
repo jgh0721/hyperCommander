@@ -12,7 +12,9 @@ namespace hc::remote::panel
     {
         QString id_, name_, path_, error_;
         bool same_ = false;
-        QString Text() const { return name_.isEmpty() ? path_ : name_ + ' ' + path_; }
+        // SSH 연결의 서버. id_는 연결이고 path_는 '/'로 시작한다. 주소 표시줄과 같이 '이름:/폴더'로 적는다.
+        bool server_ = false;
+        QString Text() const { return name_.isEmpty() ? path_ : name_ + (server_ ? ':' : ' ') + path_; }
     };
     struct ResolvePc
     {

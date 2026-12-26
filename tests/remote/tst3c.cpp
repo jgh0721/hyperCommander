@@ -4,6 +4,7 @@
 #include "harness.hpp"
 #include "UniqueLibs/remote/storageRoute.hpp"
 #include "commonLibs/operations/fileOperation.hpp"
+#include "commonLibs/operations/directoryPreparation.hpp"
 #include "commonLibs/operations/writeRecovery.hpp"
 #include <QTemporaryDir>
 #include <QScopeGuard>
@@ -31,6 +32,14 @@ int main(int argc, char **argv)
         for (auto Bad : {"CON", "aux.txt", "lpt1", "a:b", "a/b", "a\\b", "a ", "a.", "a*", "x\nz", "NUL.csv"})
             CHECK(!WindowsLeaf(Bad));
         CHECK(WindowsLeaf("- 한글 ' $()"));
+        // Names of a server that Windows cannot hold still keep their extension and volume number.
+        for (auto [From, To] : std::initializer_list<std::pair<const char *, const char *>>{{"a.7z", "a.7z"}, {"10:30.7z.001", "10_30.7z.001"},
+                 {"a\\b?.zip", "a_b_.zip"}, {"CON", "_CON"}, {"nul.zip", "_nul.zip"}, {"x. .", "x"}, {"..", "_"}, {"", "_"}})
+            CHECK(WindowsName(From) == To && WindowsLeaf(WindowsName(From)));
+        for (auto [From, To] : std::initializer_list<std::pair<const char *, const char *>>{{"sftp://id/a/b", "sftp://id/a"}, {"sftp://id/a/b/", "sftp://id/a"},
+                 {"sftp://id/a", "sftp://id/"}, {"sftp://id/", "sftp://id/"}, {"sftp://id", "sftp://id"}})
+            CHECK(DirectoryPreparation::ParentOf({LocatorKind::Plugin, From}).root_ == To);
+        CHECK(DirectoryPreparation::ParentOf({LocatorKind::Local, "C:\\a"}).root_ == "C:\\");
         auto Hold = Scheduler.TryReadPath(A.root_);
         CHECK(Hold);
         CHECK(FileOperationPath(A.root_).starts_with(FileOperationPath("sftp://id/f") + "\\"));

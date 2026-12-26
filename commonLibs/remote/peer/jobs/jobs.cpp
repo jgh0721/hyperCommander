@@ -49,7 +49,9 @@ std::optional<JobSpec> validate(QCborMap M, QList<Path> Sources, const QByteArra
     // 6 conflict, 7 delete mode, 8 preserveTime, 9 verifySha256, 10 format,
     // 11 preservePaths, 12 separateFolders, 13 includePattern,
     // 14 archive settings, 15 new name of a single copied or moved item,
-    // 16 write every file to the disk before the next one
+    // 16 write every file to the disk before the next one,
+    // 17 take everything from this "job.stage" folder instead of a list of sources,
+    // 18 remove each source once it is in the archive
     static const Rule Rules[] = {
         {"copy", true, true, 1, Maximum, {6, 8, 9, 13, 15, 16}},
         {"move", true, false, 1, Maximum, {6, 8, 9, 13, 15, 16}},
@@ -58,7 +60,7 @@ std::optional<JobSpec> validate(QCborMap M, QList<Path> Sources, const QByteArra
         {"rename", true, false, 1, 1, {}},
         {"mkdir", true, false, 0, 0, {}},
         {"createArchive", true, false, 1, Maximum, {6, 10, 11, 12, 13, 14}},
-        {"addArchive", true, false, 1, Maximum, {6}},
+        {"addArchive", true, true, 0, Maximum, {6, 17, 18}},
         {"removeArchive", false, true, 1, Maximum, {}},
         {"extract", true, true, 1, Maximum, {6, 8, 11, 12, 13, 16}},
         {"hash", false, true, 1, Maximum, {}},
@@ -74,13 +76,15 @@ std::optional<JobSpec> validate(QCborMap M, QList<Path> Sources, const QByteArra
     for (const auto& Source : Sources) if (!R->archiveSource_ && !Source.hops_.isEmpty()) return {};
     if (R->destination_) {
         J.destination_ = Path::Parse(M.take(5).toMap());
-        if (!J.destination_ || !J.destination_->hops_.isEmpty()
+        // Only adding to an archive names a folder inside it.
+        if (!J.destination_ || J.destination_->hops_.size() > (J.op_ == "addArchive" ? 1 : 0)
             || ((J.op_ == "rename" || J.op_ == "mkdir" || J.op_ == "createArchive") && J.destination_->segments_.isEmpty())) return {};
     }
     if (J.op_ == "createArchive" && !M.contains(10)) return {};
+    if (J.op_ == "addArchive" && (Sources.isEmpty() != M.contains(17) || (M.contains(17) && M.contains(18)))) return {};
     for (const auto& K : M.keys()) {
         auto I = K.toInteger();
-        if (I < 6 || I > 16 || !R->keys_.contains(int(I))) return {};
+        if (I < 6 || I > 18 || !R->keys_.contains(int(I))) return {};
         auto V = M.value(K);
         auto S = V.toString();
         switch (I) {
@@ -115,6 +119,9 @@ std::optional<JobSpec> validate(QCborMap M, QList<Path> Sources, const QByteArra
         }
         case 15:
             if (Sources.size() != 1 || !V.isString() || S == "." || S == ".." || !parts({S})) return {};
+            break;
+        case 17:
+            if (!V.isString() || !ValidId(S)) return {};
             break;
         case 13:
             if (S.isEmpty() || S.toUtf8().size() > 1024 || S.split(';').size() > 64) return {};

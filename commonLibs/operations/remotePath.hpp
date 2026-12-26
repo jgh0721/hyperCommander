@@ -79,4 +79,14 @@ namespace hc::operations
         }
         return true;
     }
+    // 서버의 파일 이름을 이 PC에서도 쓸 수 있게 바꾼다. 쓸 수 없는 글자만 '_'로 바꾸므로 확장자와 조각 번호는 남는다.
+    inline std::string WindowsName(std::string Name)
+    {
+        for (auto &C : Name)
+            if (static_cast<unsigned char>(C) < 32 || std::string_view("<>:\"/\\|?*").find(C) != std::string_view::npos)
+                C = '_';
+        while (Name.ends_with('.') || Name.ends_with(' '))
+            Name.pop_back();
+        return WindowsLeaf(Name) ? Name : '_' + Name;
+    }
 } // namespace hc::operations

@@ -16,6 +16,8 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QScopeGuard>
+#include <QSet>
+#include <filesystem>
 
 namespace hc::remote::peer
 {
@@ -31,11 +33,15 @@ QString leaf(const std::string& Value)
     return QDir::fromNativeSeparators(QString::fromStdString(Value)).section('/', -1).left(255);
 }
 
+QString plain(QString Path)
+{
+    if (Path.startsWith("\\\\?\\UNC\\")) return "\\\\" + Path.mid(8);
+    return Path.startsWith("\\\\?\\") ? Path.mid(4) : Path;
+}
+
 QString native(const Resolved& Item)
 {
-    auto Path = Item.actual_;
-    if (Path.startsWith("\\\\?\\UNC\\")) Path = "\\\\" + Path.mid(8);
-    else if (Path.startsWith("\\\\?\\")) Path.remove(0, 4);
+    auto Path = plain(Item.actual_);
     if (!Item.object_) {
         if (!Path.endsWith('\\')) Path += '\\';
         Path += Item.leaf_;
@@ -46,6 +52,75 @@ QString native(const Resolved& Item)
 struct Values
 {
     QCborArray results_;
+};
+
+// Files another PC sends for an archive wait next to that archive, in a hidden
+// folder of its own. The folder goes away with this object, whoever holds it last.
+struct Stage
+{
+    static QString Leaf(const QString& Id) { return ".hc-add-" + Id; }
+
+    static void Clear(const std::wstring& Folder)
+    {
+        std::vector<std::wstring> Names;
+        std::error_code Code;
+        for (std::filesystem::directory_iterator At(Folder, Code), End; !Code && At != End; At.increment(Code))
+            Names.push_back(At->path().native());
+        for (const auto& Name : Names) {
+            const auto Attributes = GetFileAttributesW(Name.c_str());
+            if (Attributes == INVALID_FILE_ATTRIBUTES) continue;
+            if (Attributes & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(Name.c_str(), Attributes & ~FILE_ATTRIBUTE_READONLY);
+            // A link is removed itself. What it points to is not part of the folder.
+            if ((Attributes & FILE_ATTRIBUTE_DIRECTORY) && !(Attributes & FILE_ATTRIBUTE_REPARSE_POINT)) Clear(Name);
+            if (Attributes & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(Name.c_str());
+            else DeleteFileW(Name.c_str());
+        }
+    }
+
+    // False keeps the record, and the next start tries again.
+    static bool Discard(const QString& Path, const QByteArray& Id)
+    {
+        const auto Name = Path.toStdWString();
+        // Fails while anything else, such as another HC, still uses the folder.
+        Handle Folder(CreateFileW(Name.c_str(), DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+        if (!Folder) return GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (paths::identity(Folder.value_, nullptr, true) != Id) return true;
+        for (int Try = 0; Try < 3; ++Try) {
+            Clear(Name);
+            FILE_DISPOSITION_INFO Delete{TRUE};
+            if (SetFileInformationByHandle(Folder.value_, FileDispositionInfo, &Delete, sizeof Delete)) return true;
+        }
+        return false;
+    }
+
+    // Folders left by a process that ended without cleaning up.
+    static void Sweep(const QDir& Records)
+    {
+        for (const auto& Name : Records.entryList({"*.hc-stage"}, QDir::Files | QDir::NoSymLinks)) {
+            QFile File(Records.filePath(Name));
+            if (!File.open(QIODevice::ReadOnly) || File.size() > 1024 * 1024) continue;
+            const auto M = Decode(File.readAll());
+            const bool Old = QFileInfo(File).lastModified().daysTo(QDateTime::currentDateTime()) > 30;
+            File.close();
+            const auto Id = Name.chopped(9);
+            const auto Path = M ? M->value(1).toString() : QString();
+            const bool Known = ValidId(Id) && Path.startsWith("\\\\?\\") && Path.endsWith('\\' + Leaf(Id));
+            if (!Known || Discard(Path, M->value(2).toByteArray()) || Old) File.remove();
+        }
+    }
+
+    ~Stage()
+    {
+        folder_ = Handle();
+        if (path_.isEmpty() || Discard(path_, id_)) QFile::remove(file_);
+    }
+
+    Principal owner_;
+    QString path_, file_;
+    QByteArray id_;
+    Handle folder_; // keeps the folder from being renamed or deleted
+    ULONGLONG alone_ = GetTickCount64(); // since its owner had no connection
 };
 
 struct Measure final : IJobTask
@@ -126,6 +201,7 @@ struct Measure final : IJobTask
 struct BoundTask final : IJobTask
 {
     Checked checked_;
+    std::shared_ptr<Stage> stage_;
     std::unique_ptr<IJobTask> inner_;
     std::optional<storage::Password> password_;
     std::string subject_;
@@ -160,12 +236,14 @@ struct BoundTask final : IJobTask
         inner_.reset();
         password_.reset();
         checked_ = {};
+        stage_.reset();
         return Result;
     }
 };
 
 std::optional<PreparedJob> prepare(const Principal& Who, const std::shared_ptr<policy::Authority>& Auth,
-    const JobSpec& Spec, const QString& Name, std::shared_ptr<Values> Output, remote::Error& Failure, const Jobs::ArchiveFactory& Archives)
+    const JobSpec& Spec, const QString& Name, std::shared_ptr<Values> Output, remote::Error& Failure, const Jobs::ArchiveFactory& Archives,
+    std::shared_ptr<Stage> Folder)
 {
     auto Native = [&](const storage::Error& E) -> std::optional<PreparedJob> {
         auto Code = QString::fromStdString(E.code_);
@@ -180,6 +258,7 @@ std::optional<PreparedJob> prepare(const Principal& Who, const std::shared_ptr<p
     auto Bound = Auth->Check(Who, Spec, &Code);
     if (!Bound) Failure = policy::FileError(Code);
     if (!Bound || Bound->stop_.stop_requested()) return {};
+    if (Folder) Bound->stage_ = plain(Folder->path_);
     auto Op = Spec.op_;
     PreparedJob Job;
     if (Op == "createArchive" || Op == "extract" || Op == "addArchive" || Op == "removeArchive") {
@@ -254,8 +333,11 @@ std::optional<PreparedJob> prepare(const Principal& Who, const std::shared_ptr<p
     if (Op == "copy") Context.fileCopyWorkers_ = 0;
     if (Op == "copy" || Op == "move") Context.fileTransferWorkers_ = 0;
     if (Op == "delete") Context.fileDeleteWorkers_ = 0;
+    // Repacking a protected archive needs its password. The question goes to the other PC.
+    Context.providerInteractions_ = Op == "addArchive" || Op == "removeArchive";
     auto Wrapper = std::make_unique<BoundTask>();
     Wrapper->checked_ = std::move(*Bound);
+    Wrapper->stage_ = std::move(Folder);
     Wrapper->inner_ = std::move(Job.task_);
     Job.task_ = std::move(Wrapper);
     return Job;
@@ -290,6 +372,7 @@ struct Record
 {
     QByteArray peer_, key_, digest_;
     QString operation_, file_;
+    QString stage_; // results name their place in this folder
     qint64 generation_ = 0, sequence_ = 0, completed_ = 0;
     bool acknowledged_ = false;
     std::optional<JobHandle> handle_;
@@ -322,8 +405,15 @@ struct Record
         if (!handle_ || handle_->completion_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return Results;
         const auto& Job = handle_->completion_.get();
         auto Add = [&](const ItemOutcome& Item) {
-            Results.append(QCborArray{leaf(Item.item_), int(Item.status_), Item.destinationCommitted_, Item.sourceRemoved_,
-                Item.error_ ? QString::fromStdString(Item.error_->code_) : QString()});
+            QCborArray Row{leaf(Item.item_), int(Item.status_), Item.destinationCommitted_, Item.sourceRemoved_,
+                Item.error_ ? QString::fromStdString(Item.error_->code_) : QString()};
+            if (!stage_.isEmpty()) {
+                const auto At = storage::ParseLocator(Item.item_);
+                const auto Path = At.HasValue() ? QString::fromStdString(At.Value().root_) : QString();
+                const bool Inside = Path.startsWith(stage_ + '\\') && Path.size() - stage_.size() <= 2048;
+                Row.append(Inside ? QDir::fromNativeSeparators(Path.mid(stage_.size() + 1)) : QString());
+            }
+            Results.append(Row);
         };
         if (Job.outcomes_) {
             auto Page = Job.outcomes_->Read(Offset, 128);
@@ -375,6 +465,8 @@ struct Jobs::State
     std::mutex mutex_;
     QHash<QString, std::shared_ptr<Record>> operations_, ids_;
     QHash<QByteArray, std::shared_ptr<Batches>> batches_;
+    QHash<QString, std::shared_ptr<Stage>> stages_;
+    QHash<QByteArray, QSet<QByteArray>> sessions_;
     struct Delivery final : commands::IExecutor
     {
         bool Post(std::function<void()> Work) override { Work(); return true; }
@@ -449,7 +541,17 @@ struct Jobs::State
                 I = waiting_.erase(I);
             }
             if (Completed) Prune();
+            // The other PC may come back and go on sending. After that the folder is only a leftover.
+            std::vector<std::shared_ptr<Stage>> Left;
+            stages_.removeIf([&](auto I) {
+                const auto& E = *I.value();
+                if (!sessions_.value(E.owner_.peer_).isEmpty() || GetTickCount64() - E.alone_ < 600000) return false;
+                Left.push_back(I.value());
+                return true;
+            });
+            if (!stages_.isEmpty()) Timeout = std::min<DWORD>(Timeout, 60000);
             Guard.unlock();
+            Left.clear();
             for (auto& [Finish, Reply] : Ready) Finish(std::move(Reply));
         }
     }
@@ -475,6 +577,7 @@ struct Jobs::State
     {
         if (directory_.isEmpty() || !QDir().mkpath(directory_)) return;
         QDir Folder(directory_);
+        Stage::Sweep(Folder);
         for (auto Name : Folder.entryList({"*.hc-result"}, QDir::Files | QDir::NoSymLinks)) {
             QFile File(Folder.filePath(Name));
             if (!File.open(QIODevice::ReadOnly) || File.size() > MaxBody) continue;
@@ -518,6 +621,71 @@ struct Jobs::State
         observer_ = std::jthread([this](std::stop_token Stop) { Observe(Stop); });
     }
 
+    void Connect(const Principal& Who, bool Open)
+    {
+        std::lock_guard Lock(mutex_);
+        auto& Sessions = sessions_[Who.peer_];
+        if (Open) { Sessions.insert(Who.session_); return; }
+        Sessions.remove(Who.session_);
+        if (!Sessions.isEmpty()) return;
+        sessions_.remove(Who.peer_);
+        for (auto& E : stages_) if (E->owner_.peer_ == Who.peer_) E->alone_ = GetTickCount64();
+        SetEvent(event_->value_);
+    }
+
+    std::shared_ptr<Stage> Folder(const Principal& Who, const QString& Id) const
+    {
+        const auto E = stages_.value(Id);
+        return E && E->owner_.peer_ == Who.peer_ && E->owner_.key_ == Who.key_ && E->owner_.generation_ == Who.generation_ ? E : nullptr;
+    }
+
+    // Opens or closes the folder that receives files for one archive. The caller
+    // chooses the number, so repeating a request after a lost answer is harmless.
+    std::optional<QCborMap> Prepare(const Principal& Who, const Request& R, const policy::Authority& Auth, remote::Error& Failure)
+    {
+        const auto Id = R.args_.value(3).toString();
+        const auto Action = R.args_.value(2).toString();
+        if (!ValidId(Id) || R.args_.size() != 3 || (Action != "open" && Action != "close") || !observer_.joinable()) return {};
+        const auto Answer = QCborMap{{1, Stage::Leaf(Id)}};
+        std::shared_ptr<Stage> Made;
+        {
+            std::lock_guard Lock(mutex_);
+            const bool Used = stages_.contains(Id);
+            Made = Folder(Who, Id);
+            if (Used && !Made) return {};
+            if (Action == "close") stages_.remove(Id);
+            else if (!Made && stages_.size() >= 64) { Failure = {ErrorCategory::BudgetExceeded, "limit"}; return {}; }
+        }
+        if (Made || Action == "close") return Answer;
+        const auto At = Path::Parse(R.args_.value(1).toMap());
+        DWORD Code{};
+        auto Archive = At ? Auth.Resolve(Who, *At, policy::Intent::Publish, &Code) : std::nullopt;
+        if (!Archive || Archive->directory_) { Failure = policy::FileError(Code); return {}; }
+        Made = std::make_shared<Stage>();
+        Made->owner_ = Who;
+        Made->folder_ = paths::relative(Archive->parent_, Stage::Leaf(Id), FILE_LIST_DIRECTORY | FILE_WRITE_ATTRIBUTES,
+            true, true, nullptr, true, false, false, &Code);
+        if (!Made->folder_) { Failure = policy::FileError(Code); return {}; }
+        FILE_BASIC_INFO Hidden{};
+        Hidden.FileAttributes = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN;
+        SetFileInformationByHandle(Made->folder_.value_, FileBasicInfo, &Hidden, sizeof Hidden);
+        wchar_t Name[32768];
+        const auto Size = GetFinalPathNameByHandleW(Made->folder_.value_, Name, DWORD(std::size(Name)), FILE_NAME_NORMALIZED);
+        if (Size && Size < std::size(Name)) Made->path_ = QString::fromWCharArray(Name, Size);
+        Made->id_ = paths::identity(Made->folder_.value_, nullptr, true);
+        Made->file_ = QDir(directory_).filePath(Id + ".hc-stage");
+        QSaveFile File(Made->file_);
+        const auto Bytes = Encode({{1, Made->path_}, {2, Made->id_}});
+        if (Made->path_.isEmpty() || Made->id_.isEmpty() || !File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) {
+            Failure = {ErrorCategory::Unavailable, "job.history"};
+            return {};
+        }
+        std::lock_guard Lock(mutex_);
+        stages_.insert(Id, Made);
+        SetEvent(event_->value_);
+        return Answer;
+    }
+
     std::optional<QCborMap> Submit(const Principal& Who, const Request& R, std::shared_ptr<policy::Authority> Auth, remote::Error& Failure)
     {
         if (!ValidId(R.operationId_) || !observer_.joinable()) return {};
@@ -547,14 +715,20 @@ struct Jobs::State
             E->Refresh(scheduler_);
             return E->last_;
         };
+        const auto Number = Spec->options_.value(17).toString();
+        std::shared_ptr<Stage> Sent;
         {
             std::lock_guard Lock(mutex_);
             if (operations_.contains(Token)) return Existing(operations_.value(Token));
+            if (!Number.isEmpty() && !(Sent = Folder(Who, Number))) {
+                Failure = {ErrorCategory::NotFound, "peer.stage-missing"};
+                return {};
+            }
         }
         auto Identity = registry_.Active(Who.peer_);
         if (!Identity || Identity->peer_.user_ != Who.key_ || Identity->local_.generation_ != Who.generation_) return {};
         auto E = std::make_shared<Record>();
-        auto Job = prepare(Who, Auth, *Spec, Identity->peer_.name_, E->output_, Failure, archives_);
+        auto Job = prepare(Who, Auth, *Spec, Identity->peer_.name_, E->output_, Failure, archives_, Sent);
         if (!Job) return {};
         auto Stop = Job->request_.operation_.stopToken_;
         std::lock_guard Lock(mutex_);
@@ -566,6 +740,7 @@ struct Jobs::State
         E->key_ = Who.key_;
         E->generation_ = Who.generation_;
         E->file_ = QDir(directory_).filePath(Token + ".hc-result");
+        if (Sent) E->stage_ = plain(Sent->path_);
         E->last_ = {{1, Spec->operationId_}, {2, 0}, {3, int(JobState::Queued)}};
         if (QFileInfo::exists(E->file_) || !E->Save()) return {};
         auto Handle = scheduler_.Submit(std::move(Job->request_), std::move(Job->task_));
@@ -575,6 +750,7 @@ struct Jobs::State
             return {};
         }
         E->handle_ = Handle.Value();
+        stages_.remove(Number);
         SetEvent(event_->value_);
         auto Id = E->handle_->id_;
         E->last_.insert(1, QString::fromStdString(Id));
@@ -594,6 +770,11 @@ struct Jobs::State
         if (!Auth || R.generation_ != Who.generation_ || !Auth->Allows(Who, policy::Right::Read)) return {};
         if (R.op_ == "job.submit") {
             auto Result = Submit(Who, R, Auth, Failure);
+            if (!Result && Reason) *Reason = Failure;
+            return Result;
+        }
+        if (R.op_ == "job.stage") {
+            auto Result = Prepare(Who, R, *Auth, Failure);
             if (!Result && Reason) *Reason = Failure;
             return Result;
         }
@@ -702,7 +883,11 @@ void Jobs::SetArchives(ArchiveFactory Factory) { state_->archives_ = std::move(F
 
 void Jobs::Bind(Options& Config)
 {
-    Config.features_ << "job.submit" << "job.follow";
+    Config.features_ << "job.submit" << "job.follow" << "job.stage";
+    Config.connected_ = [S = state_, Previous = Config.connected_](const Principal& Who, const QString& Address, bool New) {
+        S->Connect(Who, true);
+        if (Previous) Previous(Who, Address, New);
+    };
     Config.defer_ = [S = state_, Previous = Config.defer_](const Principal& Who, const Frame& F,
         std::stop_token Stop, Options::Publish Emit, Options::Finish Finish) {
         auto R = Request::Parse(F.Fields());
@@ -713,7 +898,7 @@ void Jobs::Bind(Options& Config)
     Config.execute_ = [S = state_, Previous = Config.execute_](const Principal& Who, const QString& Channel,
         const Frame& F, std::stop_token Stop, const Options::Publish& Emit) {
         auto R = F.kind_ == Kind::Request ? Request::Parse(F.Fields()) : std::nullopt;
-        if (R && (R->op_ == "job.submit" || R->op_ == "job.follow")) {
+        if (R && (R->op_ == "job.submit" || R->op_ == "job.follow" || R->op_ == "job.stage")) {
             auto Reason = policy::FileError(0);
             if (auto Values = S->Run(Who, *R, &Reason)) return Frame{Kind::Response, F.request_, 0, 0, Encode(*Values)};
             return Frame{Kind::Error, F.request_, 0, 0, Encode(Reason.Fields())};
@@ -722,6 +907,7 @@ void Jobs::Bind(Options& Config)
     };
     Config.closed_ = [S = state_, Previous = Config.closed_](const Principal& Who) {
         if (Previous) Previous(Who);
+        S->Connect(Who, false);
         std::lock_guard Guard(S->mutex_);
         S->batches_.removeIf([&](auto I) { return I.key().startsWith(Who.session_); });
     };

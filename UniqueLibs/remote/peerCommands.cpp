@@ -82,15 +82,64 @@ namespace hc::remote::panel
         return First ? Within(*First, Path, {}) : std::nullopt;
     }
 
-    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial)
+    namespace
+    {
+        QJsonObject connections() { return hc::settings::AppSettings().CommittedObject()["connections"].toObject(); }
+        bool onServer(const storage::Locator &At) { return IsRemote(At) && !IsPeer(At); }
+
+        // '이름:/폴더', 또는 서버의 폴더에서 시작한 작업이면 '/폴더'와 그 폴더 기준의 상대 경로.
+        std::optional<PcDestination> serverFolder(const QString &Text, const storage::Locator &Source, const storage::Locator &Initial)
+        {
+            const auto Section = connections();
+            const auto Matches = Aliases(Text, Section);
+            const bool Here = onServer(Source);
+            const bool Drive = Text.size() > 1 && Text[1] == ':';
+            if (Matches.isEmpty() && (!Here || Text.trimmed().isEmpty() || Drive || Text.contains(":/") || Text.startsWith("//")))
+                return {};
+            PcDestination Result;
+            Result.server_ = true;
+            Result.id_ = Matches.isEmpty() ? Id(Source) : Matches.firstKey();
+            // 이름이 같은 연결이 여럿이면 지금 보는 서버를 고른다.
+            for (const auto &At : {Source, Initial})
+                if (onServer(At) && Matches.contains(Id(At)))
+                    Result.id_ = Id(At);
+            Result.name_ = Profile(Section, Result.id_)["name"].toString();
+            const auto Folder = Matches.isEmpty() ? Text : Text.mid(Text.indexOf(":/") + 1);
+            const auto Base = Matches.isEmpty() ? std::optional(Outside(Source)) : ParsePath("sftp://" + Result.id_ + '/');
+            const auto Target = Base ? Within(*Base, Folder, Section) : std::nullopt;
+            if (!Target)
+                Result.error_ = QObject::tr("서버의 폴더를 '%1:/폴더'처럼 입력하세요.").arg(Result.name_);
+            else if (Sessions::Shared().Status(Result.id_) != State::Ready)
+                Result.error_ = QObject::tr("%1에 연결되어 있지 않습니다. 먼저 연결하세요.").arg(Result.name_);
+            if (Target)
+                Result.path_ = Label(*Target, Section, true).mid(Result.name_.size() + 1);
+            return Result;
+        }
+    } // namespace
+
+    std::optional<storage::Locator> Chosen(const PcDestination &At)
+    {
+        if (At.id_.isEmpty())
+            return {};
+        if (!At.server_)
+            return OnPc(At.id_, At.path_);
+        const auto Top = ParsePath("sftp://" + At.id_ + '/');
+        return Top ? Within(*Top, At.path_, connections()) : std::nullopt;
+    }
+
+    ResolvePc DestinationResolver(const storage::Locator &Source, const storage::Locator &Initial, bool Servers)
     {
         const auto From = IsPeer(Source) ? Id(Source) : QString();
         const auto Current = IsPeer(Initial) ? Id(Initial) : From;
         ResolvePc Resolver;
-        Resolver.path_ = [From, Current](const QString &Input, const QString &Native) {
+        Resolver.path_ = [From, Current, Source, Initial, Servers](const QString &Input, const QString &Native) {
             PcDestination Result;
             Result.path_ = Native;
             const auto Text = QDir::fromNativeSeparators(Input);
+            // 서버의 맨 위 폴더를 기준으로 한 상대 경로는 이 PC의 네트워크 경로처럼 풀릴 수 있어 서버부터 본다.
+            if (Servers && (Native.isEmpty() || (onServer(Source) && !QDir::isAbsolutePath(Text))))
+                if (auto Server = serverFolder(Text, Source, Initial))
+                    return *Server;
             std::optional<Location> Target;
             if (!Native.isEmpty()) {
                 if (From.isEmpty() || QDir::isAbsolutePath(Text)) return Result;
@@ -100,7 +149,8 @@ namespace hc::remote::panel
             }
             if (!Target || Target->kind_ != storage::LocatorKind::Plugin || Path(*Target).section('/', 3, 3).isEmpty()) {
                 Result.path_.clear();
-                Result.error_ = QObject::tr("내 PC는 D:\\폴더, 다른 PC는 등록한 이름과 경로를 함께 입력하세요. 예: 작업실 PC D:\\폴더");
+                Result.error_ = Servers ? QObject::tr("내 PC는 D:\\폴더, 다른 PC는 '작업실 PC D:\\폴더', 서버는 '빌드 서버:/폴더'처럼 입력하세요.")
+                    : QObject::tr("내 PC는 D:\\폴더, 다른 PC는 등록한 이름과 경로를 함께 입력하세요. 예: 작업실 PC D:\\폴더");
                 return Result;
             }
             Result.id_ = Id(*Target);
@@ -113,7 +163,8 @@ namespace hc::remote::panel
         // 패널을 열지 않고 입력한 PC는 권한을 처음 확인하는 동안 수락을 보류한다.
         Resolver.check_ = [Pending = std::make_shared<QMap<QString, bool>>()](const QString &Key, QObject *Owner, std::function<void()> Refresh) -> QString {
             auto &Connections = Sessions::Shared();
-            if (Key.isEmpty() || !Connections.links_.value(Key).features_.isEmpty()) return {};
+            if (Key.isEmpty() || !Connections.links_.value(Key).features_.isEmpty()
+                || !Profile(connections(), Key).isEmpty()) return {};
             if (Pending->value(Key)) return QObject::tr("%1에 연결할 수 없습니다. 연결 상태를 확인하세요.").arg(PcLabel(Key));
             if (!Pending->contains(Key)) {
                 Pending->insert(Key, false);

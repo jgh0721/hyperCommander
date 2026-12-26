@@ -214,7 +214,7 @@ struct Receiver::State
         else for (const auto& F : config_.features_) {
             if (!Record->local_.terminal_ && permits(Terminal, F)) continue;
             if (!Record->local_.manage_ && (F == "fs.write" || F == "fs.copy" || F == "fs.rename"
-                || F == "fs.attrs" || F == "edit.patch" || F == "admin.approve")) continue;
+                || F == "fs.attrs" || F == "edit.patch" || F == "job.stage" || F == "admin.approve")) continue;
             if (Features().contains(F) && F != "exec") G.features_ << F;
         }
         return {{1, true}, {3, QCborArray::fromStringList(G.features_)}, {4, Reverse}, {5, G.generation_}};

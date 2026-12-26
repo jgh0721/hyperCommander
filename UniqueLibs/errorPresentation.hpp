@@ -185,6 +185,12 @@ namespace hc::ui
             Set(ErrorKind::LimitExceeded, QObject::tr("다른 PC에서 실행하는 작업은 한 번에 16,384개까지 고를 수 있습니다."), QObject::tr("나누어 선택한 뒤 다시 실행하세요."));
         else if (Code == "peer.job-missing")
             Set(ErrorKind::NotFound, QObject::tr("그 PC에 이 작업의 기록이 없어 결과를 확인할 수 없습니다."), QObject::tr("대상 폴더를 열어 결과를 확인하세요. 자동으로 다시 실행하지 않습니다."));
+        else if (Code == "peer.stage-missing")
+            Set(ErrorKind::NotFound, QObject::tr("연결이 오래 끊겨 그 PC가 받던 파일을 지웠습니다. 압축 파일은 바뀌지 않았습니다."), QObject::tr("다시 연결한 뒤 처음부터 실행하세요."));
+        else if (Code == "peer.move-source-kept")
+            Set(ErrorKind::Unavailable, QObject::tr("압축 파일에는 추가했지만 도중에 HC가 종료되어 원본을 지우지 못했습니다."), QObject::tr("압축 파일을 확인한 뒤 원본을 직접 지우세요."));
+        else if (Code == "peer.archive-nested")
+            Set(ErrorKind::Unsupported, QObject::tr("다른 PC에서는 압축 파일 안에 든 압축 파일에 추가하거나 옮길 수 없습니다."), QObject::tr("안쪽 압축 파일을 먼저 밖으로 꺼내세요."));
         else if (Code == "save.publication-unconfirmed")
             Set(ErrorKind::Unavailable, QObject::tr("작업 도중 그 PC의 HyperCommander가 종료되어 결과를 확인할 수 없습니다."), QObject::tr("대상 폴더를 열어 결과를 확인하세요. 자동으로 다시 실행하지 않습니다."));
         else if (Code == "admin.required")

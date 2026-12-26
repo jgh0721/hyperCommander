@@ -26,6 +26,7 @@ add_custom_command(TARGET hc_remote_10b_tests POST_BUILD
 target_link_libraries(hc_remote_10b_tests PRIVATE hc_peer_archive hc_wcx_backend)
 target_sources(hc_remote_10b_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/UniqueLibs/archiveExtractJob.cpp
+    ${PROJECT_SOURCE_DIR}/commonLibs/operations/moveOperation.cpp
     ${PROJECT_SOURCE_DIR}/UniqueLibs/wcxStorage.cpp
     ${PROJECT_SOURCE_DIR}/UniqueLibs/wcxMutation.cpp
     ${PROJECT_SOURCE_DIR}/UniqueLibs/nativeMaterializer.cpp

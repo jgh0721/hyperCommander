@@ -482,7 +482,7 @@ namespace hc::remote
                     }
                     const bool Compare = R->op_ == "compare" && B->features_.contains("compare") && !R->id_.isEmpty()
                         && (P.role_ == "hc" || P.role_ == "compare" || P.role_ == "cli");
-                    bool PeerJob = R->op_ == "job.submit" || R->op_ == "job.follow" || R->op_ == "peer.status"
+                    bool PeerJob = R->op_ == "job.submit" || R->op_ == "job.follow" || R->op_ == "job.stage" || R->op_ == "peer.status"
                         || R->op_ == "shell" || R->op_ == "shell.resume" || R->op_ == "shell.build" || R->op_ == "admin.approve";
                     // A document window follows its own build but never types into a shell.
                     const auto Step = R->args_.value(2).toString();

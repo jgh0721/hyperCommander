@@ -22,7 +22,7 @@ struct JobSpec
     QString operationId_, op_;
     QList<Path> sources_;
     std::optional<Path> destination_;
-    QCborMap options_; // keys 6..16 of the v1 map
+    QCborMap options_; // keys 6..18 of the v1 map
     QByteArray digest_;
     bool Valid() const;
     static std::optional<JobSpec> Parse(const QByteArray& Body);

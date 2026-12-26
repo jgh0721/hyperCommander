@@ -9,6 +9,7 @@
 #include "scratchSession.hpp"
 #include <QStorageInfo>
 #include <QTemporaryDir>
+#include <QHash>
 #include <QSet>
 #include <QDir>
 #include <QFileInfo>
@@ -101,7 +102,8 @@ public:
             }
             request_.selection_.reset();
         }
-        if (!received_ && request_.sourceRoot_.root_.starts_with("hc://")) return receive(std::move(Context));
+        // 서버와 다른 PC의 압축 파일은 이 PC로 받은 뒤 푼다.
+        if (!received_ && (RemoteFile(request_.sourceRoot_) || request_.sourceRoot_.root_.starts_with("hc://"))) return receive(std::move(Context));
         if (!protectedPaths_) {
             auto Paths = std::make_shared<std::set<std::string>>();
             for (const auto& Input : request_.archives_) {
@@ -225,10 +227,15 @@ public:
     }
 private:
     JobStep failed(Error Error) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Error); return Step; }
+    // 서버에는 대소문자만 다른 파일이 함께 있을 수 있다. 조각을 찾을 때는 확장자의 대소문자만 무시한다.
+    static QString fold(const QString& Name, bool Server) {
+        const auto Dot = Server ? Name.lastIndexOf('.') : 0;
+        return Dot < 0 ? Name : Name.left(Dot) + Name.mid(Dot).toCaseFolded();
+    }
     // 한 번에 고른 조각은 한 세트로 묶는다. 다른 압축 파일의 조각은 받지 않는다.
-    static QString volumeKey(const QString& Name) {
+    static QString volumeKey(const QString& Name, bool Server) {
         const auto Volume = plugins::ParseArchiveVolumeName(Name);
-        return (Volume.firstName_.isEmpty() ? Name : Volume.firstName_).toCaseFolded();
+        return fold(Volume.firstName_.isEmpty() ? Name : Volume.firstName_, Server);
     }
     JobStep receive(JobStepContext Context) {
         if (!stage_) {
@@ -253,16 +260,31 @@ private:
             }
             stage_ = std::make_unique<QTemporaryDir>(scratch::Session::Current().Template("archive-extract"));
             if (!stage_->isValid()) return failed({ErrorCategory::Unavailable, "archive-create-staging-directory"});
-            QSet<QString> Sets;
+            // 세트마다 번호를 붙인다. 서버에서 받은 세트는 번호 폴더에 따로 두어, 이 PC에서 쓸 수 있게 바꾼 이름이 겹치지 않게 한다.
+            const bool Server = Sftp(Archives.front().entry_.locator_);
+            QHash<QString, qsizetype> Sets;
+            std::vector<QString> Keys;
+            const auto Place = [&](OperationSource& Source, const QString& Key) {
+                if (!Server) return;
+                Source.relativeParent_ = std::to_string(Sets.value(Key));
+                Source.targetName_ = WindowsName(Source.entry_.name_);
+            };
+            QSet<QString> Seen;
             bool Siblings = false;
-            for (const auto& Source : Archives) {
+            for (auto& Source : Archives) {
                 const auto& E = Source.entry_;
-                if (E.directory_ || !RemoteFile(E.locator_) || (E.attributes_ & 0x400) || !WindowsLeaf(E.name_))
+                if (Server && (E.attributes_ & 0x400)) return failed({ErrorCategory::Unsupported, "reparse-entry-denied"});
+                if (E.directory_ || !RemoteFile(E.locator_) || (E.attributes_ & 0x400) || (!Server && !WindowsLeaf(E.name_)))
                     return failed({ErrorCategory::InvalidRequest, "extract-native-archive-file-required"});
                 const auto Name = QString::fromStdString(E.name_);
-                const auto Key = volumeKey(Name);
-                Siblings |= plugins::IsArchiveVolumeName(Name) || Key.endsWith(".zip") || Key.endsWith(".zipx") || Key.endsWith(".rar");
-                Sets.insert(Key);
+                // x.zip과 x.ZIP은 서로 다른 압축 파일이다.
+                const auto Key = Seen.contains(fold(Name, Server)) ? Name : volumeKey(Name, Server);
+                Seen.insert(fold(Name, Server));
+                const auto Kind = Key.toCaseFolded();
+                Siblings |= plugins::IsArchiveVolumeName(Name) || Kind.endsWith(".zip") || Kind.endsWith(".zipx") || Kind.endsWith(".rar");
+                if (!Sets.contains(Key)) Sets.insert(Key, Sets.size());
+                Keys.push_back(Key);
+                Place(Source, Key);
             }
             FileOperationRequest Copy;
             Copy.sources_ = Archives;
@@ -271,29 +293,31 @@ private:
                 const auto Folder = DirectoryPreparation::ParentOf(Archives.front().entry_.locator_);
                 auto Cursor = Reader->Enumerate(Folder, Context.operation_).get();
                 if (!Cursor.HasValue()) return failed(Cursor.Failure());
-                QSet<QString> Seen;
-                for (const auto& Input : Archives) Seen.insert(QString::fromStdString(Input.entry_.name_).toCaseFolded());
                 for (;;) {
                     auto Page = Cursor.Value()->Next(256, Context.operation_).get();
                     if (!Page.HasValue()) return failed(Page.Failure());
                     for (auto& E : Page.Value().entries_) {
-                        const auto Name = QString::fromStdString(E.name_).toCaseFolded();
+                        const auto Name = fold(QString::fromStdString(E.name_), Server);
                         if (E.directory_ || Seen.contains(Name)) continue;
                         const auto Volume = plugins::ParseArchiveVolumeName(Name);
-                        if (!Sets.contains(volumeKey(Name)) && (Volume.alternateName_.isEmpty() || !Sets.contains(Volume.alternateName_.toCaseFolded()))) continue;
-                        if ((E.attributes_ & 0x400) || !WindowsLeaf(E.name_) || Copy.sources_.size() >= Context.operation_.EnumerationLimit())
+                        auto Key = volumeKey(Name, Server);
+                        if (!Sets.contains(Key)) Key = Volume.alternateName_.isEmpty() ? QString() : fold(Volume.alternateName_, Server);
+                        if (!Sets.contains(Key)) continue;
+                        if ((E.attributes_ & 0x400) || (!Server && !WindowsLeaf(E.name_)) || Copy.sources_.size() >= Context.operation_.EnumerationLimit())
                             return failed({ErrorCategory::InvalidRequest, "extract-unsafe-member"});
                         Seen.insert(Name);
                         Copy.sources_.push_back({std::move(E), Reader, {}});
+                        Place(Copy.sources_.back(), Key);
                     }
                     if (Page.Value().end_) break;
                     if (Page.Value().entries_.empty()) return failed({ErrorCategory::Unavailable, "extract-list-no-progress"});
                 }
-                Sets.clear();
-                std::erase_if(Archives, [&](const auto& Source) {
-                    const auto Key = volumeKey(QString::fromStdString(Source.entry_.name_));
-                    if (Sets.contains(Key)) return true;
-                    Sets.insert(Key); return false;
+                QSet<QString> Kept;
+                std::size_t At = 0;
+                std::erase_if(Archives, [&](const auto&) {
+                    const auto& Key = Keys[At++];
+                    if (Kept.contains(Key)) return true;
+                    Kept.insert(Key); return false;
                 });
             }
             auto Free = QStorageInfo(stage_->path()).bytesAvailable();
@@ -323,7 +347,8 @@ private:
         if (!Errors.empty()) return failed(Errors.front());
         auto Reader = MakeNativeReadProvider(LocatorKind::Local);
         for (auto& Input : request_.archives_) {
-            const auto Path = stage_->filePath(QString::fromStdString(Input.entry_.name_)).toStdString();
+            const auto Name = QString::fromStdString(Input.targetName_.empty() ? Input.entry_.name_ : Input.relativeParent_ + '/' + Input.targetName_);
+            const auto Path = stage_->filePath(Name).toStdString();
             auto Local = Reader->Resolve({LocatorKind::Local, Path}, Context.operation_).get();
             if (!Local.HasValue()) return failed(Local.Failure());
             if (auto Members = request_.members_.extract(Input.entry_.locator_.root_); !Members.empty()) {
@@ -361,7 +386,7 @@ private:
 Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Context) {
     if (!IsValidCopyPattern(Request.includePattern_) || !Request.writer_ || !Request.readers_ || (Request.archives_.empty() && !Request.selection_)
         || (Request.selection_ && (!Request.selection_->Provider() || !Request.selection_->Count() || !Request.archives_.empty()))
-        || (!(RemoteFile(Request.destination_) && Request.destination_.root_.starts_with("hc://"))
+        || (!RemoteFile(Request.destination_)
             && ((Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb)
                 || !QDir::isAbsolutePath(QString::fromStdString(Request.destination_.root_))))) return Error{ErrorCategory::InvalidRequest, "invalid-extract-request"};
     PreparedJob Out; Out.request_.operation_ = Context; Out.request_.maxItemResults_ = Context.EnumerationLimit();

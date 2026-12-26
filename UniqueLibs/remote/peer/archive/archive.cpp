@@ -8,7 +8,7 @@
 #include "UniqueLibs/wcxMutation.hpp"
 #include "UniqueLibs/wcxStorage.hpp"
 /// 공통 라이브러리
-#include "commonLibs/operations/archiveOperation.hpp"
+#include "commonLibs/operations/moveOperation.hpp"
 /// 플랫폼/프레임워크 헤더파일
 #include <QFileInfo>
 
@@ -96,6 +96,7 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
 {
     const auto& Spec = Bound.spec_;
     const bool Remove = Spec.op_ == "removeArchive", Add = Spec.op_ == "addArchive";
+    const bool Taking = Add && Spec.options_.value(18).toBool();
     OperationContext Context;
     Context.stopToken_ = Bound.stop_;
     auto Reader = MakeNativeReadProvider(LocatorKind::Local);
@@ -118,17 +119,29 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
     std::vector<OperationSource> Sources;
     ExtractRequest Extract;
     std::set<std::string> Seen;
+    // Adding reads members of another archive on this PC, or of the archive itself, without unpacking them first.
+    std::vector<std::pair<Locator, bool>> Members;
+    const auto Release = [](policy::Resolved& Source) {
+        if (Source.held_.empty() || Source.held_.back().value_ != Source.object_) return false;
+        Source.held_.pop_back();
+        Source.object_ = nullptr;
+        Source.actual_.truncate(Source.actual_.lastIndexOf('\\') + 1);
+        return !Source.actual_.isEmpty();
+    };
     for (auto& Source : Bound.sources_) {
         if (Source.hops_.size() > 1 || paths::identity(Source.object_, nullptr, true).isEmpty()) return denied();
         if (Remove) {
-            if (Source.held_.empty() || Source.held_.back().value_ != Source.object_) return denied();
-            Source.held_.pop_back();
-            Source.object_ = nullptr;
-            Source.actual_.truncate(Source.actual_.lastIndexOf('\\') + 1);
-            if (Source.actual_.isEmpty()) return denied();
+            if (!Release(Source)) return denied();
             continue;
         }
         Locator At{LocatorKind::Local, local(Source).toStdString()};
+        if (Add && !Source.hops_.isEmpty()) {
+            if (Source.directory_) return denied();
+            const bool Same = At.root_ == Target.root_;
+            if ((!Same && Taking) || (Same && !Release(Source))) return denied();
+            Members.push_back({{LocatorKind::Archive, At.root_, {{"wcx", "/" + Source.hops_.front().toStdString()}}}, Same});
+            continue;
+        }
         if (Spec.op_ == "extract") {
             if (Source.directory_) return denied();
             if (!Source.hops_.isEmpty()) {
@@ -141,6 +154,24 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
         if (!File.HasValue()) return File.Failure();
         if (File.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return denied();
         Sources.push_back({std::move(File.Value()), Reader, Writer});
+        // The mover reopens each source for DELETE and compares the captured revision.
+        if (Taking && !Release(Source)) return denied();
+    }
+    if (!Bound.stage_.isEmpty()) {
+        auto Cursor = Reader->Enumerate({LocatorKind::Local, Bound.stage_.toStdString()}, Context).get();
+        if (!Cursor.HasValue()) return Cursor.Failure();
+        for (bool End = false; !End;) {
+            auto Page = Cursor.Value()->Next(256, Context).get();
+            if (!Page.HasValue()) return Page.Failure();
+            for (const auto& Item : Page.Value().entries_) {
+                if (Item.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return denied();
+                auto File = Reader->Resolve(Item.locator_, Context).get();
+                if (!File.HasValue()) return File.Failure();
+                Sources.push_back({std::move(File.Value()), Reader, Writer});
+            }
+            End = Page.Value().end_;
+        }
+        if (Sources.empty()) return denied();
     }
     if (Spec.op_ == "createArchive") return create(Catalog, Spec, Target, std::move(Sources), Context);
     if (Spec.op_ == "extract") {
@@ -169,6 +200,8 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
     ArchiveOperationRequest Change;
     Change.archive_ = {LocatorKind::Archive, Target.root_, {{"wcx", "/"}}};
     Change.destination_ = Change.archive_;
+    if (Add && !Bound.destination_->hops_.isEmpty())
+        Change.destination_.nesting_.back().entry_ = "/" + Bound.destination_->hops_.front().toStdString();
     Change.reader_ = MakeWcxReadProvider({}, Change.archive_, {}, Backend);
     Change.conflict_ = Conflict;
     Change.confirmDelete_ = false;
@@ -183,10 +216,37 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
             Sources.push_back({std::move(File.Value()), Change.reader_, {}});
         }
     }
-    Change.sources_ = std::move(Sources);
+    std::map<std::string, std::shared_ptr<IStorageProvider>> Others;
+    for (const auto& [At, Same] : Members) {
+        auto& From = Same ? Change.reader_ : Others[At.root_];
+        if (!From) {
+            auto Other = backend(Catalog, QString::fromStdString(At.root_), false);
+            if (!Other) return denied();
+            From = MakeWcxReadProvider({}, {LocatorKind::Archive, At.root_, {{"wcx", "/"}}}, {}, std::move(Other));
+        }
+        auto File = From->Resolve(At, Context).get();
+        if (!File.HasValue()) return File.Failure();
+        if (File.Value().locator_ != At || (File.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) return denied();
+        Sources.push_back({std::move(File.Value()), From, {}});
+    }
     Change.begin_ = [Backend, Writer, Root = Change.archive_, Mounted = Change.reader_](OperationContext C) {
         return BeginWcxMutation({}, Root, Mounted, {}, {}, C, Writer, Backend);
     };
+    if (Taking && Members.empty()) {
+        MoveOperationRequest Move;
+        for (auto& Source : Sources) Move.sources_.push_back(std::move(Source.entry_));
+        Move.sourceReader_ = Reader;
+        Move.sourceWriter_ = Writer;
+        Move.destination_ = Change.destination_;
+        Move.destinationArchive_ = ArchiveMoveEndpoint{Change.archive_, Change.reader_, Change.begin_, Change.limits_};
+        Move.conflict_ = Conflict;
+        return PrepareMoveOperation(std::move(Move), Context);
+    }
+    if (Taking) {
+        if (Members.size() != Sources.size()) return denied();
+        Change.operation_ = FileOperation::Move;
+    }
+    Change.sources_ = std::move(Sources);
     return PrepareArchiveOperation(std::move(Change), Context);
 }
 }

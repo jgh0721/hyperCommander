@@ -405,7 +405,7 @@ namespace hc::remote
             Role,
             Instance.isEmpty() ? generation(GetCurrentProcess()) : Instance,
             {"session", "exec", "fs.stat", "fs.list", "fs.read", "fs.write", "fs.attrs", "fs.rename", "fs.copy", "fs.hash",
-             "fs.watch", "fs.find", "view.lines", "view.tile", "view.pdf", "edit.patch", "job.submit", "job.follow", "index.query", "compare"},
+             "fs.watch", "fs.find", "view.lines", "view.tile", "view.pdf", "edit.patch", "job.submit", "job.follow", "job.stage", "index.query", "compare"},
             {"session"}};
     }
 } // namespace hc::remote

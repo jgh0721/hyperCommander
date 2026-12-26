@@ -7,7 +7,7 @@
 /// 공통 라이브러리
 #include "commonLibs/operations/itemOutcomeStore.hpp"
 #include "commonLibs/remote/peer/jobs/jobs.hpp"
-#include "commonLibs/remote/storage/read.hpp"
+#include "commonLibs/remote/storage/write.hpp"
 #include "commonLibs/storage/entryIndex.hpp"
 /// 플랫폼/프레임워크 헤더파일
 #include <QCborArray>
@@ -17,6 +17,7 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QScopeGuard>
 #include <QUuid>
 #include <condition_variable>
 #include <deque>
@@ -80,7 +81,8 @@ namespace hc::remote::panel
             }
             if (Found)
                 for (const auto &Hop : At.nesting_)
-                    Found->hops_ << QString::fromStdString(Hop.entry_).section('/', 0, -1, QString::SectionSkipEmpty);
+                    if (const auto Entry = QString::fromStdString(Hop.entry_).section('/', 0, -1, QString::SectionSkipEmpty); !Entry.isEmpty())
+                        Found->hops_ << Entry;
             return Found;
         }
     } // namespace
@@ -92,26 +94,33 @@ namespace hc::remote::panel
         const bool Copying = Request.operation_ == operations::FileOperation::Copy;
         const bool Moving = Request.operation_ == operations::FileOperation::Move;
         const bool Removing = Request.operation_ == operations::FileOperation::Delete;
+        const bool ToArchive = !Removing && Request.destination_.kind_ == storage::LocatorKind::Archive;
         Work.pc_ = pcOf(Removing ? (Request.sources_.empty() ? Request.selectionRoot_ : Request.sources_.front().entry_.locator_)
                                  : Request.destination_);
-        // 압축 파일에 넣는 일은 맨 위 폴더에만 맡길 수 있다.
-        const bool Adding = Copying && Request.destination_.kind_ == storage::LocatorKind::Archive && Request.destination_.nesting_.size() == 1
-            && QString::fromStdString(Request.destination_.nesting_.front().entry_).split('/', Qt::SkipEmptyParts).isEmpty();
+        // 압축 안의 압축 파일에는 넣을 수 없다.
+        const bool Adding = ToArchive && (Copying || Moving) && Request.destination_.nesting_.size() == 1;
         if (Work.pc_.isEmpty() || (!Removing && !Adding && Request.destination_.kind_ != storage::LocatorKind::Plugin)
             || RequiresGroupResolution(Request.conflict_))
             return {};
         bool Members = Request.selection_ && Request.selectionRoot_.kind_ == storage::LocatorKind::Archive;
+        // 같은 압축 파일 안에서 자리만 옮기는 일은 그 PC가 한 번에 한다.
+        bool Inside = Adding && (!Request.selection_ || SameArchiveContainer(Request.selectionRoot_, Request.destination_));
         for (const auto &Source : Request.sources_)
         {
             if (pcOf(Source.entry_.locator_) != Work.pc_)
                 return {};
             Members |= Source.entry_.locator_.kind_ == storage::LocatorKind::Archive;
+            Inside &= SameArchiveContainer(Source.entry_.locator_, Request.destination_);
+            if (Adding && (Source.entry_.locator_.nesting_.size() > 1 || Source.entry_.hints_.contains("virtualArchiveRoot")))
+                return {};
             Work.sources_.push_back(Source.entry_);
         }
         if (Request.selection_ && pcOf(Request.selectionRoot_) != Work.pc_)
             return {};
-        // 압축 안의 항목은 밖으로 꺼내거나 지우는 일만 맡길 수 있다.
-        if (Members && (Adding || (!Copying && !Removing)))
+        // 압축 안의 항목은 꺼내거나 지우거나 다른 압축 파일에 넣는 일만 맡길 수 있다.
+        if (Members && (Adding ? Moving && !Inside : !Copying && !Removing))
+            return {};
+        if (Adding && Request.selection_ && Request.selectionRoot_.nesting_.size() > 1)
             return {};
         Work.op_ = Adding ? "addArchive" : Members ? (Removing ? "removeArchive" : "extract") : Copying ? "copy" : Moving ? "move"
             : Removing ? (Request.deleteMode_ == DeleteMode::Recycle ? "recycle" : "delete")
@@ -119,12 +128,9 @@ namespace hc::remote::panel
         Work.selection_ = Request.selection_;
         if (!Removing)
             Work.destination_ = Request.destination_;
-        if (Adding)
-        {
-            Work.destination_->nesting_.clear();
-            Work.destination_->kind_ = storage::LocatorKind::Plugin;
-        }
-        Work.createParents_ = Request.createParents_;
+        if (Adding && Moving)
+            Work.options_.insert(18, true);
+        Work.createParents_ = Request.createParents_ && !Adding;
         if (Copying || Moving)
         {
             Work.options_.insert(6, Request.conflict_ == ConflictPolicy::Replace ? "replace" : Request.conflict_ == ConflictPolicy::Skip ? "skip"
@@ -150,13 +156,86 @@ namespace hc::remote::panel
         return Work;
     }
 
+    std::optional<PeerWork> PeerWork::Into(const FileOperationRequest &Request)
+    {
+        PeerWork Work;
+        Work.pc_ = pcOf(Request.destination_);
+        if (Work.pc_.isEmpty() || Request.destination_.kind_ != storage::LocatorKind::Archive || Request.destination_.nesting_.size() != 1
+            || (Request.operation_ != operations::FileOperation::Copy && Request.operation_ != operations::FileOperation::Move)
+            || RequiresGroupResolution(Request.conflict_))
+            return {};
+        Work.op_ = "addArchive";
+        Work.correlationId_ = Request.correlationId_;
+        Work.destination_ = Request.destination_;
+        Work.selection_ = Request.selection_;
+        for (const auto &Source : Request.sources_)
+            Work.sources_.push_back(Source.entry_);
+        Work.options_.insert(6, Request.conflict_ == ConflictPolicy::Replace ? "replace" : Request.conflict_ == ConflictPolicy::Skip ? "skip" : "ask");
+        return Work;
+    }
+
+    namespace
+    {
+        // 압축 파일 옆 임시 폴더에 보낸 항목 하나와 그 안의 위치.
+        struct Sent
+        {
+            ItemOutcome outcome_;
+            QString place_;
+        };
+
+        // 임시 폴더 아래의 위치면 그 폴더를 기준으로 한 상대 경로.
+        std::optional<QString> placeIn(const std::string &Text, const storage::Locator &Folder)
+        {
+            const auto At = storage::ParseLocator(Text);
+            if (!At.HasValue() || At.Value().kind_ != Folder.kind_ || !At.Value().root_.starts_with(Folder.root_ + '/'))
+                return {};
+            return segments(At.Value()).mid(segments(Folder).size()).join('/');
+        }
+
+        // 보낸 항목마다 어디에 놓였는지 적는다. 이름이 겹쳐 새 이름을 받은 항목도 그 PC의 결과와 맞출 수 있다.
+        class SendTask final : public IJobTask
+        {
+          public:
+            SendTask(std::unique_ptr<IJobTask> Task, storage::Locator Folder, std::shared_ptr<std::vector<Sent>> Items)
+                : task_(std::move(Task)), folder_(std::move(Folder)), items_(std::move(Items))
+            {
+            }
+            JobStep Advance(JobStepContext Context) override
+            {
+                auto Step = task_->Advance(std::move(Context));
+                if (Step.item_)
+                {
+                    Sent Item{*Step.item_, Step.progress_ ? placeIn(Step.progress_->destination_, folder_).value_or(QString()) : QString()};
+                    if (Step.replaceItem_ && *Step.replaceItem_ < items_->size())
+                        (*items_)[*Step.replaceItem_] = std::move(Item);
+                    else
+                        items_->push_back(std::move(Item));
+                }
+                for (const auto &Item : Step.items_)
+                    items_->push_back({Item, {}});
+                return Step;
+            }
+            CompletedEffects TakeCompletedEffects() override { return task_->TakeCompletedEffects(); }
+            std::vector<storage::Error> Finalize(JobState State) override
+            {
+                task_->finalizeProgress_ = finalizeProgress_;
+                return task_->Finalize(State);
+            }
+
+          private:
+            std::unique_ptr<IJobTask> task_;
+            storage::Locator folder_;
+            std::shared_ptr<std::vector<Sent>> items_;
+        };
+    } // namespace
+
     // 작업 하나를 끝까지 따라가는 스레드. 연결이 없으면 자고, 돌아오면 같은 작업 번호로 이어 본다.
     class PeerJobs::Tracker final : public IExternalJob
     {
       public:
         Tracker(PeerJobs &Owner, PeerWork Work, QString Operation)
             : scheduler_(Owner.service_->Scheduler()), owner_(&Owner), work_(std::move(Work)), operation_(std::move(Operation)),
-              file_(QDir(Owner.directory_).filePath(operation_ + ".json")), lock_(file_ + ".lock")
+              file_(QDir(Owner.directory_).filePath(operation_ + ".json")), lock_(file_ + ".lock"), needed_(bool(work_.send_))
         {
         }
 
@@ -165,6 +244,8 @@ namespace hc::remote::panel
         const std::string &Number() const { return id_; }
         // 받는 PC가 작업 번호를 준 뒤에는 이 PC와 상관없이 계속된다.
         bool Submitted() const { return submitted_; }
+        bool Here() const { return here_; }
+        bool Needed() const { return needed_; }
         bool Chosen(const QString &Name)
         {
             std::lock_guard Lock(mutex_);
@@ -200,6 +281,8 @@ namespace hc::remote::panel
             checked_ = qint64(Saved["checked"].toDouble());
             work_.metadata_.requestedBy_ = ("hc://" + work_.pc_).toStdString();
             submitted_ = !job_.isEmpty();
+            // 원본을 지울 방법은 HC와 함께 사라졌다. 그 PC의 결과만 받는다.
+            orphan_ = Saved["removes"].toBool();
             return !job_.isEmpty() && ValidId(work_.pc_) && !IsTerminal(last_.state_);
         }
 
@@ -386,6 +469,8 @@ namespace hc::remote::panel
                 {"source", QString::fromStdString(work_.metadata_.source_)}, {"destination", QString::fromStdString(work_.metadata_.destination_)},
                 {"kind", int(work_.metadata_.kind_)}, {"state", int(S.state_)}, {"done", double(S.progress_.bytesDone_)},
                 {"completed", double(S.completedItems_)}, {"submitted", double(S.submittedUtcMs_)}, {"checked", double(checked_)}};
+            if (work_.remove_ || orphan_)
+                Value["removes"] = true;
             if (S.progress_.bytesTotal_)
                 Value["total"] = double(*S.progress_.bytesTotal_);
             QSaveFile File(file_);
@@ -442,6 +527,11 @@ namespace hc::remote::panel
             QCborArray Paths;
             QSet<QString> Names{work_.options_.value(15).toString()};
             const auto Add = [&](const storage::EntrySnapshot &Entry) {
+                if (work_.send_)
+                {
+                    Names.insert(QString::fromStdString(Entry.name_));
+                    return true;
+                }
                 auto At = locate(Entry.locator_, Roots.Value());
                 if (!At || At->segments_.isEmpty())
                     return false;
@@ -454,7 +544,7 @@ namespace hc::remote::panel
             };
             if (work_.selection_)
             {
-                if (work_.selection_->Count() > maximumSources)
+                if (!work_.send_ && work_.selection_->Count() > maximumSources)
                     return storage::Error{ErrorCategory::BudgetExceeded, "peer.job-too-many"};
                 for (uint64_t Row = 0; Row < work_.selection_->Count();)
                 {
@@ -482,6 +572,8 @@ namespace hc::remote::panel
             Body.insert(1, 1);
             Body.insert(2, operation_);
             Body.insert(3, work_.op_);
+            if (work_.send_)
+                Body.insert(17, operation_);
             if (work_.destination_)
             {
                 const auto To = locate(*work_.destination_, Roots.Value());
@@ -542,7 +634,11 @@ namespace hc::remote::panel
             {
                 const auto Connection = ready(Stop, false);
                 if (cancelled())
-                    return finish(JobState::Cancelled, {}, storage::Error{ErrorCategory::Cancelled, "cancelled"}), false;
+                {
+                    if (work_.send_ && Connection)
+                        discard(Connection);
+                    return settle(JobState::Cancelled, {}, storage::Error{ErrorCategory::Cancelled, "cancelled"}), false;
+                }
                 if (!Connection)
                     return false;
                 Endpoint E{Connection, work_.pc_};
@@ -556,7 +652,11 @@ namespace hc::remote::panel
                         if (Stop.stop_requested())
                             return false;
                         if (Built.Failure().category_ != ErrorCategory::Unavailable)
-                            return finish(JobState::Failed, {}, Built.Failure()), false;
+                        {
+                            if (work_.send_)
+                                discard(Connection);
+                            return settle(JobState::Failed, {}, Built.Failure()), false;
+                        }
                         lost(Connection, Stop);
                         continue;
                     }
@@ -576,14 +676,291 @@ namespace hc::remote::panel
                     requests_.clear();
                     work_.sources_.clear();
                     work_.selection_.reset();
+                    work_.send_ = {};
+                    needed_ = work_.remove_.has_value();
                     checked_ = now();
                     save();
                     return true;
                 }
                 if (!linkFailure(Answer))
-                    return finish(JobState::Failed, {}, failure(Answer)), false;
+                {
+                    if (work_.send_)
+                        discard(Connection);
+                    return settle(JobState::Failed, {}, failure(Answer)), false;
+                }
                 lost(Connection, Stop);
             }
+        }
+
+        // 임시 폴더를 지워 달라고 한다. 답을 받지 못해도 그 PC가 스스로 지운다.
+        void discard(const std::shared_ptr<Client> &Connection)
+        {
+            Connection->Wait(Connection->Submit({"job.stage", work_.pc_, 0, 5000, {{1, archive_}, {2, "close"}, {3, operation_}}}), {});
+        }
+
+        // 여러 단계를 막대 하나로 보인다. 단계마다 같은 너비를 갖고 뒤로 가지 않는다.
+        void share(JobProgress &P, int Stage)
+        {
+            const bool Work = P.workTotal_.value_or(0) > 0;
+            const auto Total = Work ? *P.workTotal_ : P.bytesTotal_.value_or(0);
+            const auto Done = double(Work ? P.workDone_.value_or(0) : P.bytesDone_);
+            bar_ = std::max(bar_, Stage + (Total ? std::clamp(Done / double(Total), 0.0, 1.0) : 0.0));
+            // 남은 시간은 막대의 남은 양을 속도로 나눈 값이다. 그래서 단위를 지금 단계의 바이트로 둔다.
+            const uint64_t Unit = Total ? Total : 1000000;
+            P.workDone_ = uint64_t(double(Unit) * bar_);
+            P.workTotal_ = Unit * (work_.remove_ ? 3 : 2);
+        }
+
+        // 임시 폴더 대신 사용자가 고른 압축 파일 안의 위치로 보인다.
+        std::string shown(const std::string &Text) const
+        {
+            const auto Place = placeIn(Text, folder_);
+            if (!Place)
+                return Text;
+            auto At = *work_.destination_;
+            auto &Entry = At.nesting_.back().entry_;
+            if (!Entry.ends_with('/'))
+                Entry += '/';
+            Entry += Place->toStdString();
+            return Serialize(At);
+        }
+
+        // 이 PC가 직접 하는 단계를 실행하고 그 상태를 이 작업의 상태로 보인다. HC가 끝나는 중이면 비어 있다.
+        std::optional<JobResult> local(PreparedJob Job, int Stage, std::stop_token Stop)
+        {
+            JobScheduler Worker(std::make_shared<commands::EventHub>());
+            Job.request_.deferred_ = false;
+            Job.request_.foreground_ = true;
+            Job.request_.operation_.providerInteractions_ = true;
+            const auto Handle = Worker.Submit(std::move(Job.request_), std::move(Job.task_));
+            if (!Handle.HasValue())
+            {
+                JobResult Result;
+                Result.snapshot_.state_ = JobState::Failed;
+                Result.snapshot_.error_ = Handle.Failure();
+                return Result;
+            }
+            const auto &[Id, Completion] = Handle.Value();
+            here_ = true;
+            const auto Leave = qScopeGuard([&] {
+                here_ = false;
+                scheduler_.Report(id_, [](JobSnapshot &S) {
+                    S.interaction_.reset();
+                    S.error_.reset();
+                    S.wait_ = {};
+                    S.retryAttempt_ = 0;
+                    S.bytesPerSecond_ = 0;
+                    S.state_ = JobState::Preparing;
+                });
+            });
+            std::string Asked;
+            for (;;)
+            {
+                std::deque<Command> Next;
+                {
+                    std::unique_lock Lock(mutex_);
+                    wake_.wait_for(Lock, Stop, std::chrono::milliseconds(100), [&] { return !commands_.empty(); });
+                    Next = std::exchange(commands_, {});
+                }
+                if (Stop.stop_requested())
+                {
+                    Worker.Cancel(Id);
+                    Completion.wait();
+                    return {};
+                }
+                for (auto &C : Next)
+                {
+                    if (C.action_ == "cancel")
+                        Worker.Cancel(Id);
+                    else if (C.action_ == "pause" || C.action_ == "resume")
+                        Worker.Pause(Id, C.action_ == "pause");
+                    else if (!Worker.Reply(Id, {C.question_.toStdString(), C.choice_, C.value_.toStdString()}).HasValue())
+                        Asked.clear(); // 받아들이지 않은 답이다. 같은 질문을 다시 보인다.
+                    Frame::Wipe(C.value_);
+                }
+                if (Completion.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                    return Completion.get();
+                const auto Current = Worker.Snapshot(Id);
+                if (!Current.HasValue())
+                    continue;
+                const auto &Now = Current.Value();
+                scheduler_.Report(id_, [&](JobSnapshot &S) {
+                    S.lostUtcMs_ = 0;
+                    S.state_ = Now.state_ == JobState::Queued || IsTerminal(Now.state_) ? JobState::Preparing : Now.state_;
+                    S.progress_ = Now.progress_;
+                    S.progress_.destination_ = shown(S.progress_.destination_);
+                    share(S.progress_, Stage);
+                    S.wait_ = Now.wait_;
+                    S.error_ = Now.error_;
+                    S.retryAttempt_ = Now.retryAttempt_;
+                    S.bytesPerSecond_ = Now.bytesPerSecond_;
+                    S.completedItems_ = Now.completedItems_;
+                    S.skippedItems_ = Now.skippedItems_;
+                    S.failedItems_ = Now.failedItems_;
+                    if (!Now.interaction_)
+                        S.interaction_.reset();
+                    else if (Asked != Now.interaction_->id_)
+                    {
+                        S.interaction_ = Now.interaction_;
+                        S.interaction_->destination_ = shown(S.interaction_->destination_);
+                    }
+                    else if (!S.interaction_)
+                        S.state_ = JobState::Running; // 답은 했지만 아직 전달하지 않았다.
+                });
+                Asked = Now.interaction_ ? Now.interaction_->id_ : std::string{};
+                if (Now.interaction_)
+                {
+                    std::lock_guard Lock(mutex_);
+                    question_ = Now.interaction_->kind_;
+                }
+            }
+        }
+
+        // 결과와 어긋나지 않게 개수를 다시 센 뒤 끝낸다.
+        void settle(JobState State, std::vector<ItemOutcome> Items, std::optional<storage::Error> Failure)
+        {
+            const auto Count = [&](ItemOutcome::Status Status) {
+                return uint64_t(std::ranges::count_if(Items, [&](const auto &Item) { return Item.status_ == Status; }));
+            };
+            scheduler_.Report(id_, [&](JobSnapshot &S) {
+                S.completedItems_ = Count(ItemOutcome::Status::Completed);
+                S.skippedItems_ = Count(ItemOutcome::Status::Skipped);
+                S.failedItems_ = Count(ItemOutcome::Status::Failed);
+                if (State == JobState::Completed && S.progress_.workTotal_)
+                    S.progress_.workDone_ = S.progress_.workTotal_;
+            });
+            finish(State, std::move(Items), std::move(Failure));
+        }
+
+        // 그 PC 밖의 원본을 압축 파일 옆 임시 폴더로 보낸다. 더 할 일이 없으면 false.
+        bool send(std::stop_token Stop)
+        {
+            std::shared_ptr<Client> Connection;
+            for (;;)
+            {
+                Connection = ready(Stop, false);
+                if (cancelled())
+                    return finish(JobState::Cancelled, {}, storage::Error{ErrorCategory::Cancelled, "cancelled"}), false;
+                if (!Connection)
+                    return false;
+                Endpoint E{Connection, work_.pc_};
+                E.peer_ = true;
+                storage::OperationContext Context;
+                Context.stopToken_ = Stop;
+                scheduler_.Report(id_, [](JobSnapshot &S) { S.state_ = JobState::Preparing; S.lostUtcMs_ = 0; });
+                auto Outer = *work_.destination_;
+                Outer.kind_ = storage::LocatorKind::Plugin;
+                Outer.nesting_.clear();
+                const auto Roots = roots(E, Context);
+                if (Stop.stop_requested())
+                    return false;
+                if (!Roots.HasValue() && Roots.Failure().category_ != ErrorCategory::Unavailable)
+                    return finish(JobState::Failed, {}, Roots.Failure()), false;
+                if (Roots.HasValue())
+                {
+                    const auto At = locate(Outer, Roots.Value());
+                    const auto Up = remote::Parent(Outer);
+                    if (!At || !Up)
+                        return finish(JobState::Failed, {}, storage::Error{ErrorCategory::AccessDenied, "peer.scope"}), false;
+                    archive_ = At->Fields();
+                    const auto Answer = Connection->Wait(
+                        Connection->Submit({"job.stage", work_.pc_, 0, 30000, {{1, archive_}, {2, "open"}, {3, operation_}}}), Stop);
+                    if (Stop.stop_requested())
+                        return false;
+                    if (Answer.kind_ == Kind::Response)
+                    {
+                        const auto Folder = remote::Child(*Up, Answer.Fields().value(1).toString().toUtf8());
+                        if (!Folder)
+                            return finish(JobState::Failed, {}, storage::Error{ErrorCategory::Internal, "protocol.version"}), false;
+                        folder_ = *Folder;
+                        break;
+                    }
+                    if (!linkFailure(Answer))
+                        return finish(JobState::Failed, {}, failure(Answer)), false;
+                }
+                lost(Connection, Stop);
+            }
+            Endpoint E{Connection, work_.pc_};
+            E.peer_ = true;
+            auto Job = work_.send_(folder_, MakeWriter(E));
+            std::optional<JobResult> Result;
+            if (Job.HasValue())
+            {
+                Job.Value().task_ = std::make_unique<SendTask>(std::move(Job.Value().task_), folder_, sent_);
+                Result = local(std::move(Job.Value()), 0, Stop);
+                if (!Result)
+                {
+                    Connection->Submit({"job.stage", work_.pc_, 0, 5000, {{1, archive_}, {2, "close"}, {3, operation_}}});
+                    return false;
+                }
+            }
+            const auto State = Result ? Result->snapshot_.state_ : JobState::Failed;
+            const bool Any = std::ranges::any_of(*sent_, [](const auto &One) { return One.outcome_.destinationCommitted_; });
+            if (State == JobState::Completed && Any)
+                return true;
+            discard(Connection);
+            // 압축 파일은 그대로다. 보내기만 한 항목을 완료로 세지 않는다.
+            std::vector<ItemOutcome> Items;
+            for (const auto &One : *sent_)
+                if (One.outcome_.status_ != ItemOutcome::Status::Completed)
+                    Items.push_back(One.outcome_);
+            // 연결을 기다리던 항목은 취소 때문에 멈춘 것이다. 실패로 알리지 않는다.
+            if (State == JobState::Cancelled)
+                for (auto &Item : Items)
+                    if (Item.error_ && Item.error_->category_ == ErrorCategory::Unavailable)
+                        Item.error_ = storage::Error{ErrorCategory::Cancelled, "cancelled"};
+            settle(State, std::move(Items), Result ? Result->snapshot_.error_ : std::optional(Job.Failure()));
+            return false;
+        }
+
+        // 그 PC의 결과를 보낸 항목에 맞춘다. 확인하지 못한 항목은 넣지 않은 것으로 보고 원본을 남긴다.
+        std::vector<ItemOutcome> match(const QCborArray &Rows, bool Every) const
+        {
+            QHash<QString, QCborArray> Known;
+            for (const auto &Value : Rows)
+                if (const auto Row = Value.toArray(); !Row.at(5).toString().isEmpty())
+                    Known.insert(Row.at(5).toString().toLower(), Row);
+            std::vector<ItemOutcome> Items;
+            for (const auto &One : *sent_)
+            {
+                auto Item = One.outcome_;
+                if (Item.status_ == ItemOutcome::Status::Completed && !Every)
+                {
+                    const auto Row = One.place_.isEmpty() ? QCborArray() : Known.value(One.place_.toLower());
+                    if (Row.isEmpty())
+                    {
+                        Item.status_ = ItemOutcome::Status::Skipped;
+                        Item.destinationCommitted_ = false;
+                    }
+                    else
+                    {
+                        const auto Found = outcome(Row);
+                        Item.status_ = Found.status_;
+                        Item.error_ = Found.error_;
+                        Item.destinationCommitted_ = Found.destinationCommitted_;
+                    }
+                }
+                Items.push_back(std::move(Item));
+            }
+            return Items;
+        }
+
+        // 압축 파일에 들어간 항목의 원본을 지운다. HC가 끝나는 중이면 false.
+        bool remove(std::vector<ItemOutcome> Items, std::stop_token Stop)
+        {
+            auto Request = std::move(*work_.remove_);
+            Request.copied_ = std::make_shared<const std::vector<ItemOutcome>>(Items);
+            auto Job = PrepareMoveOperation(std::move(Request));
+            if (!Job.HasValue())
+                return settle(JobState::Failed, std::move(Items), Job.Failure()), true;
+            auto Result = local(std::move(Job.Value()), 2, Stop);
+            if (!Result)
+                return false;
+            auto Failure = Result->snapshot_.error_;
+            if (!Failure && !Result->cleanupErrors_.empty())
+                Failure = Result->cleanupErrors_.front();
+            settle(Result->snapshot_.state_, std::move(Result->items_), std::move(Failure));
+            return true;
         }
 
         void apply(const QCborMap &M)
@@ -638,25 +1015,29 @@ namespace hc::remote::panel
                 S.wait_.reason_ = known(M.value(8).toInteger(), JobWaitReason::Resource, JobWaitReason::None);
                 if (S.wait_.reason_ == JobWaitReason::Resource)
                     S.wait_.resource_ = "path:";
+                if (!sent_->empty())
+                    share(S.progress_, 1);
                 S.completedItems_ = uint64_t(M.value(11).toInteger());
                 S.skippedItems_ = uint64_t(M.value(12).toInteger());
                 S.failedItems_ = uint64_t(M.value(13).toInteger());
             });
         }
 
+        static ItemOutcome outcome(const QCborArray &Row)
+        {
+            ItemOutcome Item{Row.at(0).toString().toStdString(), known(Row.at(1).toInteger(), ItemOutcome::Status::Failed, ItemOutcome::Status::Failed)};
+            Item.destinationCommitted_ = Row.at(2).toBool();
+            Item.sourceRemoved_ = Row.at(3).toBool();
+            if (const auto Code = Row.at(4).toString(); !Code.isEmpty())
+                Item.error_ = storage::Error{ErrorCategory::Unavailable, Code.toStdString()};
+            return Item;
+        }
+
         static std::vector<ItemOutcome> outcomes(const QCborArray &Rows)
         {
             std::vector<ItemOutcome> Items;
-            for (const auto &Value : Rows)
-            {
-                const auto Row = Value.toArray();
-                ItemOutcome Item{Row.at(0).toString().toStdString(), known(Row.at(1).toInteger(), ItemOutcome::Status::Failed, ItemOutcome::Status::Failed)};
-                Item.destinationCommitted_ = Row.at(2).toBool();
-                Item.sourceRemoved_ = Row.at(3).toBool();
-                if (const auto Code = Row.at(4).toString(); !Code.isEmpty())
-                    Item.error_ = storage::Error{ErrorCategory::Unavailable, Code.toStdString()};
-                Items.push_back(std::move(Item));
-            }
+            for (const auto &Row : Rows)
+                Items.push_back(outcome(Row.toArray()));
             return Items;
         }
 
@@ -666,32 +1047,50 @@ namespace hc::remote::panel
             const auto Follow = [&](QCborMap Args) {
                 return Connection->Wait(Connection->Submit({"job.follow", work_.pc_, 0, 30000, std::move(Args)}), Stop);
             };
-            auto Items = outcomes(M.value(15).toArray());
+            auto Rows = M.value(15).toArray();
             const auto Total = M.value(11).toInteger() + M.value(12).toInteger() + M.value(13).toInteger();
             // 모두 성공한 결과는 첫 쪽으로 충분하다. 건너뛴 항목과 실패는 빠짐없이 받는다.
-            if (M.value(12).toInteger() + M.value(13).toInteger() > 0)
-                while (qint64(Items.size()) < Total)
-                {
-                    const auto Page = Follow({{1, job_}, {2, "get"}, {4, qint64(Items.size())}});
-                    if (Stop.stop_requested() || (Page.kind_ != Kind::Response && linkFailure(Page)))
-                        return false;
-                    auto More = outcomes(Page.Fields().value(15).toArray());
-                    if (Page.kind_ != Kind::Response || More.empty())
-                        break;
-                    std::ranges::move(More, std::back_inserter(Items));
-                }
+            const bool Every = M.value(12).toInteger() + M.value(13).toInteger() == 0;
+            while (!Every && Rows.size() < Total)
+            {
+                const auto Page = Follow({{1, job_}, {2, "get"}, {4, Rows.size()}});
+                if (Stop.stop_requested() || (Page.kind_ != Kind::Response && linkFailure(Page)))
+                    return false;
+                const auto More = Page.Fields().value(15).toArray();
+                if (Page.kind_ != Kind::Response || More.isEmpty())
+                    break;
+                for (const auto &Row : More)
+                    Rows.append(Row);
+            }
             apply(M);
             std::optional<storage::Error> Failure;
             if (const auto Code = M.value(14).toString(); !Code.isEmpty())
                 Failure = storage::Error{M.value(3) == int(JobState::Cancelled) ? ErrorCategory::Cancelled : ErrorCategory::Unavailable, Code.toStdString()};
-            finish(jobState(M.value(3).toInteger()), std::move(Items), std::move(Failure));
+            const auto State = jobState(M.value(3).toInteger());
+            const bool Added = State == JobState::Completed;
+            if (sent_->empty())
+            {
+                if (orphan_ && Added)
+                    finish(JobState::Failed, outcomes(Rows), storage::Error{ErrorCategory::Unavailable, "peer.move-source-kept"});
+                else
+                    finish(State, outcomes(Rows), std::move(Failure));
+            }
+            else if (!Added)
+                settle(State, Rows.isEmpty() ? std::vector<ItemOutcome>{} : match(Rows, false), std::move(Failure));
+            else if (auto Items = match(Rows, Every); work_.remove_ && std::ranges::any_of(Items, &ItemOutcome::destinationCommitted_))
+            {
+                if (!remove(std::move(Items), Stop))
+                    return false;
+            }
+            else
+                settle(State, std::move(Items), std::move(Failure));
             Follow({{1, job_}, {2, "ack"}, {3, M.value(2).toInteger()}});
             return true;
         }
 
         void run(std::stop_token Stop)
         {
-            if (job_.isEmpty() && !submit(Stop))
+            if (job_.isEmpty() && ((work_.send_ && !send(Stop)) || !submit(Stop)))
                 return;
             sequence_ = -1;
             while (const auto Connection = ready(Stop, true))
@@ -781,6 +1180,13 @@ namespace hc::remote::panel
         qint64 sequence_ = -1;
         std::atomic<qint64> checked_ = 0;
         std::atomic_bool finished_ = false, submitted_ = false;
+        // 보내기와 원본 삭제는 이 PC가 한다.
+        std::atomic_bool here_ = false, needed_ = false;
+        bool orphan_ = false;
+        storage::Locator folder_;
+        QCborMap archive_;
+        std::shared_ptr<std::vector<Sent>> sent_ = std::make_shared<std::vector<Sent>>();
+        double bar_ = 0; // 끝난 단계 수와 지금 단계의 비율
         std::mutex mutex_;
         std::condition_variable_any wake_;
         std::shared_ptr<Client> client_;
@@ -856,7 +1262,19 @@ namespace hc::remote::panel
 
     bool PeerJobs::Continues(const std::string &Id) const
     {
-        return std::ranges::any_of(trackers_, [&](const auto &One) { return One->Number() == Id && One->Submitted() && !One->Finished(); });
+        return std::ranges::any_of(trackers_, [&](const auto &One) {
+            return One->Number() == Id && One->Submitted() && !One->Needed() && !One->Finished();
+        });
+    }
+
+    bool PeerJobs::Here(const std::string &Id) const
+    {
+        return std::ranges::any_of(trackers_, [&](const auto &One) { return One->Number() == Id && One->Here(); });
+    }
+
+    bool PeerJobs::Needed(const std::string &Id) const
+    {
+        return std::ranges::any_of(trackers_, [&](const auto &One) { return One->Number() == Id && One->Needed() && !One->Finished(); });
     }
 
     void PeerJobs::restore()

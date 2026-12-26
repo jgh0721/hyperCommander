@@ -300,13 +300,15 @@ std::optional<Checked> Authority::Check(const Principal& Caller, const JobSpec& 
     Checked C;
     C.spec_ = Request;
     C.stop_ = S->stop_.get_token();
-    const bool Remove = Op == "delete" || Op == "recycle" || Op == "move" || Op == "rename";
-    const DWORD Access = !Remove ? FILE_READ_DATA : Op == "move" ? DELETE | FILE_READ_DATA : DELETE;
+    const bool Adding = Op == "addArchive", Taking = Adding && Request.options_.value(18).toBool();
     Roots Held;
     qsizetype Budget = 65536;
     for (const auto& P : Request.sources_) {
         Budget -= P.segments_.size() + 1;
         if (Budget < 0) return {};
+        // A member leaves its archive when the archive is rewritten. The container itself stays.
+        const bool Remove = Op == "delete" || Op == "recycle" || Op == "move" || Op == "rename" || (Taking && P.hops_.isEmpty());
+        const DWORD Access = !Remove ? FILE_READ_DATA : Op == "move" || Taking ? DELETE | FILE_READ_DATA : DELETE;
         const bool Pin = Op == "copy" || Op == "extract" || Op == "createArchive" || Op == "addArchive" || Op == "removeArchive";
         auto Source = resolve(S, P, Remove ? Intent::Remove : Pin ? Intent::Pin : Intent::Read, Access, Held, Failure, Remove);
         if (!Source) return {};
@@ -315,14 +317,19 @@ std::optional<Checked> Authority::Check(const Principal& Caller, const JobSpec& 
     if (Request.destination_) {
         const bool Combined = Op == "createArchive" && !Request.options_.value(12).toBool();
         auto How = Op == "rename" || Op == "mkdir" || Combined ? Intent::Create :
-            Op == "addArchive" ? Intent::Publish : Intent::PinDirectory;
-        C.destination_ = resolve(S, *Request.destination_, How, How == Intent::PinDirectory ? FILE_LIST_DIRECTORY : 0, Held, Failure);
+            Adding ? Intent::Publish : Intent::PinDirectory;
+        // The archive file is what changes. The folder inside it is only a name for its new members.
+        auto At = *Request.destination_;
+        const auto Inside = std::exchange(At.hops_, {});
+        for (const auto& Hop : Inside) for (const auto& Part : Hop.split('/')) if (!component(Part)) return {};
+        C.destination_ = resolve(S, At, How, How == Intent::PinDirectory ? FILE_LIST_DIRECTORY : 0, Held, Failure);
+        if (C.destination_) C.destination_->hops_ = Inside;
         if (!C.destination_ && Combined) {
             // An existing archive is a conflict for the creation job. Never
             // follow a reparse point, and keep the verified parent pinned.
             C.destination_ = resolve(S, *Request.destination_, Intent::Publish, 0, Held, Failure);
         }
-        if (!C.destination_ || ((Combined || Op == "addArchive") && C.destination_->object_ && C.destination_->directory_)) return {};
+        if (!C.destination_ || ((Combined || Adding) && C.destination_->object_ && C.destination_->directory_)) return {};
     }
     if (C.stop_.stop_requested()) return {};
     return C;

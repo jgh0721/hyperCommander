@@ -53,6 +53,7 @@ struct Checked
     std::vector<Resolved> sources_;
     std::optional<Resolved> destination_;
     std::stop_token stop_;
+    QString stage_; // the folder of a "job.stage" request, already bound to this caller
 };
 
 // One authority per active registration. Replacing the grant invalidates

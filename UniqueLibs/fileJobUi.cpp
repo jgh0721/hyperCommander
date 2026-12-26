@@ -21,6 +21,7 @@
 #include "nativeFileLocks.hpp"
 #include "settings/appSettings.hpp"
 #include "remote/panelLocation.hpp"
+#include "remote/peerCommands.hpp"
 #include <fmwidgets/JobDelegate.h>
 #include <fmwidgets/LabelTone.h>
 #include <QGridLayout>
@@ -960,20 +961,8 @@ QString FileJobUi::SubmitSecurityJob(const QString& Path,bool Grant,const QJsonO
     return Started.HasValue()?QString():hc::ui::ErrorText(Started.Failure());
 }
 
-Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
+void FileJobUi::transferSettings(FileOperationRequest& Request, OperationContext& Context)
 {
-    if (Request.operation_ != hc::operations::FileOperation::Delete && Request.operation_ != hc::operations::FileOperation::Rename
-        && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
-        && hc::recycle::Locate(QDir::toNativeSeparators(QString::fromStdString(Request.destination_.root_))).kind_ != hc::recycle::Place::Kind::None)
-        return Error{ErrorCategory::Unsupported, "recycle-destination"};
-    if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
-        QStringList Paths;
-        for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.entry_.locator_.root_));
-        // 큰 선택은 목록 대신 선택 기준 폴더만 들고 온다. 그 아래의 재생 파일도 놓는다.
-        if (Request.selection_) Paths.append(QString::fromStdString(Request.selectionRoot_.root_));
-        beforeMutation_(Paths);
-    }
-    if (Request.operation_ == hc::operations::FileOperation::Delete) Context.fileDeleteWorkers_ = 0;
     Request.fileLockInteractions_ = true;
     Request.calculateSizeBefore_ = hc::settings::AppSettings().CommittedObject()["options"].toObject()["folderSizeBeforeOperations"].toBool(hc::defaults::DefaultValue("options/folderSizeBeforeOperations").toBool());
     Request.deleteWhileListing_ = !Request.calculateSizeBefore_ || hc::settings::AppSettings().CommittedObject()["options"].toObject()["deleteWhileListing"].toBool(hc::defaults::DefaultValue("options/deleteWhileListing").toBool());
@@ -992,6 +981,23 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
         && !hc::settings::AppSettings().CommittedObject()["options"].toObject()["enableJobRecovery"].toBool(hc::defaults::DefaultValue("options/enableJobRecovery").toBool()))
         Context.fileTransferWorkers_ = 0;
     ApplyWriteSettings(Context);
+}
+
+Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
+{
+    if (Request.operation_ != hc::operations::FileOperation::Delete && Request.operation_ != hc::operations::FileOperation::Rename
+        && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
+        && hc::recycle::Locate(QDir::toNativeSeparators(QString::fromStdString(Request.destination_.root_))).kind_ != hc::recycle::Place::Kind::None)
+        return Error{ErrorCategory::Unsupported, "recycle-destination"};
+    if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
+        QStringList Paths;
+        for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.entry_.locator_.root_));
+        // 큰 선택은 목록 대신 선택 기준 폴더만 들고 온다. 그 아래의 재생 파일도 놓는다.
+        if (Request.selection_) Paths.append(QString::fromStdString(Request.selectionRoot_.root_));
+        beforeMutation_(Paths);
+    }
+    if (Request.operation_ == hc::operations::FileOperation::Delete) Context.fileDeleteWorkers_ = 0;
+    transferSettings(Request, Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     // 같은 PC 안의 작업은 그 PC가 실행한다. 파일 내용이 이 PC를 거치지 않는다.
     if (auto Work = hc::remote::panel::PeerWork::Of(Request)) {
@@ -1055,9 +1061,30 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     return Submitted;
 }
 
+Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, FileOperationRequest Request, OperationContext Context, bool ShowForeground)
+{
+    Request.operation_ = hc::operations::FileOperation::Copy;
+    // 받는 폴더는 그 PC가 정한다. 같은 PC의 위치로 두어 네트워크 복사의 설정을 고르게 한다.
+    Request.destination_ = hc::remote::panel::Outside(Request.destination_);
+    transferSettings(Request, Context);
+    if (!Request.elevation_) Request.elevation_ = ElevationService();
+    Work.send_ = [Request = std::move(Request), Context](const Locator& Folder, std::shared_ptr<IWritableStorage> Writer) mutable {
+        Request.destination_ = Folder;
+        Request.destinationWriter_ = std::move(Writer);
+        return PrepareFileOperation(std::move(Request), Context);
+    };
+    return Submit(std::move(Work), ShowForeground);
+}
+
 Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowForeground)
 {
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    if (beforeMutation_ && Work.remove_) {
+        QStringList Paths;
+        for (const auto& Source : Work.sources_) Paths.append(QString::fromStdString(Source.locator_.root_));
+        if (Work.selection_) Paths.append(QString::fromStdString(Work.remove_->selectionRoot_.root_));
+        beforeMutation_(Paths);
+    }
     using hc::operations::FileOperation;
     static const QHash<QString, std::pair<JobKind, FileOperation>> Kinds{
         {"copy", {JobKind::Copy, FileOperation::Copy}}, {"move", {JobKind::Move, FileOperation::Move}},
@@ -1065,7 +1092,9 @@ Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowF
         {"rename", {JobKind::Rename, FileOperation::Rename}}, {"mkdir", {JobKind::MakeDirectory, FileOperation::MakeDirectory}},
         {"extract", {JobKind::Extract, FileOperation::Copy}}, {"createArchive", {JobKind::ArchiveCreate, FileOperation::Copy}},
         {"addArchive", {JobKind::ArchiveAdd, FileOperation::Copy}}, {"removeArchive", {JobKind::ArchiveDelete, FileOperation::Delete}}};
-    const auto [Kind, Operation] = Kinds.value(Work.op_, {JobKind::Unknown, FileOperation::Copy});
+    // 압축 파일로 옮기는 작업은 이 PC의 압축 파일에서와 같이 이동으로 부른다.
+    const auto [Kind, Operation] = Work.op_ == "addArchive" && Work.Moves() ? std::pair(JobKind::Move, FileOperation::Move)
+        : Kinds.value(Work.op_, {JobKind::Unknown, FileOperation::Copy});
     if (QStringList{"copy", "move", "extract"}.contains(Work.op_)) {
         OperationContext Context;
         ApplyWriteSettings(Context);
@@ -1717,7 +1746,7 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
         SelectedCard->setTitle(QString::fromStdString(Snapshot->metadata_.label_).replace('&', "&&"));
         Bar->hide();
         const auto& Progress = Snapshot->progress_;
-        Field(0, Paths.runs_);
+        Field(0, peers_->Here(Snapshot->id_) ? tr("내 PC") : Paths.runs_);
         if (Progress.bytesTotal_ || Progress.bytesDone_) {
             hc::columns::FormatOptions Format;
             Format.size_ = hc::columns::SizeFormat::Adaptive;
@@ -1730,9 +1759,10 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
         if (const auto Remaining = RemainingTime(*Snapshot, measuredRate(*Snapshot)); !Remaining.isEmpty()) Field(2, Remaining);
         Field(3, Paths.folder_);
         if (!IsTerminal(Snapshot->state_)) {
-            Field(5, tr("%1에서 계속").arg(Paths.runs_));
+            Field(5, peers_->Here(Snapshot->id_) ? tr("이어서 전송") : tr("%1에서 계속").arg(Paths.runs_));
             if (Unseen(*Snapshot)) Hints.append(UnseenText(*Snapshot));
             Hints.append(peers_->Continues(Snapshot->id_) ? tr("파일 내용은 내 PC로 오지 않습니다. 내 PC의 HC를 닫아도 작업은 계속됩니다.")
+                : peers_->Needed(Snapshot->id_) ? tr("파일을 보낸 뒤 %1에서 압축 파일에 추가합니다. 끝날 때까지 내 PC의 HC를 닫지 마세요.").arg(Paths.runs_)
                 : tr("아직 %1에 보내지 않았습니다. 연결되면 시작합니다.").arg(Paths.runs_));
         }
     } else if (Network) {
@@ -2604,7 +2634,8 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         return;
     }
     // 다른 PC의 압축 파일에는 이 PC에 저장한 비밀번호를 자동으로 보내지 않는다.
-    const bool Local = !Snapshot.external_;
+    // 그 PC로 보내거나 원본을 지우는 동안의 질문은 이 PC의 파일에 대한 것이다.
+    const bool Local = !Snapshot.external_ || peers_->Here(Id);
     if (Local && Request.kind_ == InteractionKind::Password && interactionPasswordRequest_ != Id + "\n" + Request.id_) {
         interactionPasswordRequest_ = Id + "\n" + Request.id_;
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();

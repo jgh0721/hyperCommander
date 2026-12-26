@@ -1221,8 +1221,40 @@
         <translation>Checking whether files can be saved to %1.</translation>
     </message>
     <message>
-        <source>다른 PC에서 연 압축 파일에는 그 PC의 파일만 추가할 수 있습니다.</source>
-        <translation>Only files from the same PC can be added to an archive opened on another PC.</translation>
+        <source>내 PC는 D:\폴더, 다른 PC는 &apos;작업실 PC D:\폴더&apos;, 서버는 &apos;빌드 서버:/폴더&apos;처럼 입력하세요.</source>
+        <translation>Use D:\Folder for this PC, &apos;Studio PC D:\Folder&apos; for another PC, or &apos;Build server:/folder&apos; for a server.</translation>
+    </message>
+    <message>
+        <source>서버의 폴더를 &apos;%1:/폴더&apos;처럼 입력하세요.</source>
+        <translation>Enter a server folder as &apos;%1:/folder&apos;.</translation>
+    </message>
+    <message>
+        <source>%1에 연결되어 있지 않습니다. 먼저 연결하세요.</source>
+        <translation>%1 is not connected. Connect to it first.</translation>
+    </message>
+    <message>
+        <source>연결이 오래 끊겨 그 PC가 받던 파일을 지웠습니다. 압축 파일은 바뀌지 않았습니다.</source>
+        <translation>The connection was lost for too long, so that PC deleted the files it had received. The archive was not changed.</translation>
+    </message>
+    <message>
+        <source>다시 연결한 뒤 처음부터 실행하세요.</source>
+        <translation>Reconnect and start again.</translation>
+    </message>
+    <message>
+        <source>압축 파일에는 추가했지만 도중에 HC가 종료되어 원본을 지우지 못했습니다.</source>
+        <translation>The files were added to the archive, but HC closed before it could delete the originals.</translation>
+    </message>
+    <message>
+        <source>압축 파일을 확인한 뒤 원본을 직접 지우세요.</source>
+        <translation>Check the archive, then delete the originals yourself.</translation>
+    </message>
+    <message>
+        <source>다른 PC에서는 압축 파일 안에 든 압축 파일에 추가하거나 옮길 수 없습니다.</source>
+        <translation>On another PC, files cannot be added to or moved within an archive that is inside another archive.</translation>
+    </message>
+    <message>
+        <source>안쪽 압축 파일을 먼저 밖으로 꺼내세요.</source>
+        <translation>Extract the inner archive first.</translation>
     </message>
 </context>
 <context>

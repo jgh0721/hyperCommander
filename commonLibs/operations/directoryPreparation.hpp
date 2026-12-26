@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "jobScheduler.hpp"
+#include "remotePath.hpp"
 #include "../storage/writableStorage.hpp"
 
 namespace hc::operations {
@@ -63,6 +64,14 @@ public:
     std::vector<storage::Error> Finalize(JobState State) override { inner_->finalizeProgress_ = finalizeProgress_; return inner_->Finalize(State); }
     static storage::Locator ParentOf(storage::Locator At) {
         auto& Path = At.root_;
+        if (Sftp(At)) {
+            // 서버의 맨 위 폴더는 "sftp://연결/"이다. 마지막 '/'를 떼면 위치가 아니다.
+            const auto Top = Path.find('/', 7);
+            if (Top == std::string::npos || Path.size() == Top + 1) return At;
+            while (Path.size() > Top + 1 && Path.back() == '/') Path.pop_back();
+            const auto End = Path.find_last_of('/');
+            Path.resize(End <= Top ? Top + 1 : End); return At;
+        }
         while (Path.size() > 3 && (Path.back() == '/' || Path.back() == '\\')) Path.pop_back();
         const auto End = Path.find_last_of("/\\");
         if (End == std::string::npos || (End == 2 && Path[1] == ':')) { if (End == 2) Path.resize(3); return At; }
