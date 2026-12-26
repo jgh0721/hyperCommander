@@ -1061,7 +1061,7 @@ Pattern Pattern::Decode(const QJsonObject &Data)
     return P;
 }
 
-bool Read(const QString &Path, QJsonObject &Data)
+bool Read(const QString &Path, QJsonObject &Data, bool Marks)
 {
     QFile File(Path);
     Data = {};
@@ -1070,7 +1070,17 @@ bool Read(const QString &Path, QJsonObject &Data)
     if (!File.open(QIODevice::ReadOnly) || File.size() > MaxBytes)
         return false;
     const auto Root = QJsonDocument::fromJson(File.read(MaxBytes + 1)).object();
-    if (Root["version"].toInt() != 1 || !Root["books"].isObject() || !Root["profiles"].isArray())
+    if (Root["version"].toInt() != 1) return false;
+    if (Marks) {
+        if (!Root["marks"].isArray() || Root["marks"].toArray().size() > 40) return false;
+        // 끄기로 저장한 표식을 손상된 설정 때문에 자동으로 지우지 않는다.
+        if (Root.contains("choices") && !Root["choices"].isObject()) return false;
+        for (const auto &Choice : Root["choices"].toObject())
+            if (!Choice.isBool()) return false;
+        Data = Root;
+        return true;
+    }
+    if (!Root["books"].isObject() || !Root["profiles"].isArray())
         return false;
     for (auto V : Root["profiles"].toArray())
         if (Pattern::Decode(V.toObject()).reference_.isNull())
@@ -1078,13 +1088,13 @@ bool Read(const QString &Path, QJsonObject &Data)
     Data = Root;
     return true;
 }
-bool Write(const QString &Path, const QJsonObject &Previous, const QJsonObject &Next)
+bool Write(const QString &Path, const QJsonObject &Previous, const QJsonObject &Next, bool Marks)
 {
     if (!QDir().mkpath(QFileInfo(Path).absolutePath()))
         return false;
     QLockFile Lock(Path + ".lock");
     QJsonObject Current;
-    if (!Lock.tryLock(0) || !Read(Path, Current) || Current != Previous)
+    if (!Lock.tryLock(0) || !Read(Path, Current, Marks) || Current != Previous)
         return false;
     const auto Bytes = QJsonDocument(Next).toJson(QJsonDocument::Compact);
     QSaveFile File(Path);

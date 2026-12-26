@@ -891,6 +891,25 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         QTimer::singleShot(0, this, RefreshEnvironment);
     }
     auto* ImagePage = Page(tr("이미지 뷰어"), tr("이미지와 코믹 읽기 설정을 관리합니다."));
+    const auto DownloadRow = [this](QFormLayout* Form, const QString& Title, const QString& Prefix, ImageUpscaleRuntime& Runtime) {
+        auto* Row = new QWidget(this); auto* Fields = new QHBoxLayout(Row); Fields->setContentsMargins(0, 0, 0, 0);
+        auto* Engine = new QLabel(Row); Engine->setObjectName(Prefix + "Status"); Engine->setWordWrap(true);
+        auto* Again = new QPushButton(tr("다시 받기"), Row); Again->setObjectName(Prefix + "Retry"); Again->setAutoDefault(false); fm::style::setSmall(Again);
+        Fields->addWidget(Engine, 1); Fields->addWidget(Again);
+        Form->addRow(Title, Row);
+        const auto Refresh = [Engine, Again, &Runtime] {
+            const auto State = Runtime.Current();
+            Engine->setText(State == ImageUpscaleRuntime::State::Ready ? tr("준비됨")
+                : State == ImageUpscaleRuntime::State::Failed ? tr("받지 못함 · %1").arg(Runtime.Error())
+                : State == ImageUpscaleRuntime::State::Missing ? tr("없음")
+                : Runtime.Percent() < 0 ? tr("받는 중") : tr("받는 중 · %1%").arg(Runtime.Percent()));
+            Again->setVisible(State == ImageUpscaleRuntime::State::Failed);
+        };
+        connect(&Runtime, &ImageUpscaleRuntime::Changed, Row, Refresh);
+        connect(Again, &QPushButton::clicked, Row, [&Runtime] { Runtime.Retry(); });
+        Refresh();
+        return Again;
+    };
     auto* UpscaleCard = Card(ImagePage, tr("AI 업스케일"));
     const QString UpscaleKey = "documentViews/imageView/upscale/";
     Check(UpscaleCard, UpscaleKey + "books", tr("만화 · 웹툰에서 사용"));
@@ -904,24 +923,8 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         }
         Combo(UpscaleCard, UpscaleKey + "model", tr("모델"), Names, Models);
         Note(UpscaleCard, tr("Anime4K는 빠르고 선이 또렷합니다. waifu2x CUNet은 흑백 만화를 원본에 더 가깝게 되살리지만 느립니다."));
-        auto* Row = new QWidget(this); auto* Fields = new QHBoxLayout(Row); Fields->setContentsMargins(0, 0, 0, 0);
-        auto* Engine = new QLabel(Row); Engine->setObjectName("upscaleEngineStatus"); Engine->setWordWrap(true);
-        auto* Again = new QPushButton(tr("다시 받기"), Row); Again->setObjectName("upscaleEngineRetry"); Again->setAutoDefault(false); fm::style::setSmall(Again);
-        Fields->addWidget(Engine, 1); Fields->addWidget(Again);
-        UpscaleCard->addRow(tr("waifu2x 엔진"), Row);
-        auto& Runtime = ImageUpscaleRuntime::Instance();
-        const auto Refresh = [Engine, Again, &Runtime] {
-            const auto State = Runtime.Current();
-            Engine->setText(State == ImageUpscaleRuntime::State::Ready ? tr("준비됨")
-                : State == ImageUpscaleRuntime::State::Failed ? tr("받지 못함 · %1").arg(Runtime.Error())
-                : State == ImageUpscaleRuntime::State::Missing ? tr("없음")
-                : Runtime.Percent() < 0 ? tr("받는 중") : tr("받는 중 · %1%").arg(Runtime.Percent()));
-            Again->setVisible(State == ImageUpscaleRuntime::State::Failed);
-        };
-        connect(&Runtime, &ImageUpscaleRuntime::Changed, Row, Refresh);
-        connect(Again, &QPushButton::clicked, Row, [&Runtime] { Runtime.Retry(); });
-        Runtime.Ensure();
-        Refresh();
+        DownloadRow(UpscaleCard, tr("waifu2x 엔진"), "upscaleEngine", ImageUpscaleRuntime::Instance());
+        ImageUpscaleRuntime::Instance().Ensure();
         Note(UpscaleCard, tr("Microsoft의 ONNX Runtime과 DirectML입니다. 처음 실행할 때 nuget.org와 Microsoft 서버에서 약 16 MB를 받아, 내용을 확인한 뒤 사용자 폴더에 둡니다. Anime4K는 이 파일 없이 동작합니다."));
         Combo(UpscaleCard, UpscaleKey + "scale", tr("업스케일 정도"), {tr("2배"), tr("3배 (기본값)"), tr("4배")}, {2, 3, 4});
         Note(UpscaleCard, tr("3배와 4배는 2배를 두 번 거쳐, 2배보다 5배쯤 오래 걸립니다."));
@@ -932,7 +935,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
             Devices << tr("연결되지 않은 GPU"); Ids << Saved;
         }
         Combo(UpscaleCard, UpscaleKey + "device", tr("계산 장치"), Devices, Ids);
-        Note(UpscaleCard, tr("이 컴퓨터에서 쓸 수 있는 GPU가 목록에 나옵니다. GPU가 없으면 waifu2x로 변환해 저장할 때만 CPU를 씁니다."));
+        Note(UpscaleCard, tr("이 컴퓨터에서 쓸 수 있는 GPU가 목록에 나옵니다. GPU가 없으면 AI로 채우거나 waifu2x로 변환해 저장할 때 CPU를 씁니다."));
     }
     Check(UpscaleCard, UpscaleKey + "prefetch", tr("다음 쪽을 미리 키우기"));
     Check(UpscaleCard, UpscaleKey + "showTool", tr("도구 모음에 표시"));
@@ -984,7 +987,14 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     controls_[Strength->objectName()]=Strength;
     MarkCard->addRow(tr("기본 강도"),Strength);
     Check(MarkCard,MarkKey+"showTool",tr("읽기 도구 모음에 표시"));
-    Note(MarkCard,tr("자동 찾기는 후보만 표시합니다. 반복 로고 포함은 같은 화의 여러 장에서 확인한 반투명 로고와 ungas·11toon 문구도 화면에서 보정합니다. 시크릿 읽기에서는 수동만 가능합니다."));
+    Check(MarkCard, MarkKey + "aiFill", tr("되살릴 수 없는 곳을 AI로 채우기"));
+    auto *RetryModel = DownloadRow(MarkCard, tr("AI 모델"), "watermarkModel", ImageUpscaleRuntime::FillModel());
+    auto *Fill = findChild<QCheckBox *>(MarkKey + "aiFill");
+    connect(Fill, &QCheckBox::toggled, RetryModel, &QPushButton::setEnabled);
+    RetryModel->setEnabled(Fill->isChecked());
+    Note(MarkCard, tr("자동 찾기는 후보만 표시합니다. 반복 로고 포함은 로고와 번역·스캔 표기를 찾아 보정합니다. 지울 표식은 찾은 표식에서 고릅니다. 시크릿 읽기에서는 수동만 가능합니다."));
+    Note(MarkCard, tr("AI로 채우기를 켜면 처음 실행할 때 만화용 LaMa 모델(약 207 MB)을 huggingface.co에서 받습니다. 내용을 확인한 뒤 사용자 폴더에 둡니다."));
+    Note(MarkCard, tr("AI 업스케일의 계산 장치를 함께 씁니다. 그림은 이 컴퓨터에서만 처리하고 외부로 보내지 않습니다. 원본과 변환해서 저장한 그림에는 보정을 적용하지 않습니다."));
     Note(MarkCard,tr("현재 한 장은 선택한 이미지만 보정합니다. 이번 화에서 확인된 장은 나중에 여는 장도 같은 패턴이 확인되면 보정합니다."));
     ImagePage->addStretch();
     // 탐색기 · 워크스페이스(설계 8.2). 표시 설정은 탐색기 ‘더 보기’ 메뉴에서 바꾼 값과 같은 키다.

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "commonLibs/plugins/archiveBackend.hpp"
 #include "imageReadingClassifier.hpp"
+#include "imageWatermarkMarks.hpp"
 #include <QHash>
 #include <QImage>
 #include <QStringList>
@@ -62,7 +63,7 @@ struct ImagePageContent
     QByteArray bytes_;
     QString format_, warning_;
     QSize originalSize_;
-    bool fileBacked_ = false;
+    bool fileBacked_ = false, animated_ = false;
     QSize SourceSize() const {return originalSize_.isValid()?originalSize_:image_.size();}
 };
 // The size at which a page is decoded for a display area; never larger than the page.
@@ -83,6 +84,8 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
                                                 storage::OperationContext Context = {}, std::function<void(QImage)> Preview = {},
                                                 std::function<void(QSize)> Metadata = {}, QSize DisplayBounds = {});
 ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonObject& Cached);
+bool CanSampleMarks(const ImageBook& Book);
+QList<watermark::MarkSample> ReadMarkSamples(const std::shared_ptr<ImageBook>& Book, std::stop_token Stop);
 ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 QStringList NextImageBooks(const QString &Path, int Direction = 1, std::stop_token Stop = {});

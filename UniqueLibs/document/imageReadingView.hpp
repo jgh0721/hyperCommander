@@ -14,6 +14,7 @@
 #include <optional>
 #include <stop_token>
 
+class ImageReadingTests;
 class QAction;
 class QMenu;
 class QPainter;
@@ -138,6 +139,7 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
   private:
     friend class ImageReadingNavigator;
     friend class ImageWatermarkController;
+    friend class ::ImageReadingTests;
     ImageWatermarkController *watermarks_ = nullptr;
     bool watermarkToolVisible_ = true;
     struct Placement

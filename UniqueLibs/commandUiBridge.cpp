@@ -642,8 +642,9 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     fileJobs_->SetBeforeMutation([Session = QPointer<hc::audio::AudioSession>(audio_)](const QStringList& Paths) { if (Session) Session->ReleaseIfTarget(Paths); });
     // 강제 종료로 남은 미리 듣기 임시 파일은 시작이 끝난 뒤 정리한다(계획 D20).
     QTimer::singleShot(3000, audio_, [Session = audio_] { Session->RecoverTemporaryFiles(); });
-    // waifu2x's engine for the image viewer is not part of the product. It is fetched once, after start-up.
-    QTimer::singleShot(3000, this, [] { hc::document::ImageUpscaleRuntime::Instance().Ensure(); });
+    // 시작을 늦추지 않도록 엔진과 켜 둔 AI 채우기 모델을 나중에 받는다.
+    QTimer::singleShot(3000, this, [] { hc::document::ImageUpscaleRuntime::EnsureAll(
+        hc::settings::AppSettings().CommittedObject()["documentViews"].toObject()["imageView"].toObject()["watermark"].toObject()["aiFill"].toBool(true)); });
     // The same for the viewers: ended processes' scratch folders, older releases' %TEMP% folders and lease copies
     // of archive/remote/HWP files whose viewer died. Only the product process, never a test that builds this bridge.
     if (!QStandardPaths::isTestModeEnabled() && QCoreApplication::applicationName() == "HyperCommander")

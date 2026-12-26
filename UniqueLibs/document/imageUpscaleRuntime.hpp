@@ -25,17 +25,19 @@
 #include <memory>
 
 class QLockFile;
+class QFile;
 class QNetworkAccessManager;
 class QNetworkReply;
 namespace hc::document
 {
-    // Microsoft 가 올린 꾸러미( ZIP ) 안의 파일 하나. 올라간 꾸러미는 바뀌지 않으므로 압축된 바이트의 자리를 적어 두고 그 부분만 받는다.
+    // 모델 원본 또는 Microsoft 가 올린 꾸러미( ZIP ) 안의 파일 하나. 올라간 꾸러미는 바뀌지 않으므로 압축된 바이트의 자리를 적어 두고 그 부분만 받는다.
     struct ImageUpscaleRuntimeFile
     {
         QString name_;
         QUrl url_;
         qint64 offset_ = 0, packed_ = 0, size_ = 0; // 압축된 바이트의 시작과 길이, 푼 파일의 길이
         QByteArray sha256_;                         // 푼 파일. 소문자 16진수
+        bool direct_ = false;                       // 압축하지 않은 큰 파일은 디스크에 바로 이어 쓴다.
     };
     // waifu2x 가 쓰는 ONNX Runtime 과 DirectML, 그리고 그 둘이 쓰는 Visual C++ 런타임을 처음 실행할 때 뒤에서 받아 사용자 폴더에 둔다.
     // 제품에 넣지 않는 까닭: 이미 나간 업데이터는 제품 인증서로 서명한 파일만 받아들여, 넣으려면 Microsoft 의 서명을 바꿔야 한다.
@@ -49,6 +51,10 @@ namespace hc::document
         enum class State { Missing, Downloading, Ready, Failed };
         // 화면 스레드에서만 부른다. 제품 폴더에서 실행한 프로그램만 받는다. 시험과 빌드 폴더의 실행 파일은 네트워크를 쓰지 않는다.
         static ImageUpscaleRuntime& Instance();
+        static ImageUpscaleRuntime& FillModel();
+        static QList<ImageUpscaleRuntimeFile> FillModelFiles();
+        static QString FillModelDirectory();
+        static void EnsureAll(bool FillModel);
         // 불러오는 순서. 앞의 파일을 뒤의 파일이 쓴다.
         static QList<ImageUpscaleRuntimeFile> Files();
         static QString Directory();
@@ -74,6 +80,7 @@ namespace hc::document
         void begin();
         void next();
         void receive();
+        void receiveFile();
         void finish();
         void unpack();
         void stop();
@@ -92,6 +99,7 @@ namespace hc::document
         QPointer<QNetworkReply> reply_;
         ImageUpscaleRuntimeFile file_;
         QByteArray data_;
+        std::unique_ptr<QFile> part_;
         qint64 skip_ = -1;  // -1 = 아직 응답을 보지 않았다
         QFuture<QString> work_;
     };

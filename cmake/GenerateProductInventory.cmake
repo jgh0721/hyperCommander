@@ -94,7 +94,7 @@ list(APPEND FILES ${INPUTS})
 list(APPEND FILES "${HC_LAYOUT_SshLibrary}" "${HC_LAYOUT_TerminalLibrary}")
 list(APPEND FILES "${HC_LAYOUT_HeifLibraries}/libheif.dll" "${HC_LAYOUT_ChromaprintLibraries}/chromaprint.dll")
 list(APPEND FILES "${HC_LAYOUT_XmpLibraries}/hc-xmp.dll")
-foreach(NAME IN ITEMS waifu2x-cunet-x2.onnx waifu2x-cunet-x2-fp16.onnx)
+foreach(NAME IN ITEMS waifu2x-cunet-x2.onnx waifu2x-cunet-x2-fp16.onnx lama-manga-graph.onnx)
     list(APPEND FILES "${HC_LAYOUT_ImageUpscaleModels}/${NAME}")
 endforeach()
 # Include only the pinned, post-signing archive entries, including Perl modules.
@@ -166,7 +166,7 @@ if(CONFIG STREQUAL "Release" AND NOT "Qt6Network.dll" IN_LIST FILES)
     message(FATAL_ERROR "Missing Qt6Network.dll")
 endif()
 foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE Licenses/lz4/LICENSE
-        Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
+        Licenses/lama-manga/LICENSE.txt Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
         Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt)
     if(NOT REQUIRED IN_LIST FILES)
         message(FATAL_ERROR "Required runtime/license is absent: ${REQUIRED}")

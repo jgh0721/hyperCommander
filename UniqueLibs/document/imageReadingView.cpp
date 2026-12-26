@@ -389,6 +389,7 @@ void ImageReadingView::invalidateRenders()
 }
 void ImageReadingView::trimSourceWork()
 {
+    watermarks_->Trim();
     for (auto At = sourceStops_.begin(); At != sourceStops_.end(); ++At)
         if (At.key() < index_ - (book_ && book_->remote_ ? PagesAhead : 2) || At.key() > index_ + (book_ && book_->remote_ ? PagesAhead + 1 : 3))
             At.value()->request_stop();
@@ -598,14 +599,14 @@ QImage ImageReadingView::QualitySample(QSize Size) const
     const auto Places = placements();
     const auto Current = std::find_if(Places.cbegin(), Places.cend(), [this](const Placement &Place) { return Place.page_ == index_; });
     if (Current == Places.cend() || Current->rect_.isEmpty()) return {};
-    const auto Image = Page->originalSize_.isValid() ? CurrentImage() : watermarks_->Source(index_, Page->image_);
-    // The middle of what is on screen, in original pixels.
+    const auto Image = watermarks_->Source(index_, Page->image_);
     const auto Visible = Current->rect_.intersected(QRectF(viewport()->rect()));
     const auto Middle = (Visible.isEmpty() ? Current->rect_ : Visible).center() - Current->rect_.topLeft();
     const QPointF At(Current->crop_.x() + Middle.x() * Current->crop_.width() / Current->rect_.width(),
                      Current->crop_.y() + Middle.y() * Current->crop_.height() / Current->rect_.height());
     QRect Part(QPoint(), Size.boundedTo(Image.size()));
-    Part.moveCenter(At.toPoint());
+    const auto Original = Page->SourceSize();
+    Part.moveCenter(QPointF(At.x() * Image.width() / Original.width(), At.y() * Image.height() / Original.height()).toPoint());
     Part.moveLeft(qBound(0, Part.left(), Image.width() - Part.width()));
     Part.moveTop(qBound(0, Part.top(), Image.height() - Part.height()));
     return Image.copy(Part);
@@ -849,10 +850,12 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
 {
     if (suspended_ || !book_ || Page < 0 || Page >= sizes_.size() || pageErrors_.contains(Page)) return;
     QByteArray Captured;QSize Original;
+    bool Animated = false;
     if(const auto* Source=pageSource(Page)) {
         rememberSize(Page,Source->SourceSize());
         if(!Full || Source->originalSize_.isEmpty())return;
         Captured=Source->bytes_;Original=Source->originalSize_;
+        Animated = Source->animated_;
     }
     QSize Bounds = Decoded;
     if (!Full && zoom_ <= 1) {
@@ -907,15 +910,18 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
         viewport()->update(); emit Changed();
     });
     ++sourceReads_; Timer->start();
-    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress,Bounds,Captured,Original]() -> storage::Result<ImagePageContent> {
+    Watcher->setFuture(QtConcurrent::run(imagePool_.get(), [Book, Page, Stop, Progress,Bounds,Captured,Original,Animated]() -> storage::Result<ImagePageContent> {
         if(!Captured.isEmpty()) {
             if(Bounds.isValid()) {
                 ImagePageContent Scaled;
+                Scaled.animated_ = Animated;
                 Scaled.image_=ImagePartialDecoder::DecodeCompletePreview(Captured,Bounds,&Scaled.originalSize_);
                 // A codec that scales in coarse steps leaves the work to the original.
                 if(Scaled.originalSize_==Original && Scaled.image_.width()*1.05>=Bounds.width()){Scaled.bytes_=Captured;return Scaled;}
             }
-            ImagePageContent FullPage;FullPage.image_=DecodeCapturedOriginal(Captured,Original,&FullPage.fileBacked_);
+            ImagePageContent FullPage;
+            FullPage.animated_ = Animated;
+            FullPage.image_=DecodeCapturedOriginal(Captured,Original,&FullPage.fileBacked_);
             if(FullPage.image_.isNull())return storage::Error{storage::ErrorCategory::InvalidRequest,"image-original-decode-failed"};
             return FullPage;
         }
@@ -925,6 +931,9 @@ void ImageReadingView::requestSource(int Page, bool Full, QSize Decoded)
             [Progress](QSize Size) { std::lock_guard Lock(Progress->mutex_); Progress->size_ = Size; },Bounds);
     }));
 }
+// 읽기 → 기존 워터마크 보정 → 배운 표식 되살리기 → AI로 채우기 → AI 업스케일 → 보기 품질 필터 → 화질 보정.
+// 먼저 키우면 로고까지 또렷해지고 필터나 밝기를 먼저 바꾸면 원래 색을 역산할 수 없다.
+// 미리 읽기와 품질 비교도 같은 화소를 쓰도록 워터마크 단계는 Source와 Version으로 함께 바꾼다.
 ImageRenderRequest ImageReadingView::renderRequest(const Placement &P, const QRect &Tile, const ImagePageContent &Page) const
 {
     ImageRenderRequest R;
@@ -1013,6 +1022,8 @@ bool ImageReadingView::requestUpscale(const Placement &P, const QRect &Tile)
     if (!Page) return true;
     // The model needs every original pixel.
     if (Page->originalSize_.isValid()) { requestSource(P.page_, true); return true; }
+    // 아직 워터마크를 찾고 있으면 같은 장을 두 번 키우지 않는다.
+    if (watermarks_->WaitForPage(P.page_)) return true;
     if (!upscaler_) upscaler_ = ImageUpscaler::Shared();
     const auto Stop = std::make_shared<std::stop_source>();
     upscaleWork_ = UpscaleWork{CacheKey, {P.page_, Tile, Stop}};
@@ -1146,8 +1157,8 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
         // Switch the whole spread together as soon as all its source previews are available.
         QList<QImage> Frames;
         for (const auto& P : Places) {
-            auto Frame = previews_.value(P.page_);
-            if (Frame.isNull()) if (const auto* Page = pageSource(P.page_)) Frame = watermarks_->Source(P.page_,Page->image_);
+            const auto* Page = pageSource(P.page_);
+            auto Frame = Page ? watermarks_->Source(P.page_, Page->image_) : previews_.value(P.page_);
             if (Frame.isNull()) break;
             Frames.append(Frame);
         }
@@ -1337,6 +1348,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
     }
     if (mode_ != Webtoon) {
         paintGroup(Painter);
+        if (presentedPage_ == index_) watermarks_->PaintFills(Painter);
         if (!pageWarnings_.value(index_).isEmpty()) {
             Painter.setPen(palette().color(QPalette::Text));
             Painter.drawText(QRect(8,viewport()->height()-32,viewport()->width()-16,28),tr("손상된 파일에서 복구한 이미지입니다."));
@@ -1354,8 +1366,8 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         const auto Visible = P.rect_.intersected(QRectF(viewport()->rect()));
         if (Visible.isEmpty()) continue;
         if (pageErrors_.contains(P.page_)) { Errors.append(P); continue; }
-        auto Preview = previews_.value(P.page_);
-        if (Preview.isNull()) if (auto* Source = sources_.object(P.page_)) Preview = watermarks_->Source(P.page_,Source->image_);
+        const auto* Source = pageSource(P.page_);
+        auto Preview = Source ? watermarks_->Source(P.page_, Source->image_) : previews_.value(P.page_);
         // An unadjusted copy would flash between the adjusted strips.
         if (!adjustment_.IsNeutral()) Preview = {};
         if (!Preview.isNull()) Next.append({P.rect_, Preview});
@@ -1391,6 +1403,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         if (Ready) { presentedPage_ = index_; transitionPending_ = false; }
     }
     paintTiles(Painter);
+    if (Ready) watermarks_->PaintFills(Painter);
     if (Ready) for (const auto &P : Errors) {
         Painter.setPen(palette().color(QPalette::Text));
         Painter.drawText(P.rect_.intersected(QRectF(viewport()->rect())), Qt::AlignCenter,

@@ -176,6 +176,10 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/imageFramePlayer.cpp ../UniqueLibs/document/imageFramePlayer.hpp
     ../UniqueLibs/document/imageWatermark.cpp ../UniqueLibs/document/imageWatermark.hpp
     ../UniqueLibs/document/imageWatermarkController.cpp ../UniqueLibs/document/imageWatermarkController.hpp
+    ../UniqueLibs/document/imageWatermarkMarks.cpp ../UniqueLibs/document/imageWatermarkMarks.hpp
+    ../UniqueLibs/document/imageWatermarkMarksLearn.cpp
+    ../UniqueLibs/document/imageWatermarkMarksFit.cpp
+    ../UniqueLibs/document/imageWatermarkKernels.cpp ../UniqueLibs/document/imageWatermarkKernels.hpp
     ../UniqueLibs/document/imageReadingView.cpp ../UniqueLibs/document/imageReadingView.hpp
     ../UniqueLibs/document/imageReadingNavigator.cpp ../UniqueLibs/document/imageReadingNavigator.hpp
     ../UniqueLibs/document/imageFullscreen.cpp ../UniqueLibs/document/imageFullscreen.hpp

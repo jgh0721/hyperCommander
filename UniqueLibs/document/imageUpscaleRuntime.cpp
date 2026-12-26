@@ -88,11 +88,41 @@ namespace hc::document
     {
         return QDir(hc::defaults::edit::ImageUpscaleRuntimeDirectory()).filePath(QLatin1String(Folder));
     }
+    static bool MayDownload()
+    {
+        return !QStandardPaths::isTestModeEnabled()
+            && QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("product-inventory.json")));
+    }
     ImageUpscaleRuntime& ImageUpscaleRuntime::Instance()
     {
-        static ImageUpscaleRuntime Runtime(Directory(), Files(), !QStandardPaths::isTestModeEnabled()
-            && QFileInfo::exists(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("product-inventory.json"))));
+        static ImageUpscaleRuntime Runtime(Directory(), Files(), MayDownload());
         return Runtime;
+    }
+    QList<ImageUpscaleRuntimeFile> ImageUpscaleRuntime::FillModelFiles()
+    {
+        return {{QStringLiteral("lama-manga.onnx"),
+            QUrl(QStringLiteral("https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx")),
+            0, 0, 207482644, "4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4", true}};
+    }
+    QString ImageUpscaleRuntime::FillModelDirectory()
+    {
+        return QDir(hc::defaults::edit::ImageUpscaleRuntimeDirectory()).filePath(QStringLiteral("lama-manga-b55497aa"));
+    }
+    ImageUpscaleRuntime& ImageUpscaleRuntime::FillModel()
+    {
+        static ImageUpscaleRuntime Model(FillModelDirectory(), FillModelFiles(), MayDownload());
+        return Model;
+    }
+    void ImageUpscaleRuntime::EnsureAll(bool FillModel)
+    {
+        Instance().Ensure();
+        auto& Model = ImageUpscaleRuntime::FillModel();
+        if (FillModel) Model.Ensure();
+        else if (Model.reply_ || Model.timer_.isActive()) {
+            // 끈 뒤 예약된 재시도가 모델을 다시 받지 않게 한다. 일부 받은 파일은 다음에 이어 쓴다.
+            Model.stop();
+            Model.set(State::Missing);
+        }
     }
     std::shared_ptr<void> ImageUpscaleRuntime::Verify(const QString& Path, const ImageUpscaleRuntimeFile& File)
     {
@@ -131,6 +161,7 @@ namespace hc::document
         if (reply_) { reply_->disconnect(this); reply_->abort(); reply_.clear(); }
         if (manager_) manager_.release()->deleteLater();
         work_.waitForFinished();
+        part_.reset();
         lock_.reset();
         data_ = {};
     }
@@ -190,21 +221,34 @@ namespace hc::document
         }
         file_ = *Missing;
         data_.clear();
-        data_.reserve(file_.packed_);
+        qint64 First = file_.offset_, Last = First + file_.packed_ - 1;
+        if (file_.direct_) {
+            part_ = std::make_unique<QFile>(QDir(directory_).filePath(file_.name_ + QStringLiteral(".part")));
+            if (!part_->open(QIODevice::ReadWrite) || (part_->size() > file_.size_ && !part_->resize(0)) || !part_->seek(part_->size())) {
+                fail(tr("파일을 저장하지 못했습니다: %1").arg(part_->errorString()));
+                return;
+            }
+            First = part_->pos();
+            Last = file_.size_ - 1;
+            // 다 받은 직후 프로그램을 닫았으면 다시 요청하지 않고 내용부터 확인한다.
+            if (First == file_.size_) { progress(); unpack(); return; }
+        } else data_.reserve(file_.packed_);
         skip_ = -1;
         progress();
         QNetworkRequest Request(file_.url_);
         Request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         Request.setRawHeader("User-Agent", "HyperCommander");
         Request.setRawHeader("Accept-Encoding", "identity");
-        Request.setRawHeader("Range", "bytes=" + QByteArray::number(file_.offset_) + '-' + QByteArray::number(file_.offset_ + file_.packed_ - 1));
+        Request.setRawHeader("Range", "bytes=" + QByteArray::number(First) + '-' + QByteArray::number(Last));
         Request.setTransferTimeout(30s);
         reply_ = manager_->get(Request);
+        if (part_) reply_->setReadBufferSize(256 * 1024);
         connect(reply_, &QNetworkReply::readyRead, this, &ImageUpscaleRuntime::receive);
         connect(reply_, &QNetworkReply::finished, this, &ImageUpscaleRuntime::finish);
     }
     void ImageUpscaleRuntime::receive()
     {
+        if (part_) { receiveFile(); return; }
         auto Bytes = reply_->readAll();
         if (skip_ < 0) {
             const int Status = reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -219,30 +263,83 @@ namespace hc::document
         progress();
         if (data_.size() == file_.packed_) unpack();
     }
+    void ImageUpscaleRuntime::receiveFile()
+    {
+        if (skip_ < 0) {
+            const int Status = reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (Status >= 400) { fail(tr("서버가 거절했습니다(HTTP %1).").arg(Status)); return; }
+            const auto First = Status == 200 ? 0 : part_->pos();
+            const auto Range = "bytes " + QByteArray::number(First) + '-' + QByteArray::number(file_.size_ - 1) + '/';
+            const auto Actual = reply_->rawHeader("Content-Range");
+            const auto Length = reply_->header(QNetworkRequest::ContentLengthHeader);
+            // 범위나 길이가 틀린 응답으로 이미 받은 앞부분을 덮지 않는다.
+            if ((Status != 200 && Status != 206) || (Status == 206 && Actual != Range + QByteArray::number(file_.size_) && Actual != Range + '*')
+                || (Status == 200 && !Actual.isEmpty()) || (Length.isValid() && Length.toLongLong() != file_.size_ - First)) {
+                fail(tr("서버가 보낸 파일의 범위나 크기가 다릅니다."));
+                return;
+            }
+            if (Status == 200 && (!part_->resize(0) || !part_->seek(0))) {
+                fail(tr("파일을 저장하지 못했습니다: %1").arg(part_->errorString()));
+                return;
+            }
+            skip_ = 0;
+        }
+        while (reply_->bytesAvailable()) {
+            const auto Bytes = reply_->read(64 * 1024);
+            if (Bytes.isEmpty() || Bytes.size() > file_.size_ - part_->pos()) {
+                fail(tr("서버가 보낸 파일의 범위나 크기가 다릅니다."));
+                return;
+            }
+            if (part_->write(Bytes) != Bytes.size()) { fail(tr("파일을 저장하지 못했습니다: %1").arg(part_->errorString())); return; }
+        }
+        progress();
+    }
     void ImageUpscaleRuntime::finish()
     {
+        // 연결이 끊길 때 마지막 readyRead보다 finished가 먼저 올 수 있다.
+        // 이미 온 바이트까지 저장해야 그다음 위치에서 이어 받는다.
+        if (part_ && reply_->bytesAvailable() > 0) {
+            receiveFile();
+            if (!reply_) return;
+        }
         const int Status = reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (part_ && reply_->error() == QNetworkReply::NoError && part_->pos() == file_.size_) {
+            if (!part_->flush()) { fail(tr("파일을 저장하지 못했습니다: %1").arg(part_->errorString())); return; }
+            unpack();
+            return;
+        }
         fail(Status >= 400 ? tr("서버가 거절했습니다(HTTP %1).").arg(Status)
             : reply_->error() != QNetworkReply::NoError ? reply_->errorString() : tr("서버가 보낸 내용이 모자랍니다."));
     }
     void ImageUpscaleRuntime::unpack()
     {
-        reply_->disconnect(this);
-        reply_->abort();
-        reply_->deleteLater();
-        reply_.clear();
+        if (reply_) {
+            reply_->disconnect(this);
+            reply_->abort();
+            reply_->deleteLater();
+            reply_.clear();
+        }
+        part_.reset();
         auto* Watcher = new QFutureWatcher<QString>(this);
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher] {
             Watcher->deleteLater();
             if (!lock_) return; // 그 사이에 멈췄다
             if (const auto Error = Watcher->result(); !Error.isEmpty()) fail(Error); else next();
         });
-        work_ = QtConcurrent::run([Data = std::exchange(data_, {}), File = file_, Target = QDir(directory_).filePath(file_.name_)] { return Install(Data, File, Target); });
+        work_ = QtConcurrent::run([Data = std::exchange(data_, {}), File = file_, Target = QDir(directory_).filePath(file_.name_)] {
+            if (!File.direct_) return Install(Data, File, Target);
+            const auto Part = Target + QStringLiteral(".part");
+            if (!Verify(Part, File)) return tr("받은 파일이 제품에 기록된 값과 다릅니다.");
+            // 같은 폴더 안에서 한 번에 바꾼다. 복사 도중의 파일이 보이면 안 된다.
+            if (!MoveFileExW(QDir::toNativeSeparators(Part).toStdWString().c_str(), QDir::toNativeSeparators(Target).toStdWString().c_str(), MOVEFILE_REPLACE_EXISTING))
+                return tr("파일을 저장하지 못했습니다: %1").arg(QDir::toNativeSeparators(Target));
+            return QString();
+        });
         Watcher->setFuture(work_);
     }
     void ImageUpscaleRuntime::fail(const QString& Reason)
     {
-        qWarning("waifu2x runtime: %s", qUtf8Printable(Reason));
+        qWarning("%s: %s", files_.value(0).direct_ ? "LaMa" : "ONNX Runtime", qUtf8Printable(Reason));
         stop();
         // 켜자마자 네트워크가 없을 수 있다. HyperCommander 는 며칠씩 켜 두므로 다시 시도한다.
         constexpr std::chrono::minutes Waits[] = {1min, 10min, 60min};
@@ -251,8 +348,12 @@ namespace hc::document
     }
     void ImageUpscaleRuntime::progress()
     {
-        qint64 Done = data_.size(), Total = 0;
-        for (const auto& File : files_) { Total += File.packed_; if (installed(File)) Done += File.packed_; }
+        qint64 Done = part_ ? part_->pos() : data_.size(), Total = 0;
+        for (const auto& File : files_) {
+            const auto Size = File.direct_ ? File.size_ : File.packed_;
+            Total += Size;
+            if (installed(File)) Done += Size;
+        }
         set(State::Downloading, int(Done * 100 / std::max<qint64>(1, Total)));
     }
 }

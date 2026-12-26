@@ -760,6 +760,7 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
     Buffer.open(QIODevice::ReadOnly);
     QImageReader Reader(&Buffer);
     Reader.setAutoTransform(true);
+    Content.animated_ = Reader.supportsAnimation() && Reader.imageCount() != 1;
     if (Page.subpage_ && !Reader.jumpToImage(Page.subpage_))
         return Error("image-subpage");
     if (Metadata && !SizePublished && Reader.effectiveSize().isValid()) Metadata(Reader.effectiveSize());
@@ -857,6 +858,77 @@ ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonO
     Analysis.cached_ = true;
     return Analysis;
 }
+bool CanSampleMarks(const ImageBook& Book)
+{
+    return !Book.remote_ && !Book.frontBytes_ &&
+        (!Book.archive_ || QStringList{"zip", "cbz"}.contains(QFileInfo(Book.path_).suffix().toLower())) &&
+        !storage::native::NetworkLocation({storage::LocatorKind::Local, Book.path_.toStdString()});
+}
+
+QList<watermark::MarkSample> ReadMarkSamples(const std::shared_ptr<ImageBook>& Book, std::stop_token Stop)
+{
+    QList<watermark::MarkSample> Samples;
+    if (!Book || Book->pages_.size() < 4 || !CanSampleMarks(*Book)) return Samples;
+    storage::OperationContext Context;
+    Context.stopToken_ = Stop;
+    Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    qint64 Budget = 96 * 1024 * 1024, Memory = 256 * 1024 * 1024;
+    const int Count = qMin(16, int(Book->pages_.size()));
+    for (int I = 0; I < Count && Budget > 0; ++I) {
+        if (Book->private_ || YieldToReader(*Book, Context)) break;
+        const int Index = int(I * (Book->pages_.size() - 1) / (Count - 1));
+        const auto& Page = Book->pages_.at(Index);
+        if (Page.entry_.encrypted_ || Page.recoveredMethod_ >= 0 || Page.subpage_) continue;
+        QByteArray Bytes;
+        if (Book->archive_) {
+            // 독자의 순차 읽기 위치와 암호 대화상자를 건드리지 않는다.
+            if (!Book->Unchanged() || Page.entry_.size_ > quint64(Budget)) continue;
+            auto Stream = Book->archive_->OpenReadSession(Book->path_.toUtf8().toStdString(), {Page.ordinal_}, Context);
+            if (!Stream.HasValue()) continue;
+            bool Complete = false;
+            while (Budget > 0 && !YieldToReader(*Book, Context)) {
+                const auto Limit = int(qMin<qint64>(65536, Budget));
+                auto Chunk = Stream.Value()->Read(Page.ordinal_, Limit, Context);
+                if (!Chunk.HasValue()) break;
+                const auto& Data = Chunk.Value().bytes_;
+                if (Data.size() > size_t(Limit)) return Samples;
+                Budget -= Data.size();
+                Bytes.append(reinterpret_cast<const char*>(Data.data()), qsizetype(Data.size()));
+                if (Chunk.Value().eof_) { Complete = true; break; }
+                if (Data.empty()) break;
+            }
+            if (!Complete) continue;
+        } else {
+            QFile File(Page.file_);
+            if (!File.open(QIODevice::ReadOnly) || File.size() > Budget || Revision(Page.file_) != Page.sourceRevision_) continue;
+            while (Budget > 0 && !File.atEnd() && !YieldToReader(*Book, Context)) {
+                auto Part = File.read(qMin<qint64>(65536, Budget));
+                if (Part.isEmpty()) break;
+                Budget -= Part.size();
+                Bytes += Part;
+            }
+            if (!File.atEnd() || File.error() != QFileDevice::NoError) continue;
+        }
+        if (Bytes.isEmpty() || YieldToReader(*Book, Context)) continue;
+        if (Bytes.startsWith(QByteArrayView("\xff\xd8", 2)) && !HasCompleteJpeg(Bytes)) continue;
+        QBuffer Buffer(&Bytes);
+        Buffer.open(QIODevice::ReadOnly);
+        QImageReader Reader(&Buffer);
+        Reader.setAutoTransform(true);
+        const auto Size = Reader.effectiveSize();
+        if (!Size.isValid() || qint64(Size.width()) * Size.height() > 24000000 ||
+            (Reader.supportsAnimation() && Reader.imageCount() != 1)) continue;
+        // 큰 장 하나로 나머지 표본의 자리가 모자라지 않게 한다.
+        if (qint64(Size.width()) * Size.height() > 4000000)
+            Reader.setScaledSize(Size.scaled(1500, 2000, Qt::KeepAspectRatio));
+        auto Image = Reader.read();
+        if (Image.isNull() || Image.sizeInBytes() > Memory || Context.Check({"image-book"})) continue;
+        Memory -= Image.sizeInBytes();
+        Samples.append({Index, std::move(Image), Size});
+    }
+    return Samples;
+}
+
 ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context)
 {
     if (!Book || Book->pages_.size() < 8 || Context.stopToken_.stop_requested()) return {};

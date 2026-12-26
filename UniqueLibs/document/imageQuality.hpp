@@ -41,6 +41,8 @@ namespace hc::document
         void SetModel(const QString& Model);
         void SetScale(int Scale);
         const ImageUpscaleOptions& Options() const { return options_; }
+        bool AiFill() const { return aiFill_; }
+        void SetAiFill(bool On);
         bool Prefetch() const { return prefetch_; }
         bool ShowTool() const { return showTool_; }
         // 설정 창이 저장한 값을 다시 읽는다.
@@ -49,10 +51,12 @@ namespace hc::document
         void Changed();
         // waifu2x 를 받는 상태가 바뀌었다. 상태 글만 고치면 된다. 다 받으면 Changed 가 온다.
         void EngineChanged();
+        void FillChanged();
     private:
         ImageUpscaleSettings();
         void store(const QString& Key, const QVariant& Value);
         bool read();
+        bool aiFill_ = true;
         bool books_ = true, images_ = false, prefetch_ = true, showTool_ = true;
         ImageUpscaleOptions options_;
     };

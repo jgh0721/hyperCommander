@@ -3,6 +3,7 @@
 
 /// 모듈
 #include "imageReadingView.hpp"
+#include "imageUpscaleRuntime.hpp"
 
 /// UIs
 #include "UniqueLibs/qtMessageDialog.hpp"
@@ -30,6 +31,7 @@
 #include <QFormLayout>
 #include <QFutureWatcher>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -61,8 +63,42 @@ struct Result
     watermark::Pattern rule_;
     QString reason_;
     QImage display_;
-    bool automatic_ = false, verified_ = false;
+    QList<ImageFillHole> holes_;
+    QList<QRect> filled_;
+    QList<watermark::MarkRepair::Item> items_;
+    QStringList recognized_, review_, overlap_;
+    bool automatic_ = false, verified_ = false, postponed_ = false, replaced_ = false;
 };
+using MarkSamples = QList<watermark::MarkSample>;
+constexpr qsizetype SampleBudget = 256 * 1024 * 1024;
+constexpr qsizetype LargeSample = 12 * 1024 * 1024;
+
+qsizetype SampleBytes(const MarkSamples &Pages)
+{
+    qsizetype Bytes = 0;
+    for (const auto &Page : Pages) Bytes += Page.image_.sizeInBytes();
+    return Bytes;
+}
+void ScaleSamples(MarkSamples &Pages, std::stop_token Stop)
+{
+    for (auto &Page : Pages)
+    {
+        if (Stop.stop_requested()) break;
+        if (Page.image_.sizeInBytes() > LargeSample)
+            Page.image_ = Page.image_.scaled(1200, 1666, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+}
+QString MarkPosition(const QList<watermark::Mark> &Marks, const QString &Id, bool Detail)
+{
+    const QStringList Positions{QObject::tr("왼쪽 위"), QObject::tr("위"), QObject::tr("오른쪽 위"), QObject::tr("가운데"),
+                                QObject::tr("왼쪽 아래"), QObject::tr("아래"), QObject::tr("오른쪽 아래")};
+    const auto Found = std::find_if(Marks.cbegin(), Marks.cend(), [&](const auto &Item) { return Item.id_ == Id; });
+    if (Found == Marks.cend()) return QObject::tr("표식");
+    auto Name = Positions.value(Found->anchor_);
+    if (Detail) Name = QObject::tr("%1 표식").arg(Name);
+    const auto Index = std::count_if(Marks.cbegin(), Found, [&](const auto &Item) { return Item.anchor_ == Found->anchor_; });
+    return Index ? QObject::tr("%1 %2").arg(Name).arg(Index + 1) : Name;
+}
 QStringList Policies()
 {
     return {QObject::tr("수동"), QObject::tr("자동 찾기"), QObject::tr("자동 보정 · 허용 프로필만"),
@@ -72,6 +108,13 @@ QStringList Policies()
 
 ImageWatermarkController::ImageWatermarkController(ImageReadingView *View) : QObject(View), view_(View)
 {
+    connect(&ImageUpscaleSettings::Instance(), &ImageUpscaleSettings::FillChanged, this, &ImageWatermarkController::fillChanged);
+    for (auto *Part : {&ImageUpscaleRuntime::FillModel(), &ImageUpscaleRuntime::Instance()})
+        connect(Part, &ImageUpscaleRuntime::Changed, this, [this] {
+            if (!ImageUpscaleSettings::Instance().AiFill()) return;
+            if (fillReady()) fillChanged();
+            else if (initialized_) emit view_->Changed();
+        });
 }
 
 bool ImageWatermarkController::isPrivate() const
@@ -90,6 +133,25 @@ void ImageWatermarkController::Reset()
         dialog_->reject();
         dialog_ = nullptr;
     }
+    pageStop_.request_stop();
+    learningStop_.request_stop();
+    learningStop_ = std::stop_source();
+    learning_ = false;
+    learnedCount_ = 0;
+    attempts_ = unmatched_ = 0;
+    interval_ = 12;
+    observed_.clear();
+    recent_.clear();
+    marks_.clear();
+    choices_.clear();
+    markStore_ = {};
+    encoded_.clear();
+    samples_.clear();
+    seen_.clear();
+    candidates_.clear();
+    corrected_.clear();
+    postponed_.clear();
+    waiting_.clear();
     draftPage_ = preferred_ = -1;
     draft_ = {};
     state_ = {};
@@ -163,6 +225,9 @@ void ImageWatermarkController::initialize()
     if (policy_ < 0 || policy_ >= Policies().size())
         policy_ = 0;
     defaultStrength_ = qBound(0, Settings.value("imageView/watermark/defaultStrength").toInt(), 100);
+    marksPath_ = QFileInfo(Settings.fileName()).absoluteDir().filePath("comic-watermark-marks-v1.json");
+    independent_ = CanSampleMarks(*view_->book_);
+    readMarks();
     path_ = QFileInfo(Settings.fileName()).absoluteDir().filePath("comic-watermarks-v1.json");
     bookId_ = Digest(view_->book_->path_ + "\n" + view_->book_->revision_);
     storeOk_ = watermark::Read(path_, store_);
@@ -172,9 +237,9 @@ void ImageWatermarkController::initialize()
         message_ = tr("프로필을 읽을 수 없어 수동 보정만 사용합니다.");
         return;
     }
-    for (auto Value : store_["profiles"].toArray())
+    for (auto Value : store_.value("profiles").toArray())
         profiles_ << Pattern::Decode(Value.toObject());
-    const auto Book = store_["books"].toObject()[bookId_].toObject();
+    const auto Book = store_.value("books").toObject()[bookId_].toObject();
     state_.blocked_ = Book["blocked"].toBool();
     state_.assigned_ = Book["assigned"].toObject();
     for (auto Value : Book["excluded"].toArray())
@@ -185,7 +250,7 @@ bool ImageWatermarkController::save()
 {
     if (isPrivate() || private_)
         return true;
-    auto Books = store_["books"].toObject();
+    auto Books = store_.value("books").toObject();
     QJsonArray Excluded, Profiles;
     for (const auto &Key : std::as_const(state_.excluded_))
         Excluded.append(Key);
@@ -260,8 +325,282 @@ qint64 ImageWatermarkController::Version(int Page) const
     return Data && Patch->source_ == Data->image_.cacheKey() ? Patch->image_.cacheKey() : 0;
 }
 
+void ImageWatermarkController::readMarks()
+{
+    marksOk_ = watermark::Read(marksPath_, markStore_, true);
+    QSet<QString> Ids;
+    for (const auto &Value : markStore_.value("marks").toArray())
+    {
+        const auto Item = Mark::Decode(Value.toObject());
+        if (!Item || Ids.contains(Item->id_))
+        {
+            marksOk_ = false;
+            marks_.clear();
+            break;
+        }
+        Ids.insert(Item->id_);
+        encoded_.insert(Item->id_, Value.toObject());
+        marks_.append(*Item);
+    }
+    if (!marksOk_)
+    {
+        encoded_.clear();
+        message_ = tr("저장한 표식을 읽을 수 없어 이번 책에서만 배웁니다.");
+        return;
+    }
+    const auto Choices = markStore_.value("choices").toObject();
+    for (auto It = Choices.begin(); It != Choices.end(); ++It)
+        if (Ids.contains(It.key()) && It.value().isBool()) choices_.insert(It.key(), It.value().toBool());
+}
+
+void ImageWatermarkController::saveMarks()
+{
+    if (private_ || isPrivate() || !marksOk_) return;
+    QJsonArray Marks;
+    QJsonObject Choices;
+    // 최근에 본 순서다. 압축해도 너무 큰 표식은 이번 책에서만 쓴다.
+    for (const auto &Item : std::as_const(marks_))
+    {
+        if (Marks.size() >= 40) break;
+        // 순서나 사용 여부만 바뀐 표식을 화면 스레드에서 다시 압축하지 않는다.
+        if (!encoded_.contains(Item.id_)) encoded_.insert(Item.id_, Item.Encode());
+        const auto Value = encoded_.value(Item.id_);
+        if (Value.isEmpty()) continue;
+        Marks.append(Value);
+        if (choices_.contains(Item.id_)) Choices[Item.id_] = choices_.value(Item.id_);
+    }
+    QJsonObject Next;
+    for (;;)
+    {
+        Next = {{"version", 1}, {"marks", Marks}, {"choices", Choices}};
+        if (QJsonDocument(Next).toJson(QJsonDocument::Compact).size() <= 8 * 1024 * 1024) break;
+        Choices.remove(Marks.takeAt(Marks.size() - 1).toObject()["id"].toString());
+    }
+    if (Next == markStore_) return;
+    if (watermark::Write(marksPath_, markStore_, Next, true)) markStore_ = Next;
+    else
+    {
+        marksOk_ = false;
+        message_ = tr("표식을 저장하지 못했습니다. 이번 책에서만 적용합니다.");
+    }
+}
+
+bool ImageWatermarkController::enabled(const Mark &Item) const
+{
+    return policy_ >= 2 && choices_.value(Item.id_, policy_ == 3 && !Item.printed_);
+}
+
+void ImageWatermarkController::rememberUnrecognized(int Page)
+{
+    if (private_ || !policy_ || attempts_ >= 5 || observed_.contains(Page) || (!independent_ && learnedCount_ < 20)) return;
+    const auto *Data = view_->pageSource(Page);
+    if (!Data) return;
+    // 여러 출처를 묶은 책에서는 책 전체 표본에 드문 표식도 지금 읽는 구간에 몰려 있다.
+    // 같은 장을 다시 열거나 필터를 바꾼 것은 새 표본으로 세지 않는다.
+    if (recent_.size() == 12) recent_.removeFirst();
+    if (SampleBytes(samples_) + SampleBytes(recent_) + Data->image_.sizeInBytes() > SampleBudget) return;
+    observed_.insert(Page);
+    ++unmatched_;
+    recent_.append({Page, Data->image_, Data->SourceSize()});
+}
+
+void ImageWatermarkController::learn()
+{
+    const auto Book = view_->book_;
+    if (private_ || !policy_ || draftPage_ >= 0 || Book->pages_.size() < 4) return;
+    const bool Again = learnedCount_ >= 20;
+    if (Again && attempts_ >= 5) return;
+    if (!Again && !independent_)
+    {
+        // 장을 넘기며 캐시에서 빠져도 다시 읽지 않도록 같은 화소를 공유한다.
+        for (const int Page : view_->sources_.keys())
+        {
+            if (samples_.size() >= 20) break;
+            if (excluded(Page) || view_->pageWarnings_.contains(Page) || view_->animationPage_ == Page ||
+                std::any_of(samples_.cbegin(), samples_.cend(), [Page](const auto &S) { return S.page_ == Page; })) continue;
+            const auto *Data = view_->pageSource(Page);
+            if (!Data || Data->animated_ || Data->image_.isNull() || Data->image_.sizeInBytes() > 96 * 1024 * 1024 ||
+                qint64(Data->image_.width()) * Data->image_.height() > 24000000) continue;
+            if (SampleBytes(samples_) + Data->image_.sizeInBytes() > SampleBudget) continue;
+            samples_.append({Page, Data->image_, Data->SourceSize()});
+        }
+    }
+    const int Count = independent_ ? 20 : learnedCount_ < 6 ? 6 : learnedCount_ < 12 ? 12 : 20;
+    if (learning_) return;
+    // 학습이 전역 풀의 읽기 작업을 밀어내지 않도록 한 책씩 처리한다.
+    static QThreadPool Pool;
+    Pool.setMaxThreadCount(1);
+    Pool.setThreadPriority(QThread::LowPriority);
+    const auto Token = learningStop_.get_token();
+    if (Again ? unmatched_ < interval_ || recent_.size() < 12 : !independent_ && samples_.size() < Count)
+    {
+        // 큰 장만 이어져도 다음 장(최대 96 MB)을 담을 자리를 먼저 만든다.
+        const auto &Held = Again ? recent_ : samples_;
+        if (SampleBytes(Held) <= SampleBudget - 96 * 1024 * 1024 ||
+            std::none_of(Held.cbegin(), Held.cend(), [](const auto &S) { return S.image_.sizeInBytes() > LargeSample; })) return;
+        learning_ = true;
+        auto *Resize = new QFutureWatcher<MarkSamples>(this);
+        connect(Resize, &QFutureWatcherBase::finished, this, [this, Resize, Token, Again] {
+            Resize->deleteLater();
+            if (Token.stop_requested()) return;
+            learning_ = false;
+            auto &Cached = Again ? recent_ : samples_;
+            for (const auto &Small : Resize->result())
+                for (auto &Page : Cached)
+                    if (Page.page_ == Small.page_) Page.image_ = Small.image_;
+            view_->viewport()->update();
+        });
+        Resize->setFuture(QtConcurrent::run(&Pool, [Copy = Held, Token]() mutable {
+            ScaleSamples(Copy, Token);
+            return Copy;
+        }));
+        return;
+    }
+    if (Again)
+    {
+        samples_ = std::exchange(recent_, {});
+        ++attempts_;
+        unmatched_ = 0;
+    }
+    learning_ = true;
+    auto *Watcher = new QFutureWatcher<QList<Mark>>(this);
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Token, Count, Again] {
+        Watcher->deleteLater();
+        if (Token.stop_requested()) return;
+        learning_ = false;
+        if (!Again) learnedCount_ = Count;
+        if (learnedCount_ >= 20) samples_.clear();
+        if (isPrivate() || !policy_ || state_.blocked_) return;
+        const auto Found = Watcher->result();
+        bool NewMark = false;
+        for (auto Item : Found)
+        {
+            const auto Same = [&](const Mark &M) { return M.id_ == Item.id_; };
+            const auto It = std::find_if(marks_.cbegin(), marks_.cend(), Same);
+            if (It != marks_.cend())
+            {
+                if (Again) continue;
+                Item.printed_ |= It->printed_;
+            }
+            else NewMark = true;
+            marks_.removeIf(Same);
+            seen_.insert(Item.id_);
+            encoded_.remove(Item.id_);
+            marks_.prepend(Item);
+        }
+        if (Again) interval_ = NewMark ? 12 : qMin(48, interval_ * 2);
+        if (!Found.isEmpty() && (!Again || NewMark))
+        {
+            saveMarks();
+            if (draftPage_ < 0) refresh();
+        }
+        view_->viewport()->update();
+        emit view_->Changed();
+    });
+    Watcher->setFuture(QtConcurrent::run(&Pool, [Book, Token, Known = marks_, Input = samples_.mid(0, Count), Read = independent_ && !Again]() mutable {
+        if (Token.stop_requested()) return QList<Mark>{};
+        if (Read) Input = ReadMarkSamples(Book, Token);
+        else ScaleSamples(Input, Token);
+        return watermark::LearnMarks(Input, Known, Token);
+    }));
+    emit view_->Changed();
+}
+
+bool ImageWatermarkController::fillReady() const
+{
+    if (ready_) return ready_();
+    using Runtime = ImageUpscaleRuntime;
+    return Runtime::Instance().Current() == Runtime::State::Ready && Runtime::FillModel().Current() == Runtime::State::Ready;
+}
+
+void ImageWatermarkController::fillChanged()
+{
+    if (!initialized_ || private_ || !view_->book_ || marks_.isEmpty() || draftPage_ >= 0) return;
+    refresh();
+    view_->viewport()->update();
+}
+
+QList<int> ImageWatermarkController::workPages(QSet<int> &Visible) const
+{
+    QList<int> Pages;
+    const auto Places = view_->placements();
+    const QRectF Screen(view_->viewport()->rect());
+    for (const auto &P : Places)
+        if (P.rect_.intersects(Screen)) { Visible.insert(P.page_); Pages.append(P.page_); }
+    if (view_->mode_ == ImageReadingView::Webtoon)
+    {
+        const auto Ahead = Screen.translated(0, Screen.height() * view_->direction_);
+        auto More = Places;
+        if (view_->direction_ < 0) std::reverse(More.begin(), More.end());
+        for (const auto &P : std::as_const(More))
+            if (P.rect_.intersects(Ahead) && !Visible.contains(P.page_)) Pages.append(P.page_);
+    }
+    else
+    {
+        const int Index = view_->index_;
+        const int Next = view_->direction_ > 0 ? Index + view_->groupCount(Index) :
+            view_->previousGroups_.value(Index, Index >= 2 && view_->groupCount(Index - 2) == 2 ? Index - 2 : Index - 1);
+        if (Next >= 0 && Next < view_->sizes_.size())
+            for (int I = 0; I < view_->groupCount(Next); ++I) Pages.append(Next + I);
+    }
+    return Pages;
+}
+
+void ImageWatermarkController::Trim()
+{
+    if (!view_->book_) return;
+    QSet<int> Visible;
+    const auto Pages = workPages(Visible);
+    if (busy_ && !Pages.contains(workingPage_)) pageStop_.request_stop();
+    waiting_.removeIf([&](const auto &It) { return !Pages.contains(It.key()); });
+}
+
+bool ImageWatermarkController::WaitForPage(int Page)
+{
+    initialize();
+    if ((!policy_ && state_.applied_.isEmpty() && state_.chapterRules_.isEmpty()) ||
+        state_.blocked_ || state_.paused_ || excluded(Page) || view_->animationPage_ == Page) return false;
+    const auto *Data = view_->pageSource(Page);
+    if (!Data || Data->animated_ || view_->pageWarnings_.contains(Page)) return false;
+    if (!waiting_.contains(Page))
+    {
+        waiting_[Page].start();
+        QTimer::singleShot(1501, Qt::PreciseTimer, view_->viewport(), qOverload<>(&QWidget::update));
+    }
+    if (waiting_[Page].elapsed() >= 1500) return false;
+    return checked_.value(Page) != Data->image_.cacheKey() || workingPage_ == Page ||
+           (learning_ && marks_.isEmpty() && !Version(Page));
+}
+
+bool ImageWatermarkController::fits(int Page, qsizetype Bytes) const
+{
+    // 보이는 장을 최근 항목으로 옮겨 QCache가 다른 쪽부터 비우게 한다.
+    // 다음 두 장이 함께 들어가지 않을 때도 먼저 읽은 장을 번갈아 밀어내지 않는다.
+    qsizetype Cost = Bytes / 1024 + 1;
+    QSet<int> Visible;
+    const auto Pages = workPages(Visible);
+    for (const auto Other : Pages)
+    {
+        if (!Visible.contains(Other) && (Visible.contains(Page) || Other == Page)) break;
+        if (Other != Page && Version(Other))
+            Cost += patches_.object(Other)->image_.sizeInBytes() / 1024 + 1;
+    }
+    return Cost <= patches_.maxCost();
+}
+
 void ImageWatermarkController::refresh()
 {
+    pageStop_.request_stop();
+    if (!policy_ || state_.blocked_ || state_.paused_)
+    {
+        learningStop_.request_stop();
+        learningStop_ = std::stop_source();
+        learning_ = false;
+        samples_.clear();
+    }
+    corrected_.clear();
+    postponed_.clear();
+    candidates_.clear();
     ++serial_;
     stop_.request_stop();
     stop_ = std::stop_source();
@@ -279,30 +618,39 @@ void ImageWatermarkController::Process()
     if (!view_->isVisible() || !view_->book_ || view_->suspended_ || view_->presentedPage_ != view_->index_)
         return;
     initialize();
-    if (busy_ || compare_ ||
+    if (compare_ ||
         (draftPage_ < 0 &&
          (state_.blocked_ || state_.paused_ || (!policy_ && state_.applied_.isEmpty() && state_.chapterRules_.isEmpty()))))
         return;
 
-    // Only decoded pages participate. Never seek the archive, show a password prompt or wait for SMB.
-    for (const auto &P : view_->placements())
+    learn();
+    QSet<int> Visible;
+    const auto Pages = workPages(Visible);
+    if (busy_)
     {
-        const int Page = P.page_;
-        if (!P.rect_.intersects(QRectF(view_->viewport()->rect())) || excluded(Page))
+        if (!Pages.contains(workingPage_) ||
+            (!Visible.contains(workingPage_) && std::any_of(Visible.cbegin(), Visible.cend(), [this](int Page) {
+                const auto *Data = view_->pageSource(Page);
+                return Data && !Data->animated_ && !excluded(Page) && !view_->pageWarnings_.contains(Page) &&
+                       checked_.value(Page) != Data->image_.cacheKey() && !reasons_.contains(Page);
+            }))) pageStop_.request_stop();
+        return;
+    }
+    for (const int Page : Pages)
+    {
+        if (excluded(Page) || view_->animationPage_ == Page)
             continue;
         const auto *Data = view_->pageSource(Page);
-        if (!Data || Data->image_.isNull())
+        if (!Data || Data->animated_ || Data->image_.isNull())
             continue;
         const auto Image = Data->image_;
         const auto Key = Image.cacheKey();
-        if (Version(Page))
+        // 장치가 느려 되살리기만 한 장은 화면에서 벗어났거나 장치가 다시 빨라지면 마저 채운다.
+        const bool Resume = postponed_.contains(Page) && (!Visible.contains(Page) || !filler_ || !filler_->Slow());
+        if (Version(Page) && !Resume)
             continue;
-        // Avoid evicting one visible page to display the other half of a very large spread.
-        int Pinned = 0;
-        for (const auto &Other : view_->placements())
-            if (Other.page_ != Page && Other.rect_.intersects(QRectF(view_->viewport()->rect())) && Version(Other.page_))
-                Pinned += int(patches_.object(Other.page_)->image_.sizeInBytes() / 1024) + 1;
-        if (Pinned + qint64(Image.width()) * Image.height() / 256 + 1 > patches_.maxCost())
+        if (corrected_.remove(Page) || Resume) checked_.remove(Page);
+        if (!fits(Page, qMax(Image.sizeInBytes(), qsizetype(Image.width()) * Image.height() * 4)))
         {
             reasons_[Page] = tr("표시 메모리 한도");
             continue;
@@ -341,7 +689,7 @@ void ImageWatermarkController::Process()
                         excluded(Other) || view_->pageWarnings_.contains(Other))
                         continue;
                     const auto *Neighbor = view_->pageSource(Other);
-                    if (Neighbor && !Neighbor->image_.isNull())
+                    if (Neighbor && !Neighbor->animated_ && !Neighbor->image_.isNull())
                     {
                         SamplePages << Other;
                         Samples << Neighbor->image_;
@@ -383,58 +731,143 @@ void ImageWatermarkController::Process()
         const auto Profiles = profiles_;
         const auto Rule = Preview ? draft_ : state_.applied_.value(Page);
         const auto Serial = serial_;
-        const int ActivePage = view_->index_;
-        const auto Token = stop_.get_token();
+        auto Known = Scan && !Preview ? marks_ : QList<Mark>{};
+        QSet<QString> Enabled;
+        for (auto &Item : Known)
+        {
+            if (enabled(Item)) Enabled.insert(Item.id_);
+            // 인쇄 표식도 후보로 보여 주되, 사용자가 켰을 때만 복원 목록에 넣는다.
+            Item.printed_ = false;
+        }
+        workingPage_ = Page;
+        pageStop_ = std::stop_source();
+        const auto Token = pageStop_.get_token();
         const bool Allow = policy_ >= 2 && Page != First;
         const bool Repeated = policy_ == 3;
         const int Strength = defaultStrength_;
         const Pattern Previous = stamps_.contains(First) ? *stamps_.object(First) : Pattern{};
+        const auto Current = [this, Token, Serial, Page, Key] {
+            return !Token.stop_requested() && Serial == serial_ && private_ == isPrivate() && view_->book_ &&
+                   !view_->suspended_ && view_->animationPage_ != Page && view_->pageSource(Page) &&
+                   view_->pageSource(Page)->image_.cacheKey() == Key;
+        };
+        const auto Finish = [this, Current, Page, Key, First, Fixed, Count = Samples.size()](Result Output) {
+            busy_ = false;
+            workingPage_ = -1;
+            view_->viewport()->update();
+            if (!Current()) return;
+            checked_[Page] = Key;
+            sampleCount_[Page] = int(Count);
+            candidates_.remove(Page);
+            postponed_.remove(Page);
+            if (Output.postponed_) postponed_.insert(Page);
+            if (!Output.review_.isEmpty()) candidates_.insert(Page);
+            if (!Fixed && !Output.automatic_ && !Output.verified_ && Output.recognized_.isEmpty())
+                rememberUnrecognized(Page);
+            bool Touched = false;
+            for (const auto &Id : std::as_const(Output.recognized_))
+            {
+                if (seen_.contains(Id)) continue;
+                seen_.insert(Id);
+                const auto It = std::find_if(marks_.cbegin(), marks_.cend(), [&](const Mark &M) { return M.id_ == Id; });
+                if (It != marks_.cend() && It != marks_.cbegin())
+                {
+                    marks_.move(It - marks_.cbegin(), 0);
+                    Touched = true;
+                }
+            }
+            if (Touched) saveMarks();
+            for (const auto &Id : std::as_const(Output.review_))
+                Output.reason_ += tr(" · %1 확인").arg(MarkPosition(marks_, Id, true));
+            for (const auto &Id : std::as_const(Output.overlap_))
+                Output.reason_ += tr(" · %1 기존 방식 적용").arg(MarkPosition(marks_, Id, true));
+            using State = watermark::MarkRepair::State;
+            for (const auto &Item : std::as_const(Output.items_))
+            {
+                const auto How = Item.state_ == State::Text && Output.filled_.contains(Item.area_)
+                    ? tr("일부 AI로 채움 · 밑에 글자가 있어 AI로 채우지 않음") :
+                    Output.filled_.contains(Item.area_) ? tr("AI로 채움") :
+                    Item.state_ == State::Absent ? tr("없음") :
+                    Item.state_ == State::Text ? tr("밑에 글자가 있어 AI로 채우지 않음") :
+                    Item.state_ == State::Covered ? tr("AI로 채워야 하는 자리") :
+                    Item.state_ == State::Partial ? tr("일부 되살림") : tr("되살림");
+                Output.reason_ += tr(" · %1 %2").arg(MarkPosition(marks_, Item.mark_, true), How);
+            }
+            reasons_[Page] = Output.reason_;
+            if (!Fixed)
+            {
+                if (state_.automatic_.remove(Page))
+                    state_.applied_.remove(Page);
+                proposals_.remove(Page);
+                if (Output.verified_ && Output.rule_.id_.isEmpty())
+                    stamps_.insert(First, new Pattern(Output.rule_));
+                if (Output.rule_.area_.isValid() && !Output.replaced_)
+                {
+                    if (proposals_.size() >= 24)
+                        proposals_.erase(proposals_.begin());
+                    proposals_.insert(Page, Output.rule_);
+                }
+                if (Output.automatic_)
+                {
+                    state_.applied_[Page] = Output.rule_;
+                    state_.automatic_.insert(Page);
+                }
+            }
+            if (!Output.display_.isNull() && fits(Page, Output.display_.sizeInBytes()))
+            {
+                patches_.insert(Page, new Patch{Key, Output.display_, Output.filled_}, int(Output.display_.sizeInBytes() / 1024) + 1);
+                corrected_.insert(Page);
+                view_->invalidateRenders();
+            }
+            emit view_->Changed();
+        };
         auto *Watcher = new QFutureWatcher<Result>(this);
         busy_ = true;
-        connect(Watcher, &QFutureWatcher<Result>::finished, this,
-                [this, Watcher, Page, Key, ActivePage, Serial, First, Fixed, Count = Samples.size()] {
-                    Watcher->deleteLater();
-                    busy_ = false;
-                    if (Serial != serial_ || isPrivate() != private_ || !view_->book_ || view_->suspended_ ||
-                        view_->index_ != ActivePage || !view_->pageSource(Page) ||
-                        view_->pageSource(Page)->image_.cacheKey() != Key)
-                    {
-                        view_->viewport()->update();
-                        return;
-                    }
-                    const auto Output = Watcher->result();
-                    checked_[Page] = Key;
-                    sampleCount_[Page] = int(Count);
-                    reasons_[Page] = Output.reason_;
-                    if (!Fixed)
-                    {
-                        if (state_.automatic_.remove(Page))
-                            state_.applied_.remove(Page);
-                        proposals_.remove(Page);
-                        if (Output.verified_ && Output.rule_.id_.isEmpty())
-                            stamps_.insert(First, new Pattern(Output.rule_));
-                        if (Output.rule_.area_.isValid())
-                        {
-                            if (proposals_.size() >= 24)
-                                proposals_.erase(proposals_.begin());
-                            proposals_.insert(Page, Output.rule_);
-                        }
-                        if (Output.automatic_)
-                        {
-                            state_.applied_[Page] = Output.rule_;
-                            state_.automatic_.insert(Page);
-                        }
-                    }
-                    if (!Output.display_.isNull())
-                    {
-                        patches_.insert(Page, new Patch{Key, Output.display_},
-                                        int(Output.display_.sizeInBytes() / 1024) + 1);
-                        view_->invalidateRenders();
-                    }
-                    view_->viewport()->update();
-                    emit view_->Changed();
-                });
-        Watcher->setFuture(QtConcurrent::run([=] {
+        connect(Watcher, &QFutureWatcher<Result>::finished, this, [this, Watcher, Current, Finish, Image, Page, Token] {
+            Watcher->deleteLater();
+            auto Output = Watcher->result();
+            const auto &Settings = ImageUpscaleSettings::Instance();
+            if (!Current() || Output.holes_.isEmpty() || !Settings.AiFill() || !fillReady())
+                return Finish(std::move(Output));
+            if (!filler_) filler_ = ImageFiller::Shared();
+            if (!view_->upscaler_) view_->upscaler_ = ImageUpscaler::Shared();
+            QSet<int> Visible;
+            workPages(Visible);
+            if (Visible.contains(Page) && filler_->Slow())
+            {
+                Output.postponed_ = true;
+                Output.reason_ += tr(" · 느린 장치에서는 미리 읽을 때만 채움");
+                return Finish(std::move(Output));
+            }
+            const auto Base = Output.display_.isNull() ? Image : Output.display_;
+            auto *Fill = new QFutureWatcher<ImageFillResult>(this);
+            connect(Fill, &QFutureWatcherBase::finished, this, [Fill, Finish, Output]() mutable {
+                Fill->deleteLater();
+                const auto Done = Fill->result();
+                if (Done.tiles_ && !Done.image_.isNull())
+                {
+                    Output.display_ = Done.image_;
+                    for (const auto &Hole : std::as_const(Output.holes_)) Output.filled_.append(Hole.area_);
+                }
+                else if (!Done.error_.isEmpty())
+                {
+                    if (Done.error_.endsWith("-missing") && ImageUpscaleSettings::Instance().AiFill())
+                        ImageUpscaleRuntime::EnsureAll(true);
+                    const auto Reason = Done.error_.endsWith("-model-missing") ? tr("모델 없음") :
+                        Done.error_.endsWith("-engine-missing") ? tr("엔진 없음") :
+                        Done.error_.endsWith("-memory") ? tr("메모리 부족") :
+                        Done.error_.endsWith("-no-device") ? tr("계산 장치 없음") :
+                        Done.error_.endsWith("-too-large") ? tr("크기 제한") : tr("계산 실패");
+                    Output.reason_ += tr(" · AI를 쓸 수 없음 · %1").arg(Reason);
+                }
+                Finish(std::move(Output));
+            });
+            Fill->setFuture(QtConcurrent::run(view_->upscaler_->Pool(),
+                [Engine = filler_.get(), Base, Holes = Output.holes_, Device = Settings.Options().device_, Token] {
+                    return Engine->Fill(Base, Holes, {Device, true}, Token);
+                }));
+        });
+        const auto Legacy = [=] {
             Result Out;
             if (Fixed)
             {
@@ -535,8 +968,127 @@ void ImageWatermarkController::Process()
             if (Out.automatic_)
                 Out.display_ = watermark::Display(Image, Out.rule_, Token, Original);
             return Out;
+        };
+        const bool Filling = ImageUpscaleSettings::Instance().AiFill() && fillReady();
+        Watcher->setFuture(QtConcurrent::run([=] {
+            auto Out = Legacy();
+            if (Known.isEmpty() || Token.stop_requested()) return Out;
+            const auto Found = watermark::RecognizeMarks({Page, Image, Original}, Known, Token);
+            if (!Found.isEmpty()) Out.reason_ = QObject::tr("기존 방식 · %1").arg(Out.reason_);
+            const auto &Applied = Fixed ? Rule : Out.rule_;
+            const auto Used = Out.display_.isNull() ? QRect{} : Applied.Map(Applied.area_, Image.size());
+            QList<Mark> Repair, Same;
+            for (const auto &Item : Found)
+            {
+                Out.recognized_.append(Item.id_);
+                if (!Enabled.contains(Item.id_))
+                {
+                    Out.review_.append(Item.id_);
+                    continue;
+                }
+                // 같은 자리의 회색 흔적을 다시 역산하면 배경까지 밝아진다.
+                QRectF Area(QPointF(), Item.pattern_.size());
+                Area.moveCenter(Item.center_);
+                const qreal X = qreal(Image.width()) / Original.width(), Y = qreal(Image.height()) / Original.height();
+                if (QRectF(Area.x()*X, Area.y()*Y, Area.width()*X, Area.height()*Y).intersects(Used))
+                {
+                    Out.overlap_.append(Item.id_);
+                    Same.append(Item);
+                    continue;
+                }
+                Repair.append(Item);
+            }
+            for (const auto &Item : Known)
+                if (!Out.recognized_.contains(Item.id_))
+                    Out.items_.append({Item.id_, watermark::MarkRepair::State::Absent, {}, 0});
+            // 기존 방식이 이 장에서 스스로 찾은 로고는 몇 장만 보고 지워 자국이 남기 쉽다. 책 전체에서 배운
+            // 표식으로 되살릴 수 있으면 그쪽만 쓴다. 사용자가 정한 패턴과 저장한 프로필은 그대로 앞선다.
+            watermark::MarkRepair Done;
+            if (Out.automatic_ && Out.verified_ && !Same.isEmpty() && !Token.stop_requested())
+            {
+                using State = watermark::MarkRepair::State;
+                Done = watermark::RepairMarks(Image, Original, Repair + Same, Token);
+                Out.replaced_ = std::all_of(Same.cbegin(), Same.cend(), [&](const Mark &M) {
+                    return std::any_of(Done.items_.cbegin(), Done.items_.cend(), [&](const auto &Item) {
+                        return Item.mark_ == M.id_ && (Item.state_ == State::Restored || Item.state_ == State::Partial ||
+                                                       (Item.state_ == State::Text && !Done.image_.isNull()) ||
+                                                       (Item.state_ == State::Covered && Filling));
+                    });
+                });
+                if (Out.replaced_)
+                {
+                    Out.automatic_ = false;
+                    Out.display_ = {};
+                    Out.overlap_.clear();
+                    Out.reason_ = QObject::tr("배운 표식이 같은 자리를 되살림");
+                    Repair += Same;
+                }
+            }
+            if (!Repair.isEmpty() && !Token.stop_requested())
+            {
+                if (!Out.replaced_)
+                    Done = watermark::RepairMarks(Out.display_.isNull() ? Image : Out.display_, Original, Repair, Token);
+                if (!Done.image_.isNull()) Out.display_ = std::move(Done.image_);
+                Out.items_.append(Done.items_);
+                for (const auto &Hole : std::as_const(Done.holes_)) Out.holes_.append({Hole.area_, Hole.mask_});
+            }
+            return Out;
         }));
         return;
+    }
+}
+
+bool ImageWatermarkController::hasApplied() const
+{
+    return !state_.applied_.isEmpty() || !corrected_.isEmpty();
+}
+
+QString ImageWatermarkController::fillStatus() const
+{
+    if (!policy_ || state_.blocked_ || private_ || !ImageUpscaleSettings::Instance().AiFill() || fillReady()) return {};
+    using Runtime = ImageUpscaleRuntime;
+    const auto &Model = Runtime::FillModel();
+    if (Model.Current() == Runtime::State::Downloading)
+        return Model.Percent() < 0 ? tr("AI 모델을 받는 중") : tr("AI 모델을 받는 중 · %1%").arg(Model.Percent());
+    const auto &Engine = Runtime::Instance();
+    if (Engine.Current() == Runtime::State::Downloading) return tr("AI 엔진을 받는 중");
+    for (const auto *Part : {&Model, &Engine})
+        if (Part->Current() == Runtime::State::Failed) return tr("AI를 쓸 수 없음 · %1").arg(Part->Error());
+    return Model.Current() != Runtime::State::Ready ? tr("AI를 쓸 수 없음 · 모델 없음") : tr("AI를 쓸 수 없음 · 엔진 없음");
+}
+
+void ImageWatermarkController::PaintFills(QPainter &Painter) const
+{
+    if (!showFills_ || compare_) return;
+    const auto Palette = view_->palette();
+    const auto Label = tr("AI");
+    const auto Size = Painter.fontMetrics().size(Qt::TextSingleLine, Label) + QSize(6, 2);
+    for (const auto &P : view_->placements())
+    {
+        if (!Version(P.page_) || !P.rect_.intersects(QRectF(view_->viewport()->rect()))) continue;
+        const auto *Patch = patches_.object(P.page_);
+        if (Patch->filled_.isEmpty()) continue;
+        const auto Original = view_->pageSource(P.page_)->SourceSize();
+        QTransform Map;
+        Map.translate(P.rect_.x(), P.rect_.y());
+        Map.scale(P.rect_.width() / P.crop_.width(), P.rect_.height() / P.crop_.height());
+        Map.translate(-P.crop_.x(), -P.crop_.y());
+        Map.scale(qreal(Original.width()) / Patch->image_.width(), qreal(Original.height()) / Patch->image_.height());
+        Painter.save();
+        Painter.setClipRect(P.rect_, Qt::IntersectClip);
+        Painter.setBrush(Qt::NoBrush);
+        for (const auto &Hole : Patch->filled_)
+        {
+            const auto Box = Map.mapRect(QRectF(Hole)).intersected(P.rect_);
+            if (Box.isEmpty()) continue;
+            Painter.setPen(QPen(Palette.highlight(), 1));
+            Painter.drawRect(Box);
+            const QRectF Tag(Box.topLeft(), Size);
+            Painter.fillRect(Tag, Palette.highlight());
+            Painter.setPen(Palette.color(QPalette::HighlightedText));
+            Painter.drawText(Tag, Qt::AlignCenter, Label);
+        }
+        Painter.restore();
     }
 }
 
@@ -546,19 +1098,25 @@ QString ImageWatermarkController::Label() const
         return tr("워터마크 · 중지");
     if (draftPage_ >= 0)
         return tr("워터마크 · 비교");
+    if (view_->book_)
+        for (const auto &P : view_->placements())
+            if (P.rect_.intersects(QRectF(view_->viewport()->rect())) && Version(P.page_) && !patches_.object(P.page_)->filled_.isEmpty())
+                return tr("워터마크 · AI로 채움");
     if (view_->book_ && view_->groupCount(view_->index_) == 2)
     {
         const int First = view_->index_;
         const int Count = int(Version(First) != 0) + int(Version(First + 1) != 0);
         if (Count)
             return tr("워터마크 · 적용 %1/2").arg(Count);
-        if (proposals_.contains(First + 1))
+        if (proposals_.contains(First + 1) || candidates_.contains(First + 1))
             return tr("워터마크 · 확인");
     }
     if (Version(view_->index_))
         return tr("워터마크 · 적용");
-    if (proposals_.contains(view_->index_))
+    if (proposals_.contains(view_->index_) || candidates_.contains(view_->index_))
         return tr("워터마크 · 확인");
+    if (learning_) return tr("표식 배우는 중");
+    if (!marks_.isEmpty() && !fillStatus().isEmpty()) return fillStatus();
     return tr("워터마크");
 }
 QString ImageWatermarkController::Status(bool Detail) const
@@ -572,15 +1130,22 @@ QString ImageWatermarkController::Status(bool Detail) const
             const auto Result = Version(Page) ? tr("적용") : tr("원본");
             return reasons_.contains(Page) ? Result + " · " + reasons_.value(Page) : Result;
         };
-        return Status(false) + tr(" · 왼쪽 %1 | 오른쪽 %2").arg(Describe(Left), Describe(Right));
+        const auto StatusText = fillStatus();
+        return Label() + tr(" · 왼쪽 %1 | 오른쪽 %2").arg(Describe(Left), Describe(Right)) +
+            (StatusText.isEmpty() || marks_.isEmpty() || Label() == StatusText ? QString() : " · " + StatusText);
     }
     if (Detail && reasons_.contains(view_->index_))
-        return Status(false) + " · " + reasons_.value(view_->index_);
+    {
+        const auto StatusText = fillStatus();
+        return Label() + " · " + reasons_.value(view_->index_) +
+            (StatusText.isEmpty() || marks_.isEmpty() || Label() == StatusText ? QString() : " · " + StatusText);
+    }
+    if (Detail && learning_) return tr("표식 배우는 중");
     if (dialog_)
         return tr("보정 패널로 이동");
     if (state_.paused_)
         return tr("보정 다시 켜기");
-    if (!state_.applied_.isEmpty())
+    if (hasApplied())
         return tr("보정 잠시 끄기");
     return tr("반복 워터마크 찾기…");
 }
@@ -597,7 +1162,7 @@ void ImageWatermarkController::toggle(const Target &Item)
         dialog_->activateWindow();
         return;
     }
-    if (state_.applied_.isEmpty())
+    if (!hasApplied() && !state_.paused_)
     {
         review(Item, false);
         return;
@@ -665,7 +1230,7 @@ QMenu *ImageWatermarkController::Menu(QWidget *Parent, std::optional<QPoint> Poi
     ParentMenu->addMenu(Menu);
     Menu->menuAction()->setObjectName("readingContext.watermark");
     populate(Menu, Item);
-    if (Item.page_ >= 0 && (state_.applied_.contains(Item.page_) || state_.excluded_.contains(Item.key_)))
+    if (Item.page_ >= 0 && (state_.applied_.contains(Item.page_) || Version(Item.page_) || state_.excluded_.contains(Item.key_)))
     {
         auto *Action = ParentMenu->addAction(
             state_.excluded_.contains(Item.key_)
@@ -695,10 +1260,11 @@ void ImageWatermarkController::populate(QMenu *Menu, const Target &Item)
                     Run();
             });
         });
+        return Action;
     };
     Add(
-        "toggle", Status(), Enabled || !state_.applied_.isEmpty(), [this, Item] { toggle(Item); },
-        state_.applied_.isEmpty());
+        "toggle", Status(), Enabled || hasApplied() || state_.paused_, [this, Item] { toggle(Item); },
+        !hasApplied() && !state_.paused_);
     Add("review", tr("보정 조정…"), Enabled, [this, Item] { review(Item, false); });
     Add("region", tr("영역 직접 지정…"), Enabled, [this, Item] { review(Item, true); });
     Add(
@@ -745,6 +1311,19 @@ void ImageWatermarkController::populate(QMenu *Menu, const Target &Item)
             refresh();
         });
     }
+    auto *Fill = Add("aiFill", tr("AI로 채우기"), true, [] {
+        auto &Settings = ImageUpscaleSettings::Instance();
+        Settings.SetAiFill(!Settings.AiFill());
+    }, false);
+    Fill->setCheckable(true);
+    Fill->setChecked(ImageUpscaleSettings::Instance().AiFill());
+    auto *Show = Add("showFills", tr("AI로 채운 자리 표시"), true, [this] {
+        showFills_ = !showFills_;
+        view_->viewport()->update();
+    }, false);
+    Show->setCheckable(true);
+    Show->setChecked(showFills_);
+    Add("marks", tr("찾은 표식…"), !private_ && !marks_.isEmpty(), [this] { manageMarks(); }, false);
     Add("profiles", tr("워터마크 프로필 관리…"), !private_ && storeOk_, [this] { manage(); }, false);
     if (private_ || !message_.isEmpty())
         Menu->addAction(private_ ? tr("시크릿 · 현재 탭에서만 사용") : message_)->setEnabled(false);
@@ -764,13 +1343,15 @@ void ImageWatermarkController::report()
     for (int Page = First; Page < view_->book_->pages_.size() && chapter(Page) == First; ++Page)
     {
         ++Total;
-        const auto Reason = excluded(Page) ? tr("직접 제외") : reasons_.value(Page);
+        auto Reason = excluded(Page) ? tr("직접 제외") : reasons_.value(Page);
+        if (!Reason.isEmpty() && !excluded(Page) && !fillStatus().isEmpty() && !marks_.isEmpty())
+            Reason += " · " + fillStatus();
         if (Reason.isEmpty())
             continue;
         auto *Row = new QListWidgetItem(tr("%1장 · %2 · %3")
                                             .arg(Page + 1)
                                             .arg(Version(Page)               ? tr("적용")
-                                                 : proposals_.contains(Page) ? tr("검토")
+                                                 : (proposals_.contains(Page) || candidates_.contains(Page)) ? tr("확인")
                                                                              : tr("원본"),
                                                  Reason),
                                         List);
@@ -784,7 +1365,67 @@ void ImageWatermarkController::report()
         Panel->accept();
         view_->GoTo(Page);
     });
-    Panel->resize(490, 360);
+    List->setWordWrap(true);
+    Panel->resize(600, 360);
+    Panel->open();
+}
+
+void ImageWatermarkController::manageMarks()
+{
+    auto *Panel = new QDialog(view_);
+    dialog_ = Panel;
+    Panel->setObjectName("watermarkMarks");
+    Panel->setAttribute(Qt::WA_DeleteOnClose);
+    Panel->setWindowTitle(tr("찾은 표식"));
+    auto *Layout = new QVBoxLayout(Panel);
+    Layout->addWidget(new QLabel(tr("체크한 표식을 자동 보정에서 지웁니다. 선택은 다른 책에도 적용됩니다.")));
+    auto *List = new QListWidget(Panel);
+    List->setIconSize(QSize(112, 56));
+    Layout->addWidget(List);
+    QSet<QString> Listed;
+    for (const auto &Item : std::as_const(marks_))
+    {
+        Listed.insert(Item.id_);
+        const auto Text = tr("%1 · %2장에서 확인").arg(MarkPosition(marks_, Item.id_, false)).arg(Item.pages_) +
+            (Item.printed_ ? tr(" · 책에 인쇄된 것으로 보임") : QString());
+        auto *Row = new QListWidgetItem(QIcon(QPixmap::fromImage(Item.pattern_)), Text, List);
+        Row->setData(Qt::UserRole, Item.id_);
+        const bool On = choices_.value(Item.id_, policy_ == 3 && !Item.printed_);
+        Row->setData(Qt::UserRole + 1, On);
+        Row->setCheckState(On ? Qt::Checked : Qt::Unchecked);
+    }
+    auto *Buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    auto *Remove = Buttons->addButton(tr("저장본에서 삭제"), QDialogButtonBox::ActionRole);
+    connect(Remove, &QPushButton::clicked, Panel, [List] { delete List->takeItem(List->currentRow()); });
+    Layout->addWidget(Buttons);
+    connect(Buttons, &QDialogButtonBox::rejected, Panel, &QDialog::reject);
+    connect(Buttons, &QDialogButtonBox::accepted, Panel, [this, Panel, List, Listed]() mutable {
+        if (isPrivate() || dialog_ != Panel) return;
+        for (int I = 0; I < List->count(); ++I)
+        {
+            const auto *Row = List->item(I);
+            const auto Id = Row->data(Qt::UserRole).toString();
+            Listed.remove(Id);
+            const bool On = Row->checkState() == Qt::Checked;
+            if (On != Row->data(Qt::UserRole + 1).toBool()) choices_[Id] = On;
+        }
+        if (!Listed.isEmpty())
+        {
+            learningStop_.request_stop();
+            learningStop_ = std::stop_source();
+            learning_ = false;
+            learnedCount_ = 20;
+            attempts_ = 5;
+            recent_.clear();
+            samples_.clear();
+            marks_.removeIf([&](const Mark &Item) { return Listed.contains(Item.id_); });
+            for (const auto &Id : std::as_const(Listed)) choices_.remove(Id);
+        }
+        saveMarks();
+        refresh();
+        Panel->accept();
+    });
+    Panel->resize(510, 360);
     Panel->open();
 }
 
@@ -957,6 +1598,11 @@ void ImageWatermarkController::review(const Target &Item, bool Direct)
     const int Page = Item.page_;
     const auto *Data = view_->pageSource(Page);
     const auto Original = Data->image_;
+    if (Data->animated_ || view_->animationPage_ == Page)
+    {
+        notify(tr("움직이는 그림은 보정하지 않습니다."));
+        return;
+    }
     if (Original.sizeInBytes() > 96 * 1024 * 1024 || qint64(Original.width()) * Original.height() > 24000000 ||
         view_->pageWarnings_.contains(Page))
     {

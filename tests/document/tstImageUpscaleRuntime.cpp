@@ -11,6 +11,8 @@
 #include <memory>
 #include <vector>
 #include <zlib.h>
+#include <qt_windows.h>
+#include <psapi.h>
 #include "UniqueLibs/document/imageUpscaleRuntime.hpp"
 #include "commonLibs/Qt/sha256.hpp"
 using namespace hc::document;
@@ -43,6 +45,8 @@ namespace
         std::function<QByteArray(const QString& Path, qint64 From, qint64 Size)> read_; // Size < 0 이면 끝까지
         bool ranges_ = true, hold_ = false;
         int status_ = 0;
+        QByteArray range_;
+        QList<qint64> starts_;
         qint64 cut_ = -1;   // 이만큼만 보내고 끊는다
         QStringList requests_;
         std::vector<std::function<void()>> held_;
@@ -72,9 +76,11 @@ namespace
             const auto Match = QRegularExpression(QStringLiteral("Range: bytes=(\\d+)-(\\d+)"), QRegularExpression::CaseInsensitiveOption).match(QString::fromLatin1(Head));
             const bool Part = ranges_ && Match.hasMatch();
             if (Part) { From = Match.captured(1).toLongLong(); Size = Match.captured(2).toLongLong() - From + 1; }
+            starts_.append(From);
             const auto Body = read_(Path, From, Size);
             QByteArray Status = "200 OK";
             if (Part) Status = "206 Partial Content\r\nContent-Range: bytes " + QByteArray::number(From) + '-' + QByteArray::number(From + Body.size() - 1) + "/*";
+            if (!range_.isEmpty()) Status = "206 Partial Content\r\nContent-Range: " + range_;
             Socket->write("HTTP/1.1 " + Status + "\r\nContent-Length: " + QByteArray::number(Body.size()) + "\r\nConnection: close\r\n\r\n");
             const auto Send = [Socket = QPointer(Socket), Body, Cut = cut_](qint64 Start) {
                 if (!Socket) return;
@@ -103,6 +109,11 @@ class ImageUpscaleRuntimeTests : public QObject
     void serve(Server& Target) const
     {
         Target.read_ = [this](const QString& Path, qint64 From, qint64 Size) { return packages_[Path.endsWith('1')].mid(From, Size); };
+    }
+    static ImageUpscaleRuntimeFile model(Server& Web, const QByteArray& Data)
+    {
+        Web.read_ = [Data](const QString&, qint64 From, qint64 Size) { return Data.mid(From, Size); };
+        return {"model", Web.Url("model"), 0, 0, Data.size(), hc::crypto::Sha256::Hash(Data).toHex(), true};
     }
     static QByteArray read(const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray(); }
     static QStringList names(const QString& Folder) { return QDir(Folder).entryList(QDir::Files | QDir::Hidden, QDir::Name); }
@@ -238,9 +249,170 @@ private slots:
         QTemporaryDir Root; qputenv("HC_IMAGE_UPSCALE_RUNTIME_DIR", Root.path().toUtf8());
         auto& Runtime = ImageUpscaleRuntime::Instance();
         Runtime.Ensure(); Runtime.Retry();
+        ImageUpscaleRuntime::EnsureAll(true);
+        ImageUpscaleRuntime::FillModel().Retry();
+        QCOMPARE(ImageUpscaleRuntime::FillModel().Current(), State::Missing);
+        QVERIFY(!QDir(ImageUpscaleRuntime::FillModelDirectory()).exists());
         QCOMPARE(Runtime.Current(), State::Missing);
         QVERIFY(!QDir(ImageUpscaleRuntime::Directory()).exists());
         qunsetenv("HC_IMAGE_UPSCALE_RUNTIME_DIR");
+    }
+    void modelResume_data()
+    {
+        QTest::addColumn<bool>("Ranges");
+        QTest::addRow("resume") << true;
+        QTest::addRow("restart") << false;
+    }
+    void modelResume()
+    {
+        QFETCH(bool, Ranges);
+        QTemporaryDir Root;
+        Server Web;
+        const auto Bytes = Payload(4 * 1024 * 1024, 15);
+        const auto File = model(Web, Bytes);
+        // 서버가 쓴 바이트가 모두 도착하기 전에 연결 종료가 통지될 수 있다.
+        // 정확한 이어 받기 위치를 검증하려고 절반을 받은 뒤 끊는다.
+        const auto Cut = Bytes.size() / 2;
+        Web.hold_ = true;
+        Web.cut_ = 0;
+        ImageUpscaleRuntime Run(Root.path(), {File}, true);
+        Run.Ensure();
+        QTRY_COMPARE(Run.Percent(), 50);
+        Web.Release();
+        QTRY_COMPARE(Run.Current(), State::Failed);
+        QCOMPARE(read(Root.filePath("model.part")), Bytes.first(Cut));
+        QVERIFY(!QFile::exists(Root.filePath("model")));
+        Web.hold_ = false;
+        Web.cut_ = -1; Web.ranges_ = Ranges;
+        Run.Retry();
+        QCOMPARE(Run.Percent(), 50);
+        QTRY_COMPARE(Run.Current(), State::Ready);
+        QCOMPARE(Web.starts_, (QList<qint64>{0, Ranges ? Cut : 0}));
+        QCOMPARE(read(Root.filePath("model")), Bytes);
+        QCOMPARE(names(Root.path()), QStringList{"model"});
+    }
+    void modelStopAndWait()
+    {
+        QTemporaryDir Root;
+        Server Web;
+        const auto Bytes = Payload(8 * 1024 * 1024, 17);
+        const auto File = model(Web, Bytes);
+        Web.hold_ = true;
+        {
+            ImageUpscaleRuntime Run(Root.path(), {File}, true);
+            Run.Ensure();
+            QTRY_COMPARE(Run.Percent(), 50);
+            // 응답이 아직 끝나지 않았을 때에도 이미 받은 수 MB 는 디스크에 있어야 한다.
+            QTRY_VERIFY(QFileInfo(Root.filePath("model.part")).size() >= Bytes.size() / 2 - 16384);
+        }
+        QCOMPARE(names(Root.path()), QStringList{"model.part"});
+        Web.held_.clear();
+        ImageUpscaleRuntime First(Root.path(), {File}, true), Second(Root.path(), {File}, true);
+        First.Ensure(); Second.Ensure();
+        QTRY_COMPARE(First.Percent(), 75);
+        QCOMPARE(Second.Percent(), -1);
+        Web.Release();
+        QTRY_COMPARE(First.Current(), State::Ready);
+        QTRY_COMPARE(Second.Current(), State::Ready);
+        QCOMPARE(Web.starts_, (QList<qint64>{0, Bytes.size() / 2}));
+        QCOMPARE(read(Root.filePath("model")), Bytes);
+    }
+    void modelMemory()
+    {
+        // 서버도 같은 프로세스다. 한 번에 한 블록만 보내고 64 MiB 가 저장된 뒤의 전용 메모리를 잰다.
+        QTemporaryDir Root;
+        QTcpServer Web;
+        QVERIFY(Web.listen(QHostAddress::LocalHost));
+        constexpr qint64 Half = 64 * 1024 * 1024;
+        const QByteArray Block(256 * 1024, 'x');
+        qint64 Sent = 0;
+        connect(&Web, &QTcpServer::newConnection, this, [&] {
+            auto* Socket = Web.nextPendingConnection();
+            connect(Socket, &QTcpSocket::readyRead, Socket, [&, Socket] {
+                Socket->readAll();
+                if (Sent) return;
+                Socket->write("HTTP/1.1 200 OK\r\nContent-Length: 134217728\r\n\r\n");
+                Sent += Socket->write(Block);
+                connect(Socket, &QTcpSocket::bytesWritten, Socket, [&, Socket] {
+                    if (!Socket->bytesToWrite() && Sent < Half) Sent += Socket->write(Block);
+                });
+            });
+        });
+        const auto Memory = [] {
+            PROCESS_MEMORY_COUNTERS_EX Usage{};
+            return GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&Usage), sizeof(Usage))
+                ? qint64(Usage.PrivateUsage) : 0;
+        };
+        const auto Before = Memory();
+        const auto Url = QUrl(QStringLiteral("http://127.0.0.1:%1/model").arg(Web.serverPort()));
+        ImageUpscaleRuntime Run(Root.path(), {{"model", Url, 0, 0, 2 * Half, {}, true}}, true);
+        Run.Ensure();
+        QTRY_COMPARE_WITH_TIMEOUT(Run.Percent(), 50, 20000);
+        const auto After = Memory();
+        QVERIFY(Before && After);
+        qInfo() << "64 MiB streamed, private bytes change" << After - Before;
+        QVERIFY(After - Before < Half / 2);
+    }
+    void completePart()
+    {
+        QTemporaryDir Root;
+        Server Web;
+        const auto Bytes = Payload(65536, 23);
+        const auto File = model(Web, Bytes);
+        QFile Part(Root.filePath("model.part"));
+        QVERIFY(Part.open(QIODevice::WriteOnly));
+        QCOMPARE(Part.write(Bytes), Bytes.size());
+        Part.close();
+        ImageUpscaleRuntime Run(Root.path(), {File}, true);
+        Run.Ensure();
+        QTRY_COMPARE(Run.Current(), State::Ready);
+        QVERIFY(Web.requests_.isEmpty());
+        QCOMPARE(read(Root.filePath("model")), Bytes);
+    }
+    void modelFailure_data()
+    {
+        QTest::addColumn<QString>("Kind");
+        for (const auto* Kind : {"hash", "offset", "end", "total", "length", "write"}) QTest::addRow("%s", Kind) << QString::fromLatin1(Kind);
+    }
+    void modelFailure()
+    {
+        QFETCH(QString, Kind);
+        QTemporaryDir Root;
+        Server Web;
+        auto File = model(Web, Payload(1024, 9));
+        if (Kind == "hash") File.sha256_.fill('0');
+        if (Kind == "offset") Web.range_ = "bytes 1-1023/1024";
+        if (Kind == "end") Web.range_ = "bytes 0-1022/1024";
+        if (Kind == "total") Web.range_ = "bytes 0-1023/1025";
+        if (Kind == "length") { Web.ranges_ = false; ++File.size_; }
+        if (Kind == "write") QVERIFY(QDir().mkpath(Root.filePath("model.part")));
+        ImageUpscaleRuntime Run(Root.path(), {File}, true);
+        Run.Ensure();
+        QTRY_COMPARE(Run.Current(), State::Failed);
+        QVERIFY(!QFile::exists(Root.filePath("model")));
+        if (Kind == "hash") QVERIFY(!QFile::exists(Root.filePath("model.part")));
+        else if (Kind != "write") QCOMPARE(QFileInfo(Root.filePath("model.part")).size(), 0);
+        else QVERIFY(Run.Error().contains(QStringLiteral("저장")));
+    }
+    void modelPin()
+    {
+        const auto Files = ImageUpscaleRuntime::FillModelFiles();
+        QCOMPARE(Files.size(), 1);
+        const auto& File = Files.first();
+        QVERIFY(File.direct_);
+        QCOMPARE(File.url_, QUrl("https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx"));
+        QCOMPARE(File.name_, QStringLiteral("lama-manga.onnx"));
+        QCOMPARE(File.sha256_, QByteArray("4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4"));
+        QCOMPARE(File.size_, 207482644);
+        QVERIFY(ImageUpscaleRuntime::FillModelDirectory().endsWith("/lama-manga-b55497aa"));
+        const auto Cache = qEnvironmentVariable("HC_IMAGE_UPSCALE_DEPS", QStringLiteral(HC_IMAGE_UPSCALE_DEPS));
+        QFile Copy(QDir(Cache).filePath("lama-manga-b55497aa.onnx"));
+        if (!Copy.exists()) QSKIP("HC_IMAGE_UPSCALE_DEPS has no LaMa model.");
+        QVERIFY(Copy.open(QIODevice::ReadOnly));
+        QCOMPARE(Copy.size(), File.size_);
+        hc::crypto::Sha256 Hash;
+        QVERIFY(Hash.AddData(&Copy));
+        QCOMPARE(Hash.Result().toHex(), File.sha256_);
     }
     void pinsMatchThePackages()
     {

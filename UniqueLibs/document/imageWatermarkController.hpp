@@ -1,10 +1,15 @@
 ﻿#pragma once
 
 #include "imageWatermark.hpp"
+#include "imageWatermarkMarks.hpp"
+#include "imageFill.hpp"
+#include <QElapsedTimer>
 #include <QCache>
 #include <QPointer>
 #include <optional>
 
+class ImageReadingTests;
+class QPainter;
 class QDialog;
 class QMenu;
 class QWidget;
@@ -20,6 +25,9 @@ class ImageWatermarkController final : public QObject
     int TabPolicy() const { return tabPolicy_; }
     void RestoreTabPolicy(int Policy);
     void Process();
+    bool WaitForPage(int Page);
+    void PaintFills(QPainter &Painter) const;
+    void Trim();
     void Run(const QString &Id);
     QMenu *Menu(QWidget *Parent, std::optional<QPoint> Point = {}, bool Context = false);
     QString Label() const;
@@ -29,6 +37,8 @@ class ImageWatermarkController final : public QObject
     qint64 Version(int Page) const;
 
   private:
+    friend class ::ImageReadingTests;
+    using Mark = watermark::Mark;
     using Pattern = watermark::Pattern;
     using Target = watermark::Target;
     struct State
@@ -44,7 +54,20 @@ class ImageWatermarkController final : public QObject
     {
         qint64 source_;
         QImage image_;
+        QList<QRect> filled_;
     };
+    void learn();
+    void rememberUnrecognized(int Page);
+    void readMarks();
+    void saveMarks();
+    void manageMarks();
+    void fillChanged();
+    bool fillReady() const;
+    bool enabled(const Mark &Item) const;
+    QString fillStatus() const;
+    QList<int> workPages(QSet<int> &Visible) const;
+    bool fits(int Page, qsizetype Bytes) const;
+    bool hasApplied() const;
     void initialize();
     bool save();
     bool isPrivate() const;
@@ -84,6 +107,21 @@ class ImageWatermarkController final : public QObject
     QHash<int, qint64> checked_;
     QHash<int, int> sampleCount_;
     mutable QCache<int, Patch> patches_{128 * 1024};
-    std::stop_source stop_;
+    std::stop_source stop_, learningStop_, pageStop_;
+    int workingPage_ = -1, learnedCount_ = 0;
+    bool learning_ = false, independent_ = false, marksOk_ = true, showFills_ = false;
+    QString marksPath_;
+    QJsonObject markStore_;
+    QHash<QString, QJsonObject> encoded_;
+    QList<Mark> marks_;
+    QHash<QString, bool> choices_;
+    QSet<QString> seen_;
+    QSet<int> candidates_, corrected_, postponed_;
+    QList<watermark::MarkSample> samples_, recent_;
+    QSet<int> observed_;
+    int unmatched_ = 0, interval_ = 12, attempts_ = 0;
+    QHash<int, QElapsedTimer> waiting_;
+    std::shared_ptr<ImageFiller> filler_;
+    std::function<bool()> ready_;
 };
 }

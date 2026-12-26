@@ -3125,7 +3125,18 @@ private slots:
         auto *Scope = Dialog.findChild<QComboBox *>(Prefix + "defaultScope");
         auto *Strength = Dialog.findChild<QSpinBox *>(Prefix + "defaultStrength");
         auto *Show = Dialog.findChild<QCheckBox *>(Prefix + "showTool");
-        QVERIFY(Mode && Scope && Strength && Show);
+        auto *Fill = Dialog.findChild<QCheckBox *>(Prefix + "aiFill");
+        auto *Status = Dialog.findChild<QLabel *>("watermarkModelStatus");
+        QVERIFY(Mode && Scope && Strength && Show && Fill && Status);
+        QVERIFY(!Status->text().isEmpty());
+        QVERIFY(Dialog.findChild<QPushButton *>("watermarkModelRetry"));
+        QVERIFY(Fill->isChecked());
+        Fill->setChecked(false);
+        QVERIFY(Dialog.Apply());
+        {
+            DocumentSettingsDialog Again(Root.filePath("prefs.json"), {}, nullptr, "image");
+            QVERIFY(!Again.findChild<QCheckBox *>(Prefix + "aiFill")->isChecked());
+        }
         QCOMPARE(Mode->currentData().toInt(), 3);
         QCOMPARE(Scope->currentData().toInt(), 1);
         QCOMPARE(Mode->count(), 4);
@@ -3139,6 +3150,7 @@ private slots:
         QCOMPARE(Scope->currentData().toInt(), 1);
         QCOMPARE(Strength->value(), 90);
         QVERIFY(Show->isChecked());
+        QVERIFY(Fill->isChecked());
         for (const auto *Id : {"Toggle", "Review", "Exclude", "Undo"})
         {
             const auto *Field =

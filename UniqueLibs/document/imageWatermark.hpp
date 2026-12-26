@@ -52,6 +52,6 @@ Decision Check(const QImage &Image, const Pattern &Rule, QSize Original = {});
 QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop = {}, QSize Original = {});
 
 // Compare the revision under the file lock so that another reader's exclusions cannot be lost.
-bool Read(const QString &Path, QJsonObject &Data);
-bool Write(const QString &Path, const QJsonObject &Previous, const QJsonObject &Next);
+bool Read(const QString &Path, QJsonObject &Data, bool Marks = false);
+bool Write(const QString &Path, const QJsonObject &Previous, const QJsonObject &Next, bool Marks = false);
 }

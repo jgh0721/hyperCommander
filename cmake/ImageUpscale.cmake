@@ -77,6 +77,8 @@ set_property(TARGET hc_image_upscale_runtime PROPERTY HC_LIBRARY_FOLDERS "${HC_D
 function(hc_add_image_upscale Target)
     target_sources(${Target} PRIVATE
         "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageUpscaler.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageUpscaler.hpp"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageOnnx.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageOnnx.hpp"
+        "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageFill.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageFill.hpp"
         "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageUpscaleEngine.hpp"
         "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageUpscaleAnime4k.cpp" "${PROJECT_SOURCE_DIR}/UniqueLibs/document/imageUpscaleWaifu2x.cpp"
         ${HC_UPSCALE_HEADERS})

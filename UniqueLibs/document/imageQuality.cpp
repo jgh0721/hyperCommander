@@ -52,6 +52,7 @@ namespace hc::document
         const AppSettings Settings;
         const auto Value = [&](const char* Name) { return Settings.value(QStringLiteral("imageView/upscale/") + QLatin1String(Name)); };
         const auto Before = std::tuple(books_, images_, prefetch_, showTool_, options_.Key(), options_.device_);
+        aiFill_ = Settings.value("imageView/watermark/aiFill").toBool();
         books_ = Value("books").toBool(); images_ = Value("images").toBool();
         prefetch_ = Value("prefetch").toBool(); showTool_ = Value("showTool").toBool();
         options_.model_ = ImageUpscaler::Models().contains(Value("model").toString()) ? Value("model").toString()
@@ -61,10 +62,22 @@ namespace hc::document
         if (options_.model_ == QLatin1String("waifu2x") && (books_ || images_)) ImageUpscaleRuntime::Instance().Ensure();
         return Before != std::tuple(books_, images_, prefetch_, showTool_, options_.Key(), options_.device_);
     }
-    void ImageUpscaleSettings::Reload() { if (read()) emit Changed(); }
+    void ImageUpscaleSettings::Reload()
+    {
+        const auto Device = options_.device_;
+        const bool Previous = aiFill_;
+        if (read()) emit Changed();
+        if (Previous != aiFill_) ImageUpscaleRuntime::EnsureAll(aiFill_);
+        if (Previous != aiFill_ || Device != options_.device_) emit FillChanged();
+    }
     void ImageUpscaleSettings::store(const QString& Key, const QVariant& Value)
     {
         { AppSettings Settings; Settings.setValue(QStringLiteral("imageView/upscale/") + Key, Value); }
+        Reload();
+    }
+    void ImageUpscaleSettings::SetAiFill(bool On)
+    {
+        { AppSettings Settings; Settings.setValue(QStringLiteral("imageView/watermark/aiFill"), On); }
         Reload();
     }
     void ImageUpscaleSettings::SetEnabled(bool Books, bool On) { store(Books ? QStringLiteral("books") : QStringLiteral("images"), On); }

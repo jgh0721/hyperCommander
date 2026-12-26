@@ -63,6 +63,7 @@
 #include "UniqueLibs/document/imageReadingView.hpp"
 #include "UniqueLibs/document/imageQualityPanel.hpp"
 #include "UniqueLibs/document/imageWatermark.hpp"
+#include "UniqueLibs/document/imageWatermarkController.hpp"
 #include <QCheckBox>
 #include <QLockFile>
 #include "UniqueLibs/document/imageReadingNavigator.hpp"
@@ -152,6 +153,58 @@ QImage Picture(QColor Color = Qt::red, QSize Size = {80, 120})
     QImage I(Size, QImage::Format_RGBA8888);
     I.fill(Color);
     return I;
+}
+watermark::Mark ReaderMark(bool Opaque)
+{
+    watermark::Mark Mark;
+    Mark.page_ = {480, 640};
+    Mark.id_ = Opaque ? "opaque" : "letters";
+    Mark.pattern_ = Picture(Qt::transparent, {174, 78});
+    Mark.center_ = {99, 47};
+    Mark.kind_ = Opaque ? watermark::Mark::Kind::Opaque : watermark::Mark::Kind::Translucent;
+    QPainter Painter(&Mark.pattern_);
+    Painter.setRenderHint(QPainter::Antialiasing);
+    for (int I = 0; I < 8; ++I)
+    {
+        const int X = 12 + I * 19;
+        QPolygon Line{{X, 48}, {X + 6, 25 + I % 3}, {X + 13, 49}, {X + 5, 41}};
+        if (Opaque)
+        {
+            Painter.setPen(QPen(Qt::white, 9));
+            Painter.drawPolyline(Line);
+        }
+        Painter.setPen(QPen(QColor(32, 32, 32, Opaque ? 255 : 146), 4));
+        if (!Opaque && I % 3 == 1) Painter.drawEllipse(QRect(X, 25, 14, 24));
+        else if (!Opaque && I % 3 == 2)
+        {
+            Painter.drawArc(QRect(X, 25, 14, 24), 40 * 16, 270 * 16);
+            Painter.drawLine(X + 2, 37, X + 12, 37);
+        }
+        else Painter.drawPolyline(Line);
+    }
+    Painter.end();
+    Mark.mask_ = Mark.pattern_.convertToFormat(QImage::Format_Alpha8);
+    Mark.mask_.reinterpretAsFormat(QImage::Format_Grayscale8);
+    Mark.hole_ = Mark.mask_;
+    return Mark;
+}
+QImage ReaderPage(int Page, const watermark::Mark &Mark, bool Logo = true)
+{
+    auto Image = Picture(Page == 5 || Page == 9 ? Qt::black : Qt::white, Mark.page_);
+    QPainter Painter(&Image);
+    Painter.setPen(QPen(Qt::gray, 3));
+    Painter.drawLine(14, 92 + Page * 17, 440, 520 - Page * 11);
+    Painter.drawEllipse(QRect(200 + Page * 5, 50 + Page * 6, 93, 146));
+    if (Mark.kind_ == watermark::Mark::Kind::Opaque)
+        for (int Y = 0; Y < 85; Y += 6)
+            for (int X = 0; X < 200; X += 6) Painter.fillRect(X, Y, 2, 2, Qt::black);
+    if (Logo) Painter.drawImage(12, 8, Mark.pattern_);
+    Painter.end();
+    return Image;
+}
+bool StoreReaderMark(const QString &Path, const watermark::Mark &Mark)
+{
+    return watermark::Write(Path, {}, {{"version", 1}, {"marks", QJsonArray{Mark.Encode()}}}, true);
 }
 QImage StampPage(int Index, bool Marked = true)
 {
@@ -575,6 +628,492 @@ class ImageReadingTests : public QObject
         QVERIFY(!Read(Path, Stored));
         QVERIFY(!Write(Path, {}, Data));
     }
+    void watermarkLearnBook_data()
+    {
+        QTest::addColumn<bool>("Archive");
+        QTest::newRow("folder") << false;
+        QTest::newRow("cbz") << true;
+    }
+    void watermarkLearnBook()
+    {
+        QFETCH(bool, Archive);
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(false);
+        const auto Path = Archive ? Root.filePath("book.cbz") : Root.path();
+        std::unique_ptr<QZipWriter> Zip;
+        if (Archive) Zip = std::make_unique<QZipWriter>(Path);
+        for (int I = 0; I < 16; ++I)
+        {
+            const auto Name = QString("%1.png").arg(I, 2, 10, QChar('0'));
+            auto Page = ReaderPage(I, Mark, I != 4);
+            if (Zip)
+            {
+                QBuffer Data;
+                QVERIFY(Data.open(QIODevice::WriteOnly));
+                QVERIFY(Page.save(&Data, "PNG"));
+                Zip->addFile(Name, Data.data());
+            }
+            else QVERIFY(Page.save(Root.filePath(Name)));
+        }
+        if (Zip) Zip->close();
+        auto Book = OpenImageBook(Path);
+        QVERIFY(Book.HasValue());
+        QVERIFY(CanSampleMarks(*Book.Value()));
+        QCOMPARE(ReadMarkSamples(Book.Value(), {}).size(), 16);
+        ImageReadingView View;
+        View.resize(640, 780);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        auto *Controller = View.watermarks_;
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->learnedCount_ == 20, 30000);
+        QVERIFY(!Controller->marks_.isEmpty());
+        QVERIFY(QFile::exists(Config.filePath("comic-watermark-marks-v1.json")));
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(0), 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(1), 10000);
+        View.GoTo(4);
+        QTRY_VERIFY(Controller->checked_.contains(4));
+        QCOMPARE(Controller->Version(4), 0);
+        const auto Blank = View.CurrentImage();
+        QCOMPARE(Controller->Source(4, Blank).cacheKey(), Blank.cacheKey());
+        QTemporaryDir Next;
+        QVERIFY(ReaderPage(0, Mark).save(Next.filePath("0.png")));
+        auto Second = OpenImageBook(Next.path());
+        QVERIFY(Second.HasValue());
+        View.Load(Second.Value());
+        View.SetMode(ImageReadingView::Single);
+        QTRY_VERIFY(Controller->Version(0));
+        QVERIFY(!Controller->learning_);
+    }
+    void watermarkSavedPolicy_data()
+    {
+        QTest::addColumn<int>("Policy");
+        QTest::addColumn<bool>("Private");
+        QTest::addColumn<bool>("Printed");
+        for (int I = 0; I <= 3; ++I) QTest::addRow("policy%d", I) << I << false << false;
+        QTest::newRow("private") << 3 << true << false;
+        QTest::newRow("printed") << 3 << false << true;
+    }
+    void watermarkSavedPolicy()
+    {
+        QFETCH(int, Policy);
+        QFETCH(bool, Private);
+        QFETCH(bool, Printed);
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        AppSettings Settings;
+        Settings.setValue("imageView/watermark/policy", Policy);
+        Settings.sync();
+        auto Mark = ReaderMark(false);
+        Mark.printed_ = Printed;
+        const auto Store = Config.filePath("comic-watermark-marks-v1.json");
+        QVERIFY(StoreReaderMark(Store, Mark));
+        const auto Source = ReaderPage(0, Mark);
+        QVERIFY(Source.save(Root.filePath("0.png")));
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.SetPrivate(Private);
+        View.resize(620, 750);
+        View.Load(Book.Value(), Source);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        auto *Controller = View.watermarks_;
+        QTRY_VERIFY(Controller->initialized_);
+        if (Private || !Policy)
+        {
+            QVERIFY(!Controller->learning_);
+            QVERIFY(!Controller->Version(0));
+            QVERIFY(!Controller->checked_.contains(0));
+            if (Private) QVERIFY(Controller->marks_.isEmpty());
+            return;
+        }
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        const bool Auto = Policy == 3 && !Printed;
+        QCOMPARE(Controller->Version(0) != 0, Auto);
+        QVERIFY(View.WatermarkStatus().contains("왼쪽 위 표식"));
+        QVERIFY(!View.WatermarkStatus().contains(Mark.id_));
+        if (!Auto) QVERIFY(View.WatermarkLabel().contains("확인"));
+        if (Policy == 1) return;
+        std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
+        auto *Open = Menu->findChild<QAction *>("watermark.marks");
+        QVERIFY(Open && Open->isEnabled());
+        Open->trigger();
+        QTRY_VERIFY(View.findChild<QDialog *>("watermarkMarks"));
+        auto *Panel = View.findChild<QDialog *>("watermarkMarks");
+        auto *List = Panel->findChild<QListWidget *>();
+        QCOMPARE(List->count(), 1);
+        auto *Row = List->item(0);
+        QVERIFY(Row->text().startsWith("왼쪽 위 · "));
+        QVERIFY(!Row->text().contains(Mark.id_));
+        QCOMPARE(Row->text().contains("책에 인쇄된 것으로 보임"), Printed);
+        QCOMPARE(Row->checkState(), Auto ? Qt::Checked : Qt::Unchecked);
+        Row->setCheckState(Auto ? Qt::Unchecked : Qt::Checked);
+        Panel->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->click();
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        QCOMPARE(Controller->Version(0) != 0, !Auto);
+        View.Load(Book.Value(), Source);
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        QCOMPARE(Controller->Version(0) != 0, !Auto);
+    }
+    void watermarkChangesMidBook()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto First = ReaderMark(false);
+        const auto Second = First.pattern_.flipped(Qt::Horizontal);
+        QVERIFY(StoreReaderMark(Config.filePath("comic-watermark-marks-v1.json"), First));
+        for (int I = 0; I < 60; ++I)
+        {
+            auto Page = ReaderPage(I % 30, First, I < 30);
+            if (I >= 30)
+            {
+                QPainter Draw(&Page);
+                Draw.drawImage(290, 550, Second);
+            }
+            QVERIFY(Page.save(Root.filePath(QString("%1.png").arg(I, 2, 10, QChar('0')))));
+        }
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.resize(550, 720);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Single);
+        auto *Controller = View.watermarks_;
+        Controller->initialize();
+        // 전체 표본에서는 앞부분 표식만 찾은 경우를 따로 검증한다.
+        Controller->learnedCount_ = 20;
+        QCOMPARE(Controller->marks_.size(), 1);
+        View.show();
+        QTRY_VERIFY(Controller->Version(0));
+        for (int I = 30; I < 42; ++I)
+        {
+            View.GoTo(I);
+            QTRY_VERIFY_WITH_TIMEOUT(Controller->checked_.contains(I), 10000);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->marks_.size() > 1, 15000);
+        QCOMPARE(Controller->attempts_, 1);
+        View.GoTo(42);
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(42), 10000);
+    }
+    void watermarkCachedLearning()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        auto Archive = std::make_shared<MemoryArchive>();
+        QStringList Names;
+        for (int I = 0; I < 20; ++I) Names << QString::number(I) + ".png";
+        const auto Book = MemoryBook(Root.filePath("book.7z"), Archive, Names);
+        QVERIFY(!CanSampleMarks(*Book));
+        Book->remote_ = true;
+        QVERIFY(ReadMarkSamples(Book, {}).isEmpty());
+        const auto Mark = ReaderMark(false);
+        ImageReadingView View;
+        View.Load(Book, ReaderPage(0, Mark));
+        View.SetMode(ImageReadingView::Single);
+        auto *Controller = View.watermarks_;
+        Controller->initialize();
+        QVERIFY(!Controller->independent_);
+        int Added = 1;
+        for (int Count : {6, 12, 20})
+        {
+            while (Added < Count)
+            {
+                View.sources_.insert(Added, new ImagePageContent{ReaderPage(Added, Mark)}, 1201);
+                ++Added;
+            }
+            Controller->learn();
+            QTRY_COMPARE_WITH_TIMEOUT(Controller->learnedCount_, Count, 20000);
+        }
+        QVERIFY(Controller->samples_.isEmpty());
+        QCOMPARE(Archive->sessions_.load(), 0);
+        QCOMPARE(Archive->reads_.load(), 0);
+    }
+    void watermarkSampleResolution()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const QSize Size(1500, 2168);
+        QVERIFY(Picture(Qt::white, Size).save(Root.filePath("0.png")));
+        for (int I = 1; I <= 2; ++I)
+            QVERIFY(QFile::copy(Root.filePath("0.png"), Root.filePath(QString::number(I) + ".png")));
+        QVERIFY(Picture(Qt::white, {2000, 2200}).save(Root.filePath("3.png")));
+        auto Folder = OpenImageBook(Root.path());
+        QVERIFY(Folder.HasValue());
+        const auto Samples = ReadMarkSamples(Folder.Value(), {});
+        QCOMPARE(Samples.size(), 4);
+        QCOMPARE(Samples.front().image_.size(), Size);
+        QCOMPARE(Samples.back().original_, QSize(2000, 2200));
+        QVERIFY(Samples.back().image_.width() <= 1500);
+
+        auto Archive = std::make_shared<MemoryArchive>();
+        QStringList Names;
+        for (int I = 0; I < 20; ++I) Names << QString::number(I) + ".png";
+        const auto Book = MemoryBook(Root.filePath("book.7z"), Archive, Names);
+        const auto Large = Picture(Qt::white, {2048, 2048});
+        ImageReadingView View;
+        View.Load(Book, Large);
+        auto *Controller = View.watermarks_;
+        Controller->initialize();
+        for (int I = 0; I < 20; ++I) View.sources_.insert(I, new ImagePageContent{Large}, 1);
+        Controller->learnedCount_ = 12;
+        Controller->learn();
+        // 그림은 아직 같은 메모리를 쓰고, 빈자리를 만드는 일은 학습 스레드가 맡는다.
+        QCOMPARE(Controller->samples_.size(), 16);
+        QCOMPARE(Controller->samples_.front().image_.cacheKey(), Large.cacheKey());
+        QTRY_VERIFY_WITH_TIMEOUT(!Controller->learning_, 10000);
+        QCOMPARE(Controller->samples_.front().image_, Large.scaled(1200, 1666, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        Controller->learn();
+        QTRY_COMPARE_WITH_TIMEOUT(Controller->learnedCount_, 20, 20000);
+        QCOMPARE(Archive->reads_.load(), 0);
+    }
+    void watermarkMarkStorage()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Store = Config.filePath("comic-watermark-marks-v1.json");
+        auto Mark = ReaderMark(false);
+        auto Original = ReaderPage(0, Mark);
+        QVERIFY(Original.save(Root.filePath("0.png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.Load(Book.Value(), Original);
+        auto *Controller = View.watermarks_;
+        Controller->initialize();
+        for (int I = 0; I < 42; ++I)
+        {
+            Mark.id_ = QString::number(I);
+            Controller->marks_.prepend(Mark);
+        }
+        Controller->saveMarks();
+        QJsonObject Saved;
+        QVERIFY(watermark::Read(Store, Saved, true));
+        QCOMPARE(Saved["marks"].toArray().size(), 40);
+        QCOMPARE(Saved["marks"].toArray().first().toObject()["id"].toString(), QStringLiteral("41"));
+        QCOMPARE(Saved["marks"].toArray().last().toObject()["id"].toString(), QStringLiteral("2"));
+        QVERIFY(!watermark::Write(Store, {}, Saved, true));
+        Controller->manageMarks();
+        auto *List = Controller->dialog_->findChild<QListWidget *>();
+        QVERIFY(List);
+        QVERIFY(List->item(1)->text().startsWith("왼쪽 위 2 · "));
+        Controller->dialog_->reject();
+        QFile File(Store);
+        QVERIFY(File.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        File.write("broken");
+        File.close();
+        View.Load(Book.Value(), Original);
+        Controller->initialize();
+        QVERIFY(!Controller->marksOk_);
+        Controller->marks_.append(Mark);
+        Controller->saveMarks();
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        QCOMPARE(File.readAll(), QByteArray("broken"));
+    }
+    void watermarkRenderOrder()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(false);
+        QVERIFY(StoreReaderMark(Config.filePath("comic-watermark-marks-v1.json"), Mark));
+        for (int I = 0; I < 3; ++I) QVERIFY(ReaderPage(I, Mark).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        const auto Original = ReaderPage(0, Mark);
+        const auto Found = watermark::RecognizeMarks({0, Original, Original.size()}, {Mark}, {});
+        const auto Expected = watermark::RepairMarks(Original, Original.size(), Found, {}).image_;
+        QVERIFY(!Expected.isNull());
+        ImageReadingView View;
+        View.resize(1100, 800);
+        View.Load(Book.Value(), Original);
+        View.SetMode(ImageReadingView::Single);
+        View.SetCover(false);
+        View.SetFit(1);
+        View.SetFilter("lanczos3");
+        ImageAdjustment Adjust;
+        Adjust.brightness_ = 8;
+        Adjust.contrast_ = 12;
+        Adjust.sharpness_ = 10;
+        View.SetAdjustment(Adjust);
+        View.show();
+        QTRY_VERIFY(View.watermarks_->Version(0));
+        QTRY_VERIFY(View.watermarks_->Version(1));
+        QCOMPARE(View.CurrentImage(), Original);
+        QCOMPARE(View.QualitySample(Original.size()), Expected);
+        const auto Place = View.placements().first();
+        const auto Tile = View.visibleTiles(Place, View.viewport()->rect()).first();
+        auto Request = View.renderRequest(Place, Tile, *View.pageSource(0));
+        QCOMPARE(Request.source_, Expected);
+        QCOMPARE(Request.filter_, QStringLiteral("lanczos3"));
+        const auto Upscaler = ImageUpscaler::Shared();
+        const ImageUpscaleOptions Options{"anime4k", 2, {}, true};
+        const auto Enlarged = Upscaler->Enlarge(Expected, {}, Options, {});
+        QVERIFY2(Enlarged.error_.isEmpty(), qPrintable(Enlarged.error_));
+        auto Direct = Request;
+        Direct.source_ = Enlarged.image_;
+        Direct.sourceRect_ = Enlarged.image_.rect();
+        Direct.sourceToOutput_ = QTransform::fromScale(.5, .5) * Request.sourceToOutput_;
+        auto Filtered = ResampleImage(Direct);
+        QVERIFY2(Filtered.error_.isEmpty(), qPrintable(Filtered.error_));
+        const auto Shown = Upscaler->Render(Request, Options);
+        QVERIFY2(Shown.error_.isEmpty(), qPrintable(Shown.error_));
+        const auto Scale = qMax(View.devicePixelRatioF(), double(Request.outputSize_.width()) / Original.width());
+        ImageReadingView::RenderedTile Rendered{Shown.image_, Request.tile_, Tile, Scale, Shown.scale_};
+        View.Adjustment().Apply(Filtered.image_, Scale);
+        QCOMPARE(Rendered.Shown(View.Adjustment(), false), Filtered.image_.copy(Rendered.Inner()));
+        for (const auto Mode : {ImageReadingView::Comic, ImageReadingView::Webtoon})
+        {
+            View.SetMode(Mode);
+            View.GoTo(0);
+            QTRY_COMPARE(View.presentedPage_, 0);
+            if (Mode == ImageReadingView::Comic) QTRY_COMPARE(View.groupCount(0), 2);
+            const auto Places = View.placements();
+            for (const auto &P : Places)
+            {
+                if (P.page_ > 1) continue;
+                const auto *Source = View.pageSource(P.page_);
+                QVERIFY(Source);
+                const auto R = View.renderRequest(P, {}, *Source);
+                QCOMPARE(R.source_.cacheKey(), View.watermarks_->Version(P.page_));
+            }
+            QCOMPARE(View.QualitySample(Original.size()), Expected);
+        }
+        // 축소 디코드본에서도 비교 창이 원본을 다시 풀지 않는다.
+        View.currentSource_.originalSize_ = Original.size() * 2;
+        QCOMPARE(View.QualitySample(Original.size()), Expected);
+    }
+    void watermarkAiFill_data()
+    {
+        QTest::addColumn<bool>("Slow");
+        QTest::newRow("ready") << false;
+        QTest::newRow("slow") << true;
+    }
+    void watermarkAiFill()
+    {
+        QFETCH(bool, Slow);
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        auto &Settings = ImageUpscaleSettings::Instance();
+        Settings.Reload();
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); Settings.Reload(); });
+        const auto Mark = ReaderMark(true);
+        QVERIFY(StoreReaderMark(Config.filePath("comic-watermark-marks-v1.json"), Mark));
+        const auto Source = ReaderPage(0, Mark);
+        const auto Found = watermark::RecognizeMarks({0, Source, Source.size()}, {Mark}, {});
+        const auto Result = watermark::RepairMarks(Source, Source.size(), Found, {});
+        QVERIFY(!Result.holes_.isEmpty());
+        for (int I = 0; I < 3; ++I) QVERIFY(Source.save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        bool Ready = false;
+        std::atomic_int Calls = 0;
+        std::atomic_bool Busy = Slow;
+        const auto Filler = std::make_shared<ImageFiller>([&](auto, auto, auto Output) {
+            ++Calls;
+            if (Busy) QThread::msleep(525);
+            std::fill(Output.begin(), Output.end(), .65f);
+        });
+        const auto Upscaler = ImageUpscaler::Shared();
+        const auto Drain = qScopeGuard([&] { Upscaler->Pool()->waitForDone(); });
+        ImageReadingView View;
+        auto *Controller = View.watermarks_;
+        Controller->ready_ = [&] { return Ready; };
+        Controller->filler_ = Filler;
+        View.resize(550, 720);
+        View.Load(Book.Value(), Source);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        QCOMPARE(Calls.load(), 0);
+        if (Result.items_.first().state_ == watermark::MarkRepair::State::Covered)
+            QVERIFY(View.WatermarkStatus().contains("AI로 채워야 하는 자리"));
+        Ready = true;
+        Controller->fillChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(View.WatermarkLabel().contains("AI로 채움"), 10000);
+        QCOMPARE(View.CurrentImage(), Source);
+        QVERIFY(View.QualitySample(Source.size()) != Source);
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(1), 10000);
+        QVERIFY(Controller->patches_.object(1)->filled_.size() > 0);
+        QCOMPARE(Filler->Slow(), Slow);
+        std::unique_ptr<QMenu> Menu(View.CreateContextMenu());
+        auto *Fill = Menu->findChild<QAction *>("watermark.aiFill");
+        auto *Show = Menu->findChild<QAction *>("watermark.showFills");
+        QVERIFY(Fill && Show && Fill->isChecked() && !Show->isChecked());
+        Show->trigger();
+        QTRY_VERIFY(Controller->showFills_);
+        Fill->trigger();
+        QTRY_VERIFY(!Settings.AiFill());
+        QVERIFY(!AppSettings().value("imageView/watermark/aiFill").toBool());
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        QVERIFY(!View.WatermarkLabel().contains("AI로 채움"));
+        Settings.SetAiFill(true);
+        QTRY_VERIFY(Controller->checked_.contains(0));
+        QCOMPARE(View.WatermarkLabel().contains("AI로 채움"), !Slow);
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(1), 10000);
+        Busy = false;
+        View.GoTo(1);
+        QTRY_COMPARE(View.presentedPage_, 1);
+        QVERIFY(View.WatermarkLabel().contains("AI로 채움"));
+        // 다음 장을 채우며 다시 재면 느린 판정이 풀리고, 건너뛴 장도 돌아왔을 때 마저 채운다.
+        QTRY_VERIFY(Controller->Version(2) && !Filler->Slow());
+        View.GoTo(0);
+        QTRY_COMPARE(View.presentedPage_, 0);
+        QTRY_VERIFY(View.WatermarkLabel().contains("AI로 채움"));
+    }
+    void watermarkCancelAndSkip()
+    {
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(true);
+        QVERIFY(StoreReaderMark(Config.filePath("comic-watermark-marks-v1.json"), Mark));
+        const auto Source = ReaderPage(0, Mark);
+        for (int I = 0; I < 3; ++I) QVERIFY(Source.save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        std::atomic_bool Started = false, Release = false;
+        const auto Filler = std::make_shared<ImageFiller>([&](auto, auto, auto Output) {
+            Started = true;
+            for (int I = 0; I < 1000 && !Release; ++I) QThread::msleep(5);
+            std::fill(Output.begin(), Output.end(), .65f);
+        });
+        const auto Upscaler = ImageUpscaler::Shared();
+        const auto Drain = qScopeGuard([&] { Release = true; Upscaler->Pool()->waitForDone(); });
+        ImageReadingView View;
+        auto *Controller = View.watermarks_;
+        Controller->ready_ = [] { return true; };
+        Controller->filler_ = Filler;
+        View.resize(550, 720);
+        View.Load(Book.Value(), Source);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_VERIFY(Started.load());
+        const auto Token = Controller->pageStop_.get_token();
+        QVERIFY(Controller->WaitForPage(0));
+        QTRY_VERIFY_WITH_TIMEOUT(!Controller->WaitForPage(0), 2500);
+        View.GoTo(2);
+        QVERIFY(Token.stop_requested());
+        Release = true;
+        QTRY_VERIFY(Controller->Version(2));
+        QVERIFY(!Controller->Version(0));
+    }
     void watermarkReadingFlow()
     {
         QTemporaryDir Root, Config;
@@ -896,6 +1435,37 @@ class ImageReadingTests : public QObject
             QVERIFY(!View.WatermarkLabel().contains("적용"));
         }
         QCOMPARE(View.CurrentImage(), Source);
+    }
+    void watermarkLearnedFirst()
+    {
+        // 기존 방식이 스스로 찾은 로고와 배운 표식이 겹치면 책 전체에서 배운 쪽만 쓴다.
+        QTemporaryDir Root, Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        for (int I = 0; I < 8; ++I) QVERIFY(BadgePage(I).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        const auto Source = BadgePage(2), Original = BadgePage(2, false, false);
+        QVERIFY(watermark::LearnStamp({Source, BadgePage(0), BadgePage(1), BadgePage(3)}).badge_);
+        ImageReadingView View;
+        auto *Controller = View.watermarks_;
+        View.resize(620, 760);
+        View.Load(Book.Value(), Source, 2);
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!Controller->marks_.isEmpty() && !Controller->learning_, 10000);
+        QTRY_VERIFY_WITH_TIMEOUT(View.WatermarkStatus().contains("배운 표식이 같은 자리를 되살림"), 10000);
+        QVERIFY(Controller->Version(2) && !Controller->state_.automatic_.contains(2) && !Controller->proposals_.contains(2));
+        const auto Shown = Controller->Source(2, Source);
+        qint64 Before = 0, After = 0;
+        for (int Y = 944; Y < 1078; ++Y)
+            for (int X = 600; X < 748; ++X)
+            {
+                Before += qAbs(qGray(Source.pixel(X, Y)) - qGray(Original.pixel(X, Y)));
+                After += qAbs(qGray(Shown.pixel(X, Y)) - qGray(Original.pixel(X, Y)));
+            }
+        QVERIFY2(After * 5 < Before, qPrintable(QString("%1 -> %2").arg(Before).arg(After)));
     }
     void watermarkVolumePolicy()
     {
@@ -1390,6 +1960,59 @@ class ImageReadingTests : public QObject
             QVERIFY(!View.WatermarkLabel().contains("적용"));
         }
         QCOMPARE(View.CurrentImage(), Original);
+    }
+    void optionalLearnedMarks()
+    {
+        const auto Path = qEnvironmentVariable("HC_MARK_BOOK");
+        const QDir Out(qEnvironmentVariable("HC_MARK_OUT"));
+        if (Path.isEmpty() || !Out.exists() || Out.path() == ".")
+            QSKIP("Set HC_MARK_BOOK to a read-only book with a repeated mark and HC_MARK_OUT to a folder for the pictures");
+        // 다른 시험은 그래픽 장치를 끄고 돈다. 여기서는 HC_MARK_CPU 가 없으면 실제 장치로 채운다.
+        const auto Device = qgetenv("HC_IMAGE_UPSCALE_DEVICE");
+        if (!qEnvironmentVariableIsSet("HC_MARK_CPU")) qunsetenv("HC_IMAGE_UPSCALE_DEVICE");
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        ImageUpscaleSettings::Instance().Reload();
+        const auto Restore = qScopeGuard([&] {
+            qputenv("HC_IMAGE_UPSCALE_DEVICE", Device);
+            qApp->setProperty("documentViewsConfigDir", Previous);
+            ImageUpscaleSettings::Instance().Reload();
+        });
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        const auto Drain = qScopeGuard([] { ImageUpscaler::Shared()->Pool()->waitForDone(); });
+        QElapsedTimer Timer;
+        Timer.start();
+        ImageReadingView View;
+        auto *Controller = View.watermarks_;
+        View.resize(1100, 1500);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->learnedCount_ > 0 && !Controller->learning_, 60000);
+        qInfo() << "Marks / learned pages / ms / filler ready" << Controller->marks_.size() << Controller->learnedCount_
+                << Timer.elapsed() << Controller->fillReady();
+        QVERIFY(!Controller->marks_.isEmpty());
+        for (const auto &Text : qEnvironmentVariable("HC_MARK_PAGES", "0").split(','))
+        {
+            const int Page = Text.toInt();
+            if (Page < 0 || Page >= Book.Value()->pages_.size()) continue;
+            Timer.restart();
+            View.GoTo(Page);
+            QTRY_COMPARE_WITH_TIMEOUT(View.presentedPage_, Page, 20000);
+            QTRY_VERIFY_WITH_TIMEOUT(Controller->checked_.contains(Page), 20000);
+            QTRY_VERIFY_WITH_TIMEOUT(!Controller->busy_, 20000);
+            const auto Elapsed = Timer.elapsed();
+            const auto Original = View.CurrentImage();
+            const auto *Patch = Controller->patches_.object(Page);
+            qInfo().noquote() << "Page" << Page << Elapsed << "ms" << View.WatermarkLabel() << "|" << View.WatermarkStatus()
+                              << "| filled" << (Patch ? Patch->filled_.size() : 0)
+                              << "tile ms" << (Controller->filler_ ? Controller->filler_->TileMilliseconds() : 0);
+            QVERIFY(Original.save(Out.filePath(QString("%1-before.png").arg(Page))));
+            QVERIFY(Controller->Source(Page, Original).save(Out.filePath(QString("%1-after.png").arg(Page))));
+            QVERIFY(View.grab().save(Out.filePath(QString("%1-view.png").arg(Page))));
+        }
     }
     void optionalWatermarkBenchmark()
     {

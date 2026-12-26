@@ -343,6 +343,7 @@ namespace hc::defaults::edit
             {"epubEditor/requireEpubCheck", false},
             {"imageView/watermark/policy", 3}, {"imageView/watermark/defaultScope", 1},
             {"imageView/watermark/defaultStrength", 90}, {"imageView/watermark/showTool", true},
+            {"imageView/watermark/aiFill", true},
             // AI 업스케일: 만화 · 웹툰과 일반 이미지는 따로 켜고 끈다. 모델 · 배율 · 장치는 함께 쓴다.
             {"imageView/upscale/books", true}, {"imageView/upscale/images", false},
             {"imageView/upscale/model", "anime4k"}, {"imageView/upscale/scale", 3}, {"imageView/upscale/device", ""},

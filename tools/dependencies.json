@@ -131,6 +131,15 @@
       "note": "cunet/art noise1_scale2x with the negative pads replaced by slices. Source model SHA-256 8676098939edfb0fc7d7a40839ec650ba9412229f703a9eb04d8ed521938f824"
     },
     {
+      "name": "LaMa manga ONNX",
+      "version": "b55497aadbfcb9740e1ed16f008268d71b4f3f79",
+      "license": "Apache-2.0 (ONNX), MIT (AnimeMangaInpainting), Apache-2.0 (LaMa)",
+      "source": "https://huggingface.co/mayocream/lama-manga-onnx/resolve/b55497aadbfcb9740e1ed16f008268d71b4f3f79/lama-manga.onnx",
+      "root": ".",
+      "inputs": ["externalLibs/imageUpscale/lama-manga-graph.onnx", "externalLibs/imageUpscale/LICENSE.lama-manga.txt", "tools/imageUpscale/lama_manga_graph.py"],
+      "note": "Only the DirectML-compatible graph is bundled. The application downloads the 207482644-byte original, SHA-256 4512adab295ee5a5e02ccd1bdf8d45dccbac88309d9cff1532ffd5de876f02a4."
+    },
+    {
       "name": "ExifTool",
       "version": "13.68",
       "license": "Perl terms (Image::ExifTool), GPL-3.0 text and bundled Windows runtime notices",
