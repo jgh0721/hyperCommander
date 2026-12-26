@@ -128,6 +128,7 @@ set(PROJECT_UI_SRC
         UIs/Components/cmpRegistryView.hpp
         UIs/Components/cmpRegistryDetailView.cpp
         UIs/Components/cmpRegistryDetailView.hpp
+        UIs/Components/detailClose.hpp
         UIs/Components/registryNameOverlay.cpp
         UIs/Components/registryNameOverlay.hpp
         UIs/Components/registryGridState.cpp
@@ -180,6 +181,20 @@ set(PROJECT_UI_SRC
         UIs/unixModeDialog.cpp
         UIs/dlgMainTerminal.cpp
         UIs/dlgMainPeer.cpp
+        UIs/panelSplitter.cpp
+        UIs/panelSplitter.hpp
+        UIs/soloMode.cpp
+        UIs/soloMode.hpp
+        UIs/soloTabBar.cpp
+        UIs/soloTabBar.hpp
+        UIs/previewToolBar.cpp
+        UIs/previewToolBar.hpp
+        UIs/previewFullscreen.cpp
+        UIs/previewFullscreen.hpp
+        UIs/soloSettingsPage.cpp
+        UIs/soloSettingsPage.hpp
+        ../UniqueLibs/previewDocumentKey.hpp
+        ../UniqueLibs/soloSettings.hpp
         UIs/Components/terminalPage.cpp
         UIs/Components/terminalPage.hpp
         UIs/cmpPanelRecycle.cpp
@@ -427,6 +442,7 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/qtFlatProfileEditor.cpp
         ../UniqueLibs/qtFlatProfileEditor.hpp
         ../commonLibs/columns/flatProfile.hpp
+        ../commonLibs/columns/wideProfile.hpp
         ../UniqueLibs/qtitanColumnAdapter.cpp
         ../commonLibs/storage/storage.hpp
         ../UniqueLibs/storageProviders.cpp

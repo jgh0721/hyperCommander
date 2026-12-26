@@ -592,6 +592,8 @@ void QtPluginViewerSurface::poll()
             if (Record["documentId"] == Details.documentState_["activeDocumentId"])
             {
                 ActiveView = Record["view"].toObject();
+                // 이름과 고침 표시도 보기의 일부로 본다. 도구 줄과 탭 이름이 따라 바뀐다.
+                ActiveView["hc.document"] = QJsonArray{Record["path"], Record["displayName"], Record["dirty"]};
                 markdownPending_ = ActiveView["markdown"].toObject()["pending"].toBool();
             }
             const bool EpubSource=Record["view"].toObject()["viewId"]=="epub" && Record["sourceReady"].toBool()
@@ -600,6 +602,17 @@ void QtPluginViewerSurface::poll()
             ContentReady &= !Record["sourceToken"].toString().isEmpty() && (EpubSource || Record["imagePresentationReady"].toBool() ||
                 ((Record["view"].toObject()["viewId"] == "text" || Details.documentState_["idle"].toBool())
                     && !Record["loading"].toBool() && Record["lifecycle"].toString()=="ready"));
+        }
+    }
+    if (ready_ && Details.documentChannel_ && !Details.idle_) {
+        syncFullscreen();
+        const auto Request = Details.documentState_["hostRequest"].toObject();
+        if (const int Token = Request["token"].toInt(); Token != hostRequest_) {
+            hostRequest_ = Token;
+            // The receiver moves windows and may replace this document. Leave the poll first.
+            QMetaObject::invokeMethod(this, [this, Id = session_->Snapshot().id_, Enter = Request["enter"].toBool()] {
+                if (session_ && session_->Snapshot().id_ == Id) emit FullscreenRequested(Enter);
+            }, Qt::QueuedConnection);
         }
     }
     if (ContentReady && ready_ && !Details.idle_ && lastView_ != ActiveView) {
@@ -613,6 +626,10 @@ void QtPluginViewerSurface::poll()
         previewWheel_ = 0;
         presentationTrace_.reset();
         ready_ = preparedShown_ = true; timer_->start(IdleMs);
+        // A recycled helper keeps counting its requests; only later ones belong to this document.
+        hostRequest_ = Details.documentState_["hostRequest"].toObject()["token"].toInt();
+        fullscreenPending_ = fullscreen_;
+        if (Details.documentChannel_) syncFullscreen();
         static_cast<QStackedLayout*>(layout())->setCurrentWidget(anchor_);layout()->activate(); resizeNative();
         // Focus may arrive while content is still being materialized; replay
         // the current Qt focus after the worker publishes the native window.
@@ -691,6 +708,24 @@ void QtPluginViewerSurface::EnterPreview()
     if (!preview_) return;
     interacted_ = true;
     if (session_ && ready_ && isVisible()) session_->Focus();
+}
+void QtPluginViewerSurface::LeavePreview()
+{
+    if (!preview_) return;
+    interacted_ = false;
+    // Binding the keys again also makes the host report the next click or key.
+    SetReturnKey(returnKey_);
+}
+void QtPluginViewerSurface::SetFullscreen(bool Active, const QString& Key)
+{
+    if (fullscreen_ == Active && fullscreenKey_ == Key) return;
+    fullscreen_ = Active; fullscreenKey_ = Key; fullscreenPending_ = true;
+    if (session_ && ready_ && session_->Details().documentChannel_) syncFullscreen();
+}
+void QtPluginViewerSurface::syncFullscreen()
+{
+    if (!fullscreenPending_ || !session_) return;
+    if (session_->SendDocument({{"action", "hostFullscreen"}, {"active", fullscreen_}, {"key", fullscreenKey_}}).HasValue()) fullscreenPending_ = false;
 }
 void QtPluginViewerSurface::SetReturnKey(QKeyCombination Key)
 {

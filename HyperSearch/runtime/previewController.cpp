@@ -132,10 +132,7 @@ namespace hc::search
         surface_ = host_->CreateSurface(view_);
         surface_->setMinimumSize(0,0);
         Configure(limit_,textFont_);
-        surface_->layout()->setContentsMargins(0,0,0,0);
-        surface_->layout()->setSpacing(0);
-        surface_->findChild<QWidget*>("hc.viewer.toolbar")->hide();
-        surface_->findChild<QWidget*>("hc.viewer.status")->hide();
+        surface_->SetBare();
         view_->layout()->addWidget(surface_);
         connect(surface_,&QtViewerSurface::Ready,this,[this] {
             if (opening_ != generation_ || !surface_->isVisible()) return;

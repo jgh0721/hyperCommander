@@ -350,6 +350,7 @@ void SystemCommands::revealIn( CmpPanel* Panel, const QString& Path, bool NewTab
         return;
     if( NewTab ) Panel->AddTab();
     Panel->RevealFile( Path );
+    emit Panel->sigFileRevealed();
     if( Focus )
     {
         emit Panel->sig_NotifyPanelActivated();

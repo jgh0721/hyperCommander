@@ -100,7 +100,7 @@ inline bool IsSystemViewGlobalCommand(const QString& Id)
     static const QStringList Exact{"hc.navigate.systemProcesses", "hc.navigate.systemServices", "hc.navigate.systemRegistry", "hc.navigate.systemEnvironment",
                                    "hc.navigate.refresh", "hc.navigate.forceRefresh", "hc.navigate.back", "hc.navigate.forward",
                                    "hc.navigate.path", "hc.navigate.favorites", "hc.search.focus", "hc.search.everything", "hc.search.window",
-                                   "hc.viewer.quick", "hc.viewer.close", "hc.settings.show", "hc.connection.add", "hc.jobs.show", "hc.automation.show"};
+                                   "hc.viewer.quick", "hc.viewer.close", "hc.viewer.fullscreen", "hc.settings.show", "hc.connection.add", "hc.jobs.show", "hc.automation.show"};
     return Exact.contains(Command);
 }
 
@@ -195,6 +195,7 @@ inline TyMapShortcutToCMDStr DefaultShortcuts(const QJsonObject& General)
     if (!General["useBuiltInShortcuts"].toBool(hc::defaults::DefaultValue("general/useBuiltInShortcuts").toBool())) return Values;
     for (const auto& Command : hc::defaults::Commands())
         if (Command.Default.key() != Qt::Key_unknown && !IsCommandLineShortcut(Command.Name) && !IsViewScopedCommand(Command.Name)) Values[Command.Default] = Command.Name;
+    for (const auto& [Key, Id] : hc::defaults::AliasShortcuts()) Values[Key] = FindCommand(Id).Name;
     const auto Changes = hc::defaults::ShortcutPresetChanges(General["shortcutPreset"].toString(hc::defaults::ExistingShortcutPreset));
     for (auto It = Changes.cbegin(); It != Changes.cend(); ++It) {
         if (It.value().isEmpty()) Values.remove(It.key());

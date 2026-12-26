@@ -135,6 +135,7 @@ namespace hc::document
         /// 명령을 실행한다. 켜고 끄는 명령은 단추를 누른 것처럼 상태를 바꾼다.
         void                            Trigger( const QString& Id );
         [[nodiscard]] bool              IsPreviewOnly() const { return previewOnly_; }
+        [[nodiscard]] QTreeView*        OutlineView() const { return outlineDocument_; }
         /// 도킹 작업 공간: 개요 · 진단 · 빌드 로그 칸을 넘긴다( 한 번만 ). 넘긴 뒤 켜기 · 끄기는 도구 창을 연다 · 닫는다.
         QList< DocumentToolPanelItem >  TakeToolPanels();
         /// 옆에 미리보기 열기: 미리보기 칸을 넘긴다. 보기 방식은 나란히로 두고 바꾸지 못한다. ReturnPreview 로 되돌린다.

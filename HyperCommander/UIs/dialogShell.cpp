@@ -970,6 +970,9 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
                 : Inspected && targetKind_ == "missing" && CreateParents() ? (Move ? tr("새 폴더 생성 후 이동: %1") : tr("새 폴더 생성 후 복사: %1")).arg(Actual)
                 : (Move ? tr("폴더로 이동: %1") : tr("폴더로 복사: %1")).arg(Actual));
         } else preview_->setText(tr("대상: %1").arg(QDir::toNativeSeparators(Target)));
+        // 경로를 바꾸거나 새 폴더를 만들게 되면 평소 안내로 돌아간다.
+        if (!request_.hiddenNote_.isEmpty() && !TargetIsName() && Value == request_.initialValue_ && !(Inspected && targetKind_ == "missing"))
+            preview_->setText(request_.hiddenNote_);
         if (NoDrive) preview_->setText(Error);
         preview_->show();
     } else preview_->setText(tr("대상: %1\n존재 여부·권한·충돌은 실행 시 다시 확인합니다.").arg(QDir::toNativeSeparators(Target)));

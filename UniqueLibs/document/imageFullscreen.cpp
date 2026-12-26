@@ -7,6 +7,7 @@
 #include "imageReadingNavigator.hpp"
 #include "documentStatusBar.hpp"
 #include "core/AppSettings.h"
+#include "core/ToolbarIcons.h"
 #include <QApplication>
 #include <QAction>
 #include <QActionEvent>
@@ -30,6 +31,8 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <qt_windows.h>
 
 namespace hc::document
 {
@@ -188,13 +191,14 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
                                        "#imageFullscreenControls QFrame#imageFullscreenSeparator { background: rgba(255, 255, 255, 40); border: none; }"));
     top_->hide();
     auto *Row = new QHBoxLayout(top_);
-    Row->setContentsMargins(Margin + 10, Margin + 6, Margin + 6, Margin + 6);
+    Row->setContentsMargins(Margin + 6, Margin + 6, Margin + 6, Margin + 6);
     Row->setSpacing(6);
     Row->setSizeConstraint(QLayout::SetNoConstraint);
     name_ = new QWidget(top_);
     name_->setObjectName("imageFullscreenName");
     auto *Names = new QVBoxLayout(name_);
-    Names->setContentsMargins(0, 0, 4, 0);
+    // The name keeps clear of the round end; a bar that starts with a button does not need the room.
+    Names->setContentsMargins(14, 0, 4, 0);
     Names->setSpacing(0);
     book_ = new QLabel(name_);
     book_->setObjectName("imageFullscreenBook");
@@ -310,8 +314,20 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     // Without a reading navigator (single images) the status line still shows the document status.
     bottom_ = new QLabel(Workspace);
     bottom_->setObjectName("imageFullscreenStatus");
-    bottom_->setAutoFillBackground(true);
+    bottom_->setTextFormat(Qt::PlainText);
+    bottom_->setStyleSheet(QStringLiteral("#imageFullscreenStatus { background: #1d2127; color: #f1f4f8; border: none; border-top: 1px solid #59616d;"
+                                          " padding: 0px 16px; font-size: 12px; }"));
     bottom_->hide();
+    hint_ = new QLabel(Workspace);
+    hint_->setObjectName("imageFullscreenHint");
+    hint_->setTextFormat(Qt::PlainText);
+    hint_->setAttribute(Qt::WA_TransparentForMouseEvents);
+    hint_->setStyleSheet(QStringLiteral("#imageFullscreenHint { background: #1d2127; color: #f1f4f8; border: 1px solid #59616d; border-radius: 8px;"
+                                        " padding: 7px 15px; font-size: 15px; }"));
+    hint_->hide();
+    hintTimer_.setSingleShot(true);
+    hintTimer_.setInterval(2000);
+    connect(&hintTimer_, &QTimer::timeout, hint_, &QWidget::hide);
     Capsule->relayout_ = [this] { place(); };
     auto *ToggleKey = new QShortcut(QKeySequence(hc::defaults::edit::Shortcut("image.fullscreen")), Workspace);
     ToggleKey->setObjectName("imageFullscreenFallback");
@@ -324,7 +340,40 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     edge_.setInterval(150);
     // Either screen edge brings back both overlays: the capsule and the navigator (or status line).
     connect(&edge_, &QTimer::timeout, this, [this] { reveal(true, true); });
+    // 다른 프로세스가 그리는 문서 위에서는 마우스 이벤트가 오지 않는다. 포인터의 자리를 살핀다.
+    follow_.setInterval(80);
+    connect(&follow_, &QTimer::timeout, this, [this] {
+        const auto At = QCursor::pos();
+        if (At == cursor_ || !foreground()) return;
+        cursor_ = At;
+        if (const auto P = workspace_->mapFromGlobal(At); workspace_->rect().contains(P)) moved(P);
+    });
     qApp->installEventFilter(this);
+}
+void ImageFullscreen::SetSurface(std::function<std::optional<Surface>()> Surface)
+{
+    surface_ = std::move(Surface);
+}
+std::optional<ImageFullscreen::Surface> ImageFullscreen::surface() const
+{
+    return hosted_ && surface_ ? surface_() : std::nullopt;
+}
+bool ImageFullscreen::foreground() const
+{
+    if (!hosted_) return workspace_->isActiveWindow();
+    // 미리 보기 창은 파일 관리자 창의 자식이라 Qt 의 활성 창과 상관없이 맨 위 창으로 견준다.
+    const auto Front = GetForegroundWindow();
+    return Front && GetAncestor(Front, GA_ROOT) == GetAncestor(reinterpret_cast<HWND>(workspace_->window()->winId()), GA_ROOT);
+}
+void ImageFullscreen::setFloating(bool On)
+{
+    if (floating_ == On) return;
+    floating_ = On;
+    top_->hide();
+    top_->setAttribute(Qt::WA_TranslucentBackground, On);
+    top_->setAttribute(Qt::WA_ShowWithoutActivating, On);
+    top_->setWindowFlags(On ? Qt::Tool | Qt::FramelessWindowHint | Qt::NoDropShadowWindowHint | Qt::WindowDoesNotAcceptFocus : Qt::Widget);
+    if (On) { cursor_ = QCursor::pos(); follow_.start(); } else follow_.stop();
 }
 ImageFullscreen::~ImageFullscreen()
 {
@@ -334,6 +383,7 @@ ImageFullscreen::~ImageFullscreen()
     // The overlays are workspace children that call back into this object.
     delete top_;
     delete bottom_;
+    delete hint_;
     delete display_;
 }
 void ImageFullscreen::Toggle()
@@ -386,8 +436,13 @@ void ImageFullscreen::Restore()
 }
 void ImageFullscreen::Enter(bool ImageControls)
 {
-    if (active_ || workspace_->property("hc.quickPreview").toBool())
+    if (active_)
         return;
+    if (workspace_->property("hc.quickPreview").toBool())
+    {
+        emit HostRequested(true);
+        return;
+    }
     active_ = true;
     imageControls_ = ImageControls;
     tracked_ = tracked_ || ImageControls;
@@ -398,9 +453,21 @@ void ImageFullscreen::Enter(bool ImageControls)
     auto *Screen = workspace_->screen();
     if (parent_)
         workspace_->setParent(nullptr, Qt::Window);
+    begin();
+    workspace_->showFullScreen();
+    workspace_->setScreen(Screen);
+    if (imageControls_)
+        reveal(true, true);
+    save();
+}
+void ImageFullscreen::begin()
+{
+    const auto Shown = surface();
     for (auto *Child : workspace_->findChildren<QWidget *>())
     {
         if (Child == top_ || Child == bottom_ || top_->isAncestorOf(Child))
+            continue;
+        if (Shown && Shown->status_ && Child->objectName() == "documentStatusRow")
             continue;
         if ((qobject_cast<QMenuBar *>(Child) || qobject_cast<QToolBar *>(Child) || qobject_cast<QTabBar *>(Child) ||
              Child->objectName() == "documentWindowChrome" || Child->objectName() == "documentStatusRow" ||
@@ -412,8 +479,6 @@ void ImageFullscreen::Enter(bool ImageControls)
         }
     }
     emit ActiveChanged(true);
-    workspace_->showFullScreen();
-    workspace_->setScreen(Screen);
     if (imageControls_)
     {
         workspace_->setMouseTracking(true);
@@ -421,14 +486,10 @@ void ImageFullscreen::Enter(bool ImageControls)
             Child->setMouseTracking(true);
         // Shared actions may have been rebuilt since the last session.
         shared_.clear();
-        reveal(true, true);
     }
-    save();
 }
-void ImageFullscreen::Leave()
+void ImageFullscreen::end()
 {
-    if (!active_)
-        return;
     active_ = false;
     idle_.stop();
     edge_.stop();
@@ -437,6 +498,79 @@ void ImageFullscreen::Leave()
     workspace_->unsetCursor();
     top_->hide();
     bottom_->hide();
+    hintTimer_.stop();
+    hint_->hide();
+}
+void ImageFullscreen::SetHosted(bool Active, const QString &Key)
+{
+    if (Active == hosted_)
+        return;
+    if (Active)
+    {
+        if (active_) return;
+        active_ = hosted_ = imageControls_ = true;
+        const auto Settings = AppSettings();
+        hideCursor_ = Settings.value("imageView/fullscreenHideCursor").toBool();
+        pinTop_ = Settings.value("imageView/fullscreenPinTop").toBool();
+        pinBottom_ = Settings.value("imageView/fullscreenPinBottom").toBool();
+        for (const auto &[Action, Value] : {std::pair{pinTopAction_, pinTop_}, std::pair{pinBottomAction_, pinBottom_}, std::pair{cursorAction_, hideCursor_}})
+        {
+            const QSignalBlocker Block(Action);
+            Action->setChecked(Value);
+        }
+        // 전체 화면 기억은 뷰어 창의 설정이다.
+        rememberAction_->setVisible(false);
+        static_cast<OverlayButton *>(exit_)->SetHint(Key);
+        exit_->setToolTip(Key.isEmpty() ? tr("전체 화면 해제 (Esc)") : tr("전체 화면 해제 (%1 · Esc)").arg(Key));
+        const auto Shown = surface();
+        pinBottomAction_->setVisible(!Shown);
+        setFloating(Shown && Shown->floating_);
+        begin();
+        reveal(true, true);
+        // A label cannot cover a document that another process paints; the tools name the key there.
+        if (!floating_)
+        {
+            hint_->setText(Key.isEmpty() ? tr("전체 화면 · 나가기 Esc") : tr("전체 화면 · 나가기 Esc 또는 %1").arg(Key));
+            place();
+            hint_->show();
+            hint_->raise();
+            hintTimer_.start();
+        }
+        return;
+    }
+    end();
+    setFloating(false);
+    for (const auto &Child : std::exchange(hidden_, {}))
+        if (Child)
+            Child->show();
+    hosted_ = false;
+    syncSurfaceTools({});
+    rememberAction_->setVisible(true);
+    pinBottomAction_->setVisible(true);
+    emit ActiveChanged(false);
+}
+bool ImageFullscreen::HideRevealed()
+{
+    if (!active_) return false;
+    bool Hidden = false;
+    for (const auto &Child : hidden_)
+        if (qobject_cast<QToolBar *>(Child.data()) && Child->isVisible())
+        {
+            Child->hide();
+            Hidden = true;
+        }
+    return Hidden;
+}
+void ImageFullscreen::Leave()
+{
+    if (!active_)
+        return;
+    if (hosted_)
+    {
+        emit HostRequested(false);
+        return;
+    }
+    end();
     workspace_->showNormal();
     if (parent_)
     {
@@ -461,6 +595,15 @@ void ImageFullscreen::Leave()
 void ImageFullscreen::save()
 {
     if (!imageControls_) return;
+    if (hosted_)
+    {
+        // 막대 고정과 커서 숨김만 함께 쓴다. 창의 자리와 전체 화면 기억은 뷰어 창의 것이다.
+        AppSettings Settings;
+        Settings.setValue("imageView/fullscreenPinTop", pinTop_);
+        Settings.setValue("imageView/fullscreenPinBottom", pinBottom_);
+        Settings.setValue("imageView/fullscreenHideCursor", hideCursor_);
+        return;
+    }
     if (!tracked_ || QCoreApplication::instance()->property("privateReading").toBool())
         return;
     if (!active_ && !workspace_->parentWidget()) {
@@ -548,6 +691,25 @@ void ImageFullscreen::refresh()
 {
     if (!active_ || !imageControls_)
         return;
+    if (const auto Shown = surface())
+    {
+        name_->setVisible(true);
+        book_->setText(book_->fontMetrics().elidedText(Shown->title_, Qt::ElideMiddle, NameWidth));
+        item_->setText(item_->fontMetrics().elidedText(Shown->detail_, Qt::ElideMiddle, NameWidth));
+        item_->setVisible(!Shown->detail_.isEmpty());
+        name_->setToolTip(Shown->title_);
+        syncSurfaceTools(Shown->tools_);
+        previous_->hide();
+        next_->hide();
+        leading_->setVisible(!Shown->tools_.isEmpty());
+        trailing_->setVisible(true);
+        // The document has its own status row or none; an image shown before must not leave its line here.
+        bottom_->clear();
+        bottom_->hide();
+        place();
+        return;
+    }
+    item_->setVisible(true);
     bind();
     auto *Reader = bound_.data();
     const auto S = Reader ? Reader->State() : QJsonObject{};
@@ -652,14 +814,50 @@ void ImageFullscreen::syncTools(int Mode)
         toolActions_ << Action;
     }
 }
+void ImageFullscreen::syncSurfaceTools(const QList<Tool> &Tools)
+{
+    QStringList Names;
+    for (const auto &Item : Tools)
+        Names << Item.icon_ + '|' + Item.text_ + '|' + QString::number(quintptr(Item.menu_));
+    if (Names != surfaceTools_)
+    {
+        surfaceTools_ = Names;
+        toolActions_.clear();
+        for (const auto &Old : std::exchange(toolButtons_, {}))
+            if (Old)
+            {
+                Old->hide();
+                Old->deleteLater();
+            }
+        for (const auto &Item : Tools)
+        {
+            auto *Action = new QAction(Item.icon_.isEmpty() ? QIcon() : ToolbarIcons::iconByName(Item.icon_), Item.text_, nullptr);
+            Action->setCheckable(Item.checked_.has_value());
+            Action->setToolTip(Item.text_);
+            if (Item.menu_) Action->setMenu(Item.menu_);
+            else connect(Action, &QAction::triggered, this, [this, Run = Item.run_] { Run(); schedule(); });
+            auto *Button = new OverlayButton(top_, Item.labelled_);
+            Action->setParent(Button);
+            Button->Bind(Action);
+            tools_->addWidget(Button);
+            toolButtons_ << Button;
+        }
+    }
+    for (int Index = 0; Index < Tools.size(); ++Index)
+        if (Tools[Index].checked_ && toolButtons_[Index])
+            toolButtons_[Index]->defaultAction()->setChecked(*Tools[Index].checked_);
+}
 void ImageFullscreen::place()
 {
     const auto Hint = top_->sizeHint();
     const int Width = qMin(Hint.width(), qMax(0, workspace_->width() - 16));
     // Centred; the glass sits GlassTop px below the screen edge inside the shadow margin.
-    top_->setGeometry((workspace_->width() - Width) / 2, GlassTop - Margin, Width, Hint.height());
-    bottom_->setGeometry(0, workspace_->height() - bottom_->sizeHint().height() - 8, workspace_->width(),
-                         bottom_->sizeHint().height() + 8);
+    const QPoint At((workspace_->width() - Width) / 2, GlassTop - Margin);
+    top_->setGeometry(QRect(floating_ ? workspace_->mapToGlobal(At) : At, QSize(Width, Hint.height())));
+    const auto Notice = hint_->sizeHint();
+    hint_->setGeometry((workspace_->width() - Notice.width()) / 2, GlassTop + Hint.height() - 2 * Margin + 18, Notice.width(), Notice.height());
+    const int Status = qMax(32, bottom_->sizeHint().height() + 8);
+    bottom_->setGeometry(0, workspace_->height() - Status, workspace_->width(), Status);
 }
 void ImageFullscreen::reveal(bool Top, bool Bottom)
 {
@@ -689,7 +887,7 @@ void ImageFullscreen::reveal(bool Top, bool Bottom)
 }
 void ImageFullscreen::timeout()
 {
-    if (!active_ || !workspace_->isActiveWindow())
+    if (!active_ || !foreground())
         return;
     auto *Focus = QApplication::focusWidget();
     auto *Hover = QApplication::widgetAt(QCursor::pos());
@@ -741,7 +939,8 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
     if (Event->type() == QEvent::ShortcutOverride)
     {
         auto *Key = static_cast<QKeyEvent *>(Event);
-        if (Key->key() == Qt::Key_Escape && !QApplication::activePopupWidget() && !QApplication::activeModalWidget())
+        // 글 편집기의 자동 완성·찾기 막대처럼 문서가 먼저 쓰는 Esc 는 문서에 맡긴다. 남은 것은 뷰어의 닫기 키가 받는다.
+        if (Key->key() == Qt::Key_Escape && !(hosted_ && surface()) && !QApplication::activePopupWidget() && !QApplication::activeModalWidget())
         {
             Event->accept();
             return true;
@@ -755,6 +954,7 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
         // Escape first returns keyboard focus from the navigator to the page.
         if (Key->key() == Qt::Key_Escape && Navigator && Navigator->isAncestorOf(Widget))
             return false;
+        if (hosted_ && surface()) return false;
         if (Key->key() == Qt::Key_Escape && !Key->isAutoRepeat() && !QApplication::activePopupWidget() &&
             !QApplication::activeModalWidget())
         {
@@ -780,27 +980,7 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
     if (!imageControls_) return false;
     if (Event->type() == QEvent::MouseMove)
     {
-        auto *Mouse = static_cast<QMouseEvent *>(Event);
-        workspace_->unsetCursor();
-        const auto P = workspace_->mapFromGlobal(Mouse->globalPosition().toPoint());
-        const int Side = P.y() < 12 ? 1 : P.y() > workspace_->height() - 12 ? 2 : 0;
-        if (Side != edgeSide_)
-        {
-            edge_.stop();
-            edgeSide_ = Side;
-            if (Side)
-                edge_.start();
-            else
-            {
-                idle_.setInterval(500);
-                idle_.start();
-            }
-        }
-        else if (!Side)
-        {
-            idle_.setInterval(2000);
-            idle_.start();
-        }
+        moved(workspace_->mapFromGlobal(static_cast<QMouseEvent *>(Event)->globalPosition().toPoint()));
     }
     if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::Wheel)
     {
@@ -824,6 +1004,28 @@ bool ImageFullscreen::eventFilter(QObject *Object, QEvent *Event)
     }
     return false;
 }
+void ImageFullscreen::moved(const QPoint &P)
+{
+    workspace_->unsetCursor();
+    const int Side = P.y() < 12 ? 1 : P.y() > workspace_->height() - 12 ? 2 : 0;
+    if (Side != edgeSide_)
+    {
+        edge_.stop();
+        edgeSide_ = Side;
+        if (Side)
+            edge_.start();
+        else
+        {
+            idle_.setInterval(500);
+            idle_.start();
+        }
+    }
+    else if (!Side)
+    {
+        idle_.setInterval(2000);
+        idle_.start();
+    }
+}
 QJsonObject ImageFullscreen::State() const
 {
     QJsonArray Tools;
@@ -832,6 +1034,8 @@ QJsonObject ImageFullscreen::State() const
             Tools.append(Action->objectName());
     auto *Navigator = navigator();
     return {{"active", active_},
+            {"hosted", hosted_},
+            {"surfaceTools", QJsonArray::fromStringList(surfaceTools_)},
             {"toolbar", top_->isVisible()},
             {"status", bottom_->isVisible()},
             {"navigator", Navigator && Navigator->isVisible()},

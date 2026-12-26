@@ -506,6 +506,10 @@ void MarkdownDocumentView::syncControls()
     if (!panelsTaken_)
         outlinePanel_->setVisible(!previewOnly_ && (!IsHtml() || !headings_.isEmpty()) && actions_["markdown.toggleToc"]->isChecked());
 }
+QTreeView *MarkdownDocumentView::OutlineView() const
+{
+    return outline_;
+}
 void MarkdownDocumentView::SetPreviewOnly(bool On)
 {
     if (previewOnly_ == On)

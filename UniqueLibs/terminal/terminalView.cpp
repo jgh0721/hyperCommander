@@ -395,7 +395,7 @@ bool CTerminalView::event(QEvent* Event)
     if (find_ && find_->hasFocus()) return QWidget::event(Event);
     switch (Event->type()) {
     case QEvent::ShortcutOverride:
-        Event->accept();
+        Event->setAccepted(!hostKeys_ || !hostKeys_(static_cast<QKeyEvent*>(Event)->keyCombination()));
         return true;
     case QEvent::KeyPress:
     case QEvent::KeyRelease:
@@ -412,6 +412,7 @@ void CTerminalView::handleKey(QKeyEvent* Event)
     const auto Key = Event->key();
     const auto Mods = Event->modifiers();
     const bool Release = Event->type() == QEvent::KeyRelease;
+    if (hostKeys_ && hostKeys_(Event->keyCombination())) return;
     if (Mods == (Qt::ControlModifier | Qt::ShiftModifier)
         && (Key == Qt::Key_C || Key == Qt::Key_V || Key == Qt::Key_F || Key == Qt::Key_K)) {
         if (Release || Event->isAutoRepeat()) return;

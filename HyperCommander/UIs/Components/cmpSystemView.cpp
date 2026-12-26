@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpSystemView.hpp"
+#include "detailClose.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
@@ -30,6 +31,7 @@
 #include <QtitanGrid.h>
 #include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmstyle/ThemeManager.h>
+#include <fmwidgets/FlowLayout.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/Tag.h>
 
@@ -1499,7 +1501,7 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
     badges_ = new QLabel( this );
     badges_->setObjectName( "hc.system.detail.badges" );
     badges_->setTextFormat( Qt::PlainText );
-    Texts->addWidget( title_ );
+    Texts->addLayout( hc::ui::DetailTitleRow( title_, this ) );
     Texts->addWidget( subtitle_ );
     Texts->addWidget( badges_ );
     Header->addWidget( icon_, 0, Qt::AlignTop );
@@ -1534,7 +1536,8 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
     tabs_->addTab( dependencies_, tr( "종속성" ) );
     Layout->addWidget( tabs_, 1 );
     actions_ = new QWidget( this );
-    new QHBoxLayout( actions_ );
+    // 상세 칸은 384까지 좁아진다. 글을 자르지 않고 다음 줄로 넘긴다.
+    new fm::ui::FlowLayout( 8, 8, actions_ );
     actions_->layout()->setContentsMargins( 0, 0, 0, 0 );
     Layout->addWidget( actions_ );
     clear( tr( "왼쪽 패널의 프로세스·서비스 보기에서 항목을 고르세요." ) );

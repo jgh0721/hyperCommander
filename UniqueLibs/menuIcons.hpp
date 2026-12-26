@@ -48,6 +48,8 @@ namespace hc::ui
             // 보기(hc-m-04)
             {"hc.viewer.quick", "previewother"}, {"hc.viewer.close", "previewclose"}, {"hc.viewer.followSelection", "locate"}, {"hc.view.hidden", "viewoff"},
             {"hc.view.flat.toggle", "flat"},
+            {"hc.panel.toggleSolo", "solo"}, {"hc.panel.soloLeft", "solo"}, {"hc.panel.soloRight", "solo"},
+            {"hc.panel.showBoth", "twopanel"}, {"hc.viewer.fullscreen", "fullscreen"}, {"hc.panel.swapPosition", "swap"},
             // 명령(hc-04)
             {"hc.navigate.back", "back"}, {"hc.navigate.forward", "forward"}, {"hc.search.focus", "find"},
             {"hc.search.everything", "findindex"}, {"hc.search.window", "searchwindow"},

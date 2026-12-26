@@ -8,6 +8,7 @@
 #include <stop_token>
 #include <fmfilelist/RecordPainting.h>
 #include "filePanelSettings.hpp"
+#include "UniqueLibs/previewDocumentKey.hpp"
 #include "commonLibs/columns/columnGrouping.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
 
@@ -150,6 +151,8 @@ public:
     bool ShowsHiddenItems() const;
     QStringList DragPaths(const QModelIndex& Index) const;
     QString FileDropDirectory(const QModelIndex& Index, bool SameView) const;
+    // 끌어 온 파일을 받는다. Background 면 At 이 목록 밖이라도 이 목록의 폴더를 대상으로 한다.
+    void HandleFileDrag(QEvent* Event, QWidget* At, bool Background);
     Qt::DropAction ChooseFileDropAction(int Count, const QString& Destination, Qt::DropActions Allowed, const QPoint& Position);
     QStringList ShellMenuPaths(const QModelIndex& Index = {}, bool UseSelection = true) const;
     bool ShowShellMenu(const QModelIndex& Index = {}, bool AtCursor = false);
@@ -159,9 +162,13 @@ public:
     QtitanColumnAdapter*            ColumnWidths() const { return columnAdapter_; }
     void                           ConfigureColumns();
     // Flat: 평면 폴더 세트 적용. 수동 고정(manualColumns_)을 켜지 않고, 종료 시 원래 상태 복원으로 되돌린다.
-    enum class ApplyReason { Manual, Sync, Flat };
+    // Wide: 단독 모드의 넓은 목록을 덧씌우거나 걷을 때. 세트의 선택 상태는 그대로다.
+    enum class ApplyReason { Manual, Sync, Flat, Wide };
     bool                           ApplyColumnProfile(const hc::columns::ColumnProfile& Profile, ApplyReason Reason = ApplyReason::Manual);
     hc::columns::ColumnProfile      ColumnProfile() const;
+    // 넓은 목록( 단독 모드 ). ColumnProfile() 과 저장되는 값은 언제나 원래 세트다.
+    void SetWide(bool On);
+    bool IsWide() const { return bool(wideBase_); }
     bool AutomaticColumns() const { return !manualColumns_; }
     void SetAutomaticColumns(bool Automatic);
     QJsonObject                    CaptureWorkspaceView() const;
@@ -197,6 +204,11 @@ public:
     // Selection keys in the order they were selected: one press appends one file, select-all · patterns ·
     // Shift ranges append their batch in display order. Empty for very large selections (display order).
     QStringList SelectionOrderKeys() const { return selectionOrder_; }
+    // 커서가 몇 번째 항목인지(1부터)와 전체 개수. ".."과 그룹 머리글은 세지 않는다. 셀 수 없으면 둘 다 0.
+    struct ListPosition { qint64 current_ = 0, total_ = 0; };
+    ListPosition CursorPosition() const;
+    // 커서를 앞뒤 항목으로 옮긴다. 선택은 화살표 키처럼 건드리지 않는다. 끝이면 false.
+    bool StepCursor(int Delta);
 
 signals:
     void                           sigViewSettingsChanged();
@@ -313,6 +325,14 @@ private:
     quint64 automaticColumnsGeneration_ = 0;
     std::stop_source automaticColumnsStop_;
     std::optional<hc::columns::ColumnProfile> automaticColumnsBase_;
+    // 화면에 묶인 세트( 넓은 목록이면 더한 열까지 ).
+    hc::columns::ColumnProfile shownProfile() const;
+    std::function<ColumnView(const hc::columns::ColumnProfile&)> columnBinder() const;
+    bool wideWanted_ = false;
+    std::shared_ptr<const hc::columns::ColumnProfile> wideBase_;
+    // 넓은 목록에서 사용자가 바꾼 폭. 이 창에서만 기억한다.
+    QUuid wideWidthsOf_;
+    QMap<QUuid, hc::view::ColumnWidthPolicy> wideWidths_;
     void applyThumbnailPresentation();
     void ensureThumbnails();
     QFont thumbnailFont_;
@@ -490,6 +510,8 @@ protected:
     QVBoxLayout*                    vbox_ = nullptr;
 };
 
+class CPreviewToolBar;
+
 class CQuickView : public CViewT, public QAbstractNativeEventFilter
 {
     Q_OBJECT
@@ -509,7 +531,39 @@ public:
     // 도구 줄의 '선택 따라가기'(hc.viewer.followSelection): 고정된 미리 보기를 닫고 현재 선택을 다시 연다.
     void                            FollowSelection();
 
+    // 탭에 보이는 이름과 고침 표시.
+    QString                         Title() const { return title_; }
+    bool                            IsModified() const { return modified_; }
+    // 미리 보기 안으로 들어가면 할 수 있는 일. 그림 한 장처럼 따로 할 일이 없으면 비어 있다.
+    QString                         EnterHint() const { return enterHint_; }
+    // 단독 모드면 도구 줄에 이전/다음과 위치, 폴더 경로를 더한다.
+    void                            SetSolo(bool Solo);
+    void                            SetPosition(qint64 Current, qint64 Total);
+    // 이미지 · 텍스트 · 문서처럼 창을 모두 채워 볼 수 있는 형식인가.
+    bool                            CanFullscreen() const;
+    void                            SetFullscreen(bool Active, const QString& Key = {});
+    // 지금 보이는 문서의 파일 경로. 그림을 넘겨 봤으면 처음 연 파일과 다르다.
+    QString                         DocumentPath() const;
+    // 고치지 않았으면 고정을 풀어 다시 선택을 따라가게 한다.
+    bool                            Unpin();
+    // 키 입력이 문서 안에 있다.
+    bool                            HasKeyboard() const;
+    // 보기 방식 메뉴. 도구 줄과 탭의 오른쪽 단추 메뉴에 나온다.
+    QMenu*                          OptionsMenu() const;
+    // 보고 있는 문서의 주요 키. 문서 안에 키 입력이 있을 때 기능 키 막대에 보인다.
+    QList<hc::ui::DocumentKey>      DocumentKeys() const;
+    void                            RunDocumentKey(const QString& Id);
+
 signals:
+    // 도구 줄의 이전/다음.
+    void                            StepRequested(int Delta);
+    // 문서 안의 단추나 키가 전체 화면을 켜거나 끄라고 했다.
+    void                            FullscreenRequested(bool Enter);
+    // 문서 안에서 전체 화면 키 · 단독 전환 키를 눌렀다. Modified 는 Ctrl·Alt 를 함께 누르는 키다.
+    void                            FullscreenKeyPressed();
+    void                            SoloKeyPressed(bool Modified);
+    // 이름, 고침 표시, 형식, 키 입력 위치 가운데 하나가 바뀌었다.
+    void                            Changed();
     void                            CloseRequested();
     void                            ReturnFocusRequested();
     void                            FollowSelectionRequested();
@@ -530,7 +584,7 @@ private:
     // itself (the EPUB reader activates its window when created) gives it back to the file panel.
     mutable bool                    entered_ = false;
     QKeyCombination                 returnKey_{ Qt::Key_unknown };
-    enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignKeyCount };
+    enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignFullscreen, ForeignSoloPlain, ForeignSolo, ForeignKeyCount };
     struct ForeignKey { QKeyCombination key_{ Qt::Key_unknown }; int hotKeyId_ = 0; bool refused_ = false; };
     std::array<ForeignKey, ForeignKeyCount> foreignKeys_{};
     void                            updateForeignKeys();
@@ -542,6 +596,13 @@ private:
     QAction*                        returnAction_ = nullptr;
     QAction*                        followAction_ = nullptr;
     QAction*                        closeAction_ = nullptr;
+    CPreviewToolBar*                bar_ = nullptr;
+    struct { QString name_, folder_; qint64 size_ = -1; } entry_;
+    bool                            solo_ = false, modified_ = false, inside_ = false, fullscreen_ = false, canFullscreen_ = false;
+    QString                         title_, fullscreenKey_, enterHint_;
+    qint64                          current_ = 0, total_ = 0;
+    void                            describe(const hc::storage::EntrySnapshot& Entry);
+    void                            refreshBar();
     std::stop_source                probeStop_;
     std::uint64_t                   probeGeneration_ = 0;
     void                            cancelProbe();

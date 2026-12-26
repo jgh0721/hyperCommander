@@ -688,6 +688,11 @@ private slots:
             QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F10))), QString("hc.viewer.close"));
             QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F11))), QString("hc.viewer.followSelection"));
             QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F12))), QString("hc.viewer.returnFocus"));
+            // 단독 모드 · 전체 화면 · 패널 위치 교환도 묶음과 상관없이 같은 키다.
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::Key_F11))), QString("hc.panel.toggleSolo"));
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F9))), QString("hc.panel.toggleSolo"));
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_F8))), QString("hc.viewer.fullscreen"));
+            QCOMPARE(CommandId(Keys.value(QKeyCombination(Qt::ControlModifier | Qt::AltModifier, Qt::Key_Slash))), QString("hc.panel.swapPosition"));
         }
         QVERIFY(hc::settings::FileColorRules::Validate(hc::defaults::FileGroups()).isEmpty());
         const QJsonObject Examples{{"version", 2}, {"mode", "first"}, {"groups", hc::defaults::ExampleFileGroups()}};

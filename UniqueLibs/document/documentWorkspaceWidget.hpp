@@ -2,6 +2,7 @@
 #include "documentStorageAdapter.hpp"
 #include "commonLibs/document/documentWorkspace.hpp"
 #include "documentRecoveryStore.hpp"
+#include "imageFullscreen.hpp"
 #include "workspaceChromeController.hpp"
 #include "documentViewKind.hpp"
 #include "hwpOpenWindow.hpp"
@@ -299,6 +300,16 @@ namespace hc::document
         WorkspaceChromeController* chrome_;
         std::function<int(const QString&)> closePrompt_;
         QString shellError_;
+        // 파일 관리자의 빠른 보기 안: 전체 화면은 파일 관리자 창이 한다. 여기서는 요청하고, 정해지면 둘레를 숨긴다.
+        bool inHostPreview() const;
+        void requestHostFullscreen(bool Enter);
+        // 단독 모드에서 문서 안에 키 입력이 있을 때 HyperCommander 의 기능 키 막대에 보일 이 문서의 키.
+        QJsonArray hostKeys() const;
+        void setHostFullscreen(bool Active, const QString& Key);
+        std::optional<ImageFullscreen::Surface> fullscreenSurface();
+        bool hostFullscreen_ = false;
+        QJsonObject hostRequest_;
+        QMenu* outlineMenu_ = nullptr;
         void toggleEpubFullscreen();
         // 미리보기 전체 화면( .md · .rst ): 창을 전체 화면으로 하고 활성 탭의 미리보기만 남긴다.
         void togglePreviewFullscreen();
@@ -306,9 +317,12 @@ namespace hc::document
         void hideReadingFullscreenWidget(QWidget* Widget);
         void refreshReadingFullscreenDocks();
         void restoreReadingFullscreenDocks();
+        void restoreFullscreenFrames();
         void showNewSphinxProjectDialog();
         bool previewFullscreen_=false;
         QList<QPointer<QWidget>> previewHidden_, imageFullscreenHidden_;
+        // 전체 화면 동안 테두리를 뺀 문서 영역과 원래 모양.
+        QList<std::pair<QPointer<QAbstractScrollArea>, QFrame::Shape>> fullscreenFrames_;
         bool readingFullscreenDocks_ = false;
         bool epubFullscreen_=false,epubWasMaximized_=false;
         QRect epubWindowGeometry_;

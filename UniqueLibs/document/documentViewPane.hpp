@@ -17,6 +17,7 @@
 class QHBoxLayout;
 class QToolBar;
 class QMenu;
+class QTreeView;
 class QTimer;
 class QBaseView;
 class QTextView;
@@ -74,6 +75,8 @@ namespace hc::document
         // 미리보기 전체 화면( .md · .rst ): 미리보기만 남기고, 끄면 들어가기 전의 보기로 돌아간다.
         void SetPreviewOnly(bool Enabled);
         bool IsPreviewOnly() const;
+        // Markdown · reST 문서의 개요. 없으면 nullptr.
+        QTreeView* OutlineView() const;
         // 다른 문서에서 넘어온 위치: 줄( 1부터 )로 간다. 텍스트 계열 보기에서만 뜻이 있다.
         void GoToLine(int Line);
         bool IsEpub() const { return viewId_ == "epub"; }

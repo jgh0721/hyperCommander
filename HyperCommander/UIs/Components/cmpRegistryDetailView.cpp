@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpRegistryDetailView.hpp"
+#include "detailClose.hpp"
 #include "HyperCommander/UIs/registryLinkPane.hpp"
 
 /// 모듈
@@ -33,12 +34,12 @@ CRegistryDetailView::CRegistryDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.registry.detail");
     auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(12, 8, 12, 8);
-    const auto Label = [this] {
-        auto* Result = new fm::ui::Label({}, fm::ui::Label::Help, this);
+    const auto Label = [this](fm::ui::Label::TextRole Role = fm::ui::Label::Help) {
+        auto* Result = new fm::ui::Label({}, Role, this);
         Result->setTextFormat(Qt::PlainText); Result->setWordWrap(true); Result->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard); return Result;
     };
-    title_ = Label(); subtitle_ = Label(); notice_ = Label();
-    Layout->addWidget(title_); Layout->addWidget(subtitle_); Layout->addWidget(notice_); notice_->hide();
+    title_ = Label(fm::ui::Label::Heading); subtitle_ = Label(); notice_ = Label();
+    Layout->addLayout(hc::ui::DetailTitleRow(title_, this)); Layout->addWidget(subtitle_); Layout->addWidget(notice_); notice_->hide();
     tabs_ = new fm::ui::SegmentedControl({tr("설명"), tr("연결"), tr("데이터"), tr("키 정보")}, this);
     tabs_->setObjectName("hc.registry.detailTabs"); Layout->addWidget(tabs_);
     pages_ = new QStackedWidget(this); Layout->addWidget(pages_, 1);

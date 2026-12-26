@@ -11,6 +11,7 @@
 #include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/inputGate.hpp"
 #include "commonLibs/view/listIconSize.hpp"
+#include "commonLibs/columns/wideProfile.hpp"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
 #include "UIs/dlgOpts.hpp"
@@ -36,6 +37,7 @@
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "Modules/mdlFileModel.hpp"
 #include "UIs/cmpPanel.hpp"
+#include "UIs/previewToolBar.hpp"
 #include "UIs/itemSelectionController.hpp"
 
 #include <QtitanGrid.h>
@@ -981,7 +983,7 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
         if (publishingDirectoryColumns_ || restoringPresentation_ || groupingProjection_) return;
         // 첫 그리기 전에 머리글 방향을 맞춘다. 모델 반영만 한 이벤트 안의 신호가 끝날 때까지 모은다.
         if (auto* Model = qobject_cast<CFSModel*>(model_)) {
-            const auto Profile = ColumnProfile();
+            const auto Profile = shownProfile();
             const auto Previous = Model->ColumnSorts();
             const auto Fields = Model->AvailableColumns();
             QScopedValueRollback Publishing(publishingDirectoryColumns_, true);
@@ -1007,7 +1009,7 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
             const auto Selected = CaptureSelection(); const auto Focus = CaptureFocus();
             const auto Scroll = CaptureScrollState();
             QScopedValueRollback GroupGuard(groupingProjection_, true);
-            Model->SetColumnSorts(ColumnProfile().sorts_); applyGroupExpansion();
+            Model->SetColumnSorts(shownProfile().sorts_); applyGroupExpansion();
             RestoreSelection(Selected, Focus); RestoreScrollState(Scroll);
         }
     });
@@ -1373,7 +1375,7 @@ void CGridView::applyThumbnailPresentation()
     Appearance.invertCursor = listAppearance_.invertCursor; Appearance.invertSelection = listAppearance_.invertSelection;
     Appearance.secondaryLine = flatPresentation_ && flatChips_;
     thumbnails_->setAppearance(Appearance); thumbnails_->setPaneActive(panelActive_);
-    const auto Profile = ColumnProfile(); QStringList Sorts;
+    const auto Profile = shownProfile(); QStringList Sorts;
     for (const auto& Sort : Profile.sorts_) for (const auto& Column : Profile.columns_)
         if (Column.id_ == Sort.columnId_) Sorts.append(Column.title_ + (Sort.order_ == Qt::AscendingOrder ? " ↑" : " ↓"));
     thumbnails_->setSortText(Sorts.isEmpty() ? tr("모델 순서") : Sorts.join(" · "));
@@ -2086,6 +2088,7 @@ void CGridView::bindGridColumns(const ColumnView& Columns)
                 static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(Column.Index))->setSortOrder(
                     Sort.order_ == Qt::AscendingOrder ? Qtitan::SortAscending : Qtitan::SortDescending, SortNumeric);
     }
+    wideBase_ = Columns.base_;
     columnAdapter_->Bind(Columns);
     view_->endUpdate();
     requestPresentation();
@@ -2478,6 +2481,53 @@ void CGridView::ConfigureColumns()
 
 hc::columns::ColumnProfile CGridView::ColumnProfile() const
 {
+    auto Shown = shownProfile();
+    if (!wideBase_) return Shown;
+    auto Base = *wideBase_;
+    Base.mode_ = Shown.mode_;
+    // 넓은 목록에서 더한 열로 정렬했으면 원래 세트에는 옮기지 않는다.
+    if (std::all_of(Shown.sorts_.begin(), Shown.sorts_.end(), [&](const auto& Sort) {
+        return std::any_of(Base.columns_.begin(), Base.columns_.end(), [&](const auto& Column) { return Column.id_ == Sort.columnId_; }); }))
+        Base.sorts_ = Shown.sorts_;
+    return Base;
+}
+
+std::function<ColumnView(const hc::columns::ColumnProfile&)> CGridView::columnBinder() const
+{
+    const auto* Model = qobject_cast<const CFSModel*>(model_);
+    if (!wideWanted_ || flatProfile_ || everythingPresentation_ || !Model || Model->IsSearchResults()
+        || hc::wfx::Mounts::Shared().Find(Model->WorkspaceLocation()))
+        return [](const hc::columns::ColumnProfile& Profile) { return BindColumnProfile(Profile); };
+    const int Extension = std::max(96, QFontMetrics(view_->options().columnFont(), grid_).horizontalAdvance(tr("확장자")) + 28);
+    return [Extension, Id = wideWidthsOf_, Widths = wideWidths_](const hc::columns::ColumnProfile& Profile) {
+        if (!hc::columns::CanWiden(Profile)) return BindColumnProfile(Profile);
+        auto Wide = hc::columns::WideProfile(Profile, Extension);
+        if (Id == Profile.id_)
+            for (auto& Item : Wide.columns_) if (const auto Saved = Widths.constFind(Item.id_); Saved != Widths.cend()) Item.widths_[0] = *Saved;
+        auto Binding = BindColumnProfile(Wide);
+        Binding.base_ = std::make_shared<const hc::columns::ColumnProfile>(Profile);
+        return Binding;
+    };
+}
+
+void CGridView::SetWide(bool On)
+{
+    wideWanted_ = On;
+    if (!model_ || !view_ || !columnAdapter_ || !columnAdapter_->Writable() || !view_->getColumnByModelColumn(0)) return;
+    const auto Base = ColumnProfile();
+    const auto Binding = columnBinder()(Base);
+    if (bool(Binding.base_) == bool(wideBase_)) return;
+    if (wideBase_) {
+        wideWidthsOf_ = Base.id_; wideWidths_.clear();
+        for (const auto& Column : shownProfile().columns_) wideWidths_[Column.id_] = Column.widths_[0];
+    }
+    CancelRename();
+    ApplyColumnProfile(Base, ApplyReason::Wide);
+    emit sigListPresentationChanged();
+}
+
+hc::columns::ColumnProfile CGridView::shownProfile() const
+{
     auto Profile = columnAdapter_->Profile();
     QMap<QUuid, int> Positions;
     for (int Index = 0; Index < model_->columnCount(); ++Index)
@@ -2510,11 +2560,12 @@ bool CGridView::ApplyColumnProfile(const hc::columns::ColumnProfile& Profile, Ap
     }
     // 평면 보기 중 사용자가 세트를 직접 고르면 평면 세트 대신 그 세트를 쓴다(평면 상태는 유지).
     if (Reason == ApplyReason::Manual && !restoringPresentation_ && flatProfile_) { flatProfile_.reset(); flatSource_.clear(); }
-    setColumnProfilePresentation(Profile);
+    // 자동 · 1줄 · 2줄 선택은 넓은 목록이 정하지 않는다.
+    if (Reason != ApplyReason::Wide) setColumnProfilePresentation(Profile);
     view_->beginUpdate();
     QScopedValueRollback GroupGuard(groupingProjection_, true);
     view_->deselectAll(); view_->setModel(nullptr); view_->removeColumns();
-    auto Binding = BindColumnProfile(Profile);
+    auto Binding = columnBinder()(Profile);
     SetModel(model_, proxy_, &Binding);
     columnAdapter_->UseProfileWidths();
     columnAdapter_->Apply();
@@ -2634,6 +2685,25 @@ QJsonObject CGridView::CaptureWorkspaceView() const
         }
     const auto Proxy = qobject_cast<CFSProxyModel*>(proxy_);
     auto Layout = columnAdapter_->WorkspaceLayout();
+    if (wideBase_) {
+        // 저장하는 열 순서와 폭은 넓은 목록을 걷었을 때의 것이다.
+        const auto Base = ColumnProfile();
+        Columns = {};
+        for (int Position = 0; Position < Base.columns_.size(); ++Position) {
+            int Priority = -1; auto Order = Qtitan::SortNone;
+            for (int Rule = 0; Rule < Base.sorts_.size(); ++Rule) if (Base.sorts_[Rule].columnId_ == Base.columns_[Position].id_) {
+                Priority = Rule; Order = Base.sorts_[Rule].order_ == Qt::DescendingOrder ? Qtitan::SortDescending : Qtitan::SortAscending; break;
+            }
+            Columns.append(QJsonObject{{"id", hc::columns::IdText(Base.columns_[Position].id_)}, {"position", Position}, {"sort", int(Order)}, {"priority", Priority}});
+        }
+        QJsonObject Widths;
+        for (int Mode = 0; Mode < 3; ++Mode) {
+            QJsonObject Values;
+            for (const auto& Column : Base.columns_) Values[hc::columns::IdText(Column.id_)] = hc::view::EncodeWidth(Column.widths_[Mode]);
+            Widths[hc::columns::ModeName(static_cast<hc::columns::LayoutMode>(Mode))] = Values;
+        }
+        Layout["profiles"] = Widths;
+    }
     Layout["manualSelection"] = manualColumns_;
     if (automaticColumnsBase_) Layout["automaticBase"] = hc::columns::EncodeProfile(*automaticColumnsBase_);
     if (columnAdapter_->Writable()) Layout["definition"] = hc::columns::EncodeProfile(ColumnProfile());
@@ -2665,6 +2735,10 @@ bool CGridView::SetWorkspaceModel(CFsModelT* Source, QAbstractProxyModel* Proxy,
 
 void CGridView::RestoreWorkspaceView(const QJsonObject& View, bool DefinitionBound)
 {
+    // 저장된 폭과 순서는 원래 세트의 것이다. 넓은 목록은 복원을 마친 뒤 다시 덧씌운다.
+    const bool Wide = std::exchange(wideWanted_, false);
+    if (wideBase_) { wideWanted_ = Wide; SetWide(false); }
+    const auto Again = qScopeGuard([this, Wide] { if (Wide) SetWide(true); });
     QScopedValueRollback RestoreGuard(restoringPresentation_, true);
     const auto SavedGrouping = View.value("groupingV1").toObject();
     const auto DecodedGrouping = hc::columns::DecodeGrouping(SavedGrouping);
@@ -2721,7 +2795,7 @@ void CGridView::RestoreWorkspaceView(const QJsonObject& View, bool DefinitionBou
         }
     view_->endUpdate();
     columnSortTimer_.stop();
-    if (auto* Model = qobject_cast<CFSModel*>(model_)) Model->SetColumnSorts(ColumnProfile().sorts_);
+    if (auto* Model = qobject_cast<CFSModel*>(model_)) Model->SetColumnSorts(shownProfile().sorts_);
     restorePresentation(View); groupingTimer_.start(0);
     if (auto* Proxy = qobject_cast<CFSProxyModel*>(proxy_))
     { Proxy->SetHiddenSystem(View.value("hiddenSystem").toBool()); Proxy->SetSearch(View.value("search").toString(), View.value("searchMatch").toString()); }
@@ -2844,6 +2918,50 @@ void CGridView::RestoreSelection(const QStringList& Selection, const QString& Fo
     if (FocusRow >= 0) view_->setFocusedRowIndex(FocusRow);
     if (GroupingActive() && Previous != groupedSelection_) emit sigSelectionIdentityChanged();
     selectionSummaryTimer_.start(0);
+}
+
+CGridView::ListPosition CGridView::CursorPosition() const
+{
+    // 묶어 보기는 머리글 줄이 섞여 하나씩 세야 한다. 큰 목록에서 커서를 옮길 때마다 세지 않는다.
+    constexpr int CountedRows = 5000;
+    if (!view_ || !model_) return {};
+    const auto* Native = qobject_cast<const CFSModel*>(model_);
+    const int Count = view_->getRowCount(), Current = view_->focusedRowIndex();
+    if (!Native || !Count || Current < 0) return {};
+    const auto Parent = [&](int Row) {
+        const auto At = view_->getRow(Row).modelIndex(0);
+        const auto Item = Native->GetFileInfo(proxy_ ? proxy_->mapToSource(At) : At);
+        return Item && Item->Name_ == "..";
+    };
+    if (!GroupingActive()) {
+        const int First = Parent(0) ? 1 : 0;
+        return Current < First ? ListPosition{} : ListPosition{Current - First + 1, Count - First};
+    }
+    if (Count > CountedRows) return {};
+    ListPosition Result;
+    for (int Row = 0; Row < Count; ++Row) {
+        if (view_->getRow(Row).type() != Qtitan::GridRow::DataRow || Parent(Row)) continue;
+        ++Result.total_;
+        if (Row == Current) Result.current_ = Result.total_;
+    }
+    return Result.current_ ? Result : ListPosition{};
+}
+
+bool CGridView::StepCursor(int Delta)
+{
+    const auto* Native = qobject_cast<const CFSModel*>(model_);
+    if (!view_ || !Native || !Delta) return false;
+    const int Count = view_->getRowCount(), Step = Delta > 0 ? 1 : -1;
+    for (int Row = view_->focusedRowIndex() + Step; Row >= 0 && Row < Count; Row += Step) {
+        const auto Item = view_->getRow(Row);
+        if (Item.type() != Qtitan::GridRow::DataRow) continue;
+        const auto Visible = Item.modelIndex(0);
+        const auto Entry = Native->GetFileInfo(proxy_ ? proxy_->mapToSource(Visible) : Visible);
+        if (!Entry || Entry->Name_ == "..") continue;
+        view_->setFocusedRowIndex(Row); view_->scrollToIndex(Visible, false);
+        return true;
+    }
+    return false;
 }
 
 void CGridView::RemoveSelection(const QStringList& Selection)
@@ -3235,6 +3353,92 @@ Qt::DropAction CGridView::ChooseFileDropAction(int Count, const QString& Destina
     Menu.setDefaultAction(Copy); Menu.setActiveAction(Copy->isEnabled() ? Copy : Cancel);
     const auto* Chosen = Menu.exec(Position);
     return Chosen && Chosen->data().isValid() ? Qt::DropAction(Chosen->data().toInt()) : Qt::IgnoreAction;
+}
+
+void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background)
+{
+    if (Event->type() == QEvent::DragLeave) { rightDrop_ = false; Event->accept(); return; }
+    auto* Drop = static_cast<QDropEvent*>(Event);
+    if (Event->type() == QEvent::DragEnter) rightDrop_ = false;
+    rightDrop_ |= Drop->buttons().testFlag(Qt::RightButton)
+        || Drop->mimeData()->data("application/x-hypercommander-drag-button") == "right";
+    if (rightDrop_) { suppressMouseContextMenu_ = true; rightPressActive_ = false; }
+    QStringList Paths;
+    for (const auto& Url : Drop->mimeData()->urls()) {
+        if (!Url.isLocalFile() || Url.toLocalFile().contains(QChar::Null) || !QDir::isAbsolutePath(Url.toLocalFile())) { Drop->ignore(); return; }
+        Paths.append(QDir::cleanPath(QDir::fromNativeSeparators(Url.toLocalFile())));
+    }
+    Paths.removeDuplicates();
+    const bool Internal = activeRemoteDrag && Drop->mimeData()->data("application/x-hypercommander-remote") == activeRemoteDrag->token_;
+    if (Internal) Paths = activeRemoteDrag->paths_;
+    auto Allowed = Drop->possibleActions() & (Qt::CopyAction | Qt::MoveAction | Qt::LinkAction);
+    const auto Offered = Allowed;
+    const bool FromBin = !Paths.isEmpty() && std::all_of(Paths.begin(), Paths.end(), [](const auto& Path) { return hc::recycle::Locate(Path).kind_ == hc::recycle::Place::Kind::Item; });
+    const bool KeepSource = Drop->modifiers().testFlag(Qt::ControlModifier);
+    // 휴지통에서 꺼내는 끌기는 이동이 기본이고 Ctrl 을 누르면 복사다. 그 밖의 왼쪽 끌기는 언제나 복사한다.
+    if (!rightDrop_) Allowed &= FromBin && !KeepSource && Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::CopyAction;
+    const auto Reject = [&] {
+        Drop->setDropAction(Qt::IgnoreAction);
+        // Keep a valid payload's entry accepted so later DragMove events
+        // can reach folders, while reporting a forbidden cursor here.
+        if (Event->type() == QEvent::DragEnter && !Paths.isEmpty() && Allowed) Drop->accept();
+        else Drop->ignore();
+    };
+    QModelIndex Index;
+    if (Background) {
+        // 목록 밖(단독 모드의 숨은 패널 단추)에 놓으면 이 목록의 폴더다.
+    } else if (thumbnails_ && (Watched == thumbnails_->listView()->viewport() || Watched == thumbnails_->listView())) {
+        const auto Point = thumbnails_->listView()->viewport()->mapFrom(Watched, Drop->position().toPoint());
+        const auto Tile = thumbnails_->listView()->indexAt(Point);
+        if (Tile.isValid()) Index = thumbnailModel_->SourceIndex(Tile.row());
+    } else {
+        const auto Point = grid_->viewport()->mapFrom(Watched, Drop->position().toPoint());
+        const auto Hit = grid_->hitInfo(Point);
+        if (Hit.info() == Qtitan::GridHitInfo::Cell) Index = Hit.modelIndex();
+        else if (Hit.info() != Qtitan::GridHitInfo::Rows) { Reject(); return; }
+    }
+    const auto PanelFor = [](const QWidget* Widget) {
+        for (; Widget; Widget = Widget->parentWidget()) if (const auto* Panel = qobject_cast<const CmpPanel*>(Widget)) return Panel;
+        return static_cast<const CmpPanel*>(nullptr);
+    };
+    const auto* Source = qobject_cast<const CGridView*>(Drop->source());
+    const auto SourcePanel = Drop->mimeData()->data("application/x-hypercommander-source-panel");
+    const bool SamePanel = (!SourcePanel.isEmpty() && SourcePanel == FilePanelDragToken(this).toUtf8())
+        || (Source && (Source == this || (PanelFor(Source) && PanelFor(Source) == PanelFor(this))));
+    // 휴지통은 이동만 받는다. HC 에서 끈 파일은 놓은 뒤 확인을 받고 보낸다.
+    auto* Listing = qobject_cast<CFSModel*>(model_);
+    if (const auto Bin = hc::recycle::ViewOf(Listing)) {
+        const bool Internal = !SourcePanel.isEmpty() || Source;
+        const bool Takes = Bin.kind_ == hc::recycle::PanelView::Kind::Drive || Bin.kind_ == hc::recycle::PanelView::Kind::Everywhere;
+        if (!Takes || SamePanel || FromBin || KeepSource || Paths.isEmpty() || !(Internal || Offered.testFlag(Qt::MoveAction))) { Reject(); return; }
+        if (Event->type() == QEvent::Drop) {
+            rightDrop_ = false;
+            auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+            if (!Bridge) { Drop->ignore(); return; }
+            Bridge->DropToBin(Paths, Listing);
+        }
+        // 원본을 지우는 일은 HC 의 작업이 한다. 끌어온 프로그램이 다시 지우면 안 된다.
+        Drop->setDropAction(!Offered.testFlag(Qt::MoveAction) ? Qt::CopyAction : Event->type() == QEvent::Drop ? Qt::TargetMoveAction : Qt::MoveAction);
+        Drop->accept(); return;
+    }
+    const auto Destination = FileDropDirectory(Index, SamePanel);
+    if (Internal || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
+    const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) { return hc::remote::panel::Holds(Path, Destination); });
+    if (Paths.isEmpty() || Destination.isEmpty() || Recursive || !Allowed) { Reject(); return; }
+    auto Action = Allowed.testFlag(Qt::CopyAction) ? Qt::CopyAction : Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::LinkAction;
+    if (Event->type() == QEvent::Drop) {
+        const bool Right = std::exchange(rightDrop_, false);
+        QPointer<CGridView> Alive(this);
+        if (Right) Action = ChooseFileDropAction(Paths.size(), Destination, Allowed, Watched->mapToGlobal(Drop->position().toPoint()));
+        if (!Alive || Action == Qt::IgnoreAction) { Drop->ignore(); return; }
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge) { Drop->ignore(); return; }
+        Bridge->DropFiles(Paths, Destination, Action, Internal ? activeRemoteDrag->sources_ : std::vector<hc::operations::OperationSource>{});
+        // HC owns source removal in its asynchronous move job. The source
+        // application must not delete it again when the OLE loop returns.
+        if (Action == Qt::MoveAction) Action = Qt::TargetMoveAction;
+    }
+    Drop->setDropAction(Action); Drop->accept(); return;
 }
 
 QStringList CGridView::ShellMenuPaths(const QModelIndex& Index, bool UseSelection) const
@@ -3775,87 +3979,9 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
             return true;
         }
     }
-    if (FileSurface && Event->type() == QEvent::DragLeave) { rightDrop_ = false; Event->accept(); return true; }
-    if (FileSurface && (Event->type() == QEvent::DragEnter || Event->type() == QEvent::DragMove || Event->type() == QEvent::Drop)) {
-        auto* Drop = static_cast<QDropEvent*>(Event);
-        if (Event->type() == QEvent::DragEnter) rightDrop_ = false;
-        rightDrop_ |= Drop->buttons().testFlag(Qt::RightButton)
-            || Drop->mimeData()->data("application/x-hypercommander-drag-button") == "right";
-        if (rightDrop_) { suppressMouseContextMenu_ = true; rightPressActive_ = false; }
-        QStringList Paths;
-        for (const auto& Url : Drop->mimeData()->urls()) {
-            if (!Url.isLocalFile() || Url.toLocalFile().contains(QChar::Null) || !QDir::isAbsolutePath(Url.toLocalFile())) { Drop->ignore(); return true; }
-            Paths.append(QDir::cleanPath(QDir::fromNativeSeparators(Url.toLocalFile())));
-        }
-        Paths.removeDuplicates();
-        const bool Internal = activeRemoteDrag && Drop->mimeData()->data("application/x-hypercommander-remote") == activeRemoteDrag->token_;
-        if (Internal) Paths = activeRemoteDrag->paths_;
-        auto Allowed = Drop->possibleActions() & (Qt::CopyAction | Qt::MoveAction | Qt::LinkAction);
-        const auto Offered = Allowed;
-        const bool FromBin = !Paths.isEmpty() && std::all_of(Paths.begin(), Paths.end(), [](const auto& Path) { return hc::recycle::Locate(Path).kind_ == hc::recycle::Place::Kind::Item; });
-        const bool KeepSource = Drop->modifiers().testFlag(Qt::ControlModifier);
-        // 휴지통에서 꺼내는 끌기는 이동이 기본이고 Ctrl 을 누르면 복사다. 그 밖의 왼쪽 끌기는 언제나 복사한다.
-        if (!rightDrop_) Allowed &= FromBin && !KeepSource && Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::CopyAction;
-        const auto Reject = [&] {
-            Drop->setDropAction(Qt::IgnoreAction);
-            // Keep a valid payload's entry accepted so later DragMove events
-            // can reach folders, while reporting a forbidden cursor here.
-            if (Event->type() == QEvent::DragEnter && !Paths.isEmpty() && Allowed) Drop->accept();
-            else Drop->ignore();
-        };
-        QModelIndex Index;
-        if (TileViewport || (thumbnails_ && Watched == thumbnails_->listView())) {
-            const auto Point = thumbnails_->listView()->viewport()->mapFrom(static_cast<QWidget*>(Watched), Drop->position().toPoint());
-            const auto Tile = thumbnails_->listView()->indexAt(Point);
-            if (Tile.isValid()) Index = thumbnailModel_->SourceIndex(Tile.row());
-        } else {
-            const auto Point = grid_->viewport()->mapFrom(static_cast<QWidget*>(Watched), Drop->position().toPoint());
-            const auto Hit = grid_->hitInfo(Point);
-            if (Hit.info() == Qtitan::GridHitInfo::Cell) Index = Hit.modelIndex();
-            else if (Hit.info() != Qtitan::GridHitInfo::Rows) { Reject(); return true; }
-        }
-        const auto PanelFor = [](const QWidget* Widget) {
-            for (; Widget; Widget = Widget->parentWidget()) if (const auto* Panel = qobject_cast<const CmpPanel*>(Widget)) return Panel;
-            return static_cast<const CmpPanel*>(nullptr);
-        };
-        const auto* Source = qobject_cast<const CGridView*>(Drop->source());
-        const auto SourcePanel = Drop->mimeData()->data("application/x-hypercommander-source-panel");
-        const bool SamePanel = (!SourcePanel.isEmpty() && SourcePanel == FilePanelDragToken(this).toUtf8())
-            || (Source && (Source == this || (PanelFor(Source) && PanelFor(Source) == PanelFor(this))));
-        // 휴지통은 이동만 받는다. HC 에서 끈 파일은 놓은 뒤 확인을 받고 보낸다.
-        auto* Listing = qobject_cast<CFSModel*>(model_);
-        if (const auto Bin = hc::recycle::ViewOf(Listing)) {
-            const bool Internal = !SourcePanel.isEmpty() || Source;
-            const bool Takes = Bin.kind_ == hc::recycle::PanelView::Kind::Drive || Bin.kind_ == hc::recycle::PanelView::Kind::Everywhere;
-            if (!Takes || SamePanel || FromBin || KeepSource || Paths.isEmpty() || !(Internal || Offered.testFlag(Qt::MoveAction))) { Reject(); return true; }
-            if (Event->type() == QEvent::Drop) {
-                rightDrop_ = false;
-                auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-                if (!Bridge) { Drop->ignore(); return true; }
-                Bridge->DropToBin(Paths, Listing);
-            }
-            // 원본을 지우는 일은 HC 의 작업이 한다. 끌어온 프로그램이 다시 지우면 안 된다.
-            Drop->setDropAction(!Offered.testFlag(Qt::MoveAction) ? Qt::CopyAction : Event->type() == QEvent::Drop ? Qt::TargetMoveAction : Qt::MoveAction);
-            Drop->accept(); return true;
-        }
-        const auto Destination = FileDropDirectory(Index, SamePanel);
-        if (Internal || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
-        const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) { return hc::remote::panel::Holds(Path, Destination); });
-        if (Paths.isEmpty() || Destination.isEmpty() || Recursive || !Allowed) { Reject(); return true; }
-        auto Action = Allowed.testFlag(Qt::CopyAction) ? Qt::CopyAction : Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::LinkAction;
-        if (Event->type() == QEvent::Drop) {
-            const bool Right = std::exchange(rightDrop_, false);
-            QPointer<CGridView> Alive(this);
-            if (Right) Action = ChooseFileDropAction(Paths.size(), Destination, Allowed, static_cast<QWidget*>(Watched)->mapToGlobal(Drop->position().toPoint()));
-            if (!Alive || Action == Qt::IgnoreAction) { Drop->ignore(); return true; }
-            auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-            if (!Bridge) { Drop->ignore(); return true; }
-            Bridge->DropFiles(Paths, Destination, Action, Internal ? activeRemoteDrag->sources_ : std::vector<hc::operations::OperationSource>{});
-            // HC owns source removal in its asynchronous move job. The source
-            // application must not delete it again when the OLE loop returns.
-            if (Action == Qt::MoveAction) Action = Qt::TargetMoveAction;
-        }
-        Drop->setDropAction(Action); Drop->accept(); return true;
+    if (FileSurface && (Event->type() == QEvent::DragLeave || Event->type() == QEvent::DragEnter || Event->type() == QEvent::DragMove || Event->type() == QEvent::Drop)) {
+        HandleFileDrag(Event, static_cast<QWidget*>(Watched), false);
+        return true;
     }
     if (Watched == grid_->viewport() && (Event->type() == QEvent::Paint || Event->type() == QEvent::Resize)) {
         if (Event->type() == QEvent::Resize) startupPaints_.clear();
@@ -4134,15 +4260,21 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
     // 도구 줄의 세 동작은 명령(hc.viewer.returnFocus · followSelection · close)과 같은 키를 쓴다 — refreshKeys.
     closeAction_ = new QAction(tr("미리 보기 닫기"), this); addAction(closeAction_);
     connect(closeAction_, &QAction::triggered, this, &CQuickView::CloseRequested);
-    auto* Bar = new QToolBar(this);
-    returnAction_ = Bar->addAction(tr("파일 패널로"));
-    addAction(returnAction_);
+    returnAction_ = new QAction(tr("파일 패널로"), this); addAction(returnAction_);
     connect(returnAction_, &QAction::triggered, this, &CQuickView::ReturnFocusRequested);
-    followAction_ = Bar->addAction(tr("선택 따라가기"));
-    addAction(followAction_);
+    followAction_ = new QAction(tr("선택 따라가기"), this); addAction(followAction_);
     connect(followAction_, &QAction::triggered, this, &CQuickView::FollowSelection);
-    Bar->addAction(closeAction_);
-    vbox_->addWidget(Bar);
+    vbox_->setSpacing( 0 );
+    bar_ = new CPreviewToolBar(returnAction_, followAction_, closeAction_, this);
+    vbox_->addWidget(bar_);
+    bar_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(bar_, &QWidget::customContextMenuRequested, this, [this](const QPoint& At) { if (auto* Menu = OptionsMenu()) Menu->popup(bar_->mapToGlobal(At)); });
+    connect(bar_, &CPreviewToolBar::stepRequested, this, [this](int Delta) {
+        // 문서 안에 들어가 있었으면 목록으로 나온다. 고친 문서면 단추가 잠겨 있다.
+        if (inside_) emit ReturnFocusRequested();
+        if (Unpin()) emit StepRequested(Delta);
+    });
+    connect(bar_, &CPreviewToolBar::saveRequested, this, [this] { if (surface_) surface_->Execute("save"); });
     connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CQuickView::refreshKeys);
     refreshKeys();
     // The keyboard can enter an EPUB reader or a plugin process without a Qt focus change here; poll it.
@@ -4160,12 +4292,13 @@ void CQuickView::FollowSelection()
 
 void CQuickView::refreshKeys()
 {
-    std::array<QKeyCombination, ForeignKeyCount> Keys{QKeyCombination(Qt::Key_unknown), QKeyCombination(Qt::Key_unknown), QKeyCombination(Qt::Key_unknown)};
+    std::array<QKeyCombination, ForeignKeyCount> Keys; Keys.fill(QKeyCombination(Qt::Key_unknown));
     const auto Values = TyStCommandMgr::GetInstance()->Retrieve();
     for (auto It = Values.cbegin(); It != Values.cend(); ++It) {
         const auto Id = hc::ui::CommandId(It.value());
         const int Slot = Id == "hc.viewer.returnFocus" ? ForeignReturn : Id == "hc.viewer.followSelection" ? ForeignFollow
-            : Id == "hc.viewer.close" ? ForeignClose : -1;
+            : Id == "hc.viewer.close" ? ForeignClose : Id == "hc.viewer.fullscreen" ? ForeignFullscreen
+            : Id != "hc.panel.toggleSolo" ? -1 : It.key().keyboardModifiers() == Qt::NoModifier ? ForeignSoloPlain : ForeignSolo;
         if (Slot >= 0 && Keys[Slot].key() == Qt::Key_unknown) Keys[Slot] = It.key();
     }
     releaseForeignKeys();
@@ -4188,6 +4321,86 @@ void CQuickView::refreshKeys()
     if (!Close.contains(Toggle)) Close.append(Toggle);
     Bind(closeAction_, tr("미리 보기 닫기"), Close);
     if (surface_) surface_->SetReturnKey(returnKey_);
+    refreshBar();
+}
+
+void CQuickView::describe(const hc::storage::EntrySnapshot& Entry)
+{
+    entry_.name_ = QString::fromStdString(Entry.name_);
+    entry_.size_ = Entry.directory_ ? -1 : qint64(Entry.size_);
+    // 압축 파일 안이면 압축 파일의 경로까지 보인다.
+    const auto Root = QDir::toNativeSeparators(QString::fromStdString(Entry.locator_.root_));
+    const auto Cut = Root.endsWith('\\' + entry_.name_) ? Root.size() - entry_.name_.size() - 1 : Root.size();
+    entry_.folder_ = Root.left(Cut);
+    if (entry_.folder_.size() == 2 && entry_.folder_.endsWith(':')) entry_.folder_ += '\\';
+    refreshBar();
+}
+
+void CQuickView::refreshBar()
+{
+    if (!bar_) return;
+    const auto Info = surface_ && surface_->isVisibleTo(this) && surface_->IsReady() ? surface_->CurrentDocument() : QtViewerSurface::DocumentInfo{};
+    // 그림을 넘겨 보면 문서의 이름이 처음 연 파일과 달라진다. 크기는 그 파일의 것을 다시 읽는다.
+    auto Name = entry_.name_; auto Size = entry_.size_;
+    if (!Info.name_.isEmpty() && Info.name_ != Name && Info.kind_ == "image") {
+        Name = Info.name_;
+        const QFileInfo File(Info.path_); Size = File.isAbsolute() && File.isFile() ? File.size() : -1;
+    }
+    const bool Pinned = IsPinned();
+    CPreviewToolBar::State State;
+    State.solo_ = solo_; State.following_ = !Pinned; State.inside_ = inside_;
+    State.held_ = Pinned && (Info.dirty_ || !surface_->CanUnpin()); State.save_ = Info.dirty_;
+    State.current_ = current_; State.total_ = total_;
+    State.folder_ = entry_.folder_;
+    QStringList Detail;
+    if (Info.imageSize_.isValid() && !Info.imageSize_.isEmpty()) Detail << QStringLiteral("%1×%2").arg(Info.imageSize_.width()).arg(Info.imageSize_.height());
+    if (Info.kind_ == "pdf" && Info.total_ > 0) Detail << tr("%1쪽").arg(Info.total_);
+    if (Size >= 0) Detail << GetFormattedSizeText(Size, static_cast<TyEnSizeStyle>(hc::settings::AppSettings().SizeStyle(false)));
+    State.detail_ = Detail.join(" · ");
+    const auto KeyText = [](const QAction* Action) { return Action->shortcuts().isEmpty() ? QString{} : Action->shortcuts().constLast().toString(QKeySequence::NativeText); };
+    State.returnKey_ = returnAction_->shortcut().toString(QKeySequence::NativeText); State.closeKey_ = KeyText(closeAction_);
+    bar_->SetState(State);
+    static const QSet<QString> Kinds{"image", "text", "markdown", "rst", "epub", "pdf"};
+    const bool Fullscreen = Kinds.contains(Info.kind_);
+    const auto Hint = Info.reading_ ? tr("%1을 누르면 쪽 넘기기") : Fullscreen && Info.kind_ != "image" ? tr("%1으로 문서 안으로") : QString{};
+    if (std::exchange(modified_, Info.dirty_) != Info.dirty_ | std::exchange(canFullscreen_, Fullscreen) != Fullscreen
+        | std::exchange(title_, Name) != Name | std::exchange(enterHint_, Hint) != Hint) emit Changed();
+}
+
+void CQuickView::SetSolo(bool Solo)
+{
+    if (std::exchange(solo_, Solo) != Solo) refreshBar();
+}
+
+void CQuickView::SetPosition(qint64 Current, qint64 Total)
+{
+    if (current_ == Current && total_ == Total) return;
+    current_ = Current; total_ = Total; refreshBar();
+}
+
+bool CQuickView::CanFullscreen() const { return canFullscreen_; }
+
+void CQuickView::SetFullscreen(bool Active, const QString& Key)
+{
+    fullscreen_ = Active; fullscreenKey_ = Key;
+    bar_->setVisible(!Active);
+    if (surface_) surface_->SetFullscreen(Active, Key);
+}
+
+QString CQuickView::DocumentPath() const { return surface_ && surface_->IsReady() ? surface_->CurrentDocument().path_ : QString{}; }
+
+QList<hc::ui::DocumentKey> CQuickView::DocumentKeys() const
+{
+    return surface_ && surface_->IsReady() ? surface_->DocumentKeys() : QList<hc::ui::DocumentKey>{};
+}
+
+void CQuickView::RunDocumentKey(const QString& Id) { if (surface_) surface_->RunDocumentKey(Id); }
+
+bool CQuickView::Unpin()
+{
+    if (surface_ && !surface_->Unpin()) return false;
+    entered_ = false; refreshBar();
+    return true;
 }
 
 void CQuickView::SetFilePath( const QString& FilePath )
@@ -4252,6 +4465,7 @@ void CQuickView::SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::ICo
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe(); entered_ = false;
     const auto Entry = Source->Describe();
+    describe(Entry);
     const auto Extension = QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower().toStdString();
     const auto& Formats = hc::document::DocumentExtensions;
     if (Entry.directory_ || std::find(Formats.begin(), Formats.end(), Extension) != Formats.end()) {
@@ -4288,6 +4502,13 @@ CQuickView::~CQuickView()
     qApp->removeNativeEventFilter(this); releaseForeignKeys();
     cancelProbe();
 }
+QMenu* CQuickView::OptionsMenu() const { return surface_ ? surface_->OptionsMenu() : nullptr; }
+bool CQuickView::HasKeyboard() const
+{
+    // inside_ 는 타이머로 살핀다. 그 사이 포커스가 HC 의 다른 화면으로 옮겨 갔으면 이미 문서 밖이다.
+    const auto* Focus = QApplication::focusWidget();
+    return inside_ && (!Focus || Focus == this || isAncestorOf(Focus));
+}
 void CQuickView::updateForeignKeys()
 {
     const auto Root = isVisible() ? GetAncestor(reinterpret_cast<HWND>(window()->internalWinId()), GA_ROOT) : nullptr;
@@ -4314,6 +4535,9 @@ void CQuickView::updateForeignKeys()
              Window = GetAncestor(Window, GA_PARENT))
             if (auto* Owner = QWidget::find(reinterpret_cast<WId>(Window))) { Inside = Owner == this || isAncestorOf(Owner); break; }
     }
+    const auto* Focus = Root && !Inside ? QApplication::focusWidget() : nullptr;
+    const bool Own = Focus && Focus != this && isAncestorOf(Focus) && !bar_->isAncestorOf(Focus) && entered_;
+    if (const bool Now = (Inside && entered_) || Own; std::exchange(inside_, Now) != Now) { refreshBar(); emit Changed(); }
     if (!Inside) { releaseForeignKeys(); for (auto& Key : foreignKeys_) Key.refused_ = false; return; }
     // Neither Tab, a click nor a key in the plugin's window: the preview took the keyboard itself.
     if (!entered_ && !(surface_ && surface_->WasInteracted())) { emit ReturnFocusRequested(); return; }
@@ -4348,6 +4572,8 @@ bool CQuickView::nativeEventFilter(const QByteArray&, void* Message, qintptr* Re
     QTimer::singleShot(0, this, [this, Slot] {
         if (Slot == ForeignFollow) FollowSelection();
         else if (Slot == ForeignClose) emit CloseRequested();
+        else if (Slot == ForeignFullscreen) emit FullscreenKeyPressed();
+        else if (Slot == ForeignSoloPlain || Slot == ForeignSolo) emit SoloKeyPressed(Slot == ForeignSolo);
         else emit ReturnFocusRequested();
     });
     return true;
@@ -4385,6 +4611,9 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         connect(surface_, &QtViewerSurface::CloseRequested, this, &CQuickView::CloseRequested);
         connect(surface_, &QtViewerSurface::ReturnFocusRequested, this, &CQuickView::ReturnFocusRequested);
         connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, &CQuickView::FollowSelectionRequested);
+        connect(surface_, &QtViewerSurface::FullscreenRequested, this, &CQuickView::FullscreenRequested);
+        connect(surface_, &QtViewerSurface::DocumentInfoChanged, this, &CQuickView::refreshBar);
+        surface_->SetFullscreen(fullscreen_, fullscreenKey_);
         connect(surface_, &QtViewerSurface::Failed, this, [this](const QString& Code) {
             if (!IsPinned()) SetInformation(Code == "viewer-no-match" ? informationText_
                 : informationText_ + tr("\n\n미리보기를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Code)));
@@ -4393,6 +4622,7 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
     surface_->show(); setFocusProxy(surface_);
     refreshKeys();
     surface_->OpenPreview(std::move(Source), std::move(Choices));
+    refreshBar();
 }
 
 void CQuickView::SetInformation(const QString& Information)
@@ -4402,6 +4632,7 @@ void CQuickView::SetInformation(const QString& Information)
     cancelProbe();
     if (surface_) { surface_->Close(); surface_->hide(); }
     showInformation(Information);
+    refreshBar();
 }
 void CQuickView::showInformation(const QString& Information)
 {
@@ -4427,6 +4658,7 @@ void CQuickView::SetAudioInformation(hc::audio::AudioSession& Session, const hc:
     const auto File = Kind + "\n\n" + tr("이름: %1\n위치: %2\n크기: %3")
         .arg(Name, Path, QLocale().formattedDataSize(qint64(Entry.size_)));
     SetInformation(File);
+    describe(Entry);
     audioInformation_ = new QObject(this);
     const auto Refresh = [this, &Session, File, Path, Key = hc::workspace::SelectionKey(Entry)] {
         const auto* Track = Session.Current();
@@ -4464,7 +4696,12 @@ void CQuickView::CloseView()
     if (information_) information_->hide();
 }
 void CQuickView::EnsureKeyboardFocusOnView() const
-{ entered_ = true; if (surface_ && surface_->isVisible()) surface_->Pin(); if (focusProxy()) focusProxy()->setFocus(); }
+{
+    entered_ = true;
+    if (surface_ && surface_->isVisible()) surface_->Pin();
+    if (focusProxy()) focusProxy()->setFocus();
+    const_cast<CQuickView*>(this)->refreshBar();
+}
 
 ////int CmpPanel::InitializeGrid()
 ////{
@@ -4593,7 +4830,7 @@ void CGridView::connectAutomaticColumns(CFSModel* Model)
             const auto Generation = automaticColumnsGeneration_;
             const auto Previous = ColumnProfile();
             const QPointer<CGridView> Self(this);
-            Select = [Self, Model, Generation, Previous, Base = automaticColumnsBase_, Query = *Query, Path]
+            Select = [Self, Model, Generation, Previous, Base = automaticColumnsBase_, Query = *Query, Path, Bind = columnBinder()]
                 (const std::shared_ptr<hc::storage::IEntryIndex>& Index, const hc::storage::OperationContext& Context)
                 -> std::optional<CFSModel::DirectoryColumns> {
                 auto Choice = hc::columns::SelectAutomaticColumnsByPath(Query.policy_, Query.library_, Query.colors_, Path, Query.resolved_);
@@ -4605,7 +4842,7 @@ void CGridView::connectAutomaticColumns(CFSModel* Model)
                 }
                 const auto Next = changedAutomaticProfile(Choice->profile_, Base, Previous);
                 return CFSModel::DirectoryColumns{
-                    Next ? std::optional{BindColumnProfile(*Next)} : std::nullopt,
+                    Next ? std::optional{Bind(*Next)} : std::nullopt,
                     [Self, Model, Generation, Columns = Query.columns_, Colors = Query.colors_, Choice, Changed = bool(Next), Signature = Query.signature_]() {
                         if (!Self || Self->model_ != Model || Generation != Self->automaticColumnsGeneration_
                             || !Self->canSelectAutomaticColumns()) return false;

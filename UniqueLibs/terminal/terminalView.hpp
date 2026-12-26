@@ -12,6 +12,7 @@
 #include <QTextCharFormat>
 #include <QTimer>
 #include <QWidget>
+#include <functional>
 
 namespace fm::ui { class FindBox; }
 
@@ -30,6 +31,8 @@ public:
     void SetTerminalFont(QFont Font);
     void SetConfirmMultiline(bool Confirm) { confirm_ = Confirm; }
     void SetClipboardPolicy(std::function<bool(const QString&)> Write);
+    // 서버로 보내지 않고 창의 단축키로 넘길 키. true 를 돌려준 키는 창이 처리한다.
+    void SetHostKeys(std::function<bool(const QKeySequence&)> Reserved) { hostKeys_ = std::move(Reserved); }
     QVariant inputMethodQuery(Qt::InputMethodQuery Query) const override;
     void setInputCaretColor(const QColor& Color) override;
 
@@ -94,5 +97,6 @@ private:
     QTextCharFormat composition_;
     QColor caret_;
     fm::ui::FindBox* find_ = nullptr;
+    std::function<bool(const QKeySequence&)> hostKeys_;
 };
 }

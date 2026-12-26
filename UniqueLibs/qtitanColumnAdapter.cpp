@@ -53,9 +53,12 @@ void QtitanColumnAdapter::Bind(const ColumnView& Columns)
     const auto Reference = hc::columns::ReferenceProfile().columns_;
     // Workspace capture records visual order. Reordering the same default
     // definitions must not lose readable floors after restart.
+    // 넓은 목록은 열을 더 보일 뿐이라 원래 세트의 성격을 그대로 따른다.
+    const auto& Own = Columns.base_ ? *Columns.base_ : definition_;
+    wide_ = bool(Columns.base_); restoreOrder_ = false;
     const auto Matches = [&](const auto& Preset) {
-        return definition_.columns_.size() == Preset.size() &&
-            std::all_of(definition_.columns_.begin(), definition_.columns_.end(), [&](const auto& Column) { return Preset.contains(Column); });
+        return Own.columns_.size() == Preset.size() &&
+            std::all_of(Own.columns_.begin(), Own.columns_.end(), [&](const auto& Column) { return Preset.contains(Column); });
     };
     referencePresentation_ = Matches(Reference);
     defaultPresentation_ = Matches(Defaults) || referencePresentation_;
@@ -133,6 +136,7 @@ bool QtitanColumnAdapter::SetLayoutMode(const QString& Mode)
 {
     if (!LayoutModes.contains(Mode) || !settings_.writable_ || (Mode != "details" && nameColumn_ < 0)) return false;
     layoutWidths_[layoutMode_] = EncodePolicies(settings_.columns_);
+    restoreOrder_ = wide_ && Mode == "details" && layoutMode_ != Mode;
     activateLayout(Mode);
     if (layoutObserver_) layoutObserver_(Mode);
     return true;
@@ -345,6 +349,12 @@ void QtitanColumnAdapter::Apply()
                 const auto ModelColumn = ids_.key(hc::columns::IdText(Definition.id_), -1);
                 if (auto* Column = view_->getColumnByModelColumn(ModelColumn)) Column->setVisualIndex(Position++);
             }
+    }
+    // 넓은 목록은 2줄에서 열려 곧바로 1줄이 되기도 한다. 2줄이 모아 둔 순서를 넓은 목록의 순서로 되돌린다.
+    if (std::exchange(restoreOrder_, false)) {
+        int Position = 0;
+        for (const auto& Definition : definition_.columns_)
+            if (auto* Column = view_->getColumnByModelColumn(ids_.key(hc::columns::IdText(Definition.id_), -1))) Column->setVisualIndex(Position++);
     }
     // Reordering metadata changes which cell shares the icon's horizontal slot.
     // Size both the header and body after that order is established.

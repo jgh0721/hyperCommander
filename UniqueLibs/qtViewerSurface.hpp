@@ -1,10 +1,13 @@
 ﻿#pragma once
 #include "commonLibs/viewer/viewer.hpp"
 #include "qtPluginViewerSurface.hpp"
+#include "previewDocumentKey.hpp"
 #include <QWidget>
 #include <QUrl>
 #include <QStringList>
 #include <optional>
+
+class QMenu;
 
 class QtViewerSurface final : public QWidget
 {
@@ -24,6 +27,14 @@ public:
     bool RequestClose();
     bool IsPinned() const;
     void Pin();
+    // 들어가서 고치지 않은 미리 보기를 다시 선택을 따라가게 한다. 문서는 그대로 둔다. 고친 내용이 있으면 false.
+    bool Unpin();
+    bool CanUnpin() const;
+    void SetFullscreen(bool Active, const QString& Key = {});
+    // 보기 방식을 바꾸는 메뉴(플러그인 고르기, 텍스트로 다시 열기, 인코딩). 도구 줄을 접어도 여기로 연다.
+    QMenu* OptionsMenu() const;
+    // 도구 줄과 상태 글을 쓰지 않는다. 부르는 쪽이 같은 내용을 제 화면에 보인다.
+    void SetBare();
     // A click or key in the plugin's window since the preview opened.
     bool WasInteracted() const;
     void ResumeFollowing();
@@ -32,14 +43,20 @@ public:
     struct DocumentInfo
     {
         QString kind_, encoding_, imageFormat_;
+        QString path_, name_;
+        bool dirty_ = false;
         QSize imageSize_;
         int current_ = 0, total_ = 0; // 쪽·슬라이드·시트는 1부터, 미제공은 0
         bool compact_ = false, fitted_ = false;
+        bool reading_ = false; // 만화·웹툰처럼 쪽을 넘겨 보는 그림
         QStringList visibleChrome_;
         qreal devicePixelRatio_ = 0;
         bool operator==(const DocumentInfo&) const = default;
     };
     DocumentInfo CurrentDocument() const;
+    // 문서 안에 키 입력이 있을 때 기능 키 막대에 보일 이 문서의 키. 내장 뷰어만 알려 준다.
+    QList<hc::ui::DocumentKey> DocumentKeys() const;
+    void RunDocumentKey(const QString& Id);
     void OpenPreview(std::shared_ptr<hc::storage::IContentSource> Source, std::vector<PluginViewerChoice> Choices,
         PreviewMode Mode = PreviewMode::Default);
     void Execute(const QString& Command);
@@ -59,6 +76,7 @@ signals:
     void FollowSelectionRequested();
     void ActivityChanged(const QString& Text);
     void DocumentInfoChanged();
+    void FullscreenRequested(bool Enter);
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:

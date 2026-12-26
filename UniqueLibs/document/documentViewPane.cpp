@@ -727,6 +727,7 @@ namespace hc::document
     void DocumentViewPane::ReturnPreview(){if(markdown_)markdown_->ReturnPreview();else if(rst_)rst_->ReturnPreview();}
     bool DocumentViewPane::IsPreviewTaken()const{return (markdown_ && markdown_->IsPreviewTaken()) || (rst_ && rst_->IsPreviewTaken());}
     void DocumentViewPane::SetPreviewOnly(bool Enabled){if(markdown_)markdown_->SetPreviewOnly(Enabled);else if(rst_)rst_->SetPreviewOnly(Enabled);}
+    QTreeView* DocumentViewPane::OutlineView()const{return markdown_?markdown_->OutlineView():rst_?rst_->OutlineView():nullptr;}
     bool DocumentViewPane::IsPreviewOnly()const{return markdown_?markdown_->IsPreviewOnly():rst_ && rst_->IsPreviewOnly();}
     void DocumentViewPane::GoToLine(int Line)
     {

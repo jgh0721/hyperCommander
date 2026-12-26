@@ -5,6 +5,7 @@
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/quickFindSettings.hpp"
 #include "UniqueLibs/directoryRefreshSettings.hpp"
+#include "UniqueLibs/soloSettings.hpp"
 #include <QtTest>
 #include <QDirIterator>
 #include <QTemporaryDir>
@@ -167,6 +168,65 @@ private slots:
             QVERIFY(Write(Path, Document(Old)));
             hc::audio::MigrateAudioMenu(Path, Settings);
             QCOMPARE(Bytes(Path), Document(Mode == "invalid" ? Name : Old));
+        }
+    }
+    void soloSettings()
+    {
+        QTemporaryDir Temp;
+        const auto Load = [&](const QJsonObject& Solo) {
+            const QJsonObject Data{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")}, {"general", QJsonObject{{"solo", Solo}}}};
+            return Write(ProfileConfig::FileName(Temp.path()), QJsonDocument(Data).toJson());
+        };
+        auto Values = hc::defaults::Solo(); Values["columns"] = "same"; Values["autoOpen"] = QJsonArray{"tags"};
+        QVERIFY(Load(Values));
+        QCOMPARE(Repository(Temp.path()).Read(Section::General).toObject()["solo"].toObject(), Values);
+        // 없는 값은 조용히 채우고, 잘못된 값만 기본값으로 고쳐 알린다.
+        auto Missing = Values; Missing.remove("quickPlacement"); QVERIFY(Load(Missing));
+        { Repository Settings(Temp.path()); QCOMPARE(Settings.Read(Section::General).toObject()["solo"].toObject(), Values); QVERIFY(Settings.Issues().filter("general.solo").isEmpty()); }
+        QVERIFY(Load({{"version", 1}, {"tabDoubleClick", "yes"}, {"rememberState", 1}, {"columns", "huge"}, {"quickPlacement", true}, {"autoOpen", QJsonArray{"unknown"}}}));
+        {
+            Repository Settings(Temp.path()); QCOMPARE(Settings.Read(Section::General).toObject()["solo"].toObject(), hc::defaults::Solo());
+            for (const auto* Key : {"tabDoubleClick", "rememberState", "columns", "quickPlacement", "autoOpen"}) QVERIFY2(Settings.Issues().contains(QString("general.solo.") + Key), Key);
+        }
+        // 저장한 값이 없으면 기본값: 탭 두 번 누르기 · 상태 기억 · 넓은 열 켬, 빠른 보기는 창 전체.
+        const auto Base = hc::solo::ReadSettings({});
+        QVERIFY(Base.tabDoubleClick_ && Base.rememberState_ && Base.wideColumns_ && !Base.previewBeside_ && Base.autoOpen_.isEmpty());
+        const auto Read = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"tabDoubleClick", false}, {"rememberState", false}, {"columns", "same"},
+            {"quickPlacement", "beside"}, {"autoOpen", QJsonArray{"quickView", "quickView", "unknown", "terminal"}}}}});
+        QVERIFY(!Read.tabDoubleClick_ && !Read.rememberState_ && !Read.wideColumns_ && Read.previewBeside_);
+        QCOMPARE(Read.autoOpen_, QStringList({"quickView", "terminal"}));
+        // 모르는 값과 다른 버전의 값은 기본값으로 읽는다.
+        const auto Wrong = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"columns", "huge"}, {"quickPlacement", 3}, {"tabDoubleClick", "no"}}}});
+        QVERIFY(Wrong.wideColumns_ && !Wrong.previewBeside_ && Wrong.tabDoubleClick_);
+        QVERIFY(!hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 2}, {"quickPlacement", "beside"}}}}).previewBeside_);
+    }
+    void soloMenuMigration()
+    {
+        const auto Items = [](const QByteArray& Data) {
+            QStringList Result;
+            for (const auto& Menu : QJsonDocument::fromJson(Data).object()["menus"].toArray())
+                if (Menu.toObject()["id"] == "show")
+                    for (const auto& Item : Menu.toObject()["items"].toArray()) Result << (Item.toObject()["type"] == "separator" ? QString("-") : Item.toObject()["command"].toString());
+            return Result;
+        };
+        const auto Fresh = Items(hc::defaults::MenuBarDefaults());
+        for (const auto* Id : {"hc.panel.toggleSolo", "hc.panel.swapPosition", "hc.viewer.fullscreen"}) QCOMPARE(Fresh.count(Id), 1);
+        for (const auto& Mode : QStringList{"stock", "partly", "invalid"}) {
+            QTemporaryDir Temp; Repository Settings(Temp.path());
+            const auto Path = hc::defaults::MenuBarFile(Temp.path());
+            QJsonArray View{QJsonObject{{"id", "own"}, {"command", "hc.own"}, {"label", "own"}}, QJsonObject{{"id", "quick"}, {"command", "hc.viewer.quick"}, {"label", "quick"}}};
+            if (Mode == "partly") View.append(QJsonObject{{"id", "mine"}, {"command", "hc.panel.swapPosition"}, {"label", "mine"}});
+            const auto Old = Mode == "invalid" ? QByteArray("{") : QJsonDocument(QJsonObject{{"menus", QJsonArray{QJsonObject{{"id", "show"}, {"items", View}}}}}).toJson();
+            QVERIFY(Write(Path, Old));
+            hc::solo::MigrateViewMenu(Path, Settings);
+            if (Mode == "invalid") { QCOMPARE(Bytes(Path), Old); continue; }
+            const QStringList Added = Mode == "stock" ? QStringList{"hc.panel.toggleSolo", "hc.panel.swapPosition", "-"} : QStringList{"hc.panel.toggleSolo", "-"};
+            const QStringList Kept = Mode == "stock" ? QStringList{"hc.own", "hc.viewer.quick", "hc.viewer.fullscreen"} : QStringList{"hc.own", "hc.viewer.quick", "hc.viewer.fullscreen", "hc.panel.swapPosition"};
+            QCOMPARE(Items(Bytes(Path)), Added + Kept);
+            // 사용자가 지운 뒤에는 다시 넣지 않는다.
+            QVERIFY(Write(Path, Old));
+            hc::solo::MigrateViewMenu(Path, Settings);
+            QCOMPARE(Bytes(Path), Old);
         }
     }
     void audioPreviewMigratesDefaultExtensions_data()

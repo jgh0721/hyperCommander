@@ -146,7 +146,7 @@ void QMainUI::syncCommandLine()
         commandLine_->setToolTip(To.peer_ ? tr("명령을 %1에서 실행합니다.").arg(To.name_) : tr("명령을 SSH 서버에서 실행합니다."));
     } else refreshCommandHelp();
     Panel->DescribePluginCommandLine(commandLine_);
-    const auto Note = Page ? tr("터미널에 입력 중 · 위 여섯 개를 뺀 키는 모두 %1로 보냅니다").arg(Page->Peer() ? Page->Name() : tr("서버")) : QString();
+    const auto Note = Page ? tr("터미널에 입력 중 · 위 일곱 개를 뺀 키는 모두 %1로 보냅니다").arg(Page->Peer() ? Page->Name() : tr("서버")) : QString();
     if (!Note.isEmpty()) statusBar()->showMessage(Note);
     else if (statusBar()->currentMessage() == terminalNote_) statusBar()->clearMessage();
     terminalNote_ = Note;

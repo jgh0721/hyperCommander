@@ -185,7 +185,21 @@ public:
     // 새 탭에 Page 만 보인다. 탭을 만들 수 없으면 -1. 소유권은 탭이 가진다.
     int                             OpenToolTab(CViewT* Page, const QString& Title);
     int                             ToolTab(const CViewT* Page) const;
+    // 숨은 패널의 단추 위로 끌어 온 파일을 이 패널의 파일 목록이 받는다.
+    void                            FileDragEvent(QEvent* Event, QWidget* At);
+    // 단독 모드의 상세 칸. 목록에 딸린 칸이라 탭 줄과 위치 줄을 두지 않는다.
+    void                            SetDetailPane(bool On);
+    // 전체 화면에서는 보이는 화면 말고 탭 줄, 위치 줄, 상태 줄을 모두 접는다.
+    void                            SetBare(bool On);
+    // 단독 모드에서 숨은 동안 폴더 변경 확인을 쉰다. 다시 보이면 그 사이의 변화를 반영한다.
+    void                            SetPaused(bool On);
+    // 두 패널의 자리를 바꿨다. 이름과, 어느 쪽 패널인지 적은 글만 새 자리에 맞춘다. 탭과 목록은 건드리지 않는다.
+    void                            SetSide(bool Left);
+    // 단독 모드의 넓은 목록( 확장자 · 만든 날짜 · 속성 열을 더 보인다 ).
+    void                            SetWideColumns(bool On);
     void                            ShowTab(int TabIndex) { ui.tabWidget->setCurrentIndex(TabIndex); }
+    // 저장한 작업공간을 되돌리는 중이다. 이때 나타나는 화면은 사용자가 연 것이 아니다.
+    bool                            IsRestoring() const { return restoringSystem_ || restoringTabs_; }
     void                            UpdateStatus() { processPanelStatusText(); }
     // 휴지통: 탭이 보고 있는 곳, 경로 줄 아래의 결과 안내( 같은 탭의 같은 폴더에 있는 동안만 남는다 ).
     hc::recycle::PanelView          RecycleView(int TabIndex = -1) const;
@@ -246,6 +260,8 @@ signals:
     void                            sigViewSettingsChanged();
     void                            sigDeferredWorkspaceSave();
     void                            sigNavigationStateChanged();
+    // 다른 화면에서 고른 파일을 이 패널에 보였다. 단독 모드에서 숨어 있었으면 앞으로 나온다.
+    void                            sigFileRevealed();
     void                            sigRegistryCommandRequested(const QString& Command);
     void                            sigRecycleCommandRequested(const QString& Command);
     void                            sigTagDetailRequested(hc::tag::TagView* Source,bool On);
@@ -255,6 +271,8 @@ signals:
     void                            sigTerminalFolderRequested(const QString& Path);
     void                            sigTerminalToggle();
     void                            sigTerminalChanged();
+    // 보이는 화면이 바뀌었다(탭 전환, 미리 보기·상세·도구 열고 닫기). 같은 화면이어도 여러 번 올 수 있다.
+    void                            sigContentChanged();
 
 private:
     friend class QMainUI;
@@ -400,6 +418,9 @@ private:
     // 위치 메뉴의 휴지통 묶음. 세는 동안은 지난번 값을 보인다.
     void addRecycleLocations(QMenu* Menu);
     QHash<QString, QString>        recycleText_;
+    bool                           restoringTabs_ = false;
+    bool                           detailPane_ = false, bare_ = false, paused_ = false, wideColumns_ = false;
+    void                           syncStatusRow();
     bool                           restoringSystem_ = false;   // 작업공간 복원 중에는 패널 활성화를 바꾸지 않는다
 };
 

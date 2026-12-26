@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentDetailView.hpp"
+#include "detailClose.hpp"
 
 /// 모듈
 /// UIs
@@ -31,7 +32,7 @@ CEnvironmentDetailView::CEnvironmentDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.environment.detail");
     auto* Layout = new QVBoxLayout(this);
-    title_ = new fm::ui::Label(tr("환경 변수"), fm::ui::Label::Heading, this); Layout->addWidget(title_);
+    title_ = new fm::ui::Label(tr("환경 변수"), fm::ui::Label::Heading, this); Layout->addLayout(hc::ui::DetailTitleRow(title_, this));
     notice_ = new fm::ui::Label({}, fm::ui::Label::Help, this); notice_->setWordWrap(true); Layout->addWidget(notice_); notice_->hide();
     tabs_ = new fm::ui::SegmentedControl({tr("설명"), tr("값"), tr("적용"), tr("출처")}, this); tabs_->setObjectName("hc.environment.detailTabs"); Layout->addWidget(tabs_);
     pages_ = new QStackedWidget(this); Layout->addWidget(pages_, 1);

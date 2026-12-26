@@ -17,6 +17,7 @@
 #include <QElapsedTimer>
 class QTextView;
 class QToolBar;
+class QTreeView;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QSplitter;
@@ -111,6 +112,7 @@ class MarkdownDocumentView final : public QWidget
     {
         return previewOnly_;
     }
+    QTreeView *OutlineView() const;
     // 도킹 작업 공간: 개요 칸을 떼어 넘긴다(한 번만). 넘긴 뒤 개요 켜기 · 끄기는 작업 공간의 도구 창을 연다 · 닫는다.
     QList<DocumentToolPanelItem> TakeToolPanels();
     // 옆에 미리보기 열기: 미리보기 칸을 떼어 넘긴다. 보기 방식은 나란히로 두고 바꾸지 못한다. ReturnPreview로 되돌린다.

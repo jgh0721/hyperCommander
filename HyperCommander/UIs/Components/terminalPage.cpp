@@ -2,6 +2,8 @@
 #include "terminalPage.hpp"
 
 /// 고유 라이브러리
+#include "UniqueLibs/commandMgr.hpp"
+#include "UniqueLibs/commandUiConfig.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/remote/linkFailure.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
@@ -80,6 +82,11 @@ void CTerminalPage::createView()
     view_->SetClipboardPolicy([this, Policy](const QString& Text) {
         if (Policy == "ask") QMetaObject::invokeMethod(this, [this, Text] { askClipboard(Text); }, Qt::QueuedConnection);
         return Policy == "allow";
+    });
+    // Ctrl·Alt 를 함께 누르는 단독 전환 키는 터미널에서도 창의 것이다. F11 은 셸 프로그램이 쓰므로 그대로 보낸다.
+    view_->SetHostKeys([](const QKeySequence& Key) {
+        return Key[0].keyboardModifiers() != Qt::NoModifier
+            && hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), "hc.panel.toggleSolo").contains(Key);
     });
     static_cast<QVBoxLayout*>(layout())->insertWidget(0, view_, 1);
     connect(view_, &hc::terminal::CTerminalView::HistoryChanged, this, [this](int Lines) { history_ = Lines; emit changed(); });

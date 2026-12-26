@@ -131,6 +131,7 @@
 #include <QMouseEvent>
 #include <QActionEvent>
 #include <QMenu>
+#include <QTreeView>
 #include <QStackedWidget>
 #include <QSplitter>
 #include <QSignalBlocker>
@@ -677,6 +678,8 @@ namespace hc::document
             });
         }
         auto* Fullscreen=new ImageFullscreen(this,[this]()->ImageReadingView*{const auto Tab=active();return Tab?Tab->pane_->findChild<ImageReadingView*>():nullptr;},[this](int Direction){if(auto Tab=active())if(auto* Action=Tab->pane_->findChild<QAction*>(Direction>0?"image.next":"image.previous"))Action->trigger();});Fullscreen->setObjectName("imageFullscreen");
+        connect(Fullscreen, &ImageFullscreen::HostRequested, this, &DocumentWorkspaceWidget::requestHostFullscreen);
+        Fullscreen->SetSurface([this] { return fullscreenSurface(); });
         connect(Fullscreen, &ImageFullscreen::ActiveChanged, chrome_, &WorkspaceChromeController::SetSuppressed);
         connect(Fullscreen, &ImageFullscreen::ActiveChanged, this, [this](bool Active) {
             readingFullscreenDocks_ = Active;
@@ -689,6 +692,7 @@ namespace hc::document
         auto* FullscreenAction=new QAction(tr("전체 화면"),this);FullscreenAction->setObjectName("view.fullscreen");addAction(FullscreenAction);
         FullscreenAction->setProperty("documentIconName","fullscreen");
         connect(FullscreenAction,&QAction::triggered,this,[this,Fullscreen]{
+            if(inHostPreview()){requestHostFullscreen(!hostFullscreen_);return;}
             const auto Tab=active();
             const auto View = Tab ? Tab->pane_->ViewId() : QString{};
             if(Fullscreen->Active())Fullscreen->Leave();
@@ -1532,13 +1536,131 @@ namespace hc::document
         });
         Dialog->open();
     }
+    bool DocumentWorkspaceWidget::inHostPreview() const { return hosted_ && property("hc.quickPreview").toBool(); }
+    QJsonArray DocumentWorkspaceWidget::hostKeys() const
+    {
+        const auto Tab = active();
+        if (!inHostPreview() || !Tab || Tab->loading_) return {};
+        using Keys = QList<QPair<QString, QString>>;
+        const auto View = Tab->pane_->ViewId();
+        const Keys Items = View == "text" ? Keys{{"file.save", tr("저장")}, {"text.find", tr("찾기")}, {"text.replace", tr("바꾸기")}, {"text.goToLine", tr("줄 이동")}, {"text.wordWrap", tr("줄바꿈")}}
+            : View == "markdown" ? Keys{{"file.save", tr("저장")}, {"markdown.toggleSource", tr("소스 ↔ 미리보기")}, {"markdown.focusOtherPane", tr("반대쪽으로")}, {"markdown.toggleToc", tr("개요")}, {"text.find", tr("찾기")}}
+            : View == "rst" ? Keys{{"file.save", tr("저장")}, {"rst.toggleSource", tr("소스 ↔ 미리보기")}, {"rst.focusOtherPane", tr("반대쪽으로")}, {"rst.toggleProblems", tr("진단")}, {"rst.rebuild", tr("다시 빌드")}}
+            : View == "epub" ? Keys{{"epub.previous", tr("이전 화면")}, {"epub.next", tr("다음 화면")}, {"epub.next-chapter", tr("다음 장")}, {"epub.focus-toc", tr("목차")}, {"epub.bookmark-add", tr("책갈피")}}
+            : View == "pdf" ? Keys{{"pdf.pagePrevious", tr("이전 쪽")}, {"pdf.pageNext", tr("다음 쪽")}, {"pdf.goToPage", tr("쪽으로 이동")}, {"pdf.find", tr("찾기")}, {"pdf.findNext", tr("다음 결과")}}
+            : View == "image" ? Keys{{"image.previous", tr("이전")}, {"image.next", tr("다음")}} : Keys{};
+        const auto Bindings = shortcutRouter_->Bindings();
+        QJsonArray Result;
+        for (const auto& [Id, Label] : Items)
+            if (shortcutRouter_->Find(Id))
+                Result.append(QJsonObject{{"id", Id}, {"label", Label},
+                    {"key", QKeySequence::fromString(Bindings[Id].toString(), QKeySequence::PortableText).toString(QKeySequence::NativeText)}});
+        return Result;
+    }
+    void DocumentWorkspaceWidget::requestHostFullscreen(bool Enter)
+    {
+        if (!inHostPreview()) return;
+        hostRequest_ = {{"token", hostRequest_["token"].toInt() + 1}, {"enter", Enter}};
+        emit StateChanged();
+    }
+    void DocumentWorkspaceWidget::setHostFullscreen(bool Active, const QString& Key)
+    {
+        if (!inHostPreview() || hostFullscreen_ == Active) return;
+        hostFullscreen_ = Active;
+        // Markdown · reST 는 미리보기만 남긴다. 옆 패널과 소스는 나올 때 보기가 되돌린다.
+        if (!Active) for (const auto& Item : documents_) if (Item->pane_->IsPreviewOnly()) Item->pane_->SetPreviewOnly(false);
+        findChild<ImageFullscreen*>("imageFullscreen")->SetHosted(Active, Key);
+        update();
+        if (auto Tab = active(); Tab && Active) Tab->pane_->Focus();
+    }
+    std::optional<ImageFullscreen::Surface> DocumentWorkspaceWidget::fullscreenSurface()
+    {
+        const auto Tab = active();
+        if (!Tab || Tab->pane_->ViewId() == "image") return {};
+        auto* Pane = Tab->pane_.data();
+        ImageFullscreen::Surface Result;
+        Result.title_ = documentName(*Tab) + (Tab->Dirty() ? QStringLiteral(" *") : QString());
+        const auto Run = [this](const QString& Id) { return [this, Id] { if (auto Current = active()) Current->pane_->RunViewCommand(Id); }; };
+        const auto Add = [&Result](const QString& Icon, const QString& Text, bool Labelled, std::function<void()> Command,
+                                   std::optional<bool> Checked = {}, QMenu* Menu = nullptr) {
+            Result.tools_.append({Icon, Text, Labelled, std::move(Command), Checked, Menu});
+        };
+        const auto Menu = [Pane](const char* Name) { return Pane->findChild<QMenu*>(QString::fromLatin1(Name)); };
+        const auto Fields = Pane->StatusFields();
+        const auto Field = [&Fields](const char* Id) {
+            for (const auto& Item : Fields) if (Item.id_ == QLatin1String(Id)) return Item.text_;
+            return QString();
+        };
+        if (Pane->ViewId() == "pdf") {
+            Result.detail_ = Field("page");
+            Add("chevron-left", tr("이전 쪽"), false, Run("pdf.pagePrevious"));
+            Add("chevron-right", tr("다음 쪽"), false, Run("pdf.pageNext"));
+            Add("search", tr("찾기"), true, Run("pdf.find"));
+            Add("spread", Field("pdfLayout").section(QStringLiteral(" · "), 0, 0), true, {}, {}, Menu("pdfLayoutMenu"));
+            const auto Zoom = Field("zoom");
+            Add({}, Zoom.contains(QStringLiteral(" · ")) ? Zoom.section(QStringLiteral(" · "), 1) : Zoom, true, {}, {}, Menu("pdfFitMenu"));
+            Add("zoom-out", tr("축소"), false, Run("view.zoomOut"));
+            Add("zoom-in", tr("확대"), false, Run("view.zoomIn"));
+        } else if (Pane->HasPreview()) {
+            Result.floating_ = true;
+            Result.detail_ = Field("heading").section(QStringLiteral(" · "), 0, -2);
+            const auto Prefix = Pane->IsRst() ? QStringLiteral("rst.") : QStringLiteral("markdown.");
+            if (!outlineMenu_) {
+                // 개요 도크는 전체 화면에서 숨는다. 같은 항목을 메뉴로 보인다.
+                outlineMenu_ = new QMenu(this); outlineMenu_->setObjectName("fullscreenOutlineMenu");
+                connect(outlineMenu_, &QMenu::aboutToShow, this, [this] {
+                    outlineMenu_->clear();
+                    const auto Current = active();
+                    QPointer<QTreeView> View = Current ? Current->pane_->OutlineView() : nullptr;
+                    const auto Fill = [this, View](auto&& Self, const QModelIndex& Parent, int Depth) -> void {
+                        for (int Row = 0; Row < View->model()->rowCount(Parent) && outlineMenu_->actions().size() < 200; ++Row) {
+                            const QPersistentModelIndex Index = View->model()->index(Row, 0, Parent);
+                            auto* Item = outlineMenu_->addAction(QString(Depth * 4, QLatin1Char(' ')) + Index.data().toString().replace('&', QStringLiteral("&&")));
+                            connect(Item, &QAction::triggered, View, [View, Index] { if (View && Index.isValid()) emit View->clicked(Index); });
+                            Self(Self, Index, Depth + 1);
+                        }
+                    };
+                    if (View && View->model()) Fill(Fill, {}, 0);
+                    if (outlineMenu_->isEmpty()) outlineMenu_->addAction(tr("이 문서에는 개요가 없습니다."))->setEnabled(false);
+                });
+            }
+            Add("toc-toggle", tr("개요"), false, {}, {}, outlineMenu_);
+            Add("search", tr("찾기"), true, Run(Prefix + "find"));
+            Add("zoom-out", tr("축소"), false, Run(Prefix + "zoomOut"));
+            Add("zoom-in", tr("확대"), false, Run(Prefix + "zoomIn"));
+        } else if (Pane->IsEpub()) {
+            Result.floating_ = !Pane->IsEpubEditing(); Result.status_ = true;
+            if (!Fields.isEmpty()) Result.detail_ = Fields.first().text_;
+            const auto Reader = [this](const QString& Action) { return [this, Action] { if (auto Current = active()) Current->pane_->Execute({{"action", "epub.reader." + Action}}); }; };
+            if (!Pane->IsEpubEditing()) {
+                Add("chevron-left", tr("이전 화면"), false, Reader("previous"));
+                Add("chevron-right", tr("다음 화면"), false, Reader("next"));
+                Add("toc-toggle", tr("목차"), false, Reader("toggle-toc"));
+                Add("search", tr("검색"), true, Reader("toggle-search"));
+                Add("bookmark", tr("책갈피"), false, Reader("toggle-bookmarks"));
+                Add("font", tr("읽기 설정"), true, Reader("toggle-settings"));
+            }
+        } else if (auto* Text = Pane->findChild<QTextView*>()) {
+            Result.status_ = true;
+            Result.detail_ = Tab->Dirty() ? tr("저장 안 됨") : Text->isReadOnly() ? tr("읽기 전용") : QString();
+            const auto Trigger = [this](const char* Name) { return [this, Name] { if (auto* Action = findChild<QAction*>(QString::fromLatin1(Name))) Action->trigger(); }; };
+            Add("save", tr("저장"), false, Trigger("saveDocument"));
+            Add("search", tr("찾기"), true, Trigger("text.find"));
+            Add("word-wrap", tr("자동 줄바꿈"), false, Trigger("text.wordWrap"), Text->isWordWrapEnabled());
+            const auto* Minimap = Text->findChild<QAction*>("text.minimap");
+            Add("minimap", tr("미니맵"), false, Trigger("text.minimap"), Minimap && Minimap->isChecked());
+        }
+        return Result;
+    }
     void DocumentWorkspaceWidget::togglePreviewFullscreen()
     {
+        if (inHostPreview()) { requestHostFullscreen(!hostFullscreen_); return; }
         auto* Root = window(); const auto Tab = active();
         if (previewFullscreen_) {
             previewFullscreen_ = false;
             for (const auto& Item : documents_) if (Item->pane_->IsPreviewOnly()) Item->pane_->SetPreviewOnly(false);
             for (const auto& Widget : std::exchange(previewHidden_, {})) if (Widget) Widget->show();
+            restoreFullscreenFrames();
             chrome_->SetSuppressed(false);
             // 전체 화면인 채 닫아도 다음 실행은 보통 창이다: 들어가기 직전의 자리로 돌아간다.
             Root->showNormal(); if (epubWasMaximized_) Root->showMaximized(); else hc::ui::SetWindowGeometryInWorkArea(*Root, epubWindowGeometry_);
@@ -3283,7 +3405,8 @@ namespace hc::document
             {"loadingImage", Active && Active->loading_ && !Active->closeRequested_ ? Active->loadingImage_ : QJsonObject{}},
             {"memoryPrivateBytes", QString::number(Memory.PrivateUsage)}, {"memoryPeakWorkingSetBytes", QString::number(Memory.PeakWorkingSetSize)}, {"memoryPeakPrivateBytes", QString::number(Memory.PeakPagefileUsage)},
             {"hotExitClosing", hotExitClosing_}, {"hotExitEnabled", hotExitEnabled()}, {"shellError", shellError_}, {"recoveryRoot", recoveryRoot_}, {"dpr", devicePixelRatioF()}, {"tabbed", tabbed_}, {"chrome", chrome_->Settings()},
-            {"closeViewerOnEscape", closeViewerOnEscape_}, {"closeRequested", viewerCloseRequested_}, {"workspaceRoot", workspaceRoot_}};
+            {"closeViewerOnEscape", closeViewerOnEscape_}, {"closeRequested", viewerCloseRequested_}, {"workspaceRoot", workspaceRoot_},
+            {"hostRequest", hostRequest_}, {"hostFullscreen", hostFullscreen_}, {"hostKeys", hostKeys()}};
     }
     QJsonObject DocumentWorkspaceWidget::HandleMessage(const QJsonObject& Envelope)
     {
@@ -3393,8 +3516,22 @@ namespace hc::document
         if (Action == "setDocumentAppearance") return epubui::ApplyAppearance(Request["appearance"].toObject(), !hosted_)
             ? QJsonObject{{"accepted", true}} : Error("document-appearance-invalid");
         if (Action == "state") return Snapshot();
+        if (Action == "hostFullscreen") {
+            if (!inHostPreview()) return Error("document-not-hosted");
+            setHostFullscreen(Request["active"].toBool(), Request["key"].toString());
+            return {{"accepted", true}};
+        }
+        if (Action == "hostKey") {
+            const auto Id = Request["id"].toString();
+            for (const auto& Item : hostKeys()) if (Item.toObject()["id"] == Id) {
+                if (auto* Command = shortcutRouter_->Find(Id); Command && Command->isEnabled()) Command->trigger();
+                return {{"accepted", true}};
+            }
+            return Error("document-host-key");
+        }
         if (Action == "clearPreview") {
             if (!hosted_ || !property("hc.quickPreview").toBool() || !IsIdle()) return Error("preview-cache-busy");
+            setHostFullscreen(false, {});
             for (const auto& Tab : documents_) if (Tab->Dirty() || Tab->archivePending_ || Tab->archiveUpdating_) return Error("preview-cache-dirty");
             const auto Tabs = documents_;
             for (const auto& Tab : Tabs) retire(Tab, false);
@@ -3454,6 +3591,8 @@ namespace hc::document
             return {{"accepted", !Image.isNull()}, {"image", Image.isNull() ? QJsonObject{} : EncodeLoadingImageFrame(Image, FrontImageExtent)}};
         }
         if (Action == "open" || Action == "openHost") {
+            // 넘겨받은 미리 보기 창은 보통 모습에서 시작한다. 전체 화면이면 파일 관리자가 다시 알린다.
+            if (Action == "openHost") setHostFullscreen(false, {});
             const auto Reply=open(Request["path"].toString(), Action == "openHost", Request["sourceToken"].toString(), Request["broker"].toBool(), {}, {}, Request["readPrefix"].toObject());
             if(!hosted_ && Request["copyOnly"].toBool())if(auto Tab=find(Reply["documentId"].toString())){Tab->originalAuthority_=false;Tab->originalSave_=false;}
             // 사용자가 연 파일(명령줄 · 두 번째 프로세스): 위 폴더의 워크스페이스를 찾는다(설계 6.3).
@@ -3640,6 +3779,9 @@ namespace hc::document
             if (Tab->closed_ || !Tab->dock_) continue;
             const auto Name = documentName(*Tab);
             // The tab has its own tooltip. A tooltip on the dock would also appear over its contents.
+            // 빠른 보기는 바깥 패널의 탭이 이름을 보인다. 문서가 하나면 안쪽 탭 줄은 같은 이름을 한 번 더 적을 뿐이다.
+            if (inHostPreview() && tabbed_ && !property("hc.compactPreview").toBool())
+                Tab->dock_->setFeature(fm::dock::DockWidget::NoTab, documents_.size() == 1);
             Tab->dock_->setTitle(Name + (Tab->Dirty() || (!Tab->loading_ && Tab->pane_->SqliteDirty()) ? " *" : "") + (Tab->loading_ ? tr(" · 여는 중") : ""));
             // 오류는 이름 뒤 빨간 점(Carbon 시안 er-10 .dtab) — 탭 도구 설명 · 접근성 이름에는 '오류'를 글로 남긴다(fmdock errorText).
             Tab->dock_->setErrorText(Tab->session_->Snapshot().error_ || !Tab->error_.isEmpty() ? tr("오류") : QString());
@@ -3654,6 +3796,7 @@ namespace hc::document
         if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "pdf")
             if (auto* Pdf = Tab->pane_->findChild<QPDFView*>()) Pdf->SetFullscreen(true);
         if(epubFullscreen_ && (!Tab || !Tab->pane_->IsEpub()))toggleEpubFullscreen();
+        if (hostFullscreen_ && Tab && !Tab->loading_ && Tab->pane_->HasPreview() && !Tab->pane_->IsPreviewOnly()) Tab->pane_->SetPreviewOnly(true);
         // 미리보기 전체 화면: 옮겨 간 탭이 Markdown 이나 reST 면 그 미리보기를 이어서 보여 주고, 아니면 나온다.
         if(previewFullscreen_) {
             if(!Tab || Tab->loading_ || !Tab->pane_->HasPreview())togglePreviewFullscreen();
@@ -4782,6 +4925,7 @@ namespace hc::document
         });
     }
     void DocumentWorkspaceWidget::toggleEpubFullscreen() {
+        if(inHostPreview()){requestHostFullscreen(!hostFullscreen_);return;}
         auto* Root=window();
         if(epubFullscreen_){epubFullscreen_=false;Root->showNormal();if(epubWasMaximized_)Root->showMaximized();else hc::ui::SetWindowGeometryInWorkArea(*Root, epubWindowGeometry_);}
         else {const auto Tab=active();if(!Tab || !Tab->pane_->IsEpub())return;epubWasMaximized_=Root->isMaximized();epubWindowGeometry_=Root->geometry();epubFullscreen_=true;Root->showFullScreen();}
@@ -4792,6 +4936,12 @@ namespace hc::document
     {
         if (!hosted_ || QApplication::activeModalWidget() || QApplication::activePopupWidget()
             || (preferences_ && preferences_->isVisible())) return;
+        if (hostFullscreen_) {
+            // 찾기 때문에 잠깐 나온 도구 줄부터 닫는다.
+            if (!findChild<ImageFullscreen*>("imageFullscreen")->HideRevealed()) requestHostFullscreen(false);
+            else if (auto Tab = active()) Tab->pane_->Focus();
+            return;
+        }
         // The Escape setting must be current, but an unchanged settings file is not read again.
         if (settingsChanged()) { hc::document::startup::Scope Trace("editor.preferences"); refreshPreferences(); }
         if (closeViewerOnEscape_ && RequestClose()) finishWindowClose();
@@ -4952,6 +5102,14 @@ void DocumentWorkspaceWidget::hideFullscreenDocks(QList<QPointer<QWidget>>& Hidd
     if (ActiveArea) Hide(ActiveArea->findChild<QWidget*>("fmDockAreaTitleBar", Qt::FindDirectChildrenOnly));
     for (auto* Dock : docks_->dockWidgets())
         if (Dock->dockArea() != ActiveArea && !Dock->isFloating()) Hide(Dock->dockArea());
+    // 문서만 남으면 화면 가장자리에 묶음의 테두리를 그리지 않는다.
+    for (auto* Area : docks_->dockContainer()->dockAreas()) Area->setFrameVisible(Area != ActiveArea);
+    if (Tab)
+        for (auto* Canvas : Tab->pane_->findChildren<QAbstractScrollArea*>())
+            if (Canvas->frameShape() != QFrame::NoFrame && (qobject_cast<ImageReadingView*>(Canvas) || Canvas->objectName() == QLatin1String("canvasScrollArea"))) {
+                fullscreenFrames_.append({Canvas, Canvas->frameShape()});
+                Canvas->setFrameShape(QFrame::NoFrame);
+            }
     for (auto* Bar : docks_->findChildren<QWidget*>(QRegularExpression(QStringLiteral("^fmDockSideBar")), Qt::FindDirectChildrenOnly))
         Hide(Bar);
 }
@@ -4992,6 +5150,13 @@ void DocumentWorkspaceWidget::restoreReadingFullscreenDocks()
         }
         Widget->show();
     }
+    restoreFullscreenFrames();
+}
+void DocumentWorkspaceWidget::restoreFullscreenFrames()
+{
+    for (auto* Area : docks_->dockContainer()->dockAreas()) Area->setFrameVisible(true);
+    for (const auto& [Canvas, Shape] : std::exchange(fullscreenFrames_, {}))
+        if (Canvas) Canvas->setFrameShape(Shape);
 }
 void DocumentWorkspaceWidget::buildDocks()
 {

@@ -86,6 +86,7 @@ private:
     bool transient_ = false;
     bool defaultPresentation_ = false;
     bool referencePresentation_ = false;
+    bool wide_ = false, restoreOrder_ = false;
     bool applying_ = false;
     bool dragging_ = false;
     bool workspaceOwned_ = false;

@@ -246,6 +246,8 @@ namespace hc::plugins
                     return Invalid("host-viewer-input-binding");
                 returnKey_ = Request["returnKey"].toInt(); returnModifiers_ = Request["returnModifiers"].toInt();
                 returnMessage_ = Request["returnMessage"].toInt(); interactionMessage_ = Request["interactionMessage"].toInt();
+                // 다시 묶으면 다음 클릭이나 키를 새로 알린다.
+                interacted_ = false;
                 return QJsonObject{{"configured", true}};
             }
             if (!Request.isEmpty()) return Invalid("host-viewer-focus-fields");

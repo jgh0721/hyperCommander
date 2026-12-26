@@ -173,7 +173,7 @@ bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& 
         && (bridge_->CancelAudioPreview() || bridge_->CancelClipboard() || bridge_->CancelFlatListing())) {
         KeyEvent->accept(); return true;
     }
-    const bool Executed = hc::ui::InvokeShortcut(*KeyEvent, *retrieve(), [this, &CursorIndex](const QString& Id) {
+    const bool Executed = hc::ui::InvokeShortcut(*KeyEvent, *retrieve(), [this, &CursorIndex, Modified = KeyEvent->modifiers() != Qt::NoModifier](const QString& Id) {
         if (Id.startsWith("hc.tag.")) {
             // Keep EPUB, document and command line shortcuts in their own windows.
             auto* Focus=QApplication::focusWidget();
@@ -181,6 +181,7 @@ bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& 
             while (Focus && !qobject_cast<CGridView*>(Focus)) Focus=Focus->parentWidget();
             if (!Focus) return false;
         }
+        if (bridge_ && Id == "hc.panel.toggleSolo" && bridge_->PressSoloKey(Modified)) return true;
         if (bridge_ && bridge_->ExecuteCommand(Id, CursorIndex)) return true;
         return InvokeCommand( Id, CursorIndex );
     });

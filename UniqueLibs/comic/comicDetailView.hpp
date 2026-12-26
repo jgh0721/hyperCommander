@@ -31,6 +31,8 @@ namespace hc::comic
         // FromLeft: the source panel is the left one.
         ComicDetailView(std::shared_ptr<ComicSession> Session, bool FromLeft, QWidget* Parent = nullptr);
         const std::shared_ptr<ComicSession>& Session() const { return session_; }
+        // The panels changed places.
+        void SetFromLeft(bool Left) { if (std::exchange(fromLeft_, Left) != Left) refresh(); }
         void ShowTab(Tab Which);
         Tab CurrentTab() const;
         void Save();

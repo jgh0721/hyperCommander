@@ -33,6 +33,9 @@
 #include "HyperCommander/UIs/itemSelectionController.hpp"
 #include "navigationError.hpp"
 #include "HyperCommander/UIs/dlgMain.hpp"
+#include "HyperCommander/UIs/soloMode.hpp"
+#include "HyperCommander/UIs/previewFullscreen.hpp"
+#include "UniqueLibs/soloSettings.hpp"
 #include "HyperCommander/UIs/Components/terminalPage.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
@@ -606,7 +609,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 const bool Available = Guard && (Guard->findModel(Invocation.context_.tabId_)
                     || ((Invocation.id_ == "hc.navigate.systemEnvironment" || Invocation.id_ == "hc.navigate.systemProcesses" || Invocation.id_ == "hc.navigate.systemServices" || Invocation.id_ == "hc.navigate.systemRegistry" || Invocation.id_ == "hc.system.registry.open") && Guard->activePanel_)
                     || Guard->systemTabCommand(Invocation)
-                    || Invocation.id_ == "hc.viewer.close" || ((Invocation.id_ == "hc.viewer.quick" || Invocation.id_ == "hc.viewer.followSelection") && Guard->quick_));
+                    || Invocation.id_ == "hc.viewer.close" || ((Invocation.id_ == "hc.viewer.quick" || Invocation.id_ == "hc.viewer.followSelection" || Invocation.id_ == "hc.viewer.returnFocus") && Guard->quick_));
                 return SupportDecision{Available ? Availability::Supported : Availability::Unsupported, Available ? "tab-available" : "tab-closed"};
             },
             [Guard = QPointer<CommandUiBridge>(this)](const CommandInvocation& Invocation) -> Result<CommandOutcome> {
@@ -1289,8 +1292,15 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         auto* Source = systemTabCommand(Invocation) ? activePanel_.data() : PanelOf(Model);
         if (!Source || (Model && PanelModel(Source) != Model)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
         auto* Target = main_->findChild<CmpPanel*>(Invocation.id_ == "hc.tab.moveToLeft" ? "cmpLeftPanel" : "cmpRightPanel");
+        const auto* Tabs = Source->findChild<QTabWidget*>("tabWidget");
+        const auto Title = Tabs ? Tabs->tabText(Source->CurrentTabIndex()) : QString{};
+        const auto* Mode = solo();
+        const bool Unseen = Mode && Source != Target && Mode->IsHidden(Target);
         if (!Source->MoveCurrentTabTo(Target)) return Error{ErrorCategory::Unavailable, "tab-move-unavailable"};
         bindModels();
+        if (auto* Window = qobject_cast<QMainWindow*>(main_.data()); Window && Unseen)
+            Window->statusBar()->showMessage(Mode->StatusText() + (Invocation.id_ == "hc.tab.moveToLeft"
+                ? tr(" · ‘%1’ 탭을 왼쪽 패널로 옮겼습니다") : tr(" · ‘%1’ 탭을 오른쪽 패널로 옮겼습니다")).arg(Title), 8000);
         return CommandOutcome{};
     }
     if (systemTabCommand(Invocation))
@@ -1696,6 +1706,34 @@ void CommandUiBridge::createAudioUi(QWidget* Window)
         audioPopover_->ShowBelow(Widget->TrackButton()->isVisible() ? static_cast<QWidget*>(Widget->TrackButton()) : Widget);
     });
     refreshAudioActions();
+}
+
+void CommandUiBridge::syncHiddenProgress()
+{
+    auto* Mode = solo();
+    if (!Mode) return;
+    auto* Hidden = Mode->HiddenPanel();
+    const auto* Model = PanelModel(Hidden);
+    std::optional<double> Value;
+    if (Model && Model->GetRoot() && fileJobs_) {
+        const auto Folder = Model->WorkspaceLocation();
+        for (const auto& Snapshot : fileJobs_->Scheduler().Snapshots()) {
+            if (hc::operations::IsTerminal(Snapshot.state_)) continue;
+            const auto Found = affectedLocations_.find(Snapshot.id_);
+            if (Found == affectedLocations_.end() || std::ranges::find(Found->second, Folder) == Found->second.end()) continue;
+            Value = qBound(0.0, double(hc::jobs::JobFraction(Snapshot).value_or(0)), 1.0);
+            break;
+        }
+    }
+    Mode->SetHiddenProgress(Hidden, Value);
+}
+
+bool CommandUiBridge::PressSoloKey(bool Modified)
+{
+    auto* Mode = solo();
+    if (!Mode) return false;
+    Mode->PressKey(Modified);
+    return true;
 }
 
 bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index)
@@ -2215,10 +2253,10 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
 
 bool CommandUiBridge::terminalActive() const { return activePanel_ && activePanel_->Terminal(); }
 
-// 셸로 보내지 않는 키는 이 여섯 개뿐이다. 사용자가 바꾼 기능 키 막대와 섞지 않는다.
+// 셸로 보내지 않는 키는 이 일곱 개뿐이다. 사용자가 바꾼 기능 키 막대와 섞지 않는다.
 void CommandUiBridge::showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible)
 {
-    if (Old && Old->property("hc.terminal").toBool()) { Old->setVisible(Visible); return; }
+    if (Old && Old->property("hc.terminal").toBool() && (!solo() || Old->property("hc.solo").toBool() == solo()->Active())) { Old->setVisible(Visible); return; }
     if (Old) { Layout->removeWidget(Old); delete Old; }
     auto* Bar = new fm::ui::FunctionKeyBar(Layout->parentWidget());
     Bar->setObjectName("hc.functionBar");
@@ -2238,6 +2276,52 @@ void CommandUiBridge::showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyB
     Key("Ctrl+Shift+K", tr("화면 지우기"), "hc.terminal.clear", [](CTerminalPage* Page) { Page->Clear(); });
     Key("Ctrl+`", tr("파일 패널로"), "hc.terminal.files", [](CTerminalPage* Page) { emit Page->panelRequested(); });
     Key("Ctrl+Tab", tr("다음 탭"), "hc.terminal.next", [](CTerminalPage* Page) { emit Page->nextTabRequested(); });
+    if (const auto Keys = CSoloMode::BothKeyText(); !Keys.isEmpty()) {
+        const auto* Mode = solo();
+        const bool Active = Mode && Mode->Active();
+        auto* Button = Bar->addKey(Keys, Active ? tr("양쪽 보기") : tr("단독 모드"));
+        Button->setObjectName("hc.terminal.solo");
+        Button->setFocusPolicy(Qt::NoFocus);
+        Button->setAccessibleName(Button->text() + ' ' + Keys);
+        Bar->setProperty("hc.solo", Active);
+        connect(Button, &QPushButton::clicked, this, [this] { PressSoloKey(true); });
+    }
+    Layout->addWidget(Bar);
+    Bar->setVisible(Visible);
+}
+
+QList<hc::ui::DocumentKey> CommandUiBridge::documentKeys() const
+{
+    const auto* Mode = solo();
+    const auto* View = Mode ? Mode->InsidePreview() : nullptr;
+    return View ? View->DocumentKeys() : QList<hc::ui::DocumentKey>{};
+}
+
+// 단독 모드로 문서를 보고 키 입력이 문서 안에 있을 때의 막대. 앞은 그 문서의 키, 뒤는 화면을 바꾸는 키다.
+void CommandUiBridge::showDocumentKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, const QList<hc::ui::DocumentKey>& Keys, bool Visible)
+{
+    if (Old) { Layout->removeWidget(Old); delete Old; }
+    functionBarKeys_ = Keys;
+    auto* Bar = new fm::ui::FunctionKeyBar(Layout->parentWidget());
+    Bar->setObjectName("hc.functionBar");
+    Bar->setProperty("hc.document", true);
+    const auto Add = [&](const QString& Key, const QString& Text, const QString& Name, auto Run) {
+        auto* Button = Bar->addKey(Key, Text);
+        Button->setObjectName(Name);
+        Button->setFocusPolicy(Qt::NoFocus);
+        Button->setAccessibleName((Text + ' ' + Key).trimmed());
+        connect(Button, &QPushButton::clicked, this, Run);
+    };
+    for (const auto& Item : Keys)
+        Add(Item.key_, Item.label_, "hc.document." + Item.id_, [this, Id = Item.id_] {
+            if (auto* View = solo() ? solo()->InsidePreview() : nullptr) View->RunDocumentKey(Id);
+        });
+    const auto KeyOf = [this](const char* Id) { const auto* Command = Action(Id); return Command ? Command->property("hc.keyLabel").toString() : QString{}; };
+    Add(KeyOf("hc.viewer.quick"), tr("미리 보기 닫기"), "hc.document.close", [this] { ExecuteCommand("hc.viewer.quick", {}); });
+    if (solo()->Fullscreen().CanToggle())
+        Add(CSoloMode::FullscreenKeyText(), tr("전체 화면"), "hc.document.fullscreen", [this] { solo()->ToggleFullscreen(); });
+    Add(CSoloMode::BothKeyText(), tr("양쪽 보기"), "hc.document.both", [this] { PressSoloKey(true); });
+    Add(KeyOf("hc.viewer.returnFocus"), tr("파일 패널로"), "hc.document.return", [this] { ExecuteCommand("hc.viewer.returnFocus", {}); });
     Layout->addWidget(Bar);
     Bar->setVisible(Visible);
 }
@@ -2251,7 +2335,9 @@ int CommandUiBridge::recycleCaptions() const
 
 void CommandUiBridge::SyncTerminalKeys()
 {
-    if (terminalActive() != (functionBarKind_ == 4)) RefreshFunctionBar();
+    const auto* Bar = main_ ? main_->findChild<fm::ui::FunctionKeyBar*>("hc.functionBar") : nullptr;
+    if (terminalActive() != (functionBarKind_ == 4) || (functionBarKind_ == 4 && solo() && Bar && Bar->property("hc.solo").toBool() != solo()->Active()))
+        RefreshFunctionBar();
 }
 
 void CommandUiBridge::RefreshFunctionBar() {
@@ -2262,6 +2348,11 @@ void CommandUiBridge::RefreshFunctionBar() {
     if (terminalActive()) {
         functionBarKind_ = 4;
         showTerminalKeys(Layout, Old, General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
+        return;
+    }
+    if (const auto Keys = documentKeys(); !Keys.isEmpty()) {
+        functionBarKind_ = 5;
+        showDocumentKeys(Layout, Old, Keys, General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
         return;
     }
     // 활성 패널이 프로세스·서비스 보기면 그 보기의 기능 키 막대를 보인다.
@@ -2378,6 +2469,12 @@ void CommandUiBridge::finishCreatedFileFocus()
     }
 }
 
+CSoloMode* CommandUiBridge::solo() const
+{
+    const auto* Main = qobject_cast<QMainUI*>(main_.data());
+    return Main ? Main->Solo() : nullptr;
+}
+
 void CommandUiBridge::refreshActionState()
 {
     const bool Tags=hc::tag::TagView::Enabled();
@@ -2398,6 +2495,13 @@ void CommandUiBridge::refreshActionState()
     const int SystemKind = environmentCommands_ && environmentCommands_->Active() ? 3 : registryCommands_ && registryCommands_->Active() ? 2 : system_ ? system_->ActiveKind() : -1;
     if (SystemKind < 0)
         for (const auto& Id : std::exchange(systemDisabled_, {})) if (auto* Command = Action(Id)) Command->setEnabled(true);
+    // 메뉴 체크와 사용 가능 상태. 누를 때 QAction 이 스스로 바꾼 체크도 여기서 실제 상태로 맞춘다.
+    if (const auto* Mode = solo()) {
+        if (auto* Toggle = Action("hc.panel.toggleSolo")) Toggle->setChecked(Mode->Active());
+        if (auto* Both = Action("hc.panel.showBoth")) Both->setEnabled(Mode->Active());
+        if (auto* Full = Action("hc.viewer.fullscreen")) Full->setEnabled(Mode->Fullscreen().CanToggle());
+        if (auto* Swap = Action("hc.panel.swapPosition")) Swap->setEnabled(Mode->CanExchange());
+    }
     if (auto* Back = Action("hc.navigate.back")) Back->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(-1));
     if (auto* Forward = Action("hc.navigate.forward")) Forward->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(1));
     const auto* Model = PanelModel(activePanel_);
@@ -2496,14 +2600,16 @@ void CommandUiBridge::refreshActionState()
     if (registryCommands_) registryCommands_->RefreshState();
     if (environmentCommands_) environmentCommands_->RefreshState();
     const int Kind = SystemKind;
-    // Ctrl+Q는 시스템 보기에서 반대 패널 상세 보기를 연다.
-    if (auto* Command = Action("hc.viewer.quick")) Command->setEnabled(Ready || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
+    // Ctrl+Q는 시스템 보기에서 반대 패널 상세 보기를 연다. 열린 미리 보기는 문서 안에 있을 때(활성 패널이 목록이 아닐 때)도 닫는다.
+    if (auto* Command = Action("hc.viewer.quick")) Command->setEnabled(Ready || quick_ || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
     if (Kind >= 0) {
         // 덮인 파일 목록에 닿는 명령은 메뉴·도구 모음에서도 끈다.
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
             if (It.value() && It.value()->isEnabled() && !hc::ui::IsSystemViewGlobalCommand(It.key())) { It.value()->setEnabled(false); systemDisabled_.insert(It.key()); }
     }
-    if ((terminalActive() ? 4 : Kind) != functionBarKind_ || recycleCaptions() != functionBarRecycle_) RefreshFunctionBar();
+    if (terminalActive()) SyncTerminalKeys();
+    else if (const auto Keys = documentKeys(); !Keys.isEmpty() ? functionBarKind_ != 5 || Keys != functionBarKeys_ : Kind != functionBarKind_ || recycleCaptions() != functionBarRecycle_)
+        RefreshFunctionBar();
 }
 
 void CommandUiBridge::createCommandUi()
@@ -2656,6 +2762,13 @@ void CommandUiBridge::createCommandUi()
             if (environmentCommands_ && hc::environment::EnvironmentCommands::Handles(Id)) { environmentCommands_->Execute(Id); return; }
             if (hc::registry::RegistryCommands::Handles(Id)) { registryCommands_->Execute(Id); return; }
             if (hc::sys::SystemCommands::Handles(Id)) { system_->Execute(Id); return; }
+            if (auto* Mode = solo()) {
+                if (Id == "hc.panel.toggleSolo") { Mode->Toggle(); return; }
+                if (Id == "hc.panel.showBoth") { Mode->ShowBoth(); return; }
+                if (Id == "hc.panel.swapPosition") { static_cast<QMainUI*>(main_.data())->SwapPanels(); return; }
+                if (Id == "hc.viewer.fullscreen") { Mode->ToggleFullscreen(); return; }
+                if (Id == "hc.panel.soloLeft" || Id == "hc.panel.soloRight") { Mode->ShowOnly(Id == "hc.panel.soloRight" ? 1 : 0); return; }
+            }
             if (environmentCommands_ && Id == "hc.viewer.quick" && environmentCommands_->Active()) { environmentCommands_->ToggleDetail(); return; }
             if (environmentCommands_ && Id == "hc.viewer.close" && environmentCommands_->CloseDetail()) return;
             if (registryCommands_ && Id == "hc.viewer.quick" && (registryCommands_->DetailOpen() || registryCommands_->ActiveView())) { registryCommands_->ToggleDetail(); return; }
@@ -2680,6 +2793,7 @@ void CommandUiBridge::createCommandUi()
         });
     }
     if (auto* Settings = Action("hc.settings.show")) Settings->setText(tr("환경 설정"));
+    if (auto* Solo = Action("hc.panel.toggleSolo")) Solo->setCheckable(true);
     for (auto It = actions_.begin(); It != actions_.end(); ++It) {
         It.value()->setProperty("hc.commandId", It.key());
         It.value()->setProperty("hc.baseLabel", It.value()->text().section('\t', 0, 0));
@@ -2738,6 +2852,22 @@ void CommandUiBridge::createCommandUi()
         if (Panel == activePanel_) ExecuteCommand(Id);
     }, Qt::QueuedConnection);
     if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this, SyncFind](CmpPanel* Panel) { activePanel_ = Panel; SyncFind(); refreshActionState(); });
+    if (auto* Mode = solo()) {
+        connect(Mode, &CSoloMode::changed, this, [this] { refreshActionState(); });
+        connect(Mode, &CSoloMode::stepRequested, this, &CommandUiBridge::stepPreview);
+        connect(&Mode->Fullscreen(), &CPreviewFullscreen::documentLeft, this, &CommandUiBridge::adoptPreview);
+        connect(&Mode->Fullscreen(), &CPreviewFullscreen::listFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+        // 목록뿐 아니라 도구 화면, 경로 칸, 미리 보기 옆에서도 받는다. 키마다 하는 일이 달라 따로 건다.
+        const auto Bind = [this, Window] {
+            for (auto* Old : Window->findChildren<QShortcut*>("hc.soloShortcut", Qt::FindDirectChildrenOnly)) delete Old;
+            for (const auto& Sequence : hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), "hc.panel.toggleSolo")) {
+                auto* Key = new QShortcut(Sequence, Window); Key->setObjectName("hc.soloShortcut");
+                Key->setContext(Qt::WindowShortcut); Key->setAutoRepeat(false);
+                connect(Key, &QShortcut::activated, this, [this, Modified = Sequence[0].keyboardModifiers() != Qt::NoModifier] { PressSoloKey(Modified); }, Qt::QueuedConnection);
+            }
+        };
+        Bind(); connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, Bind);
+    }
     Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
     Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
     Add("hc.search.window", tr("파일 검색 창 열기 (HyperSearch)"), [this] {
@@ -2756,6 +2886,7 @@ void CommandUiBridge::createCommandUi()
     Add("hc.search.openLocation", tr("검색 결과의 원본 위치 열기"), [this] { if (activePanel_) activePanel_->OpenSearchLocation(); });
     // 오디오 조작은 명령행·팝오버에 포커스가 있어도 동작한다.
     for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.search.window", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
+                           "hc.viewer.fullscreen", "hc.panel.showBoth", "hc.panel.soloLeft", "hc.panel.soloRight", "hc.panel.swapPosition",
                            "hc.audio.playPause", "hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"}) {
         auto* Key = new QShortcut(Window); Key->setContext(Qt::WindowShortcut);
         const auto Update = [Key, Id] { Key->setKeys(hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), Id)); };
@@ -2781,6 +2912,7 @@ void CommandUiBridge::createCommandUi()
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
     hc::audio::MigrateAudioMenu(MenuPath, hc::settings::AppSettings());
+    hc::solo::MigrateViewMenu(MenuPath, hc::settings::AppSettings());
     MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
     MigrateMenuItem(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
     userMenu_ = new hc::ui::UserMenu(Window->findChild<QMenuBar*>("menubar"), MenuPath, BuiltInMenu, actions_, Sections,
@@ -2789,7 +2921,7 @@ void CommandUiBridge::createCommandUi()
     userMenu_->Reload();
     refreshActionState();
     auto* StateTimer = new QTimer(this); StateTimer->setInterval(250);
-    connect(StateTimer, &QTimer::timeout, this, [this] { refreshActionState(); }); StateTimer->start();
+    connect(StateTimer, &QTimer::timeout, this, [this] { refreshActionState(); syncHiddenProgress(); }); StateTimer->start();
     // 설정 단추 메뉴(시안 hc-x-settings-button): 명령 액션을 그대로 넣고 메뉴에서만 단색 그림(fm.menuIcon)을 쓴다.
     auto* RecoveryMenu = new fm::ui::Menu(Window); RecoveryMenu->setObjectName("hc.menuRecovery.menu");
     for (const auto* Id : {"hc.settings.show", "hc.menu.edit", "hc.menu.reload"}) {
@@ -3402,6 +3534,8 @@ void CommandUiBridge::openDataPlugin(bool Metadata, bool Dopus)
 void CommandUiBridge::returnQuickFocus()
 {
     if (!quickSource_ || !main_) return;
+    // 전체 화면에서는 목록이 보이지 않는다. 먼저 나온 뒤에 다시 부른다.
+    if (auto* Mode = solo(); Mode && Mode->Fullscreen().Active()) { Mode->Fullscreen().Leave(CPreviewFullscreen::Keyboard::List); return; }
     // A preview child of another process (the EPUB reader activates itself) can be the foreground window.
     // Take back only HyperCommander's own window, never another application's.
     const auto Root = reinterpret_cast<HWND>(main_->winId());
@@ -3441,6 +3575,46 @@ void CommandUiBridge::closeQuick()
     quick_.clear(); quickPanel_.clear(); quickSource_.clear(); quickKey_.clear();
 }
 
+QString CommandUiBridge::previewKey(const CFSModel* Model, const QModelIndex& Index) const
+{
+    const auto Entry = Model && Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
+    return !Entry || !Entry->storageEntry_ ? QString{}
+        : Model->property("hc.tabId").toString() + QString::fromStdString(Serialize(Entry->storageEntry_->id_) + Serialize(Entry->storageEntry_->locator_));
+}
+
+void CommandUiBridge::syncPreviewPosition()
+{
+    const auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
+    if (!quick_ || !View) return;
+    const auto Position = View->CursorPosition();
+    quick_->SetPosition(Position.current_, Position.total_);
+}
+
+void CommandUiBridge::stepPreview(int Delta)
+{
+    auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
+    if (!quick_ || !View || !View->StepCursor(Delta)) return;
+    refreshPreview();
+}
+
+void CommandUiBridge::adoptPreview(const QString& Path)
+{
+    auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
+    auto* Model = PanelModel(quickSource_);
+    if (!View || !Model) return;
+    const QFileInfo File(Path);
+    // 압축 파일이나 서버의 그림은 임시 폴더의 사본을 보고 있다. 목록과 같은 폴더의 파일일 때만 고른다.
+    const auto Kind = Model->WorkspaceLocation().kind_;
+    if ((Kind != LocatorKind::Local && Kind != LocatorKind::Smb) || Model->IsSearchResults()
+        || !File.isAbsolute() || QDir(File.absolutePath()) != QDir(quickSource_->CurrentPath())) return;
+    quickSource_->RevealFile(Path);
+    const auto Row = View->BaseView()->focusedRow();
+    const auto Index = Row.isValid() && Row.type() == Qtitan::GridRow::DataRow ? SourceIndex(Row.modelIndex(0)) : QModelIndex{};
+    const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
+    if (Entry && Entry->Name_.compare(File.fileName(), Qt::CaseInsensitive) == 0) quickKey_ = previewKey(Model, Index);
+    syncPreviewPosition();
+}
+
 void CommandUiBridge::refreshPreview()
 {
     // Both selection changes and the 500 ms polling fallback reach this path.
@@ -3458,7 +3632,8 @@ void CommandUiBridge::refreshPreview()
     const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
     if (!Entry || !Entry->storageEntry_)
     { quick_->CloseView(); quickKey_.clear(); return; }
-    const auto Key = Model->property("hc.tabId").toString() + QString::fromStdString(Serialize(Entry->storageEntry_->id_) + Serialize(Entry->storageEntry_->locator_));
+    const auto Key = previewKey(Model, Index);
+    syncPreviewPosition();
     if (quickKey_ == Key) return;
     quickKey_ = Key;
     Dispatch("hc.viewer.preview", {}, "preview", Index);
@@ -3598,6 +3773,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
                 audio_->PlayPause();
         }
     } else quick_->SetContent(*viewers_, std::move(Content), std::move(Writer));
+    syncPreviewPosition();
     if (Invocation.id_ == "hc.viewer.quick")
         if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) Grid->EnsureKeyboardFocusOnView();
     return CommandOutcome{};
@@ -3832,6 +4008,8 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
                     {
                         Destination = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
                         DestinationTab = Target->property("hc.tabId").toString().toStdString();
+                        if (const auto* Mode = solo(); Mode && Mode->IsHidden(Other))
+                            DialogRequest.hiddenNote_ = Other->objectName() == "cmpLeftPanel" ? tr("숨은 왼쪽 패널의 폴더입니다") : tr("숨은 오른쪽 패널의 폴더입니다");
                     }
         const bool Archive = Destination.kind_ == LocatorKind::Archive;
         DialogRequest.copyEngine_ = !Archive && (Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy");

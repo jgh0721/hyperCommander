@@ -13,6 +13,8 @@ namespace hc::tag
         QString Formats() const;
         QString StatusHint() const { return hint_; }
         TagView* Source() const { return source_; }
+        // 원본이 어느 쪽 패널에 있는지 다시 적는다. 고치던 값은 건드리지 않는다.
+        void ShowSource();
         void EnsureKeyboardFocusOnView() const override;
         void ApplyColorScheme(const TyColorScheme& Colors) override;
         void CloseView() override;

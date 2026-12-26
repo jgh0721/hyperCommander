@@ -256,9 +256,11 @@ QByteArray Encode(const State& Value) {
         }
         return QJsonObject{{"active", Input.active_}, {"tabs", Tabs}};
     };
-    return QJsonDocument(QJsonObject{{"version", 2}, {"id", Value.id_}, {"left", Pane(Value.left_)}, {"right", Pane(Value.right_)},
+    QJsonObject Result{{"version", 2}, {"id", Value.id_}, {"left", Pane(Value.left_)}, {"right", Pane(Value.right_)},
         {"activePane", Value.activePane_}, {"geometry", QString::fromLatin1(Value.geometry_.toBase64())},
-        {"layout", QString::fromLatin1(Value.layout_.toBase64())}, {"defaults", Value.defaults_}, {"commandHistory", QJsonArray::fromStringList(Value.commandHistory_)}}).toJson(QJsonDocument::Compact);
+        {"layout", QString::fromLatin1(Value.layout_.toBase64())}, {"defaults", Value.defaults_}, {"commandHistory", QJsonArray::fromStringList(Value.commandHistory_)}};
+    if (!Value.solo_.isEmpty()) Result["solo"] = Value.solo_;
+    return QJsonDocument(Result).toJson(QJsonDocument::Compact);
 }
 Loaded Decode(const QByteArray& Bytes) {
     Loaded Result; Result.original_ = Bytes; Result.exists_ = true;
@@ -359,6 +361,8 @@ Loaded Decode(const QByteArray& Bytes) {
         }
     }
     Result.state_.defaults_ = Root.value("defaults").toObject();
+    // 보기 상태라서 형식이 다르면 버리고 양쪽 보기로 시작한다. 작업공간 전체를 못 읽게 하지 않는다.
+    Result.state_.solo_ = Root.value("solo").toObject();
     return Result;
 }
 Loaded Load(hc::settings::JsonStore& Settings) {

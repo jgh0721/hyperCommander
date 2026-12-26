@@ -30,6 +30,8 @@ struct State {
     PaneState left_, right_;
     int activePane_ = 0;
     QByteArray geometry_, layout_;
+    // 단독 모드였는지와 상세 칸 너비. layout_ 은 늘 양쪽 보기의 나눔 비율이다.
+    QJsonObject solo_;
     QJsonObject defaults_;
     QStringList commandHistory_;
 };

@@ -62,6 +62,8 @@ QStringList aliases(const QString& Name)
         {QRegularExpression("색인", QRegularExpression::CaseInsensitiveOption), {"index", "indexer"}},
         {QRegularExpression("메뉴", QRegularExpression::CaseInsensitiveOption), {"menu"}},
         {QRegularExpression("탭", QRegularExpression::CaseInsensitiveOption), {"tab"}},
+        {QRegularExpression("단독 모드", QRegularExpression::CaseInsensitiveOption), {"solo", "single panel", "한 패널"}},
+        {QRegularExpression("전체 화면", QRegularExpression::CaseInsensitiveOption), {"fullscreen", "full screen"}},
         {QRegularExpression("오디오|소리|재생", QRegularExpression::CaseInsensitiveOption), {"audio", "sound", "play"}},
         {QRegularExpression("프로세스", QRegularExpression::CaseInsensitiveOption), {"process", "task manager"}},
         {QRegularExpression("서비스", QRegularExpression::CaseInsensitiveOption), {"service"}},

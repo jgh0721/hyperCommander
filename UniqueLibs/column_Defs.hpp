@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "commonLibs/columns/builtInColumns.hpp"
+#include <memory>
 
 // Model indices belong only to this UI binding, never to persisted identities.
 struct Column
@@ -13,6 +14,8 @@ struct ColumnView
 {
     hc::columns::ColumnProfile profile_;
     QVector<Column> VecColumns;
+    // 넓은 목록처럼 덧씌운 세트를 묶었으면 원래 세트. 저장과 비교는 이것으로 한다.
+    std::shared_ptr<const hc::columns::ColumnProfile> base_;
 };
 
 inline ColumnView BindColumnProfile(const hc::columns::ColumnProfile& Profile)

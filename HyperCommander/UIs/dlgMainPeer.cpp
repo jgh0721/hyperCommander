@@ -3,6 +3,7 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "soloMode.hpp"
 
 /// 고유 라이브러리
 #include "UniqueLibs/remote/linkFailure.hpp"
@@ -53,7 +54,9 @@ void QMainUI::syncPeerCommandLine()
 void QMainUI::syncWindowTitle()
 {
     const auto* Panel = retrieveSrcPanel();
-    const auto Place = Panel ? Panel->PlaceText() : QString();
+    // 미리 보기가 창을 모두 쓰면 보는 파일이 제목이다.
+    const auto Preview = solo_ ? solo_->PreviewTitle() : QString();
+    const auto Place = !Preview.isEmpty() ? Preview : Panel ? Panel->PlaceText() : QString();
     const auto Name = QCoreApplication::applicationName();
     setWindowTitle(Place.isEmpty() ? Name : Place + " — " + Name);
 }

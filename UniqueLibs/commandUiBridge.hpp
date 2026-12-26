@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QSet>
 #include <optional>
+#include "UniqueLibs/previewDocumentKey.hpp"
 #include "commonLibs/operations/fileOperation.hpp"
 #include "commonLibs/commands/commandBus.hpp"
 #include "commonLibs/commands/automation.hpp"
@@ -19,6 +20,7 @@ class CGridView;
 class FileJobUi;
 class QtViewerHost;
 class CQuickView;
+class CSoloMode;
 class QAction;
 class QJsonArray;
 class QVBoxLayout;
@@ -59,6 +61,8 @@ public:
     void PromptMedia(const QModelIndex& Index);
     void PromptArchive(bool Extract, const QModelIndex& Index = {});
     hc::storage::Result<QStringList> CompareArguments(const QModelIndex& Index = {});
+    // 단독 전환 키. 같은 명령이라도 F11 처럼 혼자 누르는 키는 미리 보기에서 전체 화면 키가 된다.
+    bool PressSoloKey(bool Modified);
     bool ExecuteCommand(const QString& Id, const QModelIndex& Index = {});
     void OpenRegistryImport(CFSModel* Model, const QModelIndex& Index);
     void OpenRegistrySourceEditor(const QString& Path);
@@ -138,6 +142,7 @@ private:
     void bindModels();
     void createActions();
     void createCommandUi();
+    CSoloMode* solo() const;
     void refreshActionState();
     // 제출 단계의 실패는 진행 창이 없으므로 여기서 알린다.
     void submitFileInvocation(hc::commands::CommandInvocation Invocation, const QString& Id);
@@ -171,6 +176,14 @@ private:
     bool openLinkedFiles(const QString& Id, const std::vector<hc::storage::EntrySnapshot>& Entries);
     hc::storage::Result<hc::commands::CommandOutcome> executeDocument(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
     void refreshPreview();
+    QString previewKey(const CFSModel* Model, const QModelIndex& Index) const;
+    // 목록의 커서 위치를 미리 보기 도구 줄에 알린다.
+    void syncPreviewPosition();
+    void stepPreview(int Delta);
+    // 전체 화면에서 넘겨 본 마지막 파일을 목록에서 고른다. 같은 파일을 다시 열지는 않는다.
+    void adoptPreview(const QString& Path);
+    // 숨은 패널의 폴더를 바꾸는 작업이 있으면 그 진행률을 탭 줄 단추에 보인다.
+    void syncHiddenProgress();
     std::function<void()> captureSelectionRemoval(const hc::storage::CommandContext& Context) const;
     void rememberJobSelection(const std::string& Id, const hc::storage::CommandContext& Context);
     void closeQuick();
@@ -210,9 +223,12 @@ private:
     // 휴지통이 바꾸는 기능 키 이름: 0 없음, 1 휴지통 안( 삭제 = 영구 삭제 ), 2 반대 패널이 휴지통( 이동 = 휴지통으로 )
     int recycleCaptions() const;
     int functionBarRecycle_ = 0;
-    int functionBarKind_ = -2;              // 기능 키 막대가 보이는 보기 종류(-1 파일, 0 프로세스, 1 서비스)
+    int functionBarKind_ = -2;              // 기능 키 막대가 보이는 보기 종류(-1 파일, 0 프로세스, 1 서비스, 2 레지스트리, 3 환경 변수, 4 터미널, 5 미리 보기 문서)
     bool terminalActive() const;
     void showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible);
+    QList<hc::ui::DocumentKey> functionBarKeys_;
+    QList<hc::ui::DocumentKey> documentKeys() const;
+    void showDocumentKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, const QList<hc::ui::DocumentKey>& Keys, bool Visible);
     QSet<QString> systemDisabled_;          // 시스템 보기 때문에 끈 명령. 파일 보기로 돌아오면 다시 켠다
     // Modal commands process watcher refreshes; resets must invalidate the
     // saved proxy index before action-state updates map it back to the source.

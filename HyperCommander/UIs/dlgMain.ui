@@ -31,7 +31,7 @@
       </property>
       <layout class="QVBoxLayout" name="verticalLayout_2">
        <item>
-        <widget class="QSplitter" name="splitter">
+        <widget class="CPanelSplitter" name="splitter">
          <property name="orientation">
           <enum>Qt::Orientation::Horizontal</enum>
          </property>
@@ -105,6 +105,12 @@
   </action>
  </widget>
  <customwidgets>
+  <customwidget>
+   <class>CPanelSplitter</class>
+   <extends>QSplitter</extends>
+   <header>panelSplitter.hpp</header>
+   <container>1</container>
+  </customwidget>
   <customwidget>
    <class>CmpPanel</class>
    <extends>QWidget</extends>

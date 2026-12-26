@@ -362,13 +362,19 @@ namespace hc::tag
         return Formats.join(" · ");
     }
 
+    void TagDetailView::ShowSource()
+    {
+        if (!source_) return;
+        count_->setText((source_->property("fromLeft").toBool() ? tr("· 왼쪽 패널의 선택 %1개") :
+            tr("· 오른쪽 패널의 선택 %1개")).arg(source_->Selected().size()));
+    }
+
     void TagDetailView::refresh()
     {
         if (!source_) return;
         const auto Rows=source_->Targets();
         const auto G=++generation_;
-        count_->setText((source_->property("fromLeft").toBool() ? tr("· 왼쪽 패널의 선택 %1개") :
-            tr("· 오른쪽 패널의 선택 %1개")).arg(source_->Selected().size()));
+        ShowSource();
         raw_->setRowCount(0);
         technical_->clear();
         lyrics_->Bind();

@@ -22,6 +22,7 @@
 #include "commonLibs/view/listIconSize.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
+#include "commonLibs/columns/wideProfile.hpp"
 using namespace hc::view;
 
 class ColumnTests : public QObject
@@ -1307,6 +1308,48 @@ private slots:
         Index.Clear(16);
         QCOMPARE(Index.Count(), 0); QVERIFY(Rows("C:\\a\\x.txt").isEmpty());
         Index.Append("C:\\a\\y.txt"); QCOMPARE(Rows("C:\\a\\y.txt"), QList<int>{0});
+    }
+    void wideProfile()
+    {
+        using namespace hc::columns;
+        const auto Shown = [](const ColumnProfile& Profile) {
+            QStringList Fields; for (const auto& Column : Profile.columns_) if (!Column.widths_[0].hidden_) Fields << Column.fieldId_;
+            return Fields;
+        };
+        const QStringList Order{"file.name", "file.extension", "file.size", "file.modified", "file.created", "file.attributes"};
+        for (const auto& Base : {DefaultProfile(), ReferenceProfile()}) {
+            const auto Wide = WideProfile(Base, 80);
+            QVERIFY2(Validate(Wide).isEmpty(), qPrintable(Validate(Wide)));
+            QStringList Known; for (const auto& Field : Shown(Wide)) if (Order.contains(Field)) Known << Field;
+            QCOMPARE(Known, Order);
+            // 보이던 열은 하나도 사라지지 않고, 정렬과 이름 열은 그대로다. 두 번 넓혀도 같다.
+            for (const auto& Field : Shown(Base)) QVERIFY2(Shown(Wide).contains(Field), qPrintable(Field));
+            QCOMPARE(Wide.primaryNameId_, Base.primaryNameId_); QCOMPARE(Wide.sorts_.size(), Base.sorts_.size());
+            QCOMPARE(Shown(WideProfile(Wide, 80)), Shown(Wide));
+        }
+        // 2줄 배치가 모아 둔 순서로 저장된 기본 세트도 같은 순서로 넓힌다. 사용자가 옮긴 순서는 그대로 따른다.
+        auto Two = DefaultProfile();
+        const QStringList Forced{"file.name", "file.type", "file.size", "file.modified", "file.attributes"};
+        const auto Place = [&](const QString& Field) { const auto At = Forced.indexOf(Field); return At < 0 ? Forced.size() : At; };
+        std::stable_sort(Two.columns_.begin(), Two.columns_.end(), [&](const auto& Left, const auto& Right) { return Place(Left.fieldId_) < Place(Right.fieldId_); });
+        QCOMPARE(Shown(WideProfile(Two, 80)), Shown(WideProfile(DefaultProfile(), 80)));
+        auto Own = DefaultProfile(); std::swap(Own.columns_[1], Own.columns_[3]);
+        QCOMPARE(Shown(Own), QStringList({"file.name", "file.attributes", "file.created", "file.size"}));
+        const auto Mine = Shown(WideProfile(Own, 80));
+        QVERIFY(Mine.indexOf("file.attributes") < Mine.indexOf("file.created") && Mine.indexOf("file.created") < Mine.indexOf("file.size"));
+        auto Bin = DefaultProfile(); QVERIFY(CanWiden(Bin));
+        Bin.columns_.last().fieldId_ = "file.recycle.origin"; QVERIFY(!CanWiden(Bin));
+    }
+    void exchangePanes()
+    {
+        const QJsonObject Before{
+            {"ColumnsV2/Widths/cmpLeftPanel/a", 1}, {"ColumnsV2/Widths/cmpLeftPanel/b", 2}, {"ColumnsV2/Widths/cmpRightPanel/a", 3},
+            {"ColumnsV2/Defaults/cmpLeftPanel", "left"}, {"ColumnsV2/Widths/cmpLeftPanelExtra/a", 4}, {"Other/cmpLeftPanel", 5}};
+        const auto After = hc::columns::ExchangePanes(Before);
+        QCOMPARE(After, (QJsonObject{
+            {"ColumnsV2/Widths/cmpRightPanel/a", 1}, {"ColumnsV2/Widths/cmpRightPanel/b", 2}, {"ColumnsV2/Widths/cmpLeftPanel/a", 3},
+            {"ColumnsV2/Defaults/cmpRightPanel", "left"}, {"ColumnsV2/Widths/cmpLeftPanelExtra/a", 4}, {"Other/cmpLeftPanel", 5}}));
+        QCOMPARE(hc::columns::ExchangePanes(After), Before);
     }
 };
 QTEST_MAIN(ColumnTests)

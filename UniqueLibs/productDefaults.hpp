@@ -338,6 +338,22 @@ DECLARE_CMD( BuiltInCMD_Viewer_FollowSelection,   QObject::tr( "보기" ),    "h
              Qt::CTRL | Qt::ALT | Qt::Key_F11,                            QObject::tr( "미리 보기 선택 따라가기" ) );
 DECLARE_CMD( BuiltInCMD_Viewer_ReturnFocus,       QObject::tr( "보기" ),    "hc.viewer.returnFocus",
              Qt::CTRL | Qt::ALT | Qt::Key_F12,                            QObject::tr( "미리 보기에서 파일 패널로" ) );
+// 미리 보기를 모니터 전체로 보는 키도 같은 묶음에 둔다. 목록에서도 미리 보기가 열려 있으면 동작한다.
+DECLARE_CMD( BuiltInCMD_Viewer_Fullscreen,        QObject::tr( "보기" ),    "hc.viewer.fullscreen",
+             Qt::CTRL | Qt::ALT | Qt::Key_F8,                             QObject::tr( "미리 보기 전체 화면" ) );
+// 단독 모드: 한 패널이 양쪽 패널 자리를 모두 쓴다. 미리 보기 안에서 F11은 전체 화면이라
+// 어디서나 같은 뜻인 Ctrl+Alt+F9를 함께 둔다(hc::defaults::AliasShortcuts).
+DECLARE_CMD( BuiltInCMD_Panel_ToggleSolo,         QObject::tr( "패널" ),    "hc.panel.toggleSolo",
+             Qt::Key_F11,                                               QObject::tr( "단독 / 양쪽 보기 전환" ) );
+DECLARE_CMD( BuiltInCMD_Panel_SoloLeft,           QObject::tr( "패널" ),    "hc.panel.soloLeft",
+             Qt::Key_unknown,                                           QObject::tr( "왼쪽 패널만 보기" ) );
+DECLARE_CMD( BuiltInCMD_Panel_SoloRight,          QObject::tr( "패널" ),    "hc.panel.soloRight",
+             Qt::Key_unknown,                                           QObject::tr( "오른쪽 패널만 보기" ) );
+DECLARE_CMD( BuiltInCMD_Panel_ShowBoth,           QObject::tr( "패널" ),    "hc.panel.showBoth",
+             Qt::Key_unknown,                                           QObject::tr( "양쪽 보기" ) );
+// 두 패널의 자리를 바꾼다. 탭을 좌우로 옮기는 키(쉼표, 마침표) 바로 옆 키를 쓴다.
+DECLARE_CMD( BuiltInCMD_Panel_SwapPosition,       QObject::tr( "패널" ),    "hc.panel.swapPosition",
+             Qt::CTRL | Qt::ALT | Qt::Key_Slash,                          QObject::tr( "패널 좌우 위치 교환" ) );
 DECLARE_CMD( BuiltInCMD_Menu_Edit,                QObject::tr( "기타" ),    "hc.menu.edit",
              Qt::Key_unknown,                                           QObject::tr( "메뉴 파일 열기" ) );
 DECLARE_CMD( BuiltInCMD_App_Activate,             QObject::tr( "기타" ),    "hc.app.activate",
@@ -688,6 +704,12 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Viewer_Close,
     BuiltInCMD_Viewer_FollowSelection,
     BuiltInCMD_Viewer_ReturnFocus,
+    BuiltInCMD_Viewer_Fullscreen,
+    BuiltInCMD_Panel_ToggleSolo,
+    BuiltInCMD_Panel_SoloLeft,
+    BuiltInCMD_Panel_SoloRight,
+    BuiltInCMD_Panel_ShowBoth,
+    BuiltInCMD_Panel_SwapPosition,
     BuiltInCMD_Menu_Edit,
     BuiltInCMD_App_Activate,
     BuiltInCMD_App_Exit,
@@ -1005,6 +1027,11 @@ namespace hc::defaults
                  { QKeyCombination( Qt::Key_F8 ), "hc.file.delete" },
                  { QKeyCombination( Qt::ControlModifier, Qt::Key_R ), "hc.file.rename" } };
     }
+    // 명령 하나에 두는 두 번째 기본 키. 모든 단축키 묶음에서 같다.
+    inline QList<std::pair<QKeyCombination, QString>> AliasShortcuts()
+    {
+        return { { Qt::CTRL | Qt::ALT | Qt::Key_F9, "hc.panel.toggleSolo" } };
+    }
     inline QStringList FunctionCommands()
     {
         return { "hc.file.rename", "hc.viewer.open", "hc.file.edit", "hc.file.copy",       "hc.file.move",
@@ -1023,6 +1050,8 @@ namespace hc::defaults
                  { "hc.file.batchRename",     QObject::tr( "다중 이름 변경" ) },
                  { "hc.navigate.refresh",     QObject::tr( "새로 고침" ) },
                  { "hc.viewer.quick",         QObject::tr( "빠른 보기" ) },
+                 { "hc.viewer.fullscreen",    QObject::tr( "전체 화면" ) },
+                 { "hc.panel.toggleSolo",     QObject::tr( "단독 모드" ) },
                  { "hc.process.properties",   QObject::tr( "속성" ) },
                  { "hc.process.openLocation", QObject::tr( "파일 위치" ) },
                  { "hc.process.priority",     QObject::tr( "우선순위" ) },
@@ -1597,6 +1626,19 @@ namespace hc::defaults
                  // 목록 오른쪽 클릭이 여는 메뉴: "hc"(HC 문맥 메뉴) · "shell"(탐색기 메뉴). Shift+오른쪽 클릭은 반대 메뉴.
                  { "rightClickMenu",          "hc" } };
     }
+    // 단독 모드(한 패널이 창 전체). autoOpen: 열 때 바로 단독 모드로 바꿀 화면.
+    // quickPlacement: "full"(미리 보기가 창 전체) · "beside"(목록 옆), columns: "wide"(넓은 목록) · "same"(양쪽 보기와 같게).
+    inline constexpr int SoloDetailWidth = 480, SoloDetailMinimum = 384, SoloListMinimum = 640;
+    inline QStringList SoloAutoTargets() { return { "systemTools", "quickView", "tags", "terminal" }; }
+    inline QJsonObject Solo()
+    {
+        return { { "version", 1 },
+                 { "tabDoubleClick",          true },
+                 { "rememberState",           true },
+                 { "columns",                 "wide" },
+                 { "quickPlacement",          "full" },
+                 { "autoOpen",                QJsonArray{} } };
+    }
     inline QJsonObject Thumbnails()
     {
         return { { "version", 1 },     { "size", 96 },          { "nameLines", 2 },   { "info", 1 },    { "fill", false },
@@ -1702,6 +1744,7 @@ namespace hc::defaults
                  { "functionCommands",        QJsonArray::fromStringList( FunctionCommands() ) },
                  { "functionCaptions",        QJsonArray{} },
                  { "filePanel",               FilePanel() },
+                 { "solo",                    Solo() },
                  { "thumbnails",              Thumbnails() },
                  { "audioPreview",            AudioPreview() },
                  { "functionBars",            FunctionBars() },
@@ -2305,14 +2348,35 @@ namespace hc::defaults
             "      \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "보기(&V)") "\",\n"
             "      \"items\": [\n"
             "        {\n"
+            "          \"id\": \"solo\",\n"
+            "          \"command\": \"hc.panel.toggleSolo\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "단독 모드") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"swap\",\n"
+            "          \"command\": \"hc.panel.swapPosition\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "패널 좌우 위치 교환") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
+            "        },\n"
+            "        {\n"
             "          \"id\": \"quick\",\n"
             "          \"command\": \"hc.viewer.quick\",\n"
             "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "반대 패널 미리 보기") "\"\n"
             "        },\n"
             "        {\n"
+            "          \"id\": \"fullquick\",\n"
+            "          \"command\": \"hc.viewer.fullscreen\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "미리 보기 전체 화면") "\"\n"
+            "        },\n"
+            "        {\n"
             "          \"id\": \"closequick\",\n"
             "          \"command\": \"hc.viewer.close\",\n"
             "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "미리 보기 닫기") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
             "        },\n"
             "        {\n"
             "          \"id\": \"hidden\",\n"
@@ -2587,7 +2651,7 @@ namespace hc::defaults
 
     inline QList<QKeyCombination> ProtectedScopeKeys()
     {
-        return {Qt::Key_Tab, Qt::Key_Escape, Qt::Key_F12, Qt::CTRL | Qt::Key_Tab,
+        return {Qt::Key_Tab, Qt::Key_Escape, Qt::Key_F11, Qt::Key_F12, Qt::CTRL | Qt::Key_Tab,
             Qt::CTRL | Qt::Key_F, Qt::CTRL | Qt::Key_Q, Qt::CTRL | Qt::SHIFT | Qt::Key_Tab,
             Qt::ALT | Qt::Key_F1, Qt::ALT | Qt::Key_F2, Qt::ALT | Qt::Key_Left, Qt::ALT | Qt::Key_Right};
     }

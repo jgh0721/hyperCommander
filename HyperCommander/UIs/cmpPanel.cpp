@@ -39,6 +39,7 @@
 #include "Components/cmpSystemView.hpp"
 #include "Components/cmpRegistryView.hpp"
 #include "Components/cmpEnvironmentView.hpp"
+#include "Components/detailClose.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
 #include "UniqueLibs/comic/comicDetailView.hpp"
@@ -76,6 +77,7 @@
 namespace {
 // 방문 기록 단추 메뉴에 보이는 최대 항목 수
 constexpr int HistoryMenuItems = 10;
+constexpr int SideMargin = 3;   // 패널 양쪽 여백. 전체 화면의 미리 보기에서는 없앤다.
 namespace RemotePanel = hc::remote::panel;
 QJsonObject ConnectionProfiles()
 {
@@ -295,7 +297,8 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         if (ProfileChanged) emit sigDeferredWorkspaceSave();
     });
     connect(View, &CGridView::sigListPresentationChanged, this, [this, View] {
-        if (retrieveFocusState() && retrieveFocusState()->View == View) syncPanelChrome();
+        // 상태 줄의 열 세트 이름은 배치(1줄 · 2줄 · 넓은 목록)에 따라 바뀐다.
+        if (retrieveFocusState() && retrieveFocusState()->View == View) { syncPanelChrome(); processPanelStatusText(); }
     });
     connect(View, &CGridView::sigFlatExitRequested, this, [this, View] {
         if (retrieveFocusState() && retrieveFocusState()->View == View) StopFlatView(true);
@@ -651,6 +654,7 @@ void CmpPanel::RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJso
         if (vecTabStates[Index]->QuickView && !CloseQuickView(Index)) return;
         if (vecTabStates[Index]->SystemView && !HideSystemView(Index)) return;
     }
+    const QScopedValueRollback<bool> Restoring(restoringTabs_, true);
     workspaceRestored_ = true; workspaceDefaults_ = Defaults;
     { QSignalBlocker Blocker(ui.tabWidget);
       // Removing a focused tab synchronously emits application focus events.
@@ -815,6 +819,7 @@ void CmpPanel::applyFailureChrome()
     auto* Bar = tabs_->tabBar();
     for (int Index = 0; Index < vecTabStates.size() && Index < Bar->count(); ++Index) {
         const auto Failure = navigationFailure(Index);
+        if (qobject_cast<const CQuickView*>(vecTabStates[Index]->QuickView)) continue;
         const auto Text = Failure.page_ && !Failure.fallback_ ? Failure.title_ : ui.tabWidget->tabText(Index);
         if (Bar->tabText(Index) != Text) { QSignalBlocker Blocker(Bar); Bar->setTabText(Index, Text); }
     }
@@ -949,10 +954,12 @@ bool CmpPanel::MoveCurrentTabTo(CmpPanel* Target)
         else if (State->SystemView) Target->bindSystemView(State->SystemView);
         if (State->QuickView)
             connect(State->QuickView, &CViewT::sig_NotifyViewActivated, Target, &CmpPanel::sig_NotifyPanelActivated);
+        if (auto* Quick = qobject_cast<CQuickView*>(State->QuickView)) connect(Quick, &CQuickView::Changed, Target, &CmpPanel::syncPanelChrome);
     }
     on_tabWidget_currentChanged(CurrentTabIndex());
     Target->on_tabWidget_currentChanged(Target->CurrentTabIndex());
-    Target->SetFocusView(Target->CurrentTabIndex());
+    // 단독 모드에서 숨은 패널로 보냈으면 보던 화면에 남는다.
+    if (Target->isHidden()) SetFocusView(CurrentTabIndex()); else Target->SetFocusView(Target->CurrentTabIndex());
     emit Target->sigViewSettingsChanged();
     return true;
 }
@@ -1133,6 +1140,7 @@ void CmpPanel::replacePage( int Index, QWidget* Page )
     ui.tabWidget->insertTab( Index, Page, Title );
     ui.tabWidget->setTabToolTip( Index, Tip );
     ui.tabWidget->setCurrentIndex( Current );
+    emit sigContentChanged();
 }
 
 CSystemView* CmpPanel::SystemView( int TabIndex ) const
@@ -1565,6 +1573,7 @@ void CmpPanel::OpenDetailView( int TabIndex, CSystemView* Source )
     State->QuickView = Detail;
     replacePage( TabIndex, Detail );
     Detail->SetSource( Source );
+    emit sigContentChanged();
 }
 
 CEnvironmentDetailView* CmpPanel::OpenEnvironmentDetailView(int TabIndex, CEnvironmentView* Source)
@@ -1577,6 +1586,7 @@ CEnvironmentDetailView* CmpPanel::OpenEnvironmentDetailView(int TabIndex, CEnvir
     auto* Detail = new CEnvironmentDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     replacePage(TabIndex, Detail); Detail->SetSource(Source);
+    emit sigContentChanged();
     connect(Source, &CEnvironmentView::sigCursorChanged, Detail, [Detail] {
         if (auto* Panel = detailPanel(Detail); Panel && Panel->retrieveFocusView() == Detail) {
             Panel->syncPanelChrome();
@@ -1595,6 +1605,7 @@ CRegistryDetailView* CmpPanel::OpenRegistryDetailView(int TabIndex, CRegistryVie
     auto* Detail = new CRegistryDetailView; State->QuickView = Detail;
     connect(Detail, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     replacePage(TabIndex, Detail); Detail->SetSource(Source);
+    emit sigContentChanged();
     connect(Source, &CRegistryView::sigCursorChanged, Detail, [Detail] {
         if (auto* Panel = detailPanel(Detail); Panel && Panel->retrieveFocusView() == Detail) {
             Panel->syncPanelChrome();
@@ -1634,6 +1645,8 @@ void CmpPanel::RevealFile( const QString& Path )
     materializeTab( Index );
     const auto State = vecTabStates[Index];
     if( State->QuickView && !CloseQuickView(Index) ) return;
+    // 단독 모드에서 이 패널이 숨어 있으면 결과가 보이게 먼저 바꾼다.
+    emit sigFileRevealed();
     if (auto* Tags=TagEditor(Index)) {
         if (Remote) { ChangeCurrentPath(Folder,{}); return; }
         Tags->setProperty("tagReveal",QDir::cleanPath(Path));
@@ -1690,11 +1703,15 @@ void CmpPanel::OpenQuickView( int TabIndex, const QString& FilePath )
         const auto& TabTitle = ui.tabWidget->tabText( TabIndex );
 
         ui.tabWidget->removeTab( TabIndex );
-        State->QuickView = new CQuickView;
-        ( ( CQuickView* )State->QuickView )->SetFilePath( FilePath );
+        auto* Quick = new CQuickView;
+        State->QuickView = Quick;
+        Quick->SetFilePath( FilePath );
+        connect( Quick, &CQuickView::Changed, this, &CmpPanel::syncPanelChrome );
         ui.tabWidget->insertTab( TabIndex, State->QuickView, TabTitle );
         ui.tabWidget->setCurrentIndex( TabIndex );
     }
+    syncPanelChrome();
+    emit sigContentChanged();
 }
 
 bool CmpPanel::CloseQuickView( int TabIndex )
@@ -1727,8 +1744,10 @@ bool CmpPanel::CloseQuickView( int TabIndex )
     }
     if (RegistryDetail) {
         if (vecTabStates[TabIndex]->SystemView) applySystemTitle(TabIndex); else restoreFileTitle(TabIndex);
-        updateWorkspaceStatus(); syncPanelChrome();
+        updateWorkspaceStatus();
     }
+    syncPanelChrome();
+    emit sigContentChanged();
     return true;
 }
 
@@ -2291,7 +2310,7 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
         // Retain the last active local tab alongside the current one. It collects
         // names for a quick return without updating a hidden grid.
         const bool Selected = Candidate == Index;
-        CandidateModel->SetWatchEnabled(Selected, !Selected && CandidateModel->UsesDetailedDirectoryWatch());
+        CandidateModel->SetWatchEnabled(Selected && !paused_, !(Selected && !paused_) && CandidateModel->UsesDetailedDirectoryWatch());
     }
     if (WasPending || State->workspace_.view_.value("system").toObject()["kind"]=="tag") restoreSystemView(Index);
     if (!State->revealName_.isEmpty()) finishReveal(State);
@@ -2303,10 +2322,12 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
     activateRemote(Index);
+    if (auto* Grid = qobject_cast<CGridView*>(State->View)) Grid->SetWide(wideColumns_);
     updateWorkspaceStatus();
     syncPanelChrome();
     processVolumeStatusText(State->Model->GetRoot());
     emit sig_NotifyCurrentDirectory(CurrentPath());
+    emit sigContentChanged();
 }
 
 
@@ -2352,6 +2373,58 @@ bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
     return QWidget::eventFilter(Object, Event);
 }
 
+void CmpPanel::FileDragEvent(QEvent* Event, QWidget* At)
+{
+    // 미리 보기나 상세가 덮고 있어도 받는 곳은 그 탭의 파일 목록이다.
+    const auto State = vecTabStates.value(ui.tabWidget->currentIndex());
+    if (auto* List = State && !State->tool_ && !State->SystemView ? qobject_cast<CGridView*>(State->View) : nullptr) List->HandleFileDrag(Event, At, true);
+    else Event->ignore();
+}
+
+void CmpPanel::SetDetailPane(bool On)
+{
+    if (std::exchange(detailPane_, On) != On) syncPanelChrome();
+}
+void CmpPanel::SetSide(bool Left)
+{
+    setObjectName(Left ? "cmpLeftPanel" : "cmpRightPanel");
+    for (auto* View : findChildren<hc::tag::TagView*>()) View->setProperty("fromLeft", Left);
+    // 만화 정보는 원본의 반대 패널에 열린다.
+    for (auto* View : findChildren<hc::comic::ComicDetailView*>()) View->SetFromLeft(!Left);
+}
+void CmpPanel::SetWideColumns(bool On)
+{
+    wideColumns_ = On;
+    // 뒤에 있는 탭은 앞으로 나올 때 맞춘다.
+    const auto State = retrieveFocusState();
+    if (auto* Grid = State ? qobject_cast<CGridView*>(State->View) : nullptr) Grid->SetWide(On);
+}
+void CmpPanel::SetPaused(bool On)
+{
+    if (std::exchange(paused_, On) == On) return;
+    // 뒤에 있는 탭과 같다. 자세한 변경 알림을 받는 폴더는 기록만 모으고, 나머지는 다시 보일 때 확인한다.
+    const auto State = retrieveFocusState();
+    if (auto* Model = State ? static_cast<CFSModel*>(State->Model) : nullptr)
+        Model->SetWatchEnabled(!On, On && Model->UsesDetailedDirectoryWatch());
+}
+void CmpPanel::SetBare(bool On)
+{
+    if (std::exchange(bare_, On) == On) return;
+    ui.verticalLayout->setContentsMargins(On ? 0 : SideMargin, 0, On ? 0 : SideMargin, 0);
+    syncPanelChrome();
+}
+// 미리 보기는 제 도구 줄에 파일 정보를 보인다. 목록의 상태 줄은 목록이 보일 때만 쓴다. 단독 모드의 상세 칸도 목록이 아니다.
+// 태그 상세는 이 줄에 저장 상태를 적으므로 남긴다.
+void CmpPanel::syncStatusRow()
+{
+    if (!status_) return;
+    const auto State = retrieveFocusState();
+    const bool Preview = State && qobject_cast<const CQuickView*>(State->QuickView);
+    const bool Job = jobRow_ && !jobRowOwner_.isEmpty();
+    if (jobRow_) jobRow_->setVisible(Job && !Preview && !bare_);
+    status_->setVisible(!Job && !Preview && !bare_ && (!detailPane_ || TagDetail()));
+}
+
 void CmpPanel::updateNavigationProgress()
 {
     if (!navigationProgress_ || !path_) return;
@@ -2376,7 +2449,7 @@ void CmpPanel::updateNavigationProgress()
 void CmpPanel::initializeUIs()
 {
     setMinimumWidth(240);
-    ui.verticalLayout->setContentsMargins(3, 0, 3, 0);
+    ui.verticalLayout->setContentsMargins(SideMargin, 0, SideMargin, 0);
     ui.verticalLayout->setSpacing(2);
     ui.lblVolumeStatus->setMinimumWidth(0);
     ui.lblVolumeStatus->setMaximumWidth(QWIDGETSIZE_MAX);
@@ -2652,7 +2725,7 @@ void CmpPanel::ShowJobProgress(const QString& Owner, const hc::jobs::JobProgress
 {
     if (!Line) {
         if (jobRowOwner_ != Owner || !jobRow_) return;
-        jobRowOwner_.clear(); jobRowStop_ = {}; jobRow_->hide(); status_->show();
+        jobRowOwner_.clear(); jobRowStop_ = {}; syncStatusRow();
         return;
     }
     if (!jobRow_) {
@@ -2671,7 +2744,7 @@ void CmpPanel::ShowJobProgress(const QString& Owner, const hc::jobs::JobProgress
         const int Inset = tabs_->layout()->contentsMargins().left();
         jobRow_->layout()->setContentsMargins(std::max(8, Inset), 0, std::max(8, tabs_->layout()->contentsMargins().right()), 0);
         jobRow_->setFixedHeight(status_->isVisible() ? status_->height() : status_->sizeHint().height());
-        status_->hide(); jobRow_->show();
+        syncStatusRow();
     }
 }
 
@@ -3196,6 +3269,8 @@ void CmpPanel::syncPanelChrome()
     // 프로세스 · 서비스 · 레지스트리 · 환경 변수 보기는 파일 위치가 아니라 아이콘을 두지 않는다.
     const auto TabGlyph = [this](int Index) {
         const auto& State = *vecTabStates[Index];
+        if (const auto* Quick = qobject_cast<const CQuickView*>(State.QuickView); Quick && !Quick->Title().isEmpty())
+            return Quick->IsModified() ? fm::style::Glyph::File : fm::style::Glyph::Eye;
         if (Terminal(Index)) return fm::style::Glyph::Terminal;
         if (State.tool_ || TagEditor(Index)) return fm::style::Glyph::Tag;
         if (State.SystemView || qobject_cast<const CRegistryDetailView*>(State.QuickView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView))
@@ -3222,7 +3297,10 @@ void CmpPanel::syncPanelChrome()
         if (Index >= Bar->count()) Bar->addTab(ui.tabWidget->tabText(Index));
         // 이동 실패(빈 상태)인 탭은 실패한 폴더 이름(시안 er-01 탭 '없는 폴더') — 표시만, 저장 · 작업 공간 이름은 그대로.
         const auto Failure = navigationFailure(Index);
-        const auto TabText = Failure.page_ && !Failure.fallback_ ? Failure.title_ : ui.tabWidget->tabText(Index);
+        // 미리 보기 탭은 보는 파일의 이름을 보인다. 저장하는 탭 이름은 그대로 둔다.
+        const auto* Quick = qobject_cast<const CQuickView*>(vecTabStates[Index]->QuickView);
+        const auto TabText = Quick && !Quick->Title().isEmpty() ? Quick->Title() + (Quick->IsModified() ? QStringLiteral(" *") : QString{})
+            : Failure.page_ && !Failure.fallback_ ? Failure.title_ : ui.tabWidget->tabText(Index);
         if (Bar->tabText(Index) != TabText) Bar->setTabText(Index, TabText);
         if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
         if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
@@ -3233,12 +3311,16 @@ void CmpPanel::syncPanelChrome()
     Bar->setCurrentIndex(ui.tabWidget->currentIndex());
     const auto State = retrieveFocusState();
     const bool DetailShown = State && State->QuickView && State->QuickView->GetViewMode() == CViewT::VM_DETAIL;
+    const bool PreviewShown = State && qobject_cast<const CQuickView*>(State->QuickView);
     syncRecycle();
-    tabs_->setVisible(!TagDetail());
+    tabs_->setVisible(!TagDetail() && !detailPane_ && !bare_);
+    if (DetailShown)
+        if (auto* Close = State->QuickView->findChild<QWidget*>(hc::ui::DetailCloseName)) Close->setVisible(detailPane_);
+    syncStatusRow();
     syncPluginHeader();
     if (syncTerminal()) { emit sigNavigationStateChanged(); return; }
-    ui.frmHDR->setVisible(!TagDetail() && !IsToolTab());
-    path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && (DetailShown || (!RegistryView() && !EnvironmentView())));
+    ui.frmHDR->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown);
+    path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown && (DetailShown || (!RegistryView() && !EnvironmentView())));
     if (IsToolTab()) {
         path_->setFullPath(ui.tabWidget->tabText(CurrentTabIndex()), false); viewMode_->hide(); historyButton_->setEnabled(false);
         emit sigNavigationStateChanged();

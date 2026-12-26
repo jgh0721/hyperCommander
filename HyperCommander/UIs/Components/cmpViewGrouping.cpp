@@ -22,7 +22,7 @@ QString CGridView::ColumnSourceText() const
         const auto Mode = Level.mode_ == "relativeDate" ? tr("상대 날짜") : Level.mode_ == "date" ? tr("날짜") : Level.mode_ == "month" ? tr("월") : tr("값");
         Groups.append(tr("%1(%2)").arg(Definition.title_, Mode)); break;
     }
-    return tr("열 세트: %1 (%2) · 그룹: %3 (%4)").arg(Profile.title_, Source,
+    return tr("열 세트: %1 (%2) · 그룹: %3 (%4)").arg(IsWide() && !IsTwoLine() ? tr("넓은 목록") : Profile.title_, Source,
         Groups.isEmpty() ? tr("없음") : Groups.join(" → "), groupingBySet_.contains(Profile.id_) ? tr("이 탭에서 변경") : tr("세트 기본값"));
 }
 bool CGridView::IsGroupFocused() const

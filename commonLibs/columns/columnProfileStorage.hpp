@@ -12,6 +12,24 @@ namespace hc::columns
     inline constexpr auto WorkspaceKey = "columnLayoutV2";
     inline constexpr auto SettingsPrefix = "ColumnsV2/Widths/";
 
+    // 두 패널의 자리를 바꿨다. 패널 이름으로 저장한 열 너비와 기본 열 세트도 패널을 따라간다.
+    inline QJsonObject ExchangePanes(const QJsonObject& Columns)
+    {
+        const QString Left = "cmpLeftPanel", Right = "cmpRightPanel";
+        QJsonObject Result;
+        for (auto It = Columns.begin(); It != Columns.end(); ++It) {
+            auto Key = It.key();
+            for (const QString Prefix : {QString(SettingsPrefix), QStringLiteral("ColumnsV2/Defaults/")}) {
+                if (!Key.startsWith(Prefix)) continue;
+                const auto Pane = Key.mid(Prefix.size()).section('/', 0, 0);
+                if (Pane == Left || Pane == Right) Key = Prefix + (Pane == Left ? Right : Left) + Key.mid(Prefix.size() + Pane.size());
+                break;
+            }
+            Result[Key] = It.value();
+        }
+        return Result;
+    }
+
     inline QJsonObject EncodeProfile(const ColumnProfile& Profile)
     {
         if (!Validate(Profile).isEmpty()) return {};

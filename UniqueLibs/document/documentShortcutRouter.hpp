@@ -44,6 +44,7 @@ public:
             It.value()->setShortcut(QKeySequence::fromString(bindings_[It.key()].toString(), QKeySequence::PortableText));
         return Error;
     }
+    QAction* Find(const QString& Id) const { return actions_.value(Id); }
     // Effective bindings after validation; defaults until the first Apply.
     QJsonObject Bindings() const { return bindings_.isEmpty() ? DocumentShortcutRegistry::Bindings({}) : bindings_; }
 protected:

@@ -11,6 +11,8 @@
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
+#include "commonLibs/columns/columnProfileStorage.hpp"
+#include "UniqueLibs/qtitanColumnAdapter.hpp"
 #include "commonLibs/Qt/windowGeometry.hpp"
 
 #include "colorSchemeMgr.hpp"
@@ -38,6 +40,8 @@
 #include <QToolBar>
 #include <utility>
 #include "Components/cmpView.hpp"
+#include "soloMode.hpp"
+#include "previewFullscreen.hpp"
 #include "UIs/dlgOpts.hpp"
 #include "UIs/dlgFavoriteDir.hpp"
 
@@ -97,6 +101,7 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     const auto Available = screen()->availableGeometry().size();
     resize(std::min(1360, Available.width() * 9 / 10), std::min(850, Available.height() * 9 / 10));
     ui.splitter->setSizes({1, 1});
+    initializeSolo();
 
     // Restore the native window and splitter before the caller's first show().
     // Panel tabs still start in initialize(), after commands and signals exist.
@@ -117,7 +122,7 @@ void QMainUI::updateWindowFrame()
     if (!Colors.isWatercolor()) { setStyleSheet({}); return; }
     const auto& Chrome = fm::style::watercolorChrome(Colors.variant());
     // The custom frame is inside the client area, so Windows cannot clip it on maximize.
-    const int BorderWidth = isMaximized() ? 0 : 3;
+    const int BorderWidth = isMaximized() || isFullScreen() ? 0 : 3;
     setStyleSheet(QString("QMainUI { border: %1px solid %2; }").arg(BorderWidth).arg(Chrome.frame.name()));
 }
 
@@ -133,8 +138,10 @@ void QMainUI::applyChromeMetrics()
     }
     if (auto* Actions = findChild<QWidget*>("hc.headerActions"); Actions && Actions->layout())
         Actions->layout()->setSpacing(Paper ? 8 : 4);
-    ui.verticalLayout->setContentsMargins(4, Paper ? 8 : 4, 4, 0);
-    ui.verticalLayout->setSpacing(Paper ? 0 : 2);
+    // 미리 보기 전체 화면은 모니터 끝까지 채운다.
+    const bool Bare = solo_ && solo_->Fullscreen().Active();
+    ui.verticalLayout->setContentsMargins(Bare ? QMargins() : QMargins(4, Paper ? 8 : 4, 4, 0));
+    ui.verticalLayout->setSpacing(Bare || Paper ? 0 : 2);
     // QStatusBar 높이 = 숨은 항목까지 포함한 가장 큰 항목 + 5(Qt 고정 여백) — 숨은 '정책 작업 취소' 단추(32) 때문에 37 이었다.
     // 명시 최소 높이는 레이아웃이 덮지 않으므로 24 로 둔다(0 으로 되돌리면 명시 표시가 풀려 예전처럼 내용 높이를 따른다).
     auto* Status = statusBar();
@@ -605,18 +612,72 @@ DEFINE_HC_COMMAND_EX( QMainUI, NavigatePath )
 
 DEFINE_HC_COMMAND( QMainUI, PanelSwitch )
 {
-    if( currentPanelIndex == 0 )
+    if( solo_ && !solo_->ParkDetail() ) return;
+    activatePanel( 1 - currentPanelIndex );
+}
+
+void QMainUI::activatePanel( int Index )
+{
+    Index = Index == 1 ? 1 : 0;
+    auto* Panel = Index ? ui.cmpRightPanel : ui.cmpLeftPanel;
+    // 숨은 패널은 포커스를 받지 못한다. 먼저 활성으로 바꾸면 단독 모드가 그 패널을 보인다.
+    if( solo_ && solo_->IsHidden( Panel ) ) setActivePanel( Index );
+    Panel->setFocus( Qt::MouseFocusReason );
+    Panel->SetFocusView( Panel->CurrentTabIndex() );
+    setActivePanel( Index );
+}
+
+// 패널을 다시 만들지 않고 나눔 칸 안의 순서와 이름만 바꾼다. 탭 · 선택 · 스크롤 · 재생 · 터미널과 미리 보기가 따라가는
+// 목록의 짝은 패널이 들고 있어 그대로 따라온다. '왼쪽 · 오른쪽'을 뜻하는 명령은 이름과 ui 포인터로 패널을 찾는다.
+bool QMainUI::SwapPanels()
+{
+    if( !solo_ || !solo_->CanExchange() ) return false;
+    std::swap( ui.cmpLeftPanel, ui.cmpRightPanel );
+    ui.cmpLeftPanel->SetSide( true );
+    ui.cmpRightPanel->SetSide( false );
+    for( auto* Detail : findChildren<hc::tag::TagDetailView*>() ) Detail->ShowSource();
+    // 쓰던 패널에 계속 입력한다. 바뀐 것은 그 패널의 순번뿐이다.
+    currentPanelIndex = 1 - currentPanelIndex;
+    solo_->ExchangePanels();
+    auto&      Settings = hc::settings::AppSettings();
+    const auto Previous = Settings.Object();
+    const auto Columns = Settings.Read( hc::settings::Section::Columns ).toObject();
+    if( const auto Next = hc::columns::ExchangePanes( Columns ); Next != Columns )
     {
-        ui.cmpRightPanel->setFocus( Qt::MouseFocusReason );
-        ui.cmpRightPanel->SetFocusView( ui.cmpRightPanel->CurrentTabIndex() );
-        setActivePanel(1);
+        if( !Settings.Put( hc::settings::Section::Columns, Next ) || !Settings.Commit() ) Settings.Replace( Previous );
+        else for( auto* Grid : findChildren<CGridView*>() ) Grid->ColumnWidths()->Reload();
     }
-    else if( currentPanelIndex == 1 )
-    {
-        ui.cmpLeftPanel->setFocus( Qt::MouseFocusReason );
-        ui.cmpLeftPanel->SetFocusView( ui.cmpLeftPanel->CurrentTabIndex() );
-        setActivePanel(0);
-    }
+    workspaceSaveTimer_.start();
+    return true;
+}
+
+void QMainUI::initializeSolo()
+{
+    solo_ = new CSoloMode( this, ui.splitter, ui.cmpLeftPanel, ui.cmpRightPanel );
+    for( auto* Panel : { ui.cmpLeftPanel, ui.cmpRightPanel } )
+        connect( Panel, &CmpPanel::sigContentChanged, solo_, [this, Panel] { solo_->ContentChanged( Panel ); } );
+    connect( solo_, &CSoloMode::panelRequested, this, &QMainUI::activatePanel );
+    connect( solo_, &CSoloMode::switchRequested, this, [this] { PanelSwitch( {} ); } );
+    connect( solo_, &CSoloMode::detailRequested, this, [this]( QWidget* Source ) {
+        auto* Panel = retrieveSrcPanel();
+        if( auto* Tags = qobject_cast<hc::tag::TagView*>( Source ) ) emit Panel->sigTagDetailRequested( Tags, true );
+        else if( auto* Bridge = TyStCommandMgr::GetInstance()->Bridge() ) Bridge->ExecuteCommand( "hc.viewer.quick" );
+    } );
+    auto* State = new QLabel( statusBar() );
+    State->setObjectName( "hc.soloState" );
+    // 위의 명령 줄·기능 키 막대와 왼쪽 끝을 맞춘다.
+    State->setContentsMargins( 10, 0, 0, 0 );
+    statusBar()->addWidget( State, 1 );
+    // 상태 줄이 접힌 동안(전체 화면) 온 메시지는 라벨을 스스로 밀어내지 못한다. 다시 펼쳤을 때 두 글이 겹치지 않게 여기서 감춘다.
+    connect( statusBar(), &QStatusBar::messageChanged, State, [State]( const QString& Text ) { State->setVisible( Text.isEmpty() ); } );
+    connect( &solo_->Fullscreen(), &CPreviewFullscreen::activeChanged, this, &QMainUI::applyChromeMetrics );
+    const auto Update = [this, State] {
+        State->setText( solo_->StatusText() );
+        if( isVisible() ) syncWindowTitle();
+    };
+    connect( solo_, &CSoloMode::changed, this, Update );
+    connect( this, &QMainUI::sigActivePanelChanged, State, Update );
+    Update();
 }
 
 DEFINE_HC_COMMAND( QMainUI, FileEdit )
@@ -710,6 +771,8 @@ void QMainUI::setActivePanel(int Index)
     ui.cmpLeftPanel->setActivePanel(currentPanelIndex == 0);
     ui.cmpRightPanel->setActivePanel(currentPanelIndex == 1);
     auto* Panel = currentPanelIndex ? ui.cmpRightPanel : ui.cmpLeftPanel;
+    // 단독 모드면 화면을 쓰는 패널도 여기서 바뀐다.
+    if (solo_) solo_->SetCurrentPanel(currentPanelIndex);
     syncCommandLine();
     syncPeerCommandLine();
     syncWindowTitle();
@@ -1021,7 +1084,8 @@ hc::workspace::State QMainUI::CaptureWorkspace() const
     auto State = workspace_.state_;
     State.left_ = ui.cmpLeftPanel->CaptureWorkspace(); State.right_ = ui.cmpRightPanel->CaptureWorkspace();
     State.commandHistory_ = commandLine_->history();
-    State.activePane_ = currentPanelIndex; State.geometry_ = saveGeometry(); State.layout_ = ui.splitter->saveState();
+    State.activePane_ = currentPanelIndex; State.geometry_ = solo_->Fullscreen().WindowGeometry(); State.layout_ = solo_->SplitterState();
+    State.solo_ = solo_->Capture();
     return State;
 }
 
@@ -1034,6 +1098,8 @@ void QMainUI::RestoreWorkspace(const hc::workspace::State& State)
 void QMainUI::restoreWindowState(const hc::workspace::State& State)
 {
     workspaceWindowWarning_.clear();
+    // 저장된 나눔 비율은 양쪽 보기의 것이다. 양쪽 보기에서 되돌린 뒤 단독 모드로 들어간다.
+    solo_->ShowBoth();
     if (!State.geometry_.isEmpty() && !hc::ui::RestoreWindowGeometry(*this, State.geometry_))
         workspaceWindowWarning_ = tr("저장된 창 위치가 올바르지 않아 기본 위치를 사용합니다.");
     // Hidden widgets have not received their first resize/layout pass yet.
@@ -1042,6 +1108,8 @@ void QMainUI::restoreWindowState(const hc::workspace::State& State)
     if (ui.centralwidget->layout()) ui.centralwidget->layout()->activate();
     if (!State.layout_.isEmpty() && !ui.splitter->restoreState(State.layout_))
         workspaceWindowWarning_ = tr("저장된 패널 배치가 올바르지 않아 기본 배치를 사용합니다.");
+    solo_->SetCurrentPanel(State.activePane_);
+    solo_->Restore(State.solo_);
     if (!workspaceWindowWarning_.isEmpty()) statusBar()->showMessage(workspaceWindowWarning_);
 }
 

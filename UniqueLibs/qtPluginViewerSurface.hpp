@@ -77,6 +77,10 @@ public:
     void SetReturnKey(QKeyCombination Key);
     bool WasInteracted() const;
     void EnterPreview();
+    // 들어가기 전으로 되돌린다. 고친 내용이 없을 때만 부른다. 다음 클릭이나 키는 다시 들어간 것으로 친다.
+    void LeavePreview();
+    // HyperCommander 창이 모니터 전체를 쓰는 동안 문서는 메뉴와 도구 줄을 접는다. Key 는 도움말에 보일 키 이름이다.
+    void SetFullscreen(bool Active, const QString& Key = {});
     hc::viewer::ViewerSnapshot Snapshot() const;
 signals:
     void Ready(const QString& SessionId);
@@ -86,6 +90,8 @@ signals:
     void ReturnFocusRequested();
     void ActivityChanged(const QString& Text);
     void DocumentViewChanged();
+    // 문서 안에서 전체 화면 단추나 키를 눌렀다. 창을 바꾸는 일은 받는 쪽이 한다.
+    void FullscreenRequested(bool Enter);
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
     void focusInEvent(QFocusEvent* Event) override;
@@ -123,5 +129,9 @@ private:
     std::uint64_t archiveCloseSequence_ = 0;
     QByteArray previewFiles_;
     QString lastSearch_, clipboardToken_, activity_;
+    void syncFullscreen();
+    bool fullscreen_ = false, fullscreenPending_ = false;
+    QString fullscreenKey_;
+    int hostRequest_ = 0;
     QKeyCombination returnKey_;
 };

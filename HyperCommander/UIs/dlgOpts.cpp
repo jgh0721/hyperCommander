@@ -26,6 +26,8 @@
 #include "themeSettingsPage.hpp"
 #include "fontSettingsPage.hpp"
 #include "keyboardSettingsPage.hpp"
+#include "soloSettingsPage.hpp"
+#include "soloMode.hpp"
 #include "osIntegrationSettings.hpp"
 #include "settingsSearch.hpp"
 #include "dlgRecycle.hpp"
@@ -209,6 +211,14 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     auto* SizeBody = new QWidget; auto* SizeRows = new QVBoxLayout(SizeBody); SizeScroll->setWidget(SizeBody); SizeRows->setSpacing(12);
     auto* IconScroll = new QScrollArea(PanelTabs); IconScroll->setWidgetResizable(true);
     IconScroll->setFrameShape(QFrame::NoFrame); PanelTabs->addTab(IconScroll, tr("아이콘"));
+    auto* SoloScroll = new QScrollArea(PanelTabs); SoloScroll->setWidgetResizable(true); SoloScroll->setObjectName("hc.settings.filePanelSolo");
+    SoloScroll->setFrameShape(QFrame::NoFrame); PanelTabs->addTab(SoloScroll, tr("단독 모드"));
+    soloSettings_ = new hc::ui::SoloSettingsPage; SoloScroll->setWidget(soloSettings_);
+    connect(soloSettings_, &hc::ui::SoloSettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
+    connect(soloSettings_, &hc::ui::SoloSettingsPage::keyboardRequested, this, [this] {
+        search_->SelectPage(keyboardSettings_);
+        if (auto* Filter = keyboardSettings_->findChild<QLineEdit*>("hc.keys.search")) { Filter->setText("hc.panel.toggleSolo"); Filter->setFocus(); }
+    });
     auto* IconBody = new QWidget; auto* IconRows = new QVBoxLayout(IconBody); IconScroll->setWidget(IconBody);
     auto* DisplayBody = new QWidget; auto* DisplayRows = new QVBoxLayout(DisplayBody);
     DisplayScroll->setWidget(DisplayBody);
@@ -448,6 +458,7 @@ void QMainOpts::LoadSettings()
         Combo->setCurrentIndex(Index);
     }
     findChild<QPushButton*>("hc.settings.tags.clear")->setChecked(false);
+    soloSettings_->Load(General);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
     filePanelSupported_ = !Panel.contains("version") || Panel.value("version") == QJsonValue(1);
@@ -783,6 +794,7 @@ bool QMainOpts::SaveSettings()
         Panel["rightClickMenu"] = rightClickMenu_->currentData().toString();
         General["filePanel"] = Panel;
     }
+    soloSettings_->Store(General);
     if (keyboardSettings_ && !keyboardSettings_->SaveFunctions(General)) return false;
     if (themeModeEdited_) General["themeMode"] = QStringList{"light", "dark", "system"}.value(findChild<QComboBox*>("hc.settings.theme")->currentIndex(), "light");
     General["darkTitleBar"] = findChild<QCheckBox*>("hc.settings.darkTitle")->isChecked();
@@ -833,6 +845,8 @@ bool QMainOpts::SaveSettings()
     }
     // 미리 듣기 세션은 대상 확장자·꺼내기 상한을 캐시하므로 저장 직후 다시 읽힌다.
     if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Audio()) Bridge->Audio()->ReloadSettings();
+    if (auto* Main = parentWidget() ? parentWidget()->window() : nullptr)
+        if (auto* Solo = Main->findChild<CSoloMode*>("hc.soloMode")) Solo->ReloadSettings();
     if (passwordSettings_ && !passwordSettings_->Apply()) {
         if (!hc::settings::AppSettings().Replace(PreviousSettings) || !hc::settings::AppSettings().Commit())
             hc::ui::MessageDialog::warning(this, tr("설정 복구 실패"), tr("비밀번호 저장 실패 후 기존 설정을 복구하지 못했습니다. 디스크에서 다시 읽어 주세요."));
@@ -1350,7 +1364,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     auto* One = new fm::filelist::RecordPreview(PreviewCard); auto* Two = new fm::filelist::RecordPreview(PreviewCard); One->setObjectName("hc.settings.oneLinePreview"); Two->setObjectName("hc.settings.twoLinePreview");
     const QList<fm::filelist::RecordPreview::Row> PreviewFiles{{"Projects", tr("폴더")}, {tr("긴 파일 이름과 확장자를 보존하는 자료.tar.gz"), "7.2 MB", true}, {"MainWindow.cpp", "24.1 KB", false, true}};
     One->SetRows(PreviewFiles); Two->SetRows(PreviewFiles); PreviewRows->addWidget(One); PreviewRows->addWidget(Two); PreviewRows->addStretch();
-    auto* Header = new fm::ui::DialogHeader(ui.pgDisplay); Header->setTitle(tr("파일 패널")); Header->setSubtitle(tr("목록 표시 · 크기와 정렬 · 아이콘을 탭으로 나눕니다. 미리보기는 목록 보기 탭에 있습니다.")); qobject_cast<QVBoxLayout*>(ui.pgDisplay->layout())->insertWidget(0, Header);
+    auto* Header = new fm::ui::DialogHeader(ui.pgDisplay); Header->setTitle(tr("파일 패널")); Header->setSubtitle(tr("목록 표시, 크기와 정렬, 아이콘, 단독 모드를 탭으로 나눕니다.")); qobject_cast<QVBoxLayout*>(ui.pgDisplay->layout())->insertWidget(0, Header);
     // Cursor and selection inversion sit on one line above the previews.
     auto* StateCard = new QWidget(PreviewCard); auto* StateRows = new QHBoxLayout(StateCard); StateRows->setContentsMargins(0, 0, 0, 0); PreviewRows->insertWidget(0, StateCard);
     inverseCursor_ = new QCheckBox(StateCard); inverseCursor_->setObjectName("hc.settings.inverseCursor");

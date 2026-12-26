@@ -416,6 +416,20 @@ protected:
             }
             General["audioPreview"] = Audio;
         }
+        if (General.contains("solo")) {
+            auto Solo = General["solo"].toObject();
+            const auto Base = hc::defaults::Solo();
+            const auto RepairSolo = [&](const QString& Key) { Solo[Key] = Base[Key]; Report("general.solo." + Key); };
+            // 값을 더한 뒤의 옛 설정에는 없을 수 있다. 없으면 기본값을 채우고 알리지 않는다.
+            for (auto It = Base.begin(); It != Base.end(); ++It) if (!Solo.contains(It.key())) Solo[It.key()] = It.value();
+            for (const auto* Key : {"tabDoubleClick", "rememberState"}) if (!Solo[Key].isBool()) RepairSolo(Key);
+            if (!QStringList{"wide", "same"}.contains(Solo["columns"].toString())) RepairSolo("columns");
+            if (!QStringList{"full", "beside"}.contains(Solo["quickPlacement"].toString())) RepairSolo("quickPlacement");
+            const auto Targets = Solo["autoOpen"].toArray();
+            if (!Solo["autoOpen"].isArray() || std::ranges::any_of(Targets, [](const QJsonValue& Value) { return !hc::defaults::SoloAutoTargets().contains(Value.toString()); }))
+                RepairSolo("autoOpen");
+            General["solo"] = Solo;
+        }
         if (General.contains("menuMigrations") && !General["menuMigrations"].isArray()) { General["menuMigrations"] = QJsonArray{}; Report("general.menuMigrations"); }
         auto Update = General.value("update").toObject();
         if (Update.contains("checkIntervalDays") && Update["checkIntervalDays"] != QJsonValue(UpdateCheckIntervalDays(Update))) {

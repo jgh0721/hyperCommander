@@ -176,6 +176,7 @@
 #include "ui/registryEditorUi.hpp"
 #include "ui/registryMutationUi.hpp"
 #include "ui/registryFocusUi.hpp"
+#include "ui/soloModeUi.hpp"
 #include "ui/registryHistoryUi.hpp"
 #include "ui/registryPolicyUi.hpp"
 #include "ui/registryAutorunUi.hpp"
@@ -616,6 +617,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("comic")
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("recycle")
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("solo")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchCursorUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "batchRenameReplacePanelUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "tagRenameUi"
@@ -1242,6 +1244,41 @@ private slots:
     void registryAsyncSelectionUi() { RegistryAsyncSelectionSmoke(); }
 
     void environmentCommandsUi() { EnvironmentCommandsSmoke(main_); }
+    void soloPanelsUi() { hc::tests::SoloPanelsUi(main_); }
+    void soloColumnsUi() { hc::tests::SoloColumnsUi(main_); }
+    void soloPreviewUi() { hc::tests::SoloPreviewUi(main_); }
+    void soloDetailUi() { hc::tests::SoloDetailUi(main_); }
+    void soloHiddenPanelUi() { hc::tests::SoloHiddenPanelUi(main_); }
+    void soloSwapPanelsUi() { hc::tests::SwapPanelsUi(main_); }
+    void soloFullscreenUi()
+    {
+        hc::tests::SoloFullscreenUi(main_, [](const QString& Folder) { return QFileInfo(makeComic(Folder, "book.cbz", 5, {}, {600, 900})).fileName(); });
+    }
+    void soloSettingsUi()
+    {
+        hc::tests::SoloHarness H(main_); QVERIFY(H.Prepare());
+        H.Key(Qt::Key_F11);
+        QTRY_VERIFY2(H.Solo()->Active(), qPrintable(QString("%1 focus=%2 full=%3").arg(H.State(), QApplication::focusWidget() ? QApplication::focusWidget()->objectName() : "-").arg(main_->isFullScreen())));
+        QVERIFY(H.Grid(0)->IsWide());
+        QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(100);
+        QVERIFY(selectSettingsPage(Dialog, "파일 패널"));
+        auto* Page = Dialog.findChild<QWidget*>("hc.settings.solo"); QVERIFY(Page);
+        auto* Scroll = Dialog.findChild<QScrollArea*>("hc.settings.filePanelSolo"); QVERIFY(Scroll);
+        for (auto* Parent = Scroll->parentWidget(); Parent; Parent = Parent->parentWidget())
+            if (auto* Tabs = qobject_cast<QTabWidget*>(Parent)) { Tabs->setCurrentWidget(Scroll); break; }
+        auto* Apply = Dialog.findChild<QPushButton*>("btnApply"); QVERIFY(Page->isVisible()); Apply->setEnabled(false);
+        QCOMPARE(Page->findChild<QLabel*>("hc.settings.solo.keys")->text(), tr("단축키 F11, Ctrl+Alt+F9"));
+        QVERIFY(captureSetting(Dialog, "solo-settings"));
+        // 적용하면 보고 있는 화면에 바로 반영된다.
+        auto* Columns = Page->findChild<QComboBox*>("hc.settings.solo.columns"); Columns->setCurrentIndex(Columns->findData("same"));
+        Page->findChild<QCheckBox*>("hc.settings.solo.auto.terminal")->click();
+        QVERIFY(Apply->isEnabled()); Apply->click();
+        QVERIFY(!H.Grid(0)->IsWide());
+        const auto Saved = hc::solo::CurrentSettings(); QVERIFY(!Saved.wideColumns_ && Saved.Opens("terminal") && Saved.tabDoubleClick_);
+        // 키 바꾸기는 키보드 화면을 이 명령으로 걸러 연다.
+        Page->findChild<QPushButton*>("hc.settings.solo.changeKeys")->click();
+        auto* Filter = Dialog.findChild<QLineEdit*>("hc.keys.search"); QVERIFY(Filter && Filter->isVisible()); QCOMPARE(Filter->text(), QString("hc.panel.toggleSolo"));
+    }
     void environmentViewUi() { EnvironmentViewSmoke(); }
     void editorFontArgumentsUi()
     {
@@ -6962,7 +6999,7 @@ private slots:
         QVERIFY(Button(Side, "hc.panelTerminalFolder")->isVisibleTo(Side) && Button(Side, "hc.panelTerminalNew")->isVisibleTo(Side));
         QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 터미널에서 실행")));
         QTRY_COMPARE(main_->findChild<fm::ui::CommandLine*>()->findChild<QLabel*>()->text(), QString("dev@127.0.0.1:/srv/www/app$"));
-        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 여섯 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("서버")));
+        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 일곱 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("서버")));
         QVERIFY(main_->findChild<QPushButton*>("hc.terminal.copy") && main_->findChild<QPushButton*>("hc.terminal.next"));
 
         // Keys go to the server, also those that are commands of the file panel.
@@ -6982,6 +7019,22 @@ private slots:
         QTest::keyClick(View, Qt::Key_Return);
         QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line \x1b[15~\x1b[19~"), 1, 3000);
         QCOMPARE(Scheduler.Snapshots().size(), Jobs);
+
+        // F11 은 셸로 가고, 화면을 넓히는 키는 Ctrl+Alt+F9 하나다. 막대의 일곱 번째 칸이 지금 상태를 보인다.
+        const auto SoloKey = [&] { return main_->findChild<QPushButton*>("hc.terminal.solo"); };
+        QVERIFY(SoloKey()); QCOMPARE(SoloKey()->text(), tr("단독 모드"));
+        QTest::keyClick(View, Qt::Key_F11); QTest::keyClick(View, Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line \x1b[23~"), 1, 3000);
+        QVERIFY(!main_->Solo()->Active());
+        QTest::keyClick(View, Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier);
+        QTRY_VERIFY(main_->Solo()->Active()); QVERIFY(Side->isVisible() && View->hasFocus());
+        QTRY_VERIFY(SoloKey() && SoloKey()->text() == tr("양쪽 보기"));
+        Capture("Terminal-solo");
+        main_->ToggleTerminal(); QTRY_VERIFY(!Side->isVisible());
+        main_->ToggleTerminal(); QTRY_VERIFY(Side->isVisible() && Side->Terminal() == Page);
+        QTest::mouseClick(SoloKey(), Qt::LeftButton);
+        QTRY_VERIFY(!main_->Solo()->Active()); QTRY_VERIFY(View->hasFocus());
+        QCOMPARE(Server.Count("shell-open"), 1);
 
         // Ctrl+` moves between the shell and its folder without a new shell.
         main_->ToggleTerminal();
@@ -10263,7 +10316,7 @@ private slots:
         const auto Header = [&] { return Right->findChild<QLabel*>("lblVolumeStatus")->text(); };
         QCOMPARE(Header(), QString("%1 × %2 · PowerShell").arg(View->Grid().width()).arg(View->Grid().height()));
         QTRY_VERIFY(Page->StatusRight().startsWith(tr("UTF-8 · 작업실 PC의 보통 권한")));
-        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 여섯 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("작업실 PC")));
+        QCOMPARE(main_->statusBar()->currentMessage(), tr("터미널에 입력 중 · 위 일곱 개를 뺀 키는 모두 %1로 보냅니다").arg(tr("작업실 PC")));
         QCOMPARE(Input->placeholderText(), tr("명령 입력 — Return: %1").arg(tr("이 터미널에서 실행")));
         QVERIFY(!main_->windowTitle().contains("hc://") && main_->windowTitle().contains(tr("작업실 PC")));
 
@@ -22676,8 +22729,8 @@ private slots:
                 QCOMPARE(Document().value("documentId").toString(), Id);
             }
             if (Quick) {
-                auto* Bar = Preview->findChild<QToolBar*>(QString{}, Qt::FindDirectChildrenOnly); QVERIFY(Bar);
-                QTest::mouseClick(Bar->widgetForAction(Bar->actions().last()), Qt::LeftButton);
+                auto* Close = Preview->findChild<CKeyButton*>("hc.preview.close"); QVERIFY(Close);
+                QTest::mouseClick(Close, Qt::LeftButton);
                 QTRY_VERIFY(Preview.isNull());
             } else {
                 QVERIFY(sendWlxKey(Window, VK_ESCAPE, false));
@@ -22943,16 +22996,16 @@ private slots:
                 auto* Stop = Surface->findChild<QAction*>("hc.viewer.cancel"); QVERIFY(Stop && Stop->isEnabled());
                 Stop->trigger();
             } else {
-                auto* Bar = Preview->findChild<QToolBar*>(QString{}, Qt::FindDirectChildrenOnly); QVERIFY(Bar);
-                auto* Close = Bar->actions().last();
+                const auto Button = [&](const char* Name) { return Preview->findChild<CKeyButton*>(Name); };
+                auto* Return = Button("hc.preview.return"); auto* Follow = Button("hc.preview.follow"); auto* Close = Button("hc.preview.close");
+                QVERIFY(Return && Follow && Close && Return->isVisible() && Follow->isVisible() && Close->isVisible());
                 QCOMPARE(Close->text(), CQuickView::tr("미리 보기 닫기"));
                 // 도구 줄 세 동작은 명령 키를 쓰고 도구 설명에 보인다(파일 패널로 F12 · 선택 따라가기 F11 · 닫기 F10, Ctrl+Alt).
-                QCOMPARE(Bar->actions().size(), 3);
                 const auto KeyText = [](Qt::Key Key) { return QKeySequence(Qt::CTRL | Qt::ALT | Key).toString(QKeySequence::NativeText); };
-                QVERIFY2(Bar->actions()[0]->toolTip().contains(KeyText(Qt::Key_F12)), qPrintable(Bar->actions()[0]->toolTip()));
-                QVERIFY2(Bar->actions()[1]->toolTip().contains(KeyText(Qt::Key_F11)), qPrintable(Bar->actions()[1]->toolTip()));
+                QVERIFY2(Return->toolTip().contains(KeyText(Qt::Key_F12)), qPrintable(Return->toolTip()));
+                QVERIFY2(Follow->toolTip().contains(KeyText(Qt::Key_F11)), qPrintable(Follow->toolTip()));
                 QVERIFY2(Close->toolTip().contains(KeyText(Qt::Key_F10)), qPrintable(Close->toolTip()));
-                QTest::mouseClick(Bar->widgetForAction(Close), Qt::LeftButton);
+                QTest::mouseClick(Close, Qt::LeftButton);
             }
             QTRY_VERIFY_WITH_TIMEOUT(Preview.isNull(), 5000);
             QCOMPARE(TargetPanel->GetFocusView(TargetIndex), static_cast<CViewT*>(System));

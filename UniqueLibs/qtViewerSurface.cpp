@@ -170,6 +170,7 @@ struct QtViewerSurface::State
     double imageScale_ = 1;
     QtPluginViewerSurface* pluginViewer_ = nullptr;
     QMenu* pluginMenu_ = nullptr;
+    QMenu* options_ = nullptr;
     ViewerChoices pluginChoices_;
     ViewerSelection pluginSelection_;
     std::vector<PluginViewerChoice> automaticChoices_;
@@ -179,7 +180,33 @@ struct QtViewerSurface::State
     bool closeApproved_ = false;
     std::optional<PluginViewerChoice> selectedPlugin_;
     std::vector<QAction*> builtinActions_;
+    QToolBar* toolbar_ = nullptr;
+    QTimer* slow_ = nullptr;
+    QTimer* notice_ = nullptr;
+    bool failed_ = false, bare_ = false;
     explicit State(ViewerService& Service) : service_(Service) {}
+    // 내장 뷰어의 빠른 보기에는 뷰어의 메뉴와 도구가 있고, 이름과 고침 표시는 패널의 탭과 도구 줄이 보인다.
+    bool Quiet() const
+    {
+        return !failed_ && request_.purpose_ == ViewerPurpose::QuickPreview && pluginViewer_ && pages_->currentWidget() == pluginViewer_
+            && selectedPlugin_ && selectedPlugin_->id_ == "builtin.hyperviewer";
+    }
+    // 이 줄이 할 일이 없으면 접어 문서에 자리를 준다. 여는 데 오래 걸리거나 알릴 것이 있으면 상태 글이 나온다.
+    void SyncChrome()
+    {
+        const bool Hidden = bare_ || Quiet();
+        toolbar_->setVisible(!Hidden);
+        if (bare_) { slow_->stop(); status_->hide(); }
+        else if (!Hidden || notice_->isActive()) { slow_->stop(); status_->show(); }
+        else if (ready_) { slow_->stop(); status_->hide(); }
+        else if (!slow_->isActive()) slow_->start();
+        auto* Layout = toolbar_->parentWidget()->layout();
+        const int Edge = Hidden ? 0 : 4;
+        Layout->setContentsMargins(Edge, Edge, Edge, Edge); Layout->setSpacing(Edge);
+    }
+    void SetStatus(const QString& Text) { if (!notice_->isActive()) status_->setText(Text); }
+    // 문서를 보는 중에도 읽어야 하는 글. 잠시 보인 뒤 접는다.
+    void Notice(const QString& Text) { status_->setText(Text); notice_->start(); SyncChrome(); }
 };
 QtViewerSurface::QtViewerSurface(ViewerService& Service, QWidget* Parent)
     : QWidget(Parent), state_(std::make_unique<State>(Service))
@@ -187,6 +214,11 @@ QtViewerSurface::QtViewerSurface(ViewerService& Service, QWidget* Parent)
     auto& S = *state_; setObjectName("hc.viewer.surface"); setMinimumSize(240, 180);
     auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(4, 4, 4, 4); Layout->setSpacing(4);
     auto* Toolbar = new QToolBar(this); Toolbar->setObjectName("hc.viewer.toolbar"); Toolbar->setIconSize(QSize(20, 20)); Layout->addWidget(Toolbar);
+    S.toolbar_ = Toolbar;
+    S.slow_ = new QTimer(this); S.slow_->setSingleShot(true); S.slow_->setInterval(400);
+    connect(S.slow_, &QTimer::timeout, this, [this] { if (!state_->ready_) state_->status_->show(); });
+    S.notice_ = new QTimer(this); S.notice_->setSingleShot(true); S.notice_->setInterval(8000);
+    connect(S.notice_, &QTimer::timeout, this, [this] { state_->SyncChrome(); });
     const auto Action = [&](const QString& Text, const QString& Command) {
         auto* Value = Toolbar->addAction(Text); Value->setObjectName("hc.viewer." + Command);
         Value->setShortcut(hc::defaults::ViewerSurfaceShortcut<QKeySequence>(Command)); Value->setShortcutContext(Qt::WidgetWithChildrenShortcut); addAction(Value);
@@ -200,7 +232,7 @@ QtViewerSurface::QtViewerSurface(ViewerService& Service, QWidget* Parent)
     S.previousPart_ = Action(tr("이전 구간"), "previous-part"); S.previousPart_->setVisible(false);
     S.nextPart_ = Action(tr("다음 구간"), "next-part"); S.nextPart_->setVisible(false);
     auto* Options = Toolbar->addAction(tr("보기")); Options->setObjectName("hc.viewer.options");
-    auto* Menu = new QMenu(Toolbar); Options->setMenu(Menu);
+    auto* Menu = new QMenu(Toolbar); Options->setMenu(Menu); S.options_ = Menu;
     if (auto* Button = qobject_cast<QToolButton*>(Toolbar->widgetForAction(Options))) Button->setPopupMode(QToolButton::InstantPopup);
     S.wrap_ = Menu->addAction(tr("자동 줄 바꿈")); S.wrap_->setCheckable(true); S.wrap_->setObjectName("hc.viewer.wrap");
     S.source_ = Menu->addAction(tr("Markdown 원문")); S.source_->setCheckable(true); S.source_->setObjectName("hc.viewer.source");
@@ -239,7 +271,7 @@ QtViewerSurface::QtViewerSurface(ViewerService& Service, QWidget* Parent)
     connect(S.markdown_, &QTextBrowser::anchorClicked, this, [this](const QUrl& Url) {
         if (Url.isRelative() && Url.path().isEmpty() && !Url.fragment().isEmpty()) state_->markdown_->scrollToAnchor(Url.fragment());
         else if (Url.isValid() && (Url.scheme() == "https" || Url.scheme() == "http") && !Url.host().isEmpty()) emit LinkRequested(Url);
-        else state_->status_->setText(tr("이 링크 형식은 열 수 없습니다."));
+        else state_->Notice(tr("이 링크 형식은 열 수 없습니다."));
     });
     S.imageScroll_ = new QScrollArea(S.pages_); S.imageScroll_->setObjectName("hc.viewer.image"); S.imageScroll_->setAlignment(Qt::AlignCenter);
     S.image_ = new ImageCanvas; S.imageScroll_->setWidget(S.image_); S.imageScroll_->viewport()->installEventFilter(this);
@@ -267,6 +299,7 @@ void QtViewerSurface::ConfigurePlugins(QtPluginViewerController* Controller, Vie
         state_->info_ = Info;
         emit DocumentInfoChanged();
     });
+    connect(S.pluginViewer_, &QtPluginViewerSurface::FullscreenRequested, this, &QtViewerSurface::FullscreenRequested);
     connect(S.pluginViewer_, &QtPluginViewerSurface::ActivityChanged, this, &QtViewerSurface::ActivityChanged);
     S.pluginMenu_->menuAction()->setVisible(true);
     connect(S.pluginViewer_, &QtPluginViewerSurface::Ready, this, [this](const QString& Id) {
@@ -283,7 +316,7 @@ void QtViewerSurface::ConfigurePlugins(QtPluginViewerController* Controller, Vie
         auto Status = tr("%1 · %2").arg(QString::fromStdString(S.pluginViewer_->Snapshot().source_.name_), S.selectedPlugin_->name_);
         if (!Details.documentChannel_) Status += Details.directOriginal_
             ? tr(" · 원본 직접 저장 · 충돌 처리는 플러그인 담당") : tr(" · 읽기 전용 복사본");
-        S.status_->setText(Status);
+        S.SetStatus(Status); S.failed_ = false; S.SyncChrome();
         if (S.previewPinned_ && hasFocus()) S.pluginViewer_->EnterPreview();
         S.info_ = CurrentDocument();
         QPointer<QtViewerSurface> Guard(this);
@@ -400,7 +433,7 @@ void QtViewerSurface::reopen()
     const bool Pinned = IsPinned();
     if (Pinned && (S.ready_ || (S.request_.provider_ != "preview-plugins" && S.request_.provider_ != "preview-last"))) return;
     auto Request = S.request_; auto SelectedPlugin = S.selectedPlugin_;
-    Close(); S.request_ = std::move(Request); S.previewPinned_ = Pinned;
+    Close(); S.request_ = std::move(Request); S.previewPinned_ = Pinned; S.failed_ = false;
     const bool Preview = S.request_.purpose_ == ViewerPurpose::QuickPreview;
     const bool Builtin = Preview && (S.request_.provider_ == "preview-builtin" || S.request_.provider_ == "preview-last");
     if (S.pluginViewer_ && (S.request_.provider_ == "wlx-auto" || S.request_.provider_ == "wlx-force" || S.request_.provider_ == "preview-plugins"))
@@ -421,7 +454,7 @@ void QtViewerSurface::reopen()
             && S.previewChoices_.front().id_ == "builtin.hyperviewer")) Policy.builtinProbe_ = CanViewBuiltinMultimedia;
         S.pages_->setCurrentWidget(S.pluginViewer_); setFocusProxy(S.pluginViewer_); S.searchBar_->hide();
         for (auto* Action : S.builtinActions_) Action->setEnabled(false);
-        S.status_->setText(tr("뷰어를 자동 선택하는 중…")); S.stop_->setEnabled(true);
+        S.status_->setText(tr("뷰어를 자동 선택하는 중…")); S.stop_->setEnabled(true); S.SyncChrome();
         S.pluginViewer_->OpenAutomatic(std::move(Candidates), S.request_.source_, std::move(Policy)); return;
     }
     if (Builtin) SelectedPlugin = S.previewChoices_.front();
@@ -429,13 +462,13 @@ void QtViewerSurface::reopen()
     {
         S.selectedPlugin_ = std::move(SelectedPlugin); S.pages_->setCurrentWidget(S.pluginViewer_); setFocusProxy(S.pluginViewer_);
         S.searchBar_->hide(); for (auto* Action : S.builtinActions_) Action->setEnabled(false);
-        S.status_->setText(tr("플러그인으로 여는 중…")); S.stop_->setEnabled(true);
+        S.status_->setText(tr("플러그인으로 여는 중…")); S.stop_->setEnabled(true); S.SyncChrome();
         auto Options = S.selectedPlugin_->options_; Options.purpose_ = S.request_.purpose_;
         S.pluginViewer_->Open(std::move(Options), S.request_.source_); return;
     }
     for (auto* Action : S.builtinActions_) Action->setEnabled(true);
     S.pages_->setCurrentWidget(S.text_); setFocusProxy(S.text_);
-    S.status_->setText(tr("파일을 읽는 중…"));
+    S.status_->setText(tr("파일을 읽는 중…")); S.SyncChrome();
     auto Opened = S.service_.Open(S.request_);
     if (!Opened.HasValue()) { fail(QString::fromStdString(Opened.Failure().code_)); return; }
     S.handle_ = std::move(Opened.Value()); S.stop_->setEnabled(true); S.timer_->start();
@@ -459,7 +492,8 @@ void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> S
         && state_->pluginViewer_->ReusePreview(Choices.front().options_, Source)) {
         state_->request_.source_ = std::move(Source); state_->ready_ = false;
         state_->request_.provider_ = "preview-builtin";
-        state_->selectedPlugin_ = Choices.front(); state_->previewChoices_ = std::move(Choices); return;
+        state_->selectedPlugin_ = Choices.front(); state_->previewChoices_ = std::move(Choices);
+        state_->SetStatus(tr("파일을 읽는 중…")); state_->SyncChrome(); return;
     }
     state_->previewChoices_ = std::move(Choices);
     state_->request_ = ViewerRequest{};
@@ -481,6 +515,7 @@ void QtViewerSurface::Close()
     if (S.handle_) S.handle_->session_->Close(); S.handle_.reset(); S.document_.reset(); S.request_.source_.reset();
     S.text_->document()->setLayoutEnabled(false); S.text_->clear(); S.text_->document()->setLayoutEnabled(true);
     S.markdown_->clear(); S.image_->SetDocument({}); S.stop_->setEnabled(false); S.fit_->setEnabled(false);
+    S.slow_->stop(); S.notice_->stop();
     S.status_->setText(tr("뷰어를 닫았습니다."));
 }
 bool QtViewerSurface::WasInteracted() const { return state_->pluginViewer_ && state_->pluginViewer_->WasInteracted(); }
@@ -501,7 +536,7 @@ bool QtViewerSurface::IsPinned() const
     // Entering the preview pins it (Pin: Tab, or a click into a child of another process; WasInteracted: a click or
     // key in the plugin host). A native focus inside the child is no evidence: the EPUB reader and a reopened host
     // take it themselves, and a host thread outside HyperCommander's input still reports its last own focus.
-    if (S.previewPinned_ && S.ready_) S.status_->setText(tr("편집 보호를 위해 현재 파일 유지 · 닫을 때 변경 내용을 확인합니다."));
+    if (S.previewPinned_ && S.ready_) S.SetStatus(tr("편집 보호를 위해 현재 파일 유지 · 닫을 때 변경 내용을 확인합니다."));
     return S.previewPinned_;
 }
 void QtViewerSurface::Pin()
@@ -510,6 +545,32 @@ void QtViewerSurface::Pin()
     state_->previewPinned_ = true;
     if (state_->pluginViewer_) state_->pluginViewer_->EnterPreview();
 }
+bool QtViewerSurface::CanUnpin() const
+{
+    const auto& S = *state_;
+    if (S.request_.purpose_ != ViewerPurpose::QuickPreview) return false;
+    if (!S.ready_ || !S.pluginViewer_) return false;
+    const auto Details = S.pluginViewer_->Details();
+    // Only the built-in viewer tells whether something was edited.
+    if (!Details.documentChannel_ || Details.directOriginal_ || Details.externalArchive_) return false;
+    for (const auto& Item : Details.documentState_["documents"].toArray()) {
+        const auto Record = Item.toObject();
+        if (Record["dirty"].toBool() || Record["saving"].toBool() || Record["archivePending"].toBool() || Record["archiveUpdating"].toBool()) return false;
+    }
+    return true;
+}
+bool QtViewerSurface::Unpin()
+{
+    auto& S = *state_;
+    if (S.request_.purpose_ == ViewerPurpose::QuickPreview && !IsPinned()) return true;
+    if (!CanUnpin()) return false;
+    S.previewPinned_ = false; S.pluginViewer_->LeavePreview();
+    return true;
+}
+QMenu* QtViewerSurface::OptionsMenu() const { return state_->options_; }
+void QtViewerSurface::SetBare() { state_->bare_ = true; state_->SyncChrome(); }
+void QtViewerSurface::SetFullscreen(bool Active, const QString& Key)
+{ if (state_->pluginViewer_) state_->pluginViewer_->SetFullscreen(Active, Key); }
 void QtViewerSurface::ResumeFollowing()
 {
     auto& S = *state_;
@@ -529,7 +590,7 @@ void QtViewerSurface::ResumeFollowing()
         Timer->stop(); Timer->deleteLater();
         if (!Details.commandError_ && Details.documentReply_["canClose"].toBool()) {
             Close(); emit FollowSelectionRequested();
-        } else state_->status_->setText(tr("미저장 변경 또는 진행 중인 작업이 있습니다. 저장을 마친 뒤 선택 따라가기를 누르십시오."));
+        } else state_->Notice(tr("미저장 변경 또는 진행 중인 작업이 있습니다. 저장을 마친 뒤 선택 따라가기를 누르십시오."));
     });
     Timer->start();
 }
@@ -556,7 +617,7 @@ bool QtViewerSurface::RequestClose()
     }
     // The helper owns saving and its modal confirmation. Never block the GUI on IPC.
     const auto Sent = S.pluginViewer_->SendDocument({{"action", "requestViewerClose"}});
-    if (!Sent.HasValue()) S.status_->setText(tr("문서 닫기를 요청할 수 없습니다. 문서 상태를 확인하십시오."));
+    if (!Sent.HasValue()) S.Notice(tr("문서 닫기를 요청할 수 없습니다. 문서 상태를 확인하십시오."));
     return false;
 }
 QString QtViewerSurface::SelectedPluginName() const
@@ -638,7 +699,7 @@ void QtViewerSurface::present()
 }
 void QtViewerSurface::finishPresentation()
 {
-    auto& S = *state_; S.ready_ = true; S.timer_->stop(); S.stop_->setEnabled(false);
+    auto& S = *state_; S.ready_ = true; S.timer_->stop(); S.stop_->setEnabled(false); S.SyncChrome();
     const auto Info = S.handle_->session_->Snapshot();
     S.status_->setText(tr("%1 · 읽기 전용 · %2").arg(QString::fromStdString(Info.source_.name_),
         S.document_->kind_ == ViewerKind::Image ? tr("%1 × %2").arg(S.document_->width_).arg(S.document_->height_) : QString::fromStdString(S.document_->encoding_)));
@@ -649,6 +710,7 @@ void QtViewerSurface::finishPresentation()
 void QtViewerSurface::fail(const QString& Code)
 {
     auto& S = *state_; S.timer_->stop(); S.ready_ = S.inserting_ = false; S.stop_->setEnabled(false);
+    S.failed_ = true; S.notice_->stop(); S.SyncChrome();
     S.status_->setText(tr("파일을 표시할 수 없습니다. 보기 메뉴에서 텍스트 또는 인코딩을 선택할 수 있습니다.\n%1").arg(hc::ui::ErrorText(Code))); emit Failed(Code);
 }
 void QtViewerSurface::updateImage()
@@ -663,13 +725,17 @@ void QtViewerSurface::updateImage()
 QtViewerSurface::DocumentInfo QtViewerSurface::CurrentDocument() const
 {
     DocumentInfo Info;
-    const auto View = activeDocument()["view"].toObject();
+    const auto Record = activeDocument();
+    const auto View = Record["view"].toObject();
     if (View.isEmpty()) return Info;
+    Info.path_ = Record["path"].toString(); Info.name_ = Record["displayName"].toString();
+    Info.dirty_ = Record["dirty"].toBool();
     Info.kind_ = View["viewId"].toString();
     Info.encoding_ = View["encoding"].toString();
     Info.imageFormat_ = View["imageFormat"].toString().toUpper();
     if (Info.imageFormat_ == "JPG") Info.imageFormat_ = "JPEG";
     if (Info.kind_ == "image") Info.imageSize_ = QSize(View["width"].toInt(),View["height"].toInt());
+    Info.reading_ = Info.kind_ == "image" && View["reading"].toObject()["pageCount"].toInt() > 0;
     if (Info.kind_ == "pdf") {
         Info.total_ = View["pageCount"].toInt();
         const int Page = View["page"].toInt(-1);
@@ -685,6 +751,22 @@ QtViewerSurface::DocumentInfo QtViewerSurface::CurrentDocument() const
         if (View[Part].toBool()) Info.visibleChrome_ << Part;
     Info.fitted_ = View["fitted"].toBool();
     return Info;
+}
+
+QList<hc::ui::DocumentKey> QtViewerSurface::DocumentKeys() const
+{
+    QList<hc::ui::DocumentKey> Result;
+    if (!state_->ready_ || !state_->selectedPlugin_ || !state_->pluginViewer_) return Result;
+    for (const auto& Item : state_->pluginViewer_->Details().documentState_["hostKeys"].toArray()) {
+        const auto Key = Item.toObject();
+        Result.append({Key["id"].toString(), Key["label"].toString(), Key["key"].toString()});
+    }
+    return Result;
+}
+
+void QtViewerSurface::RunDocumentKey(const QString& Id)
+{
+    if (state_->ready_ && state_->pluginViewer_) state_->pluginViewer_->SendDocument({{"action", "hostKey"}, {"id", Id}});
 }
 
 QJsonObject QtViewerSurface::activeDocument() const
@@ -760,6 +842,10 @@ void QtViewerSurface::find(bool Backward)
 }
 void QtViewerSurface::Execute(const QString& Command)
 {
+    if (Command == "save" && state_->pluginViewer_ && state_->pluginViewer_->Details().documentChannel_) {
+        state_->pluginViewer_->SendDocument({{"action", "save"}, {"documentId", activeDocument()["documentId"]}});
+        return;
+    }
     auto& S = *state_;
     if (Command == "cancel") {
         if (RequestClose()) {

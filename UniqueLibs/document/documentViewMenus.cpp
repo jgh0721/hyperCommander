@@ -374,7 +374,8 @@ namespace hc::document
         QList<QAction*> Items;
         for (const auto& [Label, Id] : {std::pair{tr("확대"), "view.zoomIn"}, std::pair{tr("축소"), "view.zoomOut"}, std::pair{tr("원래 크기"), "view.zoomReset"}})
             Items << chromeAction(Label, QStringLiteral("pdfView.") + QString::fromLatin1(Id).mid(5), [this, Id = QString::fromLatin1(Id)] { RunViewCommand(Id); }, Key((QByteArray("pdf.") + QByteArray(Id).mid(5)).constData()));
-        Items << RadioMenu(modeMenu_, tr("맞춤"), [Pdf](QMenu* Menu) {
+        const auto Named = [](QMenu* Menu, const char* Name) { Menu->setObjectName(QString::fromLatin1(Name)); return Menu->menuAction(); };
+        Items << Named(RadioMenu(modeMenu_, tr("맞춤"), [Pdf](QMenu* Menu) {
             auto* Group = new QActionGroup(Menu);
             auto* Width = Check(Menu, tr("너비 맞춤"), Pdf->zoomMode() == QPDFView::FitWidth); Group->addAction(Width);
             QObject::connect(Width, &QAction::triggered, Pdf, [Pdf] { Pdf->setZoomMode(QPDFView::FitWidth); });
@@ -382,9 +383,9 @@ namespace hc::document
             QObject::connect(Page, &QAction::triggered, Pdf, [Pdf] { Pdf->setZoomMode(QPDFView::FitPage); });
             auto* Actual = Check(Menu, tr("실제 크기"), Pdf->zoomMode() == QPDFView::CustomZoom && qRound(Pdf->zoomLevel()) == 100); Group->addAction(Actual);
             QObject::connect(Actual, &QAction::triggered, Pdf, [Pdf] { Pdf->setZoomLevel(100); });
-        })->menuAction();
+        }), "pdfFitMenu");
         auto* Gap = new QAction(chromeOwner_); Gap->setSeparator(true); Items << Gap;
-        Items << RadioMenu(modeMenu_, tr("쪽 배치"), [Pdf](QMenu* Menu) {
+        Items << Named(RadioMenu(modeMenu_, tr("쪽 배치"), [Pdf](QMenu* Menu) {
             auto* Group = new QActionGroup(Menu);
             const QStringList Labels{tr("한 쪽"), tr("연속 스크롤"), tr("두 쪽")};
             for (int Mode = 0; Mode < Labels.size(); ++Mode) {
@@ -395,7 +396,7 @@ namespace hc::document
             auto* Rtl = Check(Menu, tr("오른쪽 → 왼쪽 넘김"), Pdf->spreadReadingDirection() == QPDFView::RightToLeft);
             Rtl->setEnabled(Pdf->viewMode() == QPDFView::TwoPageSpread);
             QObject::connect(Rtl, &QAction::triggered, Pdf, [Pdf](bool On) { Pdf->setSpreadReadingDirection(On ? QPDFView::RightToLeft : QPDFView::LeftToRight); });
-        })->menuAction();
+        }), "pdfLayoutMenu");
         Items << RadioMenu(modeMenu_, tr("회전"), [Pdf](QMenu* Menu) {
             QObject::connect(Menu->addAction(tr("왼쪽으로 90°")), &QAction::triggered, Pdf, [Pdf] { Pdf->setViewRotation(Pdf->viewRotation() - 90); });
             QObject::connect(Menu->addAction(tr("오른쪽으로 90°")), &QAction::triggered, Pdf, [Pdf] { Pdf->setViewRotation(Pdf->viewRotation() + 90); });
