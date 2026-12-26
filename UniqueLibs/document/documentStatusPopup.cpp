@@ -8,6 +8,7 @@
 /// 기타 헤더파일
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtPopupPanel.hpp"
 
 /// 공통 라이브러리
 
@@ -48,7 +49,6 @@ namespace hc::document
         using T = fm::style::Token;
 
         // 시안 .popover: padding 10 / 12, 1 px 테두리, 모서리 8.
-        constexpr int       PanelRadius       = 8;
         constexpr int       PaddingX          = 12;
         constexpr int       PaddingY          = 10;
         // 카드가 창 가장자리에서 떨어지는 거리(시안: 1200 px 창에서 1196 - 340).
@@ -58,7 +58,7 @@ namespace hc::document
         constexpr int       FieldHeight       = 26;
         constexpr int       NoteRole          = Qt::UserRole + 1;
         // fm::ui::Menu 와 같은 그림자 자리 — 팝업과 메뉴가 같은 떠 있는 판으로 보인다.
-        constexpr QMargins  ShadowMargins( 8, 4, 8, 12 );
+        using ui::ShadowMargins;
 
         QString TabName() { return QStringLiteral( "statusPopupTab" ); }
         QString ChipName() { return QStringLiteral( "statusPopupChip" ); }
@@ -745,32 +745,7 @@ namespace hc::document
 
     void DocumentStatusPopup::paintEvent( QPaintEvent* Event )
     {
-        const auto&  Colors = ColorsOf( this );
-        QPainter     Painter( this );
-        Painter.setRenderHint( QPainter::Antialiasing );
-        const QRectF Card = QRectF( panelRect() ).adjusted( 0.5, 0.5, -0.5, -0.5 );
-        QPainterPath Shape;
-        Shape.addRoundedRect( Card, PanelRadius, PanelRadius );
-        // fm::ui::Menu 와 같은 아래로 치우친 부드러운 그림자. 카드 안쪽만 다시 칠할 때(마우스 올림)는 건너뛴다.
-        if( !Card.adjusted( PanelRadius, PanelRadius, -PanelRadius, -PanelRadius ).contains( QRectF( Event->rect() ) ) )
-        {
-            QColor             Shadow = Colors[ T::Shadow ];
-            const qreal        Base   = Shadow.alphaF();
-            const QPainterPath Lifted = Shape.translated( 0, 3 );
-            Painter.setPen( Qt::NoPen );
-            for( int I = 8; I >= 1; --I )
-            {
-                QPainterPathStroker Stroker;
-                Stroker.setWidth( I * 2.0 );
-                Stroker.setJoinStyle( Qt::RoundJoin );
-                Shadow.setAlphaF( Base * 0.10 * ( 9 - I ) / 8.0 );
-                Painter.setBrush( Shadow );
-                Painter.drawPath( Stroker.createStroke( Lifted ).united( Lifted ) );
-            }
-        }
-        Painter.setBrush( Colors[ T::Surface ] );
-        Painter.setPen( QPen( Colors[ T::Line ], 1 ) );
-        Painter.drawPath( Shape );
+        ui::PaintPopupPanel( this, Event );
     }
 
     void DocumentStatusPopup::keyPressEvent( QKeyEvent* Event )

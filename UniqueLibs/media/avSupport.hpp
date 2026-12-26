@@ -24,14 +24,20 @@ struct InputFile
     AVFormatContext *context_ = nullptr;
     ~InputFile()
     {
-        avformat_close_input(&context_);
+        // 열기 전에 취소된 경우 지연 로드 DLL을 호출하지 않는다.
+        if (context_) avformat_close_input(&context_);
     }
-    int Open(const QString &Path)
+    int OpenHeader(const QString &Path)
     {
         AVDictionary *Options = nullptr;
         av_dict_set(&Options, "protocol_whitelist", "file", 0);
         int Result = avformat_open_input(&context_, Path.toUtf8().constData(), nullptr, &Options);
         av_dict_free(&Options);
+        return Result;
+    }
+    int Open(const QString &Path)
+    {
+        const int Result = OpenHeader(Path);
         return Result < 0 ? Result : avformat_find_stream_info(context_, nullptr);
     }
 };

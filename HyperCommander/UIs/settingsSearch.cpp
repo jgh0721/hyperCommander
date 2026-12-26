@@ -200,6 +200,11 @@ void SettingsSearch::buildIndex()
             }
             Item.path_ = Path.join(tr(" › "));
             Item.aliases_ = aliases(Item.name_);
+            // 다른 페이지의 재생·음량 항목에는 오디오 도구 별칭을 붙이지 않는다.
+            if (Widget->objectName() == "hc.settings.audio.openInternally")
+                Item.aliases_.append(tr("오디오 미리 듣기"));
+            if (Widget->objectName() == "hc.settings.audio.normalize")
+                Item.aliases_.append(QStringList{tr("음량 평준화"), tr("노멀라이즈"), "normalize", "loudness"});
             Item.aliases_.append(Widget->property("hc.settings.aliases").toStringList());
             entries_.append(std::move(Item));
         }

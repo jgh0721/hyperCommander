@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/audio/audioMenuMigration.hpp"
 #include "UniqueLibs/ProductContants.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/quickFindSettings.hpp"
@@ -109,6 +110,65 @@ private slots:
         QVERIFY(Options["fileColorRules"].toObject()["groups"].toArray().isEmpty());
         QCOMPARE(Bytes(Path), Before);
     }
+    void normalizationSettings()
+    {
+        QTemporaryDir Temp;
+        const auto Path = ProfileConfig::FileName(Temp.path());
+        auto Audio = hc::defaults::AudioPreview();
+        const auto Load = [&] {
+            const QJsonObject Data{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")},
+                                   {"general", QJsonObject{{"audioPreview", Audio}}}};
+            return Write(Path, QJsonDocument(Data).toJson());
+        };
+        Audio["version"] = 3;
+        Audio["normalize"] = false;
+        Audio["normalizeMethod"] = "tagFirst";
+        Audio["normalizeTarget"] = -14;
+        Audio["normalizeScope"] = "album";
+        Audio["normalizeNetwork"] = false;
+        QVERIFY(Load());
+        Repository Valid(Temp.path());
+        Audio["version"] = 4;
+        QCOMPARE(Valid.Read(Section::General).toObject()["audioPreview"].toObject(), Audio);
+        Audio["normalize"] = "false";
+        Audio["normalizeNetwork"] = 1;
+        Audio["normalizeMethod"] = "tags";
+        Audio["normalizeScope"] = true;
+        for (auto Target : QJsonArray{-15, -14.5, "-18", false}) {
+            Audio["normalizeTarget"] = Target;
+            QVERIFY(Load());
+            Repository Invalid(Temp.path());
+            QCOMPARE(Invalid.Read(Section::General).toObject()["audioPreview"].toObject(), hc::defaults::AudioPreview());
+            for (const auto* Key : {"normalize", "normalizeMethod", "normalizeScope", "normalizeTarget", "normalizeNetwork"})
+                QVERIFY2(Invalid.Issues().contains(QString("general.audioPreview.") + Key), Key);
+        }
+    }
+    void audioMenuMigration()
+    {
+        const auto Old = QStringLiteral("오디오 미리 듣기");
+        const auto Name = QStringLiteral("오디오 도구");
+        QVERIFY(hc::defaults::MenuBarDefaults().contains(Name.toUtf8()));
+        for (const auto& Mode : QStringList{"stock", "edited", "moved", "deleted", "invalid"})
+        {
+            QTemporaryDir Temp;
+            Repository Settings(Temp.path());
+            const auto Path = hc::defaults::MenuBarFile(Temp.path());
+            const auto Document = [&](const QString& Label) {
+                QJsonArray Items;
+                if (Mode != "deleted") Items.append(QJsonObject{{"id", "audio"}, {"label", Label}, {"items", QJsonArray{}}});
+                const QJsonObject Menu{{"id", Mode == "moved" ? "file" : "tools"}, {"items", Items}};
+                return QJsonDocument(QJsonObject{{"menus", QJsonArray{Menu}}}).toJson();
+            };
+            const auto Before = Mode == "invalid" ? QByteArray("{") : Document(Mode == "edited" ? Old + " " : Old);
+            QVERIFY(Write(Path, Before));
+            hc::audio::MigrateAudioMenu(Path, Settings);
+            QCOMPARE(Bytes(Path), Mode == "stock" ? Document(Name) : Before);
+            QCOMPARE(Settings.Read(Section::General).toObject()["menuMigrations"].toArray().contains("audio-tools-label-1"), Mode != "invalid");
+            QVERIFY(Write(Path, Document(Old)));
+            hc::audio::MigrateAudioMenu(Path, Settings);
+            QCOMPARE(Bytes(Path), Document(Mode == "invalid" ? Name : Old));
+        }
+    }
     void audioPreviewMigratesDefaultExtensions_data()
     {
         QTest::addColumn<int>("Version");
@@ -120,6 +180,8 @@ private slots:
         const QString Custom = "flac,mp3";
         QTest::newRow("v1-default") << 1 << V1 << V3;
         QTest::newRow("v2-default") << 2 << V2 << V3;
+        QTest::newRow("v3-default") << 3 << V3 << V3;
+        QTest::newRow("v3-removed-cue") << 3 << V2 << V2;
         QTest::newRow("v1-custom") << 1 << Custom << Custom;
         QTest::newRow("v2-custom") << 2 << Custom << Custom;
         QTest::newRow("v2-removed-tak") << 2 << V1 << V1;
@@ -143,7 +205,12 @@ private slots:
         QVERIFY2(Settings.Writable(), qPrintable(Settings.Error()));
         auto General = Settings.Read(Section::General).toObject();
         auto Current = General["audioPreview"].toObject();
-        QCOMPARE(Current["version"].toInt(), 3);
+        QCOMPARE(Current["version"].toInt(), 4);
+        QCOMPARE(Current["normalize"], QJsonValue(true));
+        QCOMPARE(Current["normalizeNetwork"], QJsonValue(true));
+        QCOMPARE(Current["normalizeMethod"], QJsonValue("measure"));
+        QCOMPARE(Current["normalizeTarget"], QJsonValue(-16));
+        QCOMPARE(Current["normalizeScope"], QJsonValue("auto"));
         QCOMPARE(Current["volume"].toInt(), 45);
         QCOMPARE(Current["extensions"].toString(), Expected);
         // Restoring an older list after migration must not re-add TAK or CUE.

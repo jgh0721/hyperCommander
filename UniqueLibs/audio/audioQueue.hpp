@@ -84,6 +84,8 @@ namespace hc::audio
         std::shared_ptr<hc::storage::IContentSource>    source_;
         std::uint64_t                                   size_ = 0;
         std::optional<CueTrackInfo>                     cue_;
+        qint64                                          modifiedUtcMs_ = 0;
+        bool                                            network_ = false;
     };
 
     // 재생 시작 시점의 패널 화면 순서 스냅샷. order_는 재생 순서(무작위 반영)이고

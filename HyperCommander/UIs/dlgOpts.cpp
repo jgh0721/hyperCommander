@@ -110,7 +110,9 @@ void StyleSettingsHelp(QLabel* Label)
     const auto Apply = [Label] {
         Label->setFont(fm::style::pixelFont(QApplication::font(), 12));
         auto Palette = Label->palette();
-        Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(Label)[fm::style::Token::Fg3]);
+        const auto Color = fm::style::themeColorsFor(Label)[fm::style::Token::Fg3];
+        Palette.setColor(QPalette::Active, QPalette::WindowText, Color);
+        Palette.setColor(QPalette::Inactive, QPalette::WindowText, Color);
         Label->setPalette(Palette);
     };
     Label->setProperty("hc.settings.help", true);
@@ -122,6 +124,17 @@ void StyleSettingsHelp(QLabel* Label)
 // 상태 글자가 아닌 것. 페이지마다 따로 표시하지 않고 같은 규칙으로 모은다(시안 hc-50-settings-* 의 .help).
 void StyleSettingsHelpLabels(QWidget* Page)
 {
+    // 기본 테마는 Disabled 글자와 활성 도움말이 모두 Fg3이다. 이름과 설명을 같은 농도로 낮춘다.
+    const auto ApplyDisabled = [Page] {
+        const auto& Colors = fm::style::themeColorsFor(Page);
+        auto Color = Colors.toPalette().color(QPalette::Disabled, QPalette::WindowText);
+        if (Color == Colors[fm::style::Token::Fg3]) Color.setAlphaF(0.5);
+        auto Palette = Page->palette();
+        Palette.setColor(QPalette::Disabled, QPalette::WindowText, Color);
+        Page->setPalette(Palette);
+    };
+    ApplyDisabled();
+    QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Page, ApplyDisabled);
     for (auto* Label : Page->findChildren<QLabel*>()) {
         if (!Label->wordWrap() || Label->buddy() || Label->property("hc.settings.help").isValid()) continue;
         if (Label->testAttribute(Qt::WA_SetPalette) || !Label->styleSheet().isEmpty() || Label->openExternalLinks()) continue;
@@ -1965,7 +1978,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
         {tr("도구"), nullptr}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
-        {tr("오디오 미리 듣기"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
+        {tr("오디오 도구"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
         {tr("확장 · 고급"), nullptr},

@@ -4,6 +4,7 @@
 #include "media/mediaDialog.hpp"
 #include "media/mediaJob.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/audio/audioMenuMigration.hpp"
 #include "commonLibs/remote/path/location.hpp"
 #include "UniqueLibs/remote/locationMime.hpp"
 #include "UniqueLibs/document/imageUpscaleRuntime.hpp"
@@ -1606,6 +1607,8 @@ bool CommandUiBridge::StartAudioPreview(CmpPanel* Panel, const QModelIndex& Inde
         hc::audio::AudioTrack Track;
         Track.name_ = Name; Track.path_ = Model->GetFileFullPath(Source); Track.key_ = hc::workspace::SelectionKey(Entry);
         Track.size_ = Entry.size_;
+        Track.modifiedUtcMs_ = Entry.modifiedUtcMs_;
+        Track.network_ = Entry.locator_.kind_ == LocatorKind::Smb || hc::remote::panel::IsRemote(Entry.locator_);
         const auto Cut = std::max(Track.path_.lastIndexOf('\\'), Track.path_.lastIndexOf('/'));
         Track.folder_ = Cut > 0 ? Track.path_.left(Cut) : Model->GetCurrentPathWithRoot();
         if (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) Track.localPath_ = QString::fromStdString(Entry.locator_.root_);
@@ -2774,6 +2777,7 @@ void CommandUiBridge::createCommandUi()
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-tools-1","convert","\"hc.media.convert\"");
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
+    hc::audio::MigrateAudioMenu(MenuPath, hc::settings::AppSettings());
     MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
     MigrateMenuItem(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
     userMenu_ = new hc::ui::UserMenu(Window->findChild<QMenuBar*>("menubar"), MenuPath, BuiltInMenu, actions_, Sections,

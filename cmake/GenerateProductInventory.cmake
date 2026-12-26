@@ -166,6 +166,7 @@ if(CONFIG STREQUAL "Release" AND NOT "Qt6Network.dll" IN_LIST FILES)
     message(FATAL_ERROR "Missing Qt6Network.dll")
 endif()
 foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE Licenses/lz4/LICENSE
+        Licenses/libebur128/COPYING Licenses/libebur128/queue.h
         Licenses/lama-manga/LICENSE.txt Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
         Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt)
     if(NOT REQUIRED IN_LIST FILES)

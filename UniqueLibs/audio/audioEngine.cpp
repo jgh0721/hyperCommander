@@ -27,9 +27,14 @@
 #include <QMediaPlayer>
 #include <QUrl>
 #include <QtMultimedia/qtaudio.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 
+#ifdef DECLARE_CMNLIBSV2_NAMESPACE
 DECLARE_CMNLIBSV2_NAMESPACE
+#endif
 
 namespace hc::audio
 {
@@ -84,11 +89,17 @@ namespace hc::audio
             void SetVolume( int Percent ) override
             {
                 volume_ = std::clamp( Percent, 0, 100 );
-                if( output_ ) output_->setVolume( QtAudio::convertVolume( volume_ / 100.0f, QtAudio::LogarithmicVolumeScale, QtAudio::LinearVolumeScale ) );
+                updateVolume();
             }
+            void SetGain( double GainDb ) override { gainDb_ = GainDb; updateVolume(); }
             void SetMuted( bool Muted ) override { muted_ = Muted; if( output_ ) output_->setMuted( Muted ); }
 
         private:
+            void updateVolume()
+            {
+                if( output_ ) output_->setVolume( float( PlaybackVolume( volume_, gainDb_ ).volume_ ) );
+            }
+
             qint64 trackDuration( qint64 SourceDuration ) const
             {
                 const auto End = endMs_ < 0 ? SourceDuration : SourceDuration > 0 ? std::min( endMs_, SourceDuration ) : endMs_;
@@ -182,6 +193,7 @@ namespace hc::audio
             QMediaDevices*      devices_ = nullptr;
             QString             unavailable_;
             int                 volume_ = 70;
+            double              gainDb_ = 0;
             bool                muted_ = false;
             bool                attempted_ = false;
             bool                stopping_ = false;
@@ -190,6 +202,12 @@ namespace hc::audio
             quint64             sourceGeneration_ = 0;
             qint64              beginMs_ = 0, endMs_ = -1;
         };
+    }
+
+    VolumeResult PlaybackVolume( int Percent, double GainDb )
+    {
+        const auto Linear = QtAudio::convertVolume( Percent / 100.0f, QtAudio::LogarithmicVolumeScale, QtAudio::LinearVolumeScale );
+        return AppliedVolume( Linear, GainDb );
     }
 
     bool PreloadFfmpeg( QString* Error )

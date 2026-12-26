@@ -221,6 +221,7 @@ set(PROJECT_UI_SRC
         UIs/audioTitleWidget.hpp
         UIs/audioPopover.cpp
         UIs/audioPopover.hpp
+        UIs/audioSettingsPage.cpp
         UIs/audioSettingsPage.hpp
         UniqueLibs/uiComboBoxWidget.cpp
         UniqueLibs/uiComboBoxWidget.hpp
@@ -479,6 +480,11 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/solMultiLang_Defs.hpp
         ../UniqueLibs/solTCPluginMgr.cpp
         ../UniqueLibs/solTCPluginMgr.hpp
+        ../UniqueLibs/audio/loudness.hpp
+        ../UniqueLibs/audio/loudnessMeter.cpp
+        ../UniqueLibs/audio/loudnessMeter.hpp
+        ../UniqueLibs/audio/loudnessStore.cpp
+        ../UniqueLibs/audio/loudnessStore.hpp
         ../UniqueLibs/audio/audioQueue.hpp
         ../UniqueLibs/audio/audioEngine.cpp
         ../UniqueLibs/audio/audioEngine.hpp
@@ -526,7 +532,8 @@ if(HC_TAG_TMDB)
     set_source_files_properties("${HC_TAG_TMDB_LOGO}" PROPERTIES QT_RESOURCE_ALIAS "tmdb-logo")
     qt_add_resources(HyperCommander tmdb_credit PREFIX "/tag" FILES "${HC_TAG_TMDB_LOGO}")
 endif()
-target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter hc_tag_fingerprint)
+add_subdirectory("${PROJECT_SOURCE_DIR}/externalLibs/libebur128" "${CMAKE_CURRENT_BINARY_DIR}/libebur128")
+target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter hc_tag_fingerprint hc_media_ffmpeg hc_ebur128)
 
 # Export the actual target inputs so the legacy VS project can be checked for drift.
 set(HC_SOURCE_INVENTORY "")
@@ -597,6 +604,10 @@ target_link_libraries(HyperCommander
 
 # Keep the application executable immediately runnable from its build directory.
 add_custom_command(TARGET HyperCommander POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:HyperCommander>/Licenses/libebur128"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/externalLibs/libebur128/COPYING" "${PROJECT_SOURCE_DIR}/externalLibs/libebur128/queue/sys/queue.h"
+        "$<TARGET_FILE_DIR:HyperCommander>/Licenses/libebur128/"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:HyperCommander>/Licenses/Lua"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${PROJECT_SOURCE_DIR}/commonLibs/scripting/ThirdPartyNotices.txt"

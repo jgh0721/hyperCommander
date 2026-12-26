@@ -1606,7 +1606,12 @@ namespace hc::defaults
     // 제목표시줄 오디오 미리 듣기. 확장자 목록은 audioQueue.hpp의 기본값과 같다.
     inline QJsonObject AudioPreview()
     {
-        return { { "version", 3 },
+        return { { "version", 4 },
+                 { "normalize",               true },
+                 { "normalizeMethod",         "measure" },
+                 { "normalizeTarget",         -16 },
+                 { "normalizeScope",          "auto" },
+                 { "normalizeNetwork",        true },
                  { "extensions",              "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff,tak,cue" },
                  { "volume",                  70 },
                  { "muted",                   false },
@@ -1619,13 +1624,15 @@ namespace hc::defaults
     inline QJsonObject MigrateAudioPreview(QJsonObject Audio)
     {
         const auto Version = Audio.value("version").toInt(1);
-        if (Audio.isEmpty() || Version < 1 || Version > 2) return Audio;
+        if (Audio.isEmpty() || Version < 1 || Version > 3) return Audio;
         // 기존 기본 목록을 저장한 프로필에는 새 형식을 추가하고 사용자 편집 목록은 보존한다.
         const auto Defaults = AudioPreview();
         const auto Extensions = Audio.value("extensions").toString();
         const auto Previous = QStringLiteral("mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff");
-        if ((Version == 1 && Extensions == Previous) || Extensions == Previous + QStringLiteral(",tak"))
+        if ((Version == 1 && Extensions == Previous) || (Version <= 2 && Extensions == Previous + QStringLiteral(",tak")))
             Audio["extensions"] = Defaults["extensions"];
+        for (const auto* Key : {"normalize", "normalizeMethod", "normalizeTarget", "normalizeScope", "normalizeNetwork"})
+            if (!Audio.contains(Key)) Audio[Key] = Defaults[Key];
         Audio["version"] = Defaults["version"];
         return Audio;
     }
@@ -2443,7 +2450,7 @@ namespace hc::defaults
             "        },\n"
             "        {\n"
             "          \"id\": \"audio\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "오디오 미리 듣기") "\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "오디오 도구") "\",\n"
             "          \"items\": [\n"
             "            {\n"
             "              \"id\": \"audioPlayPause\",\n"

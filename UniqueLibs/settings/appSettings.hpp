@@ -399,8 +399,15 @@ protected:
                 if (!Audio[Key].isDouble() || Value < Low || Value > High || Value != double(qint64(Value))) { Audio[Key] = hc::defaults::DefaultValue("general/audioPreview/" + QString(Key)); Report(QString("general.audioPreview.") + Key); }
             };
             Whole("volume", 0, 100); Whole("materializeLimitMiB", 16, 8192);
-            for (const auto* Key : {"muted", "autoNext", "shuffle"})
+            for (const auto* Key : {"muted", "autoNext", "shuffle", "normalize", "normalizeNetwork"})
                 if (!Audio[Key].isBool()) { Audio[Key] = hc::defaults::DefaultValue("general/audioPreview/" + QString(Key)); Report(QString("general.audioPreview.") + Key); }
+            const auto RepairAudio = [&](const QString& Key) {
+                Audio[Key] = hc::defaults::AudioPreview()[Key];
+                Report("general.audioPreview." + Key);
+            };
+            if (!QStringList{"measure", "tagFirst", "tagOnly"}.contains(Audio["normalizeMethod"].toString())) RepairAudio("normalizeMethod");
+            if (!QStringList{"auto", "track", "album"}.contains(Audio["normalizeScope"].toString())) RepairAudio("normalizeScope");
+            if (!QJsonArray{-18, -16, -14}.contains(Audio["normalizeTarget"])) RepairAudio("normalizeTarget");
             // 나중에 더한 값이라 없으면 기본(켬)을 쓴다.
             if (Audio.contains("animateNowPlaying") && !Audio["animateNowPlaying"].isBool()) { Audio["animateNowPlaying"] = hc::defaults::DefaultValue("general/audioPreview/animateNowPlaying"); Report("general.audioPreview.animateNowPlaying"); }
             if (!QStringList{"off", "folder", "one"}.contains(Audio["repeat"].toString())) { Audio["repeat"] = hc::defaults::DefaultValue("general/audioPreview/repeat"); Report("general.audioPreview.repeat"); }

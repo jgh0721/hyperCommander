@@ -1113,13 +1113,17 @@ set_tests_properties(hc.file_rules PROPERTIES TIMEOUT 60)
 hc_enable_qt_deployment(hc_file_rule_tests TEST PLUGINS)
 add_dependencies(hc_check hc_file_rule_tests)
 
-qt_add_executable(hc_audio_tests tstAudio.cpp)
-target_include_directories(hc_audio_tests PRIVATE "${PROJECT_SOURCE_DIR}")
-target_link_libraries(hc_audio_tests PRIVATE Qt6::Test Qt6::Core)
+qt_add_executable(hc_audio_tests tstAudio.cpp
+    ../UniqueLibs/audio/audioEngine.cpp ../UniqueLibs/audio/audioSession.cpp ../UniqueLibs/nativeMaterializer.cpp
+    ../commonLibs/operations/jobScheduler.cpp
+    ../UniqueLibs/audio/loudnessMeter.cpp ../UniqueLibs/audio/loudnessStore.cpp)
+target_include_directories(hc_audio_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/UniqueLibs/media"
+    "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")
+target_link_libraries(hc_audio_tests PRIVATE Qt6::Test Qt6::Core Qt6::Sql Qt6::Multimedia Qt6::Concurrent hc_sqlite_runtime hc_media_converter hc_media_ffmpeg hc_ebur128)
 target_compile_options(hc_audio_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 add_test(NAME hc.audio COMMAND hc_audio_tests)
-set_tests_properties(hc.audio PROPERTIES TIMEOUT 30)
-hc_enable_qt_deployment(hc_audio_tests TEST)
+set_tests_properties(hc.audio PROPERTIES TIMEOUT 120)
+hc_enable_qt_deployment(hc_audio_tests TEST PLUGINS)
 add_dependencies(hc_check hc_audio_tests hc_media_tests)
 
 option(HC_FULL_DPR_TESTS "Repeat the complete document suites at every DPR" OFF)

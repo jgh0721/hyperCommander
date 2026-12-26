@@ -3,8 +3,10 @@
 /// 고유 라이브러리
 #include "audioEngine.hpp"
 #include "audioQueue.hpp"
+#include "loudnessMeter.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QElapsedTimer>
 #include <QObject>
 #include <QTimer>
 #include <functional>
@@ -15,6 +17,7 @@ namespace hc::storage { struct EntrySnapshot; class IMaterializer; class IMateri
 
 namespace hc::audio
 {
+    class GainProbe;
     enum class SessionState { Idle, Resolving, Loading, Playing, Paused, Failed };
 
     // 제목표시줄 미리 듣기의 재생 상태. UI를 모르며 위젯·팝오버·명령·패널 표시는
@@ -24,7 +27,8 @@ namespace hc::audio
         Q_OBJECT
     public:
         using EngineFactory = std::function<std::unique_ptr<IAudioEngine>()>;
-        explicit AudioSession( QObject* Parent, EngineFactory Factory = {} );
+        using Meter = std::function<decltype( MeasureLoudness )>;
+        explicit AudioSession( QObject* Parent, EngineFactory Factory = {}, Meter Measure = MeasureLoudness );
         ~AudioSession() override;
 
         // 재생 엔진을 쓸 수 있는지. 처음 부를 때 FFmpeg와 백엔드를 올린다.
@@ -40,6 +44,17 @@ namespace hc::audio
         void                        Seek( qint64 PositionMs );
         void                        SeekBy( qint64 DeltaMs );
         void                        SetVolume( int Percent );
+        void                        SetNormalize( bool Enabled );
+        const NormalizeSettings&    Normalization() const { return normalization_; }
+        GainDecision                Gain() const { return gain_; }
+        VolumeResult                AppliedGain() const { return PlaybackVolume( muted_ ? 0 : volume_, appliedDb_ ); }
+        // 출력이 없을 때는 상한 표시 없이 곡에 정해진 보정량을 보여 준다.
+        VolumeResult                DisplayGain() const
+        {
+            auto Result = PlaybackVolume( muted_ ? 0 : volume_, gain_.gainDb_ );
+            if( muted_ || !volume_ ) Result.gainDb_ = gain_.gainDb_;
+            return Result;
+        }
         void                        SetMuted( bool Muted );
         void                        SetRepeat( RepeatMode Mode );
         void                        SetShuffle( bool Enabled );
@@ -47,6 +62,7 @@ namespace hc::audio
         // 삭제·이동·이름 변경 대상에 재생 중 파일(또는 그 상위 폴더)이 있으면 정지한다(계획 D05).
         using PlaybackLease = std::function<std::shared_ptr<void>(const QString&)>;
         void SetPlaybackLease(PlaybackLease Lease) { playbackLease_ = std::move(Lease); }
+        // 다음 곡 측정만 취소했으면 false, 현재 재생까지 멈췄으면 true.
         bool                        ReleaseIfTarget( const QStringList& Paths );
         // 강제 종료로 남은 임시 파일을 지운다. 세션 생성 직후 백그라운드에서 한 번 부른다.
         void                        RecoverTemporaryFiles();
@@ -85,6 +101,13 @@ namespace hc::audio
         void                        openCurrent();
         void                        resolveCue( const AudioTrack& Sheet );
         void                        playLocal( const QString& Path );
+        void                        refreshGain();
+        void                        applyGain( GainDecision Decision );
+        void                        advanceGain();
+        void                        startProbe( qsizetype Index, bool Prefetch );
+        void                        schedulePrefetch();
+        void                        prefetch();
+        void                        cancelProbes();
         void                        finishTrack();
         void                        fail( ErrorKind Kind, const QString& Detail );
         void                        setState( SessionState State );
@@ -95,6 +118,18 @@ namespace hc::audio
 
         PlaybackLease playbackLease_;
         std::shared_ptr<void> reading_;
+        Meter                       measure_;
+        NormalizeSettings           normalization_;
+        GainDecision                gain_, fallback_;
+        QString                     openedPath_;
+        bool                        playPending_ = false;
+        QElapsedTimer               gainElapsed_;
+        QTimer                      gainTimer_, prefetchTimer_, rampTimer_;
+        double                      appliedDb_ = 0;
+        bool                        prefetchDue_ = false;
+        std::vector<GainProbe*>     probes_;
+        GainProbe*                  currentProbe_ = nullptr;
+        GainProbe*                  prefetchProbe_ = nullptr;
         EngineFactory               factory_;
         std::unique_ptr<IAudioEngine> engine_;
         bool                        engineChecked_ = false;

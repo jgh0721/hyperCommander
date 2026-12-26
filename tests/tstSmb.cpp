@@ -159,6 +159,10 @@
 #include "commandMgr.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
 #include "UniqueLibs/audio/audioSession.hpp"
+#include "UniqueLibs/audio/loudnessStore.hpp"
+#include "UIs/audioSettingsPage.hpp"
+#include "UIs/audioPopover.hpp"
+#include <fmwidgets/Switch.h>
 #include "HyperCommander/UIs/audioTitleWidget.hpp"
 #include <QStyleOptionSlider>
 #include "UniqueLibs/system/systemCommands.hpp"
@@ -643,6 +647,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "driveListOrderUi"
                 || (QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragUi" || QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragNativeFormatsUi")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "fileDropUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "audioNormalizationUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "mediaMenuSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "contextMenuUi"
                   || QString::fromLatin1(QTest::currentTestFunction()) == "backgroundMetadataNavigationUi"
@@ -2077,6 +2082,345 @@ private slots:
         QTRY_VERIFY(Left->SystemView() && Left->SystemView()->ViewKind() == CSystemView::Kind::Services);
     }
 
+    void audioNormalizationUi()
+    {
+        using namespace hc::audio;
+        using ThemeManager = fm::style::ThemeManager;
+        auto& Theme = ThemeManager::instance();
+        auto& Settings = hc::settings::AppSettings();
+        const auto Before = Settings.Object();
+        const auto Scheme = Theme.scheme();
+        const auto Restore = qScopeGuard( [&] { Settings.Replace( Before ); Theme.setScheme( Scheme ); } );
+        const auto Output = qEnvironmentVariable( "HC_AUDIO_SHOTS" );
+        const bool Dark = qEnvironmentVariableIsSet( "HC_AUDIO_DARK" );
+        const auto Style = Dark ? ThemeManager::Scheme::Dark : ThemeManager::Scheme::Light;
+        Theme.setScheme( Style );
+        const auto Shot = [&]( QWidget* Widget, const QString& Name, QWidget* Overlay = nullptr ) {
+            if( Output.isEmpty() ) return true;
+            QCoreApplication::processEvents();
+            const auto Suffix = QString( "-%1-%2.png" ).arg( Dark ? "dark" : "light" ).arg( qRound( 100 * Widget->devicePixelRatioF() ) );
+            auto Image = Widget->grab();
+            if( Overlay )
+            {
+                QPainter Painter( &Image );
+                Painter.drawPixmap( Widget->mapFromGlobal( Overlay->mapToGlobal( QPoint() ) ), Overlay->grab() );
+            }
+            return Image.save( QDir( Output ).filePath( Name + Suffix ) );
+        };
+        const auto General = hc::settings::Section::General;
+        auto Preferences = Settings.Read( General ).toObject();
+        auto Values = hc::defaults::AudioPreview();
+        Preferences["audioPreview"] = Values;
+        Preferences["themeMode"] = Dark ? "dark" : "light";
+        QVERIFY( Settings.Put( General, Preferences ) );
+        const LoudnessStore Store;
+        QVERIFY( Store.Clear() );
+        QVERIFY( Store.Put( "fixture", 0, -1, 1024, 42, { -19, false } ) );
+        {
+            QMainOpts Dialog( main_ );
+            Dialog.show();
+            QCoreApplication::processEvents();
+            Dialog.resize( 1312, 848 );
+            QVERIFY( selectSettingsPage( Dialog, "오디오 도구" ) );
+            auto* Page = Dialog.findChild<hc::ui::AudioSettingsPage*>();
+            QVERIFY( Page );
+            auto* On = Page->findChild<fm::ui::Switch*>( "hc.settings.audio.normalize" );
+            auto* Method = Page->findChild<QComboBox*>( "hc.settings.audio.normalizeMethod" );
+            auto* Target = Page->findChild<fm::ui::SegmentedControl*>( "hc.settings.audio.normalizeTarget" );
+            auto* Scope = Page->findChild<fm::ui::SegmentedControl*>( "hc.settings.audio.normalizeScope" );
+            auto* Net = Page->findChild<QCheckBox*>( "hc.settings.audio.normalizeNetwork" );
+            auto* Count = Page->findChild<QLabel*>( "hc.settings.audio.historyCount" );
+            auto* Clear = Page->findChild<QPushButton*>( "hc.settings.audio.clearHistory" );
+            auto* Scroll = Page->findChild<QScrollArea*>( "hc.settings.audio.scroll" );
+            auto* Card = Page->findChild<QWidget*>( "hc.settings.audio.normalization" );
+            QVERIFY( On && Method && Target && Scope && Net && Count && Clear && Scroll && Card );
+            QTRY_VERIFY( Clear->isEnabled() );
+            QCOMPARE( Count->text(), QString( "1곡" ) );
+            QCOMPARE( On->accessibleName(), QString( "음량 평준화" ) );
+            for( auto* Group : { Target, Scope } )
+            {
+                const auto Buttons = Group->findChildren<QPushButton*>();
+                QCOMPARE( Buttons.size(), 3 );
+                for( auto* Button : Buttons )
+                    QVERIFY( Button->accessibleName().contains( Group->accessibleName() ) && Button->accessibleName().contains( Button->text() ) );
+            }
+            const auto Aligned = [&] {
+                const int X = Method->mapTo( Card, QPoint() ).x();
+                return Target->mapTo( Card, QPoint() ).x() == X && Scope->mapTo( Card, QPoint() ).x() == X
+                    && Net->mapTo( Card, QPoint() ).x() == X && Count->mapTo( Card, QPoint() ).x() == X;
+            };
+            QVERIFY( Aligned() );
+            QCOMPARE( Page->Save( Values ), Values );
+            QVERIFY( On->isChecked() && Method->isEnabled() && Target->isEnabled() && Net->isChecked() && Net->isEnabled() );
+            QCOMPARE( Method->currentText(), QString( "항상 직접 측정" ) );
+            QVERIFY( !Scope->isEnabled() && Scope->currentIndex() == 1 );
+            qInfo() << "audio page" << Page->font() << Dialog.size() << Card->geometry() << Scroll->horizontalScrollBar()->maximum();
+            QVERIFY( Shot( &Dialog, "Main" ) );
+            QVERIFY( Shot( Card, "Card-default" ) );
+            if( !Output.isEmpty() )
+            {
+                Dialog.resize( 1312, 1184 );
+                QVERIFY( Shot( &Dialog, "SettingsFull" ) );
+                Dialog.resize( 1312, 848 );
+                Method->showPopup();
+                QCoreApplication::processEvents();
+                QVERIFY( Shot( &Dialog, "Methods", Method->view()->window() ) );
+                Method->hidePopup();
+            }
+            QWheelEvent Wheel( QPointF(), QPointF(), QPoint(), QPoint( 0, 120 ), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false );
+            QApplication::sendEvent( Method, &Wheel );
+            QCOMPARE( Method->currentIndex(), 2 );
+            On->click();
+            QVERIFY( !Method->isEnabled() && !Target->isEnabled() && !Scope->isEnabled() && !Net->isEnabled() );
+            QVERIFY( Clear->isEnabled() && !Page->Save( Values )["normalize"].toBool() );
+            QVERIFY( Shot( Card, "Card-off" ) );
+            On->click();
+            Method->setCurrentIndex( 1 );
+            Target->setCurrentIndex( 0 );
+            Scope->setCurrentIndex( 2 );
+            QVERIFY( Scope->isEnabled() && !Net->isEnabled() && Net->isChecked() );
+            const auto Draft = Page->Save( Values );
+            QCOMPARE( Draft["normalizeScope"].toString(), QString( "album" ) );
+            QCOMPARE( Draft["normalizeTarget"].toInt(), -18 );
+            QCOMPARE( Draft["normalizeMethod"].toString(), QString( "tagOnly" ) );
+            QVERIFY( Draft["normalizeNetwork"].toBool() );
+            QVERIFY( Shot( Card, "Card-only" ) );
+            Method->setCurrentIndex( 2 );
+            QCOMPARE( Scope->currentIndex(), 1 );
+            QVERIFY( !Scope->isEnabled() && Net->isChecked() );
+            const auto Measured = Page->Save( Values );
+            QCOMPARE( Measured["normalizeScope"].toString(), QString( "album" ) );
+            Page->Load( Measured, true );
+            Method->setCurrentIndex( 0 );
+            QCOMPARE( Scope->currentIndex(), 2 );
+            QVERIFY( Net->isEnabled() && Net->isChecked() );
+            Net->click();
+            Target->setCurrentIndex( 2 );
+            Scope->setCurrentIndex( 0 );
+            const auto Custom = Page->Save( Values );
+            Page->Load( Custom, true );
+            QCOMPARE( Page->Save( Custom ), Custom );
+            QVERIFY( !Custom["normalizeNetwork"].toBool() && Page->OpenInternally() );
+            QCOMPARE( Custom["normalizeTarget"].toInt(), -14 );
+            QVERIFY( Shot( Card, "Card-first" ) );
+            Dialog.resize( Dialog.minimumSize().expandedTo( Dialog.minimumSizeHint() ) );
+            QCoreApplication::processEvents();
+            qInfo() << "minimum" << Dialog.size() << Card->geometry() << Scroll->horizontalScrollBar()->maximum();
+            QCOMPARE( Scroll->horizontalScrollBar()->maximum(), 0 );
+            QVERIFY( Shot( &Dialog, "Narrow" ) );
+            Dialog.resize( Dialog.width(), 848 );
+            QCoreApplication::processEvents();
+            Scroll->verticalScrollBar()->setValue( Card->y() );
+            QVERIFY( Shot( &Dialog, "Narrow-card" ) );
+            auto* Extensions = Page->findChild<QLineEdit*>( "hc.settings.audio.extensions" );
+            auto* Limit = Page->findChild<QSpinBox*>( "hc.settings.audio.materializeLimit" );
+            QVERIFY( Extensions && Limit );
+            const auto CheckBoundary = [&] {
+                const auto Original = Dialog.size();
+                if( Card->width() >= 610 ) return;
+                for( int Width : { 609, 610, 611, 609 } )
+                {
+                    Dialog.resize( Dialog.width() + Width - Card->width(), Dialog.height() );
+                    QCoreApplication::processEvents();
+                    QTRY_COMPARE( Card->width(), Width );
+                    QTRY_VERIFY( Aligned() );
+                    const int X = Width < 610 ? 17 : 193;
+                    QTRY_COMPARE( Method->mapTo( Card, QPoint() ).x(), X );
+                    QCOMPARE( Extensions->x(), X );
+                    QCOMPARE( Limit->x(), X );
+                    QCOMPARE( Scroll->horizontalScrollBar()->maximum(), 0 );
+                }
+                Dialog.resize( Original );
+                QCoreApplication::processEvents();
+            };
+            CheckBoundary();
+            QVERIFY( Aligned() );
+            // 화면 글꼴이 커져도 최소 폭에서 선택 단추와 안내가 가로로 밀리지 않는다.
+            const auto Font = QApplication::font();
+            const int Pixels = Theme.uiFontPx();
+            auto Large = Font;
+            Large.setPixelSize( 19 );
+            QApplication::setFont( Large );
+            Theme.setUiFontPx( 19 );
+            QCoreApplication::processEvents();
+            const int Overflow = Scroll->horizontalScrollBar()->maximum();
+            Scroll->verticalScrollBar()->setValue( Card->y() );
+            const bool Saved = Shot( &Dialog, "Large-font" );
+            CheckBoundary();
+            QVERIFY( Aligned() );
+            QApplication::setFont( Font );
+            Theme.setUiFontPx( Pixels );
+            QCOMPARE( Overflow, 0 );
+            QVERIFY( Saved );
+            Dialog.resize( 1312, 848 );
+            QCoreApplication::processEvents();
+            QVERIFY( Aligned() );
+            On->click();
+            Scroll->ensureWidgetVisible( Clear );
+            Clear->setFocus();
+            QCOMPARE( Dialog.focusWidget(), Clear );
+            const int BeforeClear = Clear->x();
+            Clear->click();
+            QTRY_COMPARE( Count->text(), QString( "기록 없음" ) );
+            QVERIFY( !Clear->isEnabled() && Store.Count() == 0 );
+            QCOMPARE( Dialog.focusWidget(), Count );
+            QCOMPARE( Clear->x(), BeforeClear );
+            Page->Load( Values, false );
+            QVERIFY( Shot( Card, "Card-empty" ) );
+            Page->Load( Custom, true );
+            Scroll->verticalScrollBar()->setValue( 0 );
+            auto* Find = Dialog.findChild<QLineEdit*>( "hc.settings.search" );
+            auto* Hits = Dialog.findChild<QListWidget*>( "hc.settings.hits" );
+            QVERIFY( Find && Hits );
+            for( const auto* Query : { "오디오 미리 듣기", "미리 듣기", "음량 평준화", "평준화", "노멀라이즈", "ReplayGain", "LUFS", "normalize", "loudness" } )
+            {
+                Find->setText( Query );
+                bool Found = false;
+                for( int I = 0; I < Hits->count(); ++I )
+                    Found |= Hits->item( I )->data( fm::ui::SettingsDelegate::Path ).toString().startsWith( "오디오 도구" );
+                QVERIFY2( Found, Query );
+                if( QString( Query ) == "평준화" || QString( Query ) == "미리 듣기" )
+                    QVERIFY( Shot( &Dialog, QString( Query ) == "평준화" ? "Search-normalize" : "Search-preview" ) );
+            }
+            Dialog.reject();
+        }
+        QCOMPARE( Settings.Read( General ).toObject()["audioPreview"].toObject(), Values );
+        QCOMPARE( Store.Count(), 0 );
+        Theme.setScheme( Style );
+        if( !Output.isEmpty() )
+        {
+            auto* Bar = main_->findChild<QMenuBar*>( "menubar" );
+            QVERIFY( Bar );
+            QMenu* Tools = nullptr;
+            QAction* Audio = nullptr;
+            for( auto* Item : Bar->actions() )
+                if( auto* Menu = Item->menu() )
+                    for( auto* Action : Menu->actions() )
+                        if( Action->menu() && Action->text().contains( "오디오 도구" ) ) { Tools = Menu; Audio = Action; }
+            QVERIFY( Tools && Audio );
+            Tools->popup( QPoint( 100, 100 ) );
+            Tools->setActiveAction( Audio );
+            Audio->menu()->popup( QPoint( 450, 100 ) );
+            QVERIFY( Shot( Tools, "ToolsMenu" ) );
+            QVERIFY( Shot( Audio->menu(), "ToolsAudio" ) );
+            Audio->menu()->hide();
+            Tools->hide();
+        }
+
+        class Engine final : public IAudioEngine
+        {
+        public:
+            bool IsAvailable() override { return true; }
+            QString UnavailableReason() const override { return {}; }
+            void Open( const QString&, qint64, qint64 ) override
+            {
+                AudioMetadata Metadata;
+                Metadata.codec_ = "FLAC";
+                Metadata.bitRate_ = 903000;
+                emit sigMetadataChanged( Metadata );
+                emit sigDurationChanged( 242000 );
+                emit sigPositionChanged( 92000 );
+            }
+            void Play() override { emit sigStateChanged( EngineState::Playing ); }
+            void Pause() override { emit sigStateChanged( EngineState::Paused ); }
+            void Stop() override {}
+            void Seek( qint64 ) override {}
+            void SetGain( double ) override {}
+            void SetVolume( int ) override {}
+            void SetMuted( bool ) override {}
+        };
+        QTemporaryDir Dir;
+        QVERIFY( Dir.isValid() );
+        // FFmpeg가 헤더에서 읽을 FLAC STREAMINFO와 Vorbis 주석만 만든다. 재생과 측정은 가짜 엔진으로 한다.
+        QFile Tags( Dir.filePath( "tagged.flac" ) );
+        QVERIFY( Tags.open( QIODevice::WriteOnly ) );
+        Tags.write( QByteArray::fromHex( "664c614300000022100010000000000000000ac442f000000000" ) + QByteArray( 16, 0 ) );
+        QByteArray Comments;
+        QDataStream Stream( &Comments, QIODevice::WriteOnly );
+        Stream.setByteOrder( QDataStream::LittleEndian );
+        Stream << quint32( 0 ) << quint32( 2 ) << QByteArray( "REPLAYGAIN_TRACK_GAIN=-6.5 dB" ) << QByteArray( "REPLAYGAIN_ALBUM_GAIN=-7.1 dB" );
+        Tags.write( QByteArray::fromHex( "840000" ) + char( Comments.size() ) + Comments );
+        Tags.close();
+        QFile Plain( Dir.filePath( "untagged.wav" ) );
+        QVERIFY( Plain.open( QIODevice::WriteOnly ) );
+        Plain.write( AudioWave( 500 ) );
+        Plain.close();
+        const auto Check = [&]( const QString& Name, GainSource Source, double Lufs, const QString& Expected ) {
+            const bool Tagged = Source == GainSource::TagTrack || Source == GainSource::TagAlbum;
+            Values["normalizeMethod"] = Tagged || Source == GainSource::NoTag ? "tagOnly" : "measure";
+            Values["normalizeScope"] = Source == GainSource::TagAlbum ? "album" : "track";
+            Values["normalizeNetwork"] = Source != GainSource::NetworkSkipped;
+            Preferences["audioPreview"] = Values;
+            QVERIFY( Settings.Put( General, Preferences ) );
+            QVERIFY( Store.Clear() );
+            AudioSession Session( nullptr, [] { return std::make_unique<Engine>(); },
+                [=]( const QString&, qint64, qint64, MeasureMode, std::stop_token Stop, const MeasureOptions& ) {
+                    if( Source == GainSource::Pending )
+                        while( !Stop.stop_requested() ) QThread::msleep( 5 );
+                    return LoudnessResult{ Source != GainSource::Failed, false, Lufs, Source == GainSource::Estimated };
+                } );
+            std::vector<AudioTrack> Tracks;
+            for( const auto* Title : { "첫눈 오는 거리", "강변 산책", "늦은 오후", "창가의 불빛", "먼 길", "새벽 열차", "돌아오는 길" } )
+            {
+                AudioTrack Track;
+                Track.name_ = QString( Title ) + ".flac";
+                Track.folder_ = "D:/음악/겨울 모음";
+                Track.localPath_ = Track.path_ = Tagged ? Tags.fileName() : Plain.fileName();
+                Track.size_ = 27682406;
+                Track.network_ = Source == GainSource::NetworkSkipped || Source == GainSource::Estimated;
+                Tracks.push_back( Track );
+            }
+            hc::ui::AudioPopover Popup( &Session, main_ );
+            auto* Gain = Popup.findChild<QLabel*>( "hc.audio.popover.gain" );
+            auto* Toggle = Popup.findChild<fm::ui::Switch*>( "hc.audio.popover.normalize" );
+            QVERIFY( Gain && Toggle );
+            QCOMPARE( Toggle->accessibleName(), QString( "음량 평준화" ) );
+            Session.Start( std::move( Tracks ), 1 );
+            QCOMPARE( Gain->text(), QString( "재는 중" ) );
+            Popup.ShowBelow( main_ );
+            // 캡처에 마우스를 올린 행의 바탕이 섞이지 않게 커서를 제목 옆에 둔다.
+            QCursor::setPos( Popup.mapToGlobal( QPoint( 300, 30 ) ) );
+            auto* Queue = Popup.findChild<QListWidget*>( "hc.audio.queue" );
+            QVERIFY( Queue );
+            QCOMPARE( Queue->currentRow(), 1 );
+            QVERIFY( Queue->selectedItems().isEmpty() );
+            QTRY_COMPARE( Session.State(), SessionState::Playing );
+            QCOMPARE( Session.Gain().source_, Source );
+            QCOMPARE( Gain->text(), Expected );
+            QVERIFY( Toggle->isChecked() );
+            QVERIFY( Popup.geometry().bottom() <= Popup.screen()->availableGeometry().bottom() );
+            QVERIFY( Gain->height() >= Gain->heightForWidth( Gain->width() ) );
+            QVERIFY( Shot( &Popup, "Popover-" + Name ) );
+            if( Name != "boost" ) return;
+            Session.SetVolume( 90 );
+            QCOMPARE( Gain->text(), QString( "+6.0 dB · 측정값 · 더 키울 수 없음" ) );
+            QVERIFY( Shot( &Popup, "Popover-limited" ) );
+            Session.SetMuted( true );
+            QCOMPARE( Gain->text(), Expected );
+            Session.SetMuted( false );
+            Session.SetVolume( 100 );
+            QCOMPARE( Gain->text(), QString( "0.0 dB · 측정값 · 더 키울 수 없음" ) );
+            Session.SetVolume( 0 );
+            QCOMPARE( Gain->text(), Expected );
+            Toggle->click();
+            QCOMPARE( Gain->text(), QString( "꺼짐 · 원래 음량" ) );
+            QVERIFY( !Session.Normalization().enabled_ );
+            QVERIFY( Shot( &Popup, "Popover-off" ) );
+            Session.Shutdown();
+            QCOMPARE( Settings.Read( General ).toObject()["audioPreview"].toObject()["normalize"], QJsonValue( false ) );
+        };
+        Check( "pending", GainSource::Pending, 0, "재는 중 · 원래 음량" );
+        Check( "measured", GainSource::Measured, -12.2, "−3.8 dB · 측정값" );
+        Check( "estimate", GainSource::Estimated, -11.8, "−4.2 dB · 빠른 추정" );
+        Check( "failed", GainSource::Failed, 0, "측정하지 못함 · 원래 음량" );
+        Check( "no-tag", GainSource::NoTag, 0, "태그 없음 · 원래 음량" );
+        Check( "network", GainSource::NetworkSkipped, 0, "네트워크 위치라 재지 않음 · 원래 음량" );
+        Check( "track", GainSource::TagTrack, 0, "−4.5 dB · ReplayGain 태그 · 곡" );
+        Check( "album", GainSource::TagAlbum, 0, "−5.1 dB · ReplayGain 태그 · 앨범" );
+        Check( "zero", GainSource::Measured, -15.99, "0.0 dB · 측정값" );
+        Check( "boost", GainSource::Measured, -24, "+8.0 dB · 측정값" );
+    }
+
     void audioPreviewUi()
     {
         // 제목표시줄 오디오 미리 듣기(계획 T07·T08·T12·T14·T15·T26·T27).
@@ -2156,6 +2500,14 @@ private slots:
         QTRY_VERIFY(Audio->State() == SessionState::Playing);
         QTRY_VERIFY(Widget->isVisible());
         QTRY_VERIFY(Audio->Position() > 0);
+        auto* TrackButton = Widget->findChild<QToolButton*>("hc.audio.track"); QVERIFY(TrackButton);
+        TrackButton->click();
+        auto* Popup = main_->findChild<hc::ui::AudioPopover*>(); QVERIFY(Popup && Popup->isVisible());
+        auto* Normalize = Popup->findChild<fm::ui::Switch*>("hc.audio.popover.normalize");
+        auto* Applied = Popup->findChild<QLabel*>("hc.audio.popover.gain");
+        QVERIFY(Normalize && Normalize->isVisible() && Applied && Applied->isVisible() && !Applied->text().isEmpty());
+        QCOMPARE(Normalize->isChecked(), Audio->Normalization().enabled_);
+        Popup->hide();
         QTRY_COMPARE(IndexOf(Names[1]).data(CFSModel::NowPlayingRole).toInt(), 1);
         QCOMPARE(IndexOf(Names[0]).data(CFSModel::NowPlayingRole).toInt(), 0);
         // 재생 중 행의 막대는 창이 활성일 때 움직인다(B안). Windows 애니메이션 효과와 무관하다(원격 세션은 이를
@@ -32705,6 +33057,7 @@ int main(int Argc, char** Argv)
     // installed application's persistent journal.
     QStandardPaths::setTestModeEnabled(true);
     QTemporaryDir Config; if (!Config.isValid()) return 91;
+    qputenv("HC_AUDIO_LOUDNESS_DIR", Config.filePath("loudness").toUtf8());
     QList<QByteArray> Arguments; for (int Index = 0; Index < Argc; ++Index) Arguments.append(Argv[Index]);
     Arguments.append("--config-dir");
     Arguments.append(qEnvironmentVariable("HC_TEST_CONFIG_DIR", Config.path()).toUtf8());

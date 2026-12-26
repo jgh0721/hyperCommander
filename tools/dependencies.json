@@ -2,6 +2,15 @@
   "schemaVersion": 1,
   "components": [
     {
+      "name": "libebur128",
+      "version": "1.2.6",
+      "license": "MIT AND BSD-3-Clause",
+      "source": "https://github.com/jiixyj/libebur128/archive/refs/tags/v1.2.6.tar.gz",
+      "root": "externalLibs/libebur128",
+      "inputs": ["CMakeLists.txt", "ebur128.c", "ebur128.h", "queue/sys/queue.h", "COPYING"],
+      "note": "Static, thread-local lookup tables. SHA-256 baa7fc293a3d4651e244d8022ad03ab797ca3c2ad8442c43199afe8059faa613"
+    },
+    {
       "name": "TagLib",
       "version": "2.3.2",
       "license": "MPL-1.1",

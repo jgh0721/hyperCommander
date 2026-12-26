@@ -11,6 +11,7 @@ class QPushButton;
 class QSlider;
 class QToolButton;
 namespace hc::audio { class AudioSession; }
+namespace fm::ui { class Switch; }
 
 namespace hc::ui
 {
@@ -27,11 +28,14 @@ namespace hc::ui
     signals:
         void                sigLocateRequested();
     private:
+        void                paintEvent( QPaintEvent* Event ) override;
         void                refreshTrack();
         void                refreshState();
         void                refreshPosition();
         void                refreshMode();
         void                refreshQueue();
+        void                refreshGain();
+        void                fitToScreen();
 
         QPointer<hc::audio::AudioSession> session_;
         QLabel              *cover_ = nullptr, *title_ = nullptr, *folder_ = nullptr, *format_ = nullptr;
@@ -40,6 +44,8 @@ namespace hc::ui
         QToolButton         *repeat_ = nullptr, *prev_ = nullptr, *play_ = nullptr, *next_ = nullptr, *shuffle_ = nullptr;
         QSlider*            volume_ = nullptr;
         QListWidget*        queue_ = nullptr;
+        QLabel*             gain_ = nullptr;
+        fm::ui::Switch*     normalize_ = nullptr;
         QCheckBox*          autoNext_ = nullptr;
         QPushButton*        locate_ = nullptr;
     };
