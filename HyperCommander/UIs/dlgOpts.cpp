@@ -537,6 +537,7 @@ void QMainOpts::LoadSettings()
     findChild<QComboBox*>("hc.settings.startup")->setCurrentIndex(General["restoreWorkspace"].toBool(hc::defaults::DefaultValue("general/restoreWorkspace").toBool()) ? 0 : 1);
     findChild<QCheckBox*>("hc.settings.singleInstance")->setChecked(General["singleInstance"].toBool(hc::defaults::DefaultValue("general/singleInstance").toBool()));
     findChild<QCheckBox*>("hc.settings.closeToTray")->setChecked(General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool()));
+    findChild<QCheckBox*>("hc.settings.startHyperSearch")->setChecked(General["startHyperSearch"].toBool(hc::defaults::DefaultValue("general/startHyperSearch").toBool()));
     auto* UpdateInterval = findChild<QComboBox*>("hc.settings.updateCheckInterval");
     UpdateInterval->setCurrentIndex(UpdateInterval->findData(hc::settings::UpdateCheckIntervalDays(General["update"].toObject())));
     fontSettings_->Load(Appearance["fonts"].toObject(), General);
@@ -823,6 +824,7 @@ bool QMainOpts::SaveSettings()
     General["restoreWorkspace"] = findChild<QComboBox*>("hc.settings.startup")->currentIndex() == 0;
     General["singleInstance"] = findChild<QCheckBox*>("hc.settings.singleInstance")->isChecked();
     General["closeToTray"] = findChild<QCheckBox*>("hc.settings.closeToTray")->isChecked();
+    General["startHyperSearch"] = findChild<QCheckBox*>("hc.settings.startHyperSearch")->isChecked();
     auto Update = General["update"].toObject();
     const int UpdateDays = findChild<QComboBox*>("hc.settings.updateCheckInterval")->currentData().toInt();
     Update["checkIntervalDays"] = UpdateDays; Update["automaticCheck"] = UpdateDays != 0;
@@ -1370,6 +1372,10 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     CloseToTray->setObjectName("hc.settings.closeToTray");
     CloseToTray->setToolTip(tr("트레이 아이콘을 더블클릭하면 창이 다시 열립니다. 종료하려면 아이콘을 우클릭하고 ‘완전히 끝내기’를 선택하세요."));
     StartupForm->addRow(SwitchRow(CloseToTray, Startup));
+    auto* StartHyperSearch = new QCheckBox(tr("시작할 때 HyperSearch 실행"), Startup);
+    StartHyperSearch->setObjectName("hc.settings.startHyperSearch");
+    StartHyperSearch->setToolTip(tr("HyperCommander를 시작할 때 검색 창을 열지 않고 HyperSearch를 알림 영역에서 실행합니다."));
+    StartupForm->addRow(SwitchRow(StartHyperSearch, Startup));
     auto* UpdateInterval = new QComboBox(Startup); UpdateInterval->setObjectName("hc.settings.updateCheckInterval");
     UpdateInterval->addItem(tr("안함"), 0); UpdateInterval->addItem(tr("매일"), 1);
     UpdateInterval->addItem(tr("1주일"), 7); UpdateInterval->addItem(tr("30일"), 30);

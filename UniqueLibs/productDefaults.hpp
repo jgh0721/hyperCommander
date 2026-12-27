@@ -1910,6 +1910,7 @@ namespace hc::defaults
                  { "restoreWorkspace",        true },
                  { "singleInstance",          false },
                  { "closeToTray",             true },
+                 { "startHyperSearch",        true },
                  { "newTabPosition",          "last" },
                  { "monoFontFamily",          MonoFontFamily },
                  { "monoFontPx",              MonoFontPx },

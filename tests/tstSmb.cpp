@@ -14413,6 +14413,7 @@ private slots:
         auto* View = static_cast<CGridView*>(Left->GetFocusView(Left->CurrentTabIndex()));
         { QMainOpts Dialog(main_); Dialog.SetListView(View); Dialog.show(); Dialog.LoadSettings(); QTest::qWait(30);
           auto* Tray = Dialog.findChild<QCheckBox*>("hc.settings.closeToTray"); QVERIFY(Tray && Tray->isChecked()); Tray->setChecked(false);
+          auto* Search = Dialog.findChild<QCheckBox*>("hc.settings.startHyperSearch"); QVERIFY(Search && Search->isChecked()); Search->setChecked(false);
           auto* Single = Dialog.findChild<QCheckBox*>("hc.settings.singleInstance"); QVERIFY(Single && Single->isEnabled()); Single->setChecked(true);
           Dialog.findChild<QComboBox*>("hc.settings.newTabPosition")->setCurrentIndex(1);
           Dialog.findChild<QCheckBox*>("hc.settings.recycleDefault")->setChecked(false);
@@ -14450,6 +14451,7 @@ private slots:
           QVERIFY(Dialog.SaveSettings()); QCOMPARE(TyStCommandMgr::GetInstance()->Bridge()->FileJobs()->Scheduler().ConcurrencyLimit(), size_t(1));
           const Repository Reload(QFileInfo(Settings.FileName()).absolutePath());
           QCOMPARE(Reload.Read(Section::Options).toObject()["jobManagerAutoSize"], QJsonValue(false));
+          QCOMPARE(Reload.Read(Section::General).toObject()["startHyperSearch"], QJsonValue(false));
           const auto Saved = Settings.CommittedObject(); Dialog.findChild<QSpinBox*>("hc.settings.jobConcurrency")->setValue(2); Dialog.reject(); QCOMPARE(Settings.Object(), Saved); }
         QCOMPARE(Settings.Read(Section::General).toObject()["closeToTray"].toBool(true), false);
         QCOMPARE(Settings.Read(Section::General).toObject()["singleInstance"].toBool(), true);

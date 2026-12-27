@@ -427,6 +427,7 @@ protected:
         if (!QStringList{"plain", "brackets", "suffix"}.contains(General["directoryStyle"].toString())) { General["directoryStyle"] = hc::defaults::DefaultValue("general/directoryStyle"); Report("general.directoryStyle"); }
         if (General.contains("singleInstance") && !General["singleInstance"].isBool()) { General["singleInstance"] = hc::defaults::DefaultValue("general/singleInstance"); Report("general.singleInstance"); }
         if (General.contains("closeToTray") && !General["closeToTray"].isBool()) { General["closeToTray"] = hc::defaults::DefaultValue("general/closeToTray"); Report("general.closeToTray"); }
+        if (General.contains("startHyperSearch") && !General["startHyperSearch"].isBool()) { General["startHyperSearch"] = hc::defaults::DefaultValue("general/startHyperSearch"); Report("general.startHyperSearch"); }
         if (General.contains("newTabPosition") && !QStringList{"last", "right", "left", "first"}.contains(General["newTabPosition"].toString())) { General["newTabPosition"] = hc::defaults::DefaultValue("general/newTabPosition"); Report("general.newTabPosition"); }
         auto Search = General["search"].toObject();
         const auto Defaults = hc::defaults::IndexSearch();

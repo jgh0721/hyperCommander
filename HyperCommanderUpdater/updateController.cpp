@@ -10,6 +10,7 @@
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/settings/updateSettings.hpp"
 #include "UniqueLibs/indexClient.hpp"
+#include "UniqueLibs/ui/childProcess.hpp"
 #include "UniqueLibs/solTypeDefs_Ver.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <QAction>
@@ -209,7 +210,9 @@ UpdateController::UpdateController(QWidget* Window, std::function<bool()> CanRes
         if (RestartIndexServiceAfterUpdate(Native(Root))) qCInfo(promoteLog) << "restarted the index service after the update";
         return Result;
     };
-    const auto Finish = [this, Transaction](PromotionResult Result) {
+    const auto StartSearch = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()
+        ["startHyperSearch"].toBool(hc::defaults::DefaultValue("general/startHyperSearch").toBool());
+    const auto Finish = [this, Transaction, StartSearch](PromotionResult Result) {
         if (Result.error_ == "update-index-user-running" || Result.error_ == "update-index-service-elevation"
             || Result.error_ == "update-index-service-stop") {
             Result = PrepareIndexer(Native(root_), window_, std::move(Result));
@@ -217,6 +220,13 @@ UpdateController::UpdateController(QWidget* Window, std::function<bool()> CanRes
         }
         if (!Transaction.isEmpty() && Result.status_ == PromotionStatus::Done)
             search_.Consume(root_, Transaction, hc::settings::Paths().directory_);
+        // 실행 파일 교체가 끝난 뒤 시작한다. 업데이트 재시작은 위 인계 목록을 따른다.
+        if (Transaction.isEmpty() && StartSearch) {
+            const auto Program = QDir(root_).filePath("HyperSearch.exe");
+            if (QFileInfo(Program).isFile() && !hc::ui::StartChildProcess(Program,
+                    {"--background", "--config-dir", hc::settings::Paths().directory_}, root_))
+                qCWarning(promoteLog) << "HyperSearch startup failed";
+        }
     };
     // 재실행된 HC가 백그라운드 작업 없이 끝나거나 업데이트 재시도 창을 먼저 띄우기 전에 복원한다.
     if (!Transaction.isEmpty()) Finish(RunResponsive(PromoteOnStartup));
