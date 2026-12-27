@@ -1,5 +1,14 @@
 ﻿#include "stdafx.h"
 #include "fileJobUi.hpp"
+#include "gitExtraction.hpp"
+#include "gitDisplay.hpp"
+#include "commonLibs/operations/remotePath.hpp"
+#include "HyperCommander/UIs/dialogShell.hpp"
+#include <QClipboard>
+#include <QDesktopServices>
+#include <QTableWidget>
+#include <QPainter>
+#include <QStyledItemDelegate>
 #include "UniqueLibs/remote/resumeUpload.hpp"
 #include "meta/companionDialog.hpp"
 #include "media/mediaDialog.hpp"
@@ -74,6 +83,206 @@ using namespace hc::jobs;
 
 namespace
 {
+    // Git은 이름을 바꾸거나 서브모듈을 내려받지 않는다. 제외한 항목도 작업 결과에 남긴다.
+    struct GitSkips
+    {
+        std::mutex mutex_;
+        std::map<std::string, ItemOutcome> items_;
+
+        bool Exclude(const EntrySnapshot& Entry)
+        {
+            auto Item = hc::git::Skipped(Entry);
+            if (!Item) return false;
+            const std::lock_guard Lock(mutex_);
+            items_.try_emplace(Entry.id_.key_, std::move(*Item));
+            return true;
+        }
+    };
+
+    class GitCopyCursor final : public IEntryCursor
+    {
+    public:
+        std::unique_ptr<IEntryCursor> inner_;
+        std::shared_ptr<GitSkips> skips_;
+        Task<EntryPage> Next(std::size_t Max, OperationContext Context) override
+        {
+            for (;;) {
+                auto Page = inner_->Next(Max, Context).get();
+                if (!Page.HasValue()) return Ready<EntryPage>(Page.Failure());
+                auto& Rows = Page.Value().entries_;
+                std::erase_if(Rows, [&](const auto& Row) { return skips_->Exclude(Row); });
+                if (Max == 0 || !Rows.empty() || Page.Value().end_) return Ready<EntryPage>(std::move(Page.Value()));
+            }
+        }
+    };
+
+    class GitCopyReader final : public IStorageProvider
+    {
+    public:
+        std::shared_ptr<IStorageProvider> inner_;
+        std::shared_ptr<GitSkips> skips_;
+        ProviderId Id() const override { return inner_->Id(); }
+        ProviderCapabilities Capabilities() const override { return inner_->Capabilities(); }
+        bool SupportsFreshEnumerationMetadata() const override { return inner_->SupportsFreshEnumerationMetadata(); }
+        Task<SupportDecision> Supports(Operation Op, OperationContext Context) override { return inner_->Supports(Op, Context); }
+        Task<EntrySnapshot> Stat(ResourceId Id, OperationContext Context) override { return inner_->Stat(Id, Context); }
+        Task<std::shared_ptr<IReadStream>> OpenRead(ResourceId Id, OperationContext Context) override
+        { return inner_->OpenRead(Id, Context); }
+        Task<std::unique_ptr<IEntryCursor>> Enumerate(Locator At, OperationContext Context) override
+        {
+            // 부적합한 이름도 사유와 함께 받아 정상 파일의 날짜와 필터 설정을 유지한다.
+            Context.archivePlanning_ = true;
+            auto Page = inner_->Enumerate(At, Context).get();
+            if (!Page.HasValue()) return Ready<std::unique_ptr<IEntryCursor>>(Page.Failure());
+            auto Cursor = std::make_unique<GitCopyCursor>();
+            Cursor->inner_ = std::move(Page.Value());
+            Cursor->skips_ = skips_;
+            std::unique_ptr<IEntryCursor> Result = std::move(Cursor);
+            return Ready<std::unique_ptr<IEntryCursor>>(std::move(Result));
+        }
+    };
+
+    template<class RequestType>
+    Result<PreparedJob> PrepareGitCopy(RequestType Request, OperationContext Context);
+
+    template<class RequestType>
+    class GitCopyTask final : public IJobTask
+    {
+    public:
+        std::unique_ptr<IJobTask> inner_;
+        std::shared_ptr<GitSkips> skips_ = std::make_shared<GitSkips>();
+        std::optional<RequestType> selection_;
+
+        // 대화형 작업의 바깥 어댑터는 종료 뒤의 효과를 전달하지 않는다. 복사와
+        // 같은 결과 경로로 보내되, 기존 항목 교체 번호가 달라지지 않게 끝에 붙인다.
+        bool copied_ = false;
+        JobStep Advance(JobStepContext Context) override
+        {
+            if (!copied_ && inner_) {
+                auto Step = inner_->Advance(std::move(Context));
+                if (Step.next_ != JobState::Completed) return Step;
+                copied_ = true;
+                const std::lock_guard Lock(skips_->mutex_);
+                if (!skips_->items_.empty()) Step.next_ = JobState::Running;
+                return Step;
+            }
+            if (!selection_) {
+                const std::lock_guard Lock(skips_->mutex_);
+                JobStep Step{JobState::Completed};
+                while (!skips_->items_.empty() && Step.items_.size() < 128) {
+                    auto It = skips_->items_.begin();
+                    Step.items_.push_back(std::move(It->second));
+                    skips_->items_.erase(It);
+                }
+                if (!skips_->items_.empty()) Step.next_ = JobState::Running;
+                return Step;
+            }
+            // 전체 선택은 패널의 불변 목록을 작업 스레드에서 나누어 읽는다. 폴더의 끝 /와
+            // 인코딩된 이름을 파일 시스템 경로로 재조립하면 원본과 달라진다.
+            auto& Request = *selection_;
+            auto Reader = Request.selection_->Provider();
+            const auto Offset = Request.sources_.size();
+            auto Page = Request.selection_->Read(Offset, 256, Context.operation_);
+            const auto Failed = [](Error Reason) {
+                JobStep Step{JobState::Failed};
+                Step.error_ = std::move(Reason);
+                return Step;
+            };
+            if (!Page.HasValue()) return Failed(Page.Failure());
+            const auto Count = Request.selection_->Count();
+            if (Page.Value().entries_.empty() || Page.Value().entries_.size() > Count - Offset)
+                return Failed({ErrorCategory::InvalidRequest, "invalid-selection-batch"});
+            for (auto& Row : Page.Value().entries_) {
+                if (Row.id_.providerId_ != Reader->Id() || !hc::git::InSelection(Row, Request.selectionRoot_))
+                    return Failed({ErrorCategory::InvalidRequest, "selection-container-mismatch"});
+                Request.sources_.push_back({std::move(Row), Reader, {}});
+            }
+            JobStep Step{JobState::Preparing};
+            if (Request.sources_.size() < Count) return Step;
+            Request.selection_.reset();
+            auto Work = PrepareGitCopy(std::move(Request), Context.operation_);
+            selection_.reset();
+            if (!Work.HasValue()) return Failed(Work.Failure());
+            inner_ = std::move(Work.Value().task_);
+            Step.nextLanes_ = TakeJobLanes(Work.Value().request_);
+            return Step;
+        }
+        CompletedEffects TakeCompletedEffects() override
+        {
+            auto Effects = inner_ ? inner_->TakeCompletedEffects() : CompletedEffects{};
+            const std::lock_guard Lock(skips_->mutex_);
+            for (auto& [Key, Item] : skips_->items_) Effects.items_.push_back(std::move(Item));
+            return Effects;
+        }
+        std::vector<Error> Finalize(JobState State) override
+        {
+            if (!inner_) return {};
+            inner_->finalizeProgress_ = finalizeProgress_;
+            return inner_->Finalize(State);
+        }
+    };
+
+    template<class RequestType>
+    Result<PreparedJob> PrepareGitCopy(RequestType Request, OperationContext Context)
+    {
+        const auto Prepare = [&](RequestType Input) {
+            if constexpr (std::is_same_v<RequestType, FileOperationRequest>) return PrepareFileOperation(std::move(Input), Context);
+            else return PrepareArchiveOperation(std::move(Input), Context);
+        };
+        auto Task = std::make_unique<GitCopyTask<RequestType>>();
+        if (Request.selection_) {
+            // 선택 크기와 대상 유효성 검사는 일반 복사와 동일하게 수행한다.
+            auto Prepared = Prepare(Request);
+            if (!Prepared.HasValue()) return Prepared.Failure();
+            Task->selection_ = std::move(Request);
+            Prepared.Value().task_ = std::move(Task);
+            return Prepared;
+        }
+        // 같은 이름의 서로 다른 변경 파일이 덮이지 않게, 저장소 기준 원래 경로를 사용한다.
+        // 이름을 표시할 때만 쓰는 화살표와 인코딩된 주소는 대상 경로에 들어가지 않는다.
+        QSet<QString> Destinations;
+        for (auto& Source : Request.sources_) {
+            auto& Entry = Source.entry_;
+            if (!Entry.hints_.contains("git.path")) continue;
+            if (hc::git::Skipped(Entry)) continue;
+            const auto Relative = hc::git::RelativePath(Entry);
+            const bool Gather = Entry.hints_.contains("git.gather");
+            if (const auto Slash = Relative.lastIndexOf('/'); Slash > 0) {
+                if constexpr (std::is_same_v<RequestType, FileOperationRequest>) {
+                    if (!Request.destinationName_.empty()) continue;
+                    Request.createParents_ = true;
+                }
+                Source.relativeParent_ = Relative.left(Slash).replace('/', '\\').toStdString();
+            }
+            const auto Key = QString::fromUtf8(Relative).toCaseFolded();
+            if (Destinations.contains(Key)) {
+                if (Gather) return Error{ErrorCategory::InvalidRequest, "windows-name-collision"};
+                Entry.hints_["git.copyError"] = "windows-name-collision";
+            } else Destinations.insert(Key);
+        }
+        std::erase_if(Request.sources_, [&](const auto& Source) { return Task->skips_->Exclude(Source.entry_); });
+        for (auto& Source : Request.sources_) {
+            if (!Source.entry_.directory_ || !Source.reader_ || Source.reader_->Id().value_ != "git") continue;
+            auto Reader = std::make_shared<GitCopyReader>();
+            Reader->inner_ = Source.reader_;
+            Reader->skips_ = Task->skips_;
+            Source.reader_ = Reader;
+        }
+        if (Request.sources_.empty()) {
+            PreparedJob Empty;
+            Empty.task_ = std::move(Task);
+            return Empty;
+        }
+        if constexpr (std::is_same_v<RequestType, FileOperationRequest>)
+            Request.continueSelectedFiles_ = Request.sources_.size() <= 64 &&
+                std::none_of(Request.sources_.begin(), Request.sources_.end(), [](const auto& Item) { return Item.entry_.directory_; });
+        auto Prepared = Prepare(std::move(Request));
+        if (!Prepared.HasValue()) return Prepared.Failure();
+        Task->inner_ = std::move(Prepared.Value().task_);
+        Prepared.Value().task_ = std::move(Task);
+        return Prepared;
+    }
+
     // The dialog which shows this job by itself, if it is still open.
     QWidget* HostOf(const std::string& Id)
     {
@@ -118,11 +327,13 @@ namespace
     QString StoredPath(const std::string& Value)
     {
         if (Value == Serialize(Locator{})) return {};
+        if (Value.starts_with("git://")) return QString::fromStdString(Value);
         const auto At = ParseLocator(Value);
         if (At.HasValue() && hc::remote::panel::IsRemote(At.Value())) return hc::remote::panel::Path(At.Value());
         if (hc::remote::panel::IsRemote(QString::fromStdString(Value))) return QString::fromStdString(Value);
         if (!At.HasValue()) return QDir::toNativeSeparators(QString::fromStdString(Value));
         auto Path = QString::fromStdString(At.Value().root_);
+        if (At.Value().kind_ == LocatorKind::Plugin && Path.startsWith("git://")) return Path;
         if (At.Value().nesting_.empty() && At.Value().kind_ == LocatorKind::Local) return hc::recycle::DisplayPath(QDir::toNativeSeparators(Path));
         for (const auto& Hop : At.Value().nesting_) {
             const auto Entry = QString::fromStdString(Hop.entry_);
@@ -131,7 +342,139 @@ namespace
         }
         return QDir::toNativeSeparators(Path);
     }
-    QString DisplayPath(const std::string& Value) { return hc::remote::panel::Readable(StoredPath(Value)); }
+    QString DisplayPath(const std::string& Value)
+    {
+        const auto Path = StoredPath(Value);
+        return Path.startsWith("git://") ? hc::ui::GitDisplay(Path) : hc::remote::panel::Readable(Path);
+    }
+    // 머리와 본문에 같은 여백을 적용한다. 표준 스타일의 항목 안쪽 여백은 DPI에 따라 달라진다.
+    constexpr int GitCellInset = 16;
+    class GitReportHeader final : public QHeaderView
+    {
+    public:
+        explicit GitReportHeader(QWidget* Owner) : QHeaderView(Qt::Horizontal, Owner) {}
+    private:
+        void paintSection(QPainter* Painter, const QRect& Area, int Column) const override
+        {
+            using fm::style::Token;
+            const auto& Colors = fm::style::themeColorsFor(this);
+            QLinearGradient Shade(Area.topLeft(), Area.bottomLeft());
+            Shade.setColorAt(0, Colors[Token::Surface]);
+            Shade.setColorAt(1, Colors[Token::Alt]);
+            Painter->save();
+            Painter->fillRect(Area, Shade);
+            Painter->setPen(Colors[Token::Line]);
+            Painter->drawLine(Area.bottomLeft(), Area.bottomRight());
+            if (Column == 0) Painter->drawLine(Area.topRight(), Area.bottomRight());
+            Painter->setPen(Colors[Token::Fg]);
+            Painter->drawText(Area.adjusted(GitCellInset, 0, -GitCellInset, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                model()->headerData(Column, Qt::Horizontal).toString());
+            Painter->restore();
+        }
+    };
+
+    class GitReportCell final : public QStyledItemDelegate
+    {
+    public:
+        using QStyledItemDelegate::QStyledItemDelegate;
+        void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
+        {
+            using fm::style::Token;
+            auto Item = Option;
+            initStyleOption(&Item, Index);
+            const auto Text = std::exchange(Item.text, QString{});
+            const auto* Widget = Option.widget;
+            if (!Widget) return;
+            Widget->style()->drawControl(QStyle::CE_ItemViewItem, &Item, Painter, Widget);
+            const auto& Colors = fm::style::themeColorsFor(Widget);
+            const auto Area = Item.rect.adjusted(GitCellInset, 0, -GitCellInset, 0);
+            Painter->save();
+            Painter->setFont(Item.font);
+            Painter->setPen(Item.state & QStyle::State_Selected ? Item.palette.color(QPalette::HighlightedText)
+                : Colors[Index.column() ? Token::Fg2 : Token::Fg]);
+            Painter->drawText(Area, Qt::AlignVCenter | Qt::AlignLeft, Item.fontMetrics.elidedText(Text, Qt::ElideRight, Area.width()));
+            Painter->restore();
+        }
+    };
+
+    class GitCopyReport final : public hc::ui::DialogShell
+    {
+    public:
+        GitCopyReport(QWidget* Parent, const JobResult& Result)
+            : DialogShell(tr("커밋 폴더에서 복사한 결과"), Parent)
+        {
+            setAttribute(Qt::WA_DeleteOnClose);
+            setObjectName("hc.git.copyResult");
+            EnableCompactLayout(720);
+            const auto& Snapshot = Result.snapshot_;
+            const auto Folder = QDir::toNativeSeparators(StoredPath(Snapshot.metadata_.destination_));
+            auto Title = tr("%1개를 복사했고 %2개는 건너뛰었습니다").arg(Snapshot.completedItems_).arg(Snapshot.skippedItems_);
+            if (Snapshot.failedItems_) Title += tr(" · %1개는 실패했습니다").arg(Snapshot.failedItems_);
+            SetTitle(Title);
+            SetSummary(tr("%1 · %2").arg(Folder, QLocale().formattedDataSize(qint64(Snapshot.progress_.bytesDone_), 1)));
+            if (auto* Header = findChild<fm::ui::DialogHeader*>()) {
+                Header->setGlyph(Snapshot.failedItems_ ? fm::ui::glyph::Warning : fm::ui::glyph::CheckCircle);
+                Header->setTone(Snapshot.failedItems_ ? fm::ui::DialogHeader::Warn : fm::ui::DialogHeader::Info);
+            }
+            auto* Table = new QTableWidget(0, 2, this);
+            Table->setObjectName("hc.git.skipped");
+            Table->setHorizontalHeader(new GitReportHeader(Table));
+            Table->setItemDelegate(new GitReportCell(Table));
+            Table->setHorizontalHeaderLabels({tr("건너뛴 항목"), tr("이유")});
+            Table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            Table->horizontalHeader()->setFixedHeight(32);
+            Table->horizontalHeader()->setStretchLastSection(true);
+            Table->verticalHeader()->setMinimumSectionSize(32);
+            Table->verticalHeader()->setDefaultSectionSize(32);
+            Table->setShowGrid(false);
+            Table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+            const auto Style = [Table] {
+                const auto& Colors = fm::style::themeColorsFor(Table);
+                Table->setStyleSheet(QString("QTableWidget { border:1px solid %1; border-radius:6px; background:%2; }")
+                    .arg(Colors[fm::style::Token::Line].name(), Colors[fm::style::Token::Surface].name()));
+                Table->horizontalHeader()->viewport()->update();
+                Table->viewport()->update();
+            };
+            Style();
+            connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Table, Style);
+            Table->setColumnWidth(0, 250);
+            Table->verticalHeader()->hide();
+            Table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+            Table->setSelectionBehavior(QAbstractItemView::SelectRows);
+            QStringList Text;
+            for (const auto& Item : Result.items_) {
+                if (Item.status_ != ItemOutcome::Status::Skipped || !Item.error_) continue;
+                const auto& Code = Item.error_->code_;
+                const auto Reason = Code == "git.submodule" ? tr("다른 저장소를 가리키는 서브모듈이라 내용이 없음") :
+                    Code == "windows-name-invalid" ? tr("Windows에서 쓸 수 없는 이름") :
+                    Code == "windows-name-collision" ? tr("Windows에서 이름이 겹칩니다.") : hc::ui::ErrorText(*Item.error_);
+                const auto At = hc::git::ParseLocation(StoredPath(Item.item_));
+                const auto Name = QDir::toNativeSeparators(At ? hc::git::DisplayPath(At->path_) : DisplayPath(Item.item_));
+                const int Row = Table->rowCount();
+                Table->insertRow(Row);
+                Table->setItem(Row, 0, new QTableWidgetItem(Name));
+                Table->setItem(Row, 1, new QTableWidgetItem(Reason));
+                Text << Name + "\t" + Reason;
+            }
+            Table->setFixedHeight(34 + qBound(1, Table->rowCount(), 8) * 32);
+            BodyLayout()->addWidget(Table);
+            if (quint64(Table->rowCount()) < Snapshot.skippedItems_)
+                SetMessage(tr("나머지 항목은 파일 작업 이력에서 확인하십시오."));
+            auto* Copy = new fm::ui::Button(tr("목록 복사(&L)"), this);
+            auto* Open = new fm::ui::Button(tr("폴더 열기(&F)"), this);
+            Copy->setEnabled(!Text.isEmpty());
+            Open->setEnabled(QDir::isAbsolutePath(Folder));
+            connect(Copy, &QPushButton::clicked, this, [Text] { QApplication::clipboard()->setText(Text.join("\n")); });
+            connect(Open, &QPushButton::clicked, this, [Folder] { QDesktopServices::openUrl(QUrl::fromLocalFile(Folder)); });
+            FooterLayout()->insertStretch(1);
+            FooterLayout()->insertWidget(2, Copy);
+            FooterLayout()->insertWidget(3, Open);
+            CancelButton()->hide();
+            AcceptButton()->setText(tr("닫기(&C)"));
+            FitToContents();
+        }
+    };
+
     QString Toward(const QString& Name)
     {
         // 받침이 있으면 '으로'. ㄹ 받침과 받침이 없는 이름은 '로'.
@@ -1039,7 +1382,8 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if(!Request.elevation_)Request.elevation_=ElevationService();
     int CompanionCount = 0;
     // 휴지통 항목의 디스크 이름( $R… )은 딸린 파일을 찾는 단서가 되지 못한다.
-    auto Prepared = Companions && !Request.finished_ ? hc::meta::prepareWithCompanions(main_,Request,Context,CompanionCount) : PrepareFileOperation(Request,Context);
+    auto Prepared = Source.startsWith("git://") && Operation == hc::operations::FileOperation::Copy ?
+        PrepareGitCopy(Request, Context) : Companions && !Request.finished_ ? hc::meta::prepareWithCompanions(main_,Request,Context,CompanionCount) : PrepareFileOperation(Request,Context);
     if (!Prepared.HasValue()) return Prepared.Failure();
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     Prepared.Value().request_.deferred_ = Deferred;
@@ -1091,7 +1435,8 @@ Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, FileOperat
     Work.send_ = [Request = std::move(Request), Context](const Locator& Folder, std::shared_ptr<IWritableStorage> Writer) mutable {
         Request.destination_ = Folder;
         Request.destinationWriter_ = std::move(Writer);
-        return PrepareFileOperation(std::move(Request), Context);
+        const auto& From = Request.sources_.empty() ? Request.selectionRoot_ : Request.sources_.front().entry_.locator_;
+        return hc::git::IsGit(From) ? PrepareGitCopy(std::move(Request), Context) : PrepareFileOperation(std::move(Request), Context);
     };
     return Submit(std::move(Work), ShowForeground);
 }
@@ -1172,7 +1517,9 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
     const auto Operation = Request.operation_;
     const auto Destination = StoredPath(Serialize(Request.destination_));
     const auto Source = Request.sources_.empty() ? StoredPath(Serialize(Request.selectionRoot_)) : StoredPath(Serialize(Request.sources_.front().entry_.locator_));
-    auto Prepared = PrepareArchiveOperation(Request, Context); if (!Prepared.HasValue()) return Prepared.Failure();
+    auto Prepared = Source.startsWith("git://") && Operation == hc::operations::FileOperation::Copy ?
+        PrepareGitCopy(Request, Context) : PrepareArchiveOperation(Request, Context);
+    if (!Prepared.HasValue()) return Prepared.Failure();
     Prepared.Value().request_.deferred_ = Deferred;
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
     Prepared.Value().request_.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), "conflict=" + std::to_string(static_cast<int>(Request.conflict_)), {}};
@@ -1897,7 +2244,9 @@ void FileJobUi::updateManagerSelection(const JobSnapshot* Snapshot)
     if (!preparingRetry_.empty() && preparingRetry_ == Snapshot->id_) Lines.append(tr("실패 항목과 원본을 확인하고 있습니다."));
     else if (Snapshot->cancelRequested_ && !IsTerminal(Snapshot->state_)) Lines.append(tr("현재 변경 확정과 정리를 마친 뒤 취소됩니다."));
     else if (Snapshot->error_ && Snapshot->error_->code_ == "job-interrupted") {
-        Lines.append(Transfer ? tr("이전 전송이 중단되었습니다.") : tr("이전 실행이 중단되었습니다. 이름 변경은 이력에서 이어 실행하거나 복구할 수 있습니다."));
+        if (StoredPath(Snapshot->metadata_.source_).startsWith("git://"))
+            Lines.append(tr("커밋 폴더에서 꺼내던 작업이 중단되었습니다. 대상을 확인한 뒤 커밋 폴더를 다시 열고 복사하십시오."));
+        else Lines.append(Transfer ? tr("이전 전송이 중단되었습니다.") : tr("이전 실행이 중단되었습니다. 이름 변경은 이력에서 이어 실행하거나 복구할 수 있습니다."));
         if (const auto Found = results_.find(Snapshot->id_); Found != results_.end()) {
             for (const auto& Artifact : Found->second.cleanupErrors_) {
                 if (Artifact.code_ != "recovery-artifact-preserved") continue;
@@ -2014,6 +2363,14 @@ void FileJobUi::updateJobs()
             Message->setWindowModality(Qt::NonModal);
             Message->show();
         }
+        if (!closing_ && Stored->second.snapshot_.state_ == JobState::Completed && Stored->second.snapshot_.skippedItems_ &&
+            !HostOf(Stored->first) && (StoredPath(Stored->second.snapshot_.metadata_.source_).startsWith("git://") ||
+                std::ranges::any_of(Stored->second.items_, [](const auto& Item) {
+                    return Item.status_ == ItemOutcome::Status::Skipped && Item.error_ && Item.item_.starts_with("git://");
+                }))) {
+            auto* Report = new GitCopyReport(main_.data(), Stored->second);
+            Report->show();
+        }
         if (onFinished_) onFinished_(Stored->second);
         const auto Notification = notifications_[Stored->first]; notifications_.erase(Stored->first);
         if (auto* Window = qobject_cast<QMainWindow*>(main_.data()); Window && !dialog_->isVisible() && Notification != "none") {
@@ -2097,7 +2454,13 @@ void FileJobUi::updateSelection()
                 if(!Backup["backupPath"].toString().isEmpty())Details+=tr("\n원래 권한 백업: %1").arg(Backup["backupPath"].toString());
                 if(Backup["rollbackCode"].toInt())Details+=tr("\n원래 권한 복구 실패: Windows 오류 %1").arg(Backup["rollbackCode"].toInt());
             }
-            if (Item.error_) Details += ": " + hc::ui::ErrorText(*Item.error_);
+            if (Item.error_) {
+                const auto& Code = Item.error_->code_;
+                if (Code == "git.submodule") Details += tr(" · 서브모듈은 다른 저장소를 가리킵니다.");
+                else if (Code == "windows-name-invalid") Details += tr(" · Windows에서 사용할 수 없는 이름입니다.");
+                else if (Code == "windows-name-collision") Details += tr(" · Windows에서 같은 이름으로 처리되는 항목이 있습니다.");
+                else Details += ": " + hc::ui::ErrorText(*Item.error_);
+            }
             if (Item.destinationCommitted_ && !Item.sourceRemoved_) Details += tr(" (목적지 저장됨, 원본 유지)");
         }
         for (const auto& Error : It->second.cleanupErrors_) Details += tr("\n완료 후 확인: %1 %2 %3").arg(hc::ui::ErrorText(Error), QString::fromStdString(Error.userAction_), DisplayPath(Error.nativePath_));
@@ -2163,12 +2526,31 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     const auto Counts = tr("예정 %1 / 완료 %2 / 건너뜀 %3 / 실패 %4")
         .arg(Planned ? tr("%1개").arg(*Planned) : tr("집계 중"))
         .arg(Snapshot.completedItems_).arg(Snapshot.skippedItems_).arg(Snapshot.failedItems_);
+    const bool Git = Active && Kind == JobKind::Copy && StoredPath(Snapshot.metadata_.source_).startsWith("git://");
+    if (Git) Operation = tr("커밋 폴더에서 복사하는 중");
     auto Title = Operation + QStringLiteral(" - ") + JobStatusText(Snapshot) + QStringLiteral(" · ") + Counts;
     if (const auto Result = results_.find(Snapshot.id_); Result != results_.end()
         && std::any_of(Result->second.items_.begin(), Result->second.items_.end(), [](const auto& Item) {
             return Item.status_ != ItemOutcome::Status::Completed && Item.destinationCommitted_ && !Item.sourceRemoved_;
         })) Title += tr(" · 복사 완료, 후처리 실패");
-    status_->setText(Title); dialog_->setWindowTitle(Title);
+    status_->setTextFormat(Git ? Qt::RichText : Qt::PlainText);
+    if (Git) {
+        QString From = DisplayPath(Snapshot.metadata_.source_);
+        if (const auto At = hc::git::ParseLocation(StoredPath(Snapshot.metadata_.source_))) {
+            const auto Recent = hc::git::RepositoryRegistry::Shared().Opened(At->repository_, At->commit_);
+            From = hc::ui::GitRevision(Recent ? Recent->label_ : QString{}, At->commit_);
+            From += At->path_.isEmpty() ? tr(" 전체") : " · " + hc::git::DisplayPath(At->path_);
+        }
+        const auto Detail = From + " → " + DisplayPath(Snapshot.metadata_.destination_);
+        status_->setText("<b>" + Operation.toHtmlEscaped() + "</b><br/><span style='font-size:12px'>" +
+            status_->fontMetrics().elidedText(Detail, Qt::ElideMiddle, qMax(460, dialog_->width() - 80)).toHtmlEscaped() + "</span>");
+        status_->setToolTip(Detail);
+        dialog_->setWindowTitle(Operation);
+    } else {
+        status_->setToolTip({});
+        status_->setText(Title);
+        dialog_->setWindowTitle(Title);
+    }
     const auto Endpoint = [&](QLabel* PathLabel, const QString& Label,
         const std::string& CurrentPath, const std::string& Root, bool FolderFallback) {
         auto Path = DisplayPath(CurrentPath.empty() ? Root : CurrentPath);
@@ -2198,7 +2580,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     const bool ResumeNames = Kind == JobKind::RenameResume;
     if (HasSource) Endpoint(sourcePath_, Security ? (Kind == JobKind::SecurityRestore ? tr("복원 경로") : tr("적용 경로"))
         : RestoreNames || ResumeNames ? tr("현재 이름") : Rename ? tr("변경 전") : Delete ? tr("삭제")
-        : Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveSeparate ? tr("압축") : Operation, Progress.source_, Snapshot.metadata_.source_, !Rename && !Security);
+        : Kind == JobKind::ArchiveCreate || Kind == JobKind::ArchiveSeparate ? tr("압축") : Git ? tr("원본") : Operation, Progress.source_, Snapshot.metadata_.source_, !Rename && !Security);
     if (HasDestination) Endpoint(destinationPath_, RestoreNames ? tr("복원 이름") : ResumeNames ? tr("최종 이름") : Rename ? tr("변경 후") : Create ? tr("생성 위치") : ArchiveCreation ? tr("생성") : tr("대상"),
         Progress.destination_, Snapshot.metadata_.destination_, !Rename && !Create && Kind != JobKind::ArchiveCreate && Kind != JobKind::ArchiveSeparate && Kind != JobKind::IsoCreate);
     hc::columns::FormatOptions SizeFormat; SizeFormat.size_ = hc::columns::SizeFormat::Adaptive; SizeFormat.precision_ = 2;
@@ -2263,6 +2645,7 @@ void FileJobUi::updateProgressView(const JobSnapshot& Snapshot)
     const bool PhaseTotal = ArchiveCreation || (!Media && Mode == RateMode::None && !Total && !(IsArchiveChange(Kind) && !Active));
     overallTitle_->setText(PhaseTotal ? tr("현재 단계 · %1").arg(ActivePhase.isEmpty() ? JobStatusText(Snapshot) : ActivePhase)
         : DiscoveredTotal ? tr("전체 진행 (확인한 항목 기준)") : tr("전체 진행"));
+    if (Git) overallTitle_->setText(JobStatusText(Snapshot) + " · " + Counts);
     QString Overall;
     if (Bytes && Progress.workTotal_ && Active)
         // The bar covers all stages; the text names the one which is running.

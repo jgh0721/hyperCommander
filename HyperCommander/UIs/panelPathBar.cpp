@@ -168,6 +168,12 @@ void PanelPathBar::SetNamedPath(const QString& Path, const QList<QPair<QString, 
     QStringList Labels;
     for (const auto& [Label, Target] : Names) { crumbs_.append({Label, Target, {}, {}}); Labels.append(Label); }
     setAccessibleDescription(Labels.join(QStringLiteral(" › ")));
+    if (Path.startsWith("git://")) {
+        // 평상시에는 로컬과 같은 경로 표시를 쓰고, 조각을 누를 때만 각 원본 주소를 이용한다.
+        fullPath_ = Path;
+        BreadcrumbBar::setFullPath(Labels.join('\\'));
+        setToolTip(accessibleDescription());
+    }
     keyboard_ = qMax(0, (int(crumbs_.size()) - 1) * 2);
     layoutCrumbs(); update();
 }
@@ -175,7 +181,7 @@ void PanelPathBar::SetNamedPath(const QString& Path, const QList<QPair<QString, 
 bool PanelPathBar::crumbsShown() const
 {
     if (crumbs_.isEmpty()) return false;
-    if (!named_) return revealed_;
+    if (!named_ || fullPath_.startsWith("git://")) return revealed_;
     const auto* Editor = findChild<QLineEdit*>();
     return !Editor || !Editor->isVisible();
 }
@@ -237,7 +243,7 @@ void PanelPathBar::updateHover(const QPoint& Position)
     setCursor(hover_ != -1 ? Qt::PointingHandCursor : Qt::IBeamCursor);
     const auto Hint = hover_ >= 0 && !crumbs_[hover_ / 2].path_.startsWith(QStringLiteral("::")) ? crumbs_[hover_ / 2].path_
         : named_ && fullPath_.startsWith(QStringLiteral("::")) ? QString{} : fullPath_;
-    setToolTip(wfx::Mounts::Shared().Find(Hint) ? wfx::ToolTip(wfx::DisplayPath(Hint)) : Hint);
+    setToolTip(fullPath_.startsWith("git://") ? accessibleDescription() : wfx::Mounts::Shared().Find(Hint) ? wfx::ToolTip(wfx::DisplayPath(Hint)) : Hint);
     update();
 }
 

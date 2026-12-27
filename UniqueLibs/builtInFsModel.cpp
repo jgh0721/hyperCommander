@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/gitColumns.hpp"
 #include "builtInFsModel.hpp"
+#include "git/core/gitTypes.hpp"
 #include "../commonLibs/Qt/sha256.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
@@ -291,6 +293,16 @@ hc::columns::GroupValue CFSModel::groupValue(const hc::columns::ColumnDefinition
     }
 
     Value = MakeGroupValue(Field, Mode, readField(Item, Field, false), groupingDate_, groupingZone_);
+    if (Field == hc::git::DifferenceColumn && Item->storageEntry_ && Item->storageEntry_->hints_.contains("git.path")) {
+        // 표시 문구가 짧거나 추적 상태를 나타내더라도 원래 변경 종류로 묶는다.
+        const auto& Hints = Item->storageEntry_->hints_;
+        if (const auto It = Hints.find("git.group"); It != Hints.end()) {
+            const auto Title = QString::fromStdString(It->second);
+            Value = MakeGroupValue(Field, Mode, hc::columns::CellValue::Ready(Title), groupingDate_, groupingZone_);
+            if (const auto Order = Hints.find("git.groupOrder"); Order != Hints.end())
+                Value.order_ = QString::fromStdString(Order->second).toInt();
+        }
+    }
     if (IsFlatListing() && Field == "file.relativePath" && Definition.template_.isEmpty()) {
         const auto Folder = Value.order_.toString();
         if (flatGroupLeaf_ && !Folder.isEmpty()) Value.text_ = Value.text_.mid(Value.text_.lastIndexOf('\\') + 1);
@@ -366,6 +378,12 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                     ? hc::flat::RelativeParent(flatBase_, QString::fromStdString(Item->storageEntry_->locator_.root_)) : QString{});
             } break;
             case Qt::ToolTipRole: {
+                if (Col > 0 && Item->storageEntry_ && Item->storageEntry_->id_.providerId_.value_ == "git" &&
+                    columnView_.VecColumns[Col].definition_.fieldId_ == hc::git::DifferenceColumn) {
+                    const auto Values = property("hc.git.values").toHash().value(QString::fromStdString(Item->storageEntry_->locator_.root_)).toHash();
+                    if (Values.value("untracked").toBool()) { RoleWith.setData(tr("파일은 남아 있지만 더는 Git이 추적하지 않습니다")); break; }
+                    if (Values.value("unknown").toBool()) { RoleWith.setData(tr("변환 필터가 걸려 있어 내용이 같은지 확인하지 못했습니다")); break; }
+                }
                 if (Item->storageEntry_ && hc::columns::DisplayField(columnView_.profile_, columnView_.VecColumns[Col].definition_) == "file.size") {
                     const auto& Hints = Item->storageEntry_->hints_;
                     const auto Reason = Hints.find("hcIndexFolderSizeNote");
@@ -426,7 +444,17 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                 else RoleWith.clearData();
             } break;
 
-            case FileEffectsRole: { RoleWith.setData(RuleStyle.font_); } break;
+            case FileEffectsRole: {
+                if (Col > 0 && Item->storageEntry_ && Item->storageEntry_->id_.providerId_.value_ == "git" &&
+                    columnView_.VecColumns[Col].definition_.fieldId_ == hc::git::DifferenceColumn) {
+                    const auto Values = property("hc.git.values").toHash().value(QString::fromStdString(Item->storageEntry_->locator_.root_)).toHash();
+                    const bool Deleted = Values.value("kind").toInt() == int(hc::git::ChangeKind::Deleted);
+                    const bool Normal = (Deleted && Values.value("peer").toBool()) || Values.value("untracked").toBool();
+                    const bool Muted = !Values.contains("kind") || Values.value("unknown").toBool();
+                    const bool Missing = Deleted && !Normal && !Muted;
+                    RoleWith.setData(QJsonObject{{"gitTone", Missing ? "missing" : Normal ? "normal" : Muted ? "same" : "changed"}});
+                } else RoleWith.setData(RuleStyle.font_);
+            } break;
             case FileColorOverrideRole: {
                 RoleWith.setData(RuleStyle.matched_ || RuleStyle.pending_);
             } break;
@@ -1233,6 +1261,37 @@ void CFSModel::publishNavigationFallback(const hc::storage::Locator& Location)
 
 void CFSModel::ChangeDirectory(const QString& Child)
 {
+    if (const auto Root = GetRoot(); Root && Root->property("hc.git.mount").isValid()) {
+        if (Child != ".." || !IsRoot() || vecFs_.size() < 2) { CFsModelT::ChangeDirectory(Child); return; }
+        setProperty("hc.parentNavigation", true);
+        setProperty("hc.parentFocusName", Root->property("hc.git.member"));
+        SetCurrentPath(Root->property("hc.git.return").toString());
+        vecFs_.removeLast();
+        Refresh();
+        return;
+    }
+    if (const auto Root = GetRoot(); !recoveryLocation_ && !placeholder_ && Root && Root->GetRoot().startsWith("git://")) {
+        // 표시 이름이 UTF-8이 아닐 수도 있어 원본 주소의 조각만 이동한다.
+        auto Relative = QDir::fromNativeSeparators(GetCurrentPath());
+        if (!Relative.endsWith('/')) Relative += '/';
+        if (Child.startsWith('/') || Child.startsWith('\\')) Relative = QDir::fromNativeSeparators(Child);
+        else {
+            if (Child == ".") return;
+            for (const auto& Part : QDir::fromNativeSeparators(Child).split('/', Qt::SkipEmptyParts)) {
+                if (Part == ".") continue;
+                if (Part != "..") { Relative += QString::fromLatin1(QUrl::toPercentEncoding(Part)) + '/'; continue; }
+                if (Relative == "/") continue;
+                Relative.chop(1);
+                if (Child == "..") setProperty("hc.parentFocusName", QUrl::fromPercentEncoding(Relative.section('/', -1).toLatin1()));
+                Relative.truncate(Relative.lastIndexOf('/') + 1);
+            }
+        }
+        setProperty("hc.parentNavigation", Child == "..");
+        setProperty("hc.restoreTicket", {});
+        SetCurrentPath(Relative.replace('/', '\\'));
+        Refresh();
+        return;
+    }
     if (const auto Root = GetRoot(); !recoveryLocation_ && !placeholder_ && Root && hc::remote::panel::IsRemote(Root->GetRoot())) {
         const auto At = WorkspaceLocation();
         if (At.kind_ == hc::storage::LocatorKind::Archive && Root->property("hc.remoteMount").isValid()) {
@@ -1800,7 +1859,7 @@ void CFSModel::refreshProvider()
             const auto Notify = IsRoot() && (GetRoot()->GetFeatures() & nsHC::FS_FEA_PACK)
                 ? GetRoot()->GetRoot() : GetCurrentPathWithRoot();
             const auto At = WorkspaceLocation();
-            emit sigChangedDirectory(hc::remote::panel::IsRemote(At) ? hc::remote::panel::Path(At)
+            emit sigChangedDirectory(At.root_.starts_with("git://") ? QString::fromStdString(At.root_) : hc::remote::panel::IsRemote(At) ? hc::remote::panel::Path(At)
                 : QDir::toNativeSeparators(QDir::cleanPath(Notify)));
             if (UsesIndexedOrder() && (Query != pageQuery_ || Match != pageMatch_ || ShowHidden != pageShowHidden_
                 || (!CancelSort && (Sorts != columnSorts_ || RejectedBinding)) || Display != displaySettings_)) requestPage(0, true);
@@ -3267,7 +3326,8 @@ void CFSModel::publishProvider(std::vector<hc::storage::EntrySnapshot> Entries, 
     // background pass may style.
     fileColorCache_.setMaxCost(int(qBound<qsizetype>(8192, qsizetype(Entries.size()) + 8192, qsizetype(FileRuleCompleteRows) + 8192)));
     QVector<nsHC::TySpFileSource> Items; Items.reserve(Entries.size() + 1);
-    if (GetRoot()->ReadLocation(GetCurrentPathWithRoot()).kind_ != hc::storage::LocatorKind::Shell || GetRootCount() > 1)
+    if (!GetRoot()->property("hc.git.changed").toBool() &&
+        (GetRoot()->ReadLocation(GetCurrentPathWithRoot()).kind_ != hc::storage::LocatorKind::Shell || GetRootCount() > 1))
     {
         auto Parent = std::make_shared<nsHC::CFileSourceT>();
         Parent->Name_ = "..";
@@ -4367,6 +4427,26 @@ QString PermissionText(uint Mode, const hc::storage::EntrySnapshot& Entry)
 hc::columns::CellValue CFSModel::readField(const nsHC::TySpFileSource& Item, const QString& Field, bool Request, bool Urgent, bool Collect) const
 {
     using namespace hc::columns;
+    if (Item->Name_ == ".." && Field.startsWith(hc::git::ColumnPrefix))
+        return CellValue::Missing(ValueState::Empty);
+    if (Item->storageEntry_ && Item->storageEntry_->id_.providerId_.value_ == "git") {
+        const auto& Entry = *Item->storageEntry_;
+        if (Field == "file.name") {
+            const auto Found = Entry.hints_.find("git.path");
+            if (Found != Entry.hints_.end()) return CellValue::Ready(QString::fromStdString(Found->second));
+        }
+        if (Field.startsWith(hc::git::ColumnPrefix)) {
+            const auto Key = QString::fromStdString(Entry.locator_.root_);
+            const auto Table = property("hc.git.values").toHash();
+            const auto Data = Table.value(Key).toHash();
+            const auto Id = Field.section('.', -1);
+            if (Id == "1" && !Data.contains(Id) && Table.contains("default")) return CellValue::Ready(Table["default"].toString());
+            if (!Data.contains(Id)) return CellValue::Missing(ValueState::Empty);
+            if (Id == "2") return CellValue::Ready(Data[Id].toDateTime()).WithDisplay(Data[Id].toDateTime().toString("yyyy-MM-dd HH:mm"));
+            if (Id == "3" || Id == "4") return CellValue::Ready(Data[Id].toULongLong()).WithDisplay(QLocale().formattedDataSize(Data[Id].toLongLong(), 2));
+            return CellValue::Ready(Data[Id].toString());
+        }
+    }
     if (Field == "file.remote.permissions" && Item->storageEntry_ && Item->Name_ != ".." && hc::wfx::IsWfx(Item->storageEntry_->locator_)) {
         const auto It = Item->storageEntry_->hints_.find("unixMode");
         bool Valid = false;
@@ -4797,6 +4877,18 @@ int CFSModel::gridSortRank(int Row, int Column) const
         return Item->Name_ == ".." ? 0 : Sign * (inlineRenameRowCount_ + Row);
     }
     return !columnSorts_.isEmpty() && columnSortRanks_.size() == vecNode_.size() ? Sign * columnSortRanks_[Row] : Row;
+}
+
+void CFSModel::RefreshColumnRanks(const QString& Field)
+{
+    for (const auto& Binding : columnView_.VecColumns) {
+        const auto& Definition = Binding.definition_;
+        if (Definition.fieldId_ == Field && std::any_of(columnSorts_.cbegin(), columnSorts_.cend(),
+            [&](const auto& Sort) { return Sort.columnId_ == Definition.id_; })) {
+            refreshColumnSortRanks();
+            return;
+        }
+    }
 }
 
 void CFSModel::SetColumnSorts(const QVector<hc::columns::SortDefinition>& Sorts)

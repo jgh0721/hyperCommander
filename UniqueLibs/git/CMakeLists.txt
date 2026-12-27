@@ -1,0 +1,16 @@
+# Git 지원. hc_git은 화면 없이 git.exe와 저장소를 다루고, hc_git_ui는 HyperCommander 창에 끼우는 위젯이다.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Concurrent Network Widgets ZlibPrivate)
+qt_add_library(hc_git STATIC stdafx.h)
+include(core/sources.cmake)
+include(runtime/sources.cmake)
+target_include_directories(hc_git PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/HyperCommanderAdmin ${PROJECT_SOURCE_DIR}/commonLibs)
+target_link_libraries(hc_git PUBLIC hc_remote_wire Qt6::Core Qt6::Network PRIVATE Qt6::Concurrent Qt6::ZlibPrivate advapi32)
+target_compile_options(hc_git PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+target_precompile_headers(hc_git PRIVATE stdafx.h)
+
+qt_add_library(hc_git_ui STATIC ui/stdafx.h)
+include(ui/sources.cmake)
+target_include_directories(hc_git_ui PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui ${PROJECT_SOURCE_DIR}/HyperCommanderAdmin ${PROJECT_SOURCE_DIR}/commonLibs)
+target_link_libraries(hc_git_ui PUBLIC hc_git Qt6::Widgets PRIVATE Fm::widgets Fm::style Qt6::Concurrent)
+target_compile_options(hc_git_ui PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+target_precompile_headers(hc_git_ui PRIVATE ui/stdafx.h)

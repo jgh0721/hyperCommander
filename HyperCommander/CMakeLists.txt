@@ -175,6 +175,7 @@ set(PROJECT_UI_SRC
         UIs/cmnUiUtils.cpp
         UIs/cmnUiUtils.hpp
         UIs/cmpPanel.cpp
+        UIs/cmpPanelGit.cpp
         UIs/cmpPanelRemote.cpp
         UIs/cmpPanelTabs.cpp
         UIs/cmpPanelPeer.cpp
@@ -601,6 +602,7 @@ set_target_properties(HyperCommander
 target_link_libraries(HyperCommander
         PRIVATE
         hc_script_runtime
+        hc_git_ui hc_git
         hc_remote_ui hc_remote_shell hc_remote_client
         hc_terminal_view
         hc_registry_models
@@ -665,6 +667,7 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
     list(REMOVE_ITEM HC_SMB_SOURCES main.cpp)
     qt_add_executable(hc_smb_tests
         ../tests/tstSmb.cpp
+        ../tests/git/gitFixture.cpp
         ../tests/driveProbeFixture.hpp
         ${HC_SMB_SOURCES}
         ${COMMONLIBS_SRC} ${EXTERNAL_SRC}
@@ -693,7 +696,8 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
         endif()
     endif()
     target_link_libraries(hc_smb_tests PRIVATE ${HC_PRODUCT_LIBRARIES} Qt6::Test hc_tag_fingerprint)
-    add_dependencies(hc_smb_tests hc_tag_translation hc_wcx_fixture hc-plugin-host-x64)
+    # Invoke-LocalUiTests는 테스트 종류에 관계없이 인덱서와 두 비교 실행 파일을 복사한다.
+    add_dependencies(hc_smb_tests hc_tag_translation hc_wcx_fixture hc-plugin-host-x64 hc-indexd HyperCompare HyperCompareCli)
     hc_enable_qt_deployment(hc_smb_tests TEST PLUGINS)
 endif()
 

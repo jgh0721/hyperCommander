@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "solFavoriteDirMgr.hpp"
+#include "gitDisplay.hpp"
 #include "shellFolderToken.hpp"
 #include "remote/favorite.hpp"
 #include "remote/panelSessions.hpp"
@@ -237,11 +238,12 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
             }
             continue;
         }
-        const auto Tail = Metrics.elidedText( QDir::toNativeSeparators( Dir.Path ), Qt::ElideMiddle, 220 );
+        const auto Label = Dir.Path.startsWith("git://") ? hc::ui::GitDisplay(Dir.Path) : QDir::toNativeSeparators(Dir.Path);
+        const auto Tail = Metrics.elidedText( Label, Qt::ElideMiddle, 220 );
         const bool Network = Dir.Path.startsWith( QStringLiteral( "\\\\" ) ) || Dir.Path.startsWith( QStringLiteral( "//" ) );
         const auto Ac = Menu->addAction( fm::style::glyphIcon( Network ? fm::style::Glyph::Drive : fm::style::Glyph::Folder, Network ? Colors[ Token::KExe ] : Colors[ Token::Folder ] ),
             Tail.isEmpty() ? Caption : Caption + '\t' + Tail );
-        Ac->setToolTip( QDir::toNativeSeparators( Dir.Path ) );
+        Ac->setToolTip( Label );
         connect( Ac, &QAction::triggered, [Dir]() {
             TyStCommandMgr::GetInstance()->ProcessFavoriteDir( Dir.Command, Dir.Path );
         } );

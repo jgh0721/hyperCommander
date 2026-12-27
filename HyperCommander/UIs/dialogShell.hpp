@@ -147,6 +147,7 @@ struct FileOperationDialogRequest
     remote::panel::ResolvePc resolve_;
     // 단독 모드라 대상 패널이 보이지 않을 때, 처음 들어 있는 경로가 어디인지 알리는 글.
     QString hiddenNote_;
+    QStringList sizes_;
 };
 class FileOperationDialog final : public DialogShell
 {

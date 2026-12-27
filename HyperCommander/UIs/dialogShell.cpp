@@ -8,6 +8,7 @@
 #include <fmstyle/MenuIcons.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
+#include <fmwidgets/LabelTone.h>
 #include "UniqueLibs/renameSelection.hpp"
 #include <fmwidgets/Button.h>
 #include <fmwidgets/WrapCheckBox.h>
@@ -109,9 +110,13 @@ void StyleSummaryBand(QLabel* Label)
     const auto Apply = [Label] {
         const auto& Colors = fm::style::themeColorsFor(Label);
         if (!Colors.isPaperFluent()) { Label->setStyleSheet({}); Label->setContentsMargins(0, 0, 0, 0); return; }
-        Label->setContentsMargins(0, 0, 0, 0);
-        Label->setStyleSheet(QString("QLabel { background:%1; color:%2; border-radius:6px; padding:6px 10px; }")
+        const bool GitVolume = Label->property("hc.git.volume").toBool();
+        Label->setStyleSheet(QString(GitVolume ?
+            "QLabel { background:%1; color:%2; border-radius:6px; }" :
+            "QLabel { background:%1; color:%2; border-radius:6px; padding:6px 10px; }")
             .arg(Colors[fm::style::Token::Alt].name(), Colors[fm::style::Token::Fg2].name()));
+        // ElidedLabel이 글자 폭과 높이를 계산할 때는 위젯의 여백만 반영한다.
+        Label->setContentsMargins(GitVolume ? QMargins(16, 8, 16, 8) : QMargins{});
     };
     Apply();
     QObject::connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, Label, Apply);
@@ -483,7 +488,8 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     const bool Copy = Request.command_.endsWith("copy");
     const bool Transfer = Copy || Request.command_.endsWith("move");
     const auto Defaults = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
-    SetSummary((Mkdir ? tr("위치: ") : Request.manifestSelection_ ? tr("선택 목록 전체 · ")
+    if (Copy && Request.source_.startsWith("git://") && !Request.sourceText_.isEmpty()) SetSummary(Request.sourceText_);
+    else SetSummary((Mkdir ? tr("위치: ") : Request.manifestSelection_ ? tr("선택 목록 전체 · ")
         : tr("%1개 항목 · ").arg(Request.names_.size())) + (!Request.sourceText_.isEmpty() ? Request.sourceText_
             : Request.nativeSource_ ? QDir::toNativeSeparators(Request.source_) : Request.source_));
     const auto Label = [this](const QString& Text) {
@@ -495,7 +501,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         auto* Summary = new fm::ui::FileSummaryList(this);
         QList<fm::ui::FileSummaryList::Item> Items;
         for (qsizetype At = 0; At < Request.names_.size(); ++At) {
-            fm::ui::FileSummaryList::Item Item{Request.names_[At], {}};
+            fm::ui::FileSummaryList::Item Item{Request.names_[At], Request.sizes_.value(At)};
             Item.isDir = Request.directories_.value(At);
             Item.icon = Request.icons_.value(At);
             Items.append(Item);
@@ -741,7 +747,9 @@ void FileOperationDialog::arrangeCompactOperation()
     ResetBody();
     const auto Add = [this](QWidget* Widget) { BodyLayout()->addWidget(Widget); Widget->show(); };
     if (Files && !Rename) { Files->setMaxVisibleRows(Delete ? 3 : 2); Add(Files); }
-    if (!Rename) Add(sourceSummary_);
+    const bool GitCopy = request_.command_.endsWith("copy") && request_.source_.startsWith("git://");
+    if (GitCopy) SetTitle(tr("복사"));
+    if (!Rename && !GitCopy) Add(sourceSummary_);
     if (!request_.note_.isEmpty()) {
         auto* Note = new QLabel(request_.note_, this); Note->setObjectName("hc.operation.note");
         Note->setTextFormat(Qt::PlainText); Note->setWordWrap(true); Add(Note);
@@ -760,6 +768,7 @@ void FileOperationDialog::arrangeCompactOperation()
     if (targetMode_) { PathGrid->addWidget(targetMode_, 0, 2); targetMode_->show(); }
     PathGrid->addWidget(preview_, 1, 1, 1, 2); preview_->show();
     BodyLayout()->addLayout(PathGrid);
+    if (GitCopy) targetSummary_->setProperty("hc.git.volume", true);
     StyleSummaryBand(targetSummary_);
     if (Rename) {
         Add(extension_); Add(parents_); Add(targetSummary_);
@@ -769,6 +778,44 @@ void FileOperationDialog::arrangeCompactOperation()
     }
     auto* PolicyLabel = new QLabel(tr("같은 이름이 있으면(&E)"), this); PolicyLabel->setBuddy(conflict_);
     PathGrid->addWidget(PolicyLabel, 2, 0, Qt::AlignLeft | Qt::AlignVCenter); PathGrid->addWidget(conflict_, 2, 1, 1, targetMode_ ? 2 : 1); conflict_->show();
+    if (GitCopy) {
+        const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["git"].toObject();
+        auto* Date = new QComboBox(this);
+        Date->setObjectName("hc.git.date");
+        Date->addItem(tr("파일을 마지막으로 바꾼 커밋의 날짜"), "last");
+        Date->addItem(tr("열어 둔 커밋의 날짜"), "commit");
+        Date->addItem(tr("꺼낸 시각"), "now");
+        Date->setCurrentIndex(qMax(0, Date->findData(Options["extractDate"].toString())));
+        auto* Label = new QLabel(tr("파일 날짜(&T)"), this);
+        Label->setBuddy(Date);
+        PathGrid->addWidget(Label, 3, 0, Qt::AlignLeft | Qt::AlignVCenter);
+        PathGrid->addWidget(Date, 3, 1, 1, targetMode_ ? 2 : 1);
+        auto* Raw = new QRadioButton(tr("커밋에 저장된 내용 그대로(&B)"), this);
+        auto* Filtered = new QRadioButton(tr("작업 폴더에 꺼낼 때처럼 변환(&W)"), this);
+        Filtered->setObjectName("hc.git.filtered");
+        auto* Group = new QButtonGroup(this);
+        Group->addButton(Raw);
+        Group->addButton(Filtered);
+        (Options["extractContent"] == "filtered" ? Filtered : Raw)->setChecked(true);
+        auto* Choice = new QVBoxLayout;
+        Choice->setSpacing(6);
+        Choice->addWidget(Raw);
+        Choice->addWidget(Filtered);
+        // 실제 줄 끝은 파일마다 .gitattributes에 따라 달라질 수 있다.
+        auto* Notice = fm::ui::labelTone(new QLabel(tr("줄 끝과 .gitattributes 필터를 적용합니다. LFS 파일은 실제 내용을 내려받아야 합니다."), this), fm::style::Token::Fg2);
+        Notice->setContentsMargins(24, 0, 0, 0);
+        Notice->setFont(fm::style::pixelFont(font(), 12));
+        Notice->setWordWrap(true);
+        Choice->addWidget(Notice);
+        BodyLayout()->addLayout(Choice);
+        if (keepStructure_) {
+            keepStructure_->setToolTip(tr("저장소 기준의 상대 폴더를 대상 아래에 만들고 그 안에 둡니다."));
+            if (auto* Gather = findChild<QRadioButton*>("hc.operation.gather"))
+                Gather->setToolTip(tr("파일을 한 폴더에 둡니다. 같은 이름이 둘 이상이면 복사할 수 없습니다."));
+            Add(keepStructure_->parentWidget());
+        }
+        targetSummary_->setFont(fm::style::pixelFont(font(), 12));
+    }
     Add(targetSummary_);
     for (const auto& Recent : findChildren<fm::ui::RecentTargetsBar*>()) Recent->hide();
     const auto Targets = RecentTargets(request_.providerKey_).mid(0, 3);
@@ -1023,12 +1070,24 @@ void FileOperationDialog::probeTarget()
         }
         Result["sourceDirectory"] = NativeSource && QFileInfo(QDir(Source).filePath(SourceName)).isDir();
         auto Existing = Folder ? Target : QFileInfo(Target).absolutePath();
+        int Missing = 0;
         for (int Depth = 0; Depth < 128 && !QFileInfo::exists(Existing); ++Depth) {
             if (Stop.stop_requested()) return Result;
-            const auto Parent = QFileInfo(Existing).absolutePath(); if (Parent == Existing) break; Existing = Parent;
+            const auto Parent = QFileInfo(Existing).absolutePath(); if (Parent == Existing) break; Existing = Parent; ++Missing;
         }
-        const QStorageInfo Volume(Existing), SourceVolume(Source);
+        const bool Git = Source.startsWith("git://");
+        const QStorageInfo Volume(Existing), SourceVolume = Git ? QStorageInfo() : QStorageInfo(Source);
         if (Volume.isValid() && Volume.isReady()) {
+            if (Git) {
+                auto Drive = QDir::toNativeSeparators(Volume.rootPath());
+                if (Drive.endsWith('\\')) Drive.chop(1);
+                auto Text = QObject::tr("%1 여유 %2").arg(Drive, QLocale().formattedDataSize(Volume.bytesAvailable()));
+                if (Missing) Text += QObject::tr(" · 새 폴더 %1개를 만듭니다").arg(Missing);
+                Text += QObject::tr(" · 지금 작업 폴더와 브랜치는 바뀌지 않습니다");
+                Result["text"] = Text;
+                Result["compactText"] = Text;
+                return Result;
+            }
             Result["compactText"] = QObject::tr("%1 · 사용 가능 %2 · %3")
                 .arg(QDir::toNativeSeparators(Volume.rootPath()), QLocale().formattedDataSize(Volume.bytesAvailable()),
                     SourceVolume.isValid() && SourceVolume.device() == Volume.device() ? QObject::tr("같은 볼륨") : QObject::tr("다른 볼륨 또는 원본 미확인"));

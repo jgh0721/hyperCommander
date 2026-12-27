@@ -146,6 +146,7 @@ add_subdirectory(UniqueLibs/remote/conpty)
 add_subdirectory(UniqueLibs/remote/peer)
 add_subdirectory(UniqueLibs/remote/peer/compare)
 add_subdirectory(UniqueLibs/passwords)
+add_subdirectory(UniqueLibs/git)
 
 qt_add_library(hc_viewer_core STATIC
     commonLibs/viewer/viewer.cpp
@@ -364,6 +365,7 @@ if(BUILD_TESTING)
         DIRECTORY HyperCommanderBuiltInPlugin/HyperViewer APPEND PROPERTY COMPILE_DEFINITIONS HC_TEST_DOCUMENT_CACHE)
     add_subdirectory(tests)
     add_subdirectory(tests/remote)
+    add_subdirectory(tests/git)
 elseif(HC_BUILD_CONTENT_BENCH)
     add_subdirectory(tests/contentBench)
 endif()

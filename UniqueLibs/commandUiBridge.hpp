@@ -46,6 +46,7 @@ std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
 
 class CommandUiBridge : public QObject
 {
+    friend class GitPanel;
 public:
     explicit CommandUiBridge(QWidget* Main);
     ~CommandUiBridge() override;

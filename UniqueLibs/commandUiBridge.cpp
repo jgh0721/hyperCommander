@@ -1,4 +1,7 @@
 ﻿#include "stdafx.h"
+#include "HyperCommander/UIs/cmpPanelGit.hpp"
+#include "HyperCommander/UIs/gitCopyDialog.hpp"
+#include "gitDisplay.hpp"
 #include "UniqueLibs/passwords/passwordUi.hpp"
 #include "solTypeDefs_Ver.hpp"
 #include "media/mediaDialog.hpp"
@@ -606,10 +609,19 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     registry_(std::make_shared<CommandRegistry>()), events_(hc::operations::FileJobService::Events())
 {
     dispatcher_ = std::make_unique<CommandDispatcher>(registry_, events_);
+    GitPanel::Initialize();
     activePanel_ = Main->findChild<CmpPanel*>("cmpLeftPanel");
     for (auto* Panel : Main->findChildren<CmpPanel*>())
         connect(Panel, &CmpPanel::sig_NotifyPanelActivated, this, [this, Panel] { activePanel_ = Panel; });
-    const auto Commands = hc::defaults::BusCommands();
+    auto Commands = hc::defaults::BusCommands();
+    for (const auto& Command : GlobalBuiltInCMDs) {
+        const auto Id = hc::ui::CommandId(Command.Name);
+        if (Id.startsWith("hc.git.")) Commands.push_back({Id.toStdString()});
+    }
+    for (auto& Descriptor : Commands) if (Descriptor.id_ == "hc.file.copy") {
+        Descriptor.parameters_["gitDate"] = {hc::commands::ParameterType::String, false};
+        Descriptor.parameters_["gitFiltered"] = {hc::commands::ParameterType::Boolean, false};
+    }
     for (const auto& Descriptor : Commands)
     {
         const auto Registered = registry_->Register(Descriptor, {
@@ -727,6 +739,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     connect(PreviewTimer, &QTimer::timeout, this, &CommandUiBridge::refreshPreview); PreviewTimer->start();
     fileJobs_->onFinished_ = [Guard = QPointer<CommandUiBridge>(this)](const hc::operations::JobResult& Result) {
         if (!Guard || !Guard->main_) return;
+        for (auto* Panel : Guard->main_->findChildren<CmpPanel*>()) if (Panel->Git()) Panel->Git()->Refresh(GitPanel::RefreshReason::FileJob);
         if (auto Node = Guard->jobCompletions_.extract(Result.snapshot_.id_); !Node.empty())
             QTimer::singleShot(0, Guard, [Completion = std::move(Node.mapped()), Result] { Completion(Result); });
         Guard->video_->Finished(Result);
@@ -968,6 +981,13 @@ CommandContext CommandUiBridge::Capture(const QModelIndex& Index)
 
 Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariantMap& Parameters, const QString& Source, const QModelIndex& Index)
 {
+    if (activePanel_ && activePanel_->Git()->Blocked(Id)) {
+        activePanel_->Git()->Execute(Id, Index);
+        return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported, "git-read-only"});
+    }
+    if (activePanel_ && Source != "git-view" && (Id.startsWith("hc.git.") || Id == "hc.viewer.quick" ||
+        Id == "hc.viewer.close" || Id == "hc.file.compare") &&
+        activePanel_->Git()->Execute(Id, Index)) return Ready<CommandOutcome>(CommandOutcome{});
     if (activePanel_ && activePanel_->TagEditor() && Id.startsWith("hc.file."))
         return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported,"tag-view-active"});
     CommandInvocation Invocation;
@@ -1353,6 +1373,13 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         && inlineRenameCompletions_.contains(Invocation.correlationId_) && Panel->OwnsTagModel(Model);
     if (!Panel || (PanelModel(Panel) != Model && !TagRename && !TagNavigation)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
     const auto& Id = Invocation.id_;
+    if (Id.starts_with("hc.git.")) {
+        if (Panel != activePanel_ || Invocation.context_.location_ != Model->WorkspaceLocation())
+            return Error{ErrorCategory::StaleRevision, "navigation-context-changed"};
+        if (!Panel->Git()->Execute(QString::fromStdString(Id), commandIndex()))
+            return Error{ErrorCategory::Unsupported, "git-command-unavailable"};
+        return CommandOutcome{};
+    }
     if (Id.starts_with("hc.clipboard.")) return executeClipboard(Invocation, Model);
     const bool DriveRoot = Id.starts_with("hc.navigate.gotoDrive");
     const bool NavigateToPath = Id == "hc.navigate.path" || DriveRoot;
@@ -1362,7 +1389,11 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     {
         Path = QString::fromStdString(std::get<std::string>(Invocation.parameters_.at("path")));
         if (Path.size() == 2 && Path.endsWith(':')) Path += '\\';
-        if (hc::remote::panel::IsRemote(Path)) {
+        if (hc::git::IsGit(Path)) {
+            const auto At = hc::git::ParseLocation(Path);
+            if (!At || !At->folder_) return Error{ErrorCategory::InvalidRequest, "invalid-git-path"};
+            Path = hc::git::Address(*At);
+        } else if (hc::remote::panel::IsRemote(Path)) {
             if (!hc::remote::panel::ParsePath(Path)) return Error{ErrorCategory::InvalidRequest, "invalid-remote-path"};
         } else {
             if (!QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) return Error{ErrorCategory::InvalidRequest, "absolute-path-required"};
@@ -1398,11 +1429,14 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     if (NavigateToPath)
     {
         Panel->ChangeCurrentPath(Path, {});
-        if (!Model->IsLoading() && Model->GetCurrentPathWithRoot().compare(Path, Qt::CaseInsensitive) != 0)
+        if (!hc::git::IsGit(Path) && !Model->IsLoading() && Model->GetCurrentPathWithRoot().compare(Path, Qt::CaseInsensitive) != 0)
             return Error{ErrorCategory::NotFound, "path-not-available"};
     }
-    else if (Id == "hc.navigate.refresh") { Model->setProperty("hc.explicitIconRefresh", true); Model->Refresh(); }
-    else if (Id == "hc.navigate.forceRefresh") Model->ForceRefresh();
+    else if (Id == "hc.navigate.refresh" || Id == "hc.navigate.forceRefresh") {
+        Panel->Git()->Refresh(GitPanel::RefreshReason::Command);
+        if (Id == "hc.navigate.forceRefresh") Model->ForceRefresh();
+        else { Model->setProperty("hc.explicitIconRefresh", true); Model->Refresh(); }
+    }
     else if (Id == "hc.navigate.parent" && TagNavigation) Panel->ChangeCurrentPath("..", {});
     else if (Id == "hc.navigate.parent") Model->ChangeDirectory("..");
     else if (Id == "hc.navigate.cancel") Model->CancelNavigation();
@@ -1768,6 +1802,7 @@ bool CommandUiBridge::PressSoloKey(bool Modified)
 bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index)
 {
     const QScopedValueRollback<QPersistentModelIndex> Context(commandIndex_, Index);
+    if (activePanel_ && activePanel_->Git()->Execute(Id, Index)) return true;
     // 화면에만 있는 단추( 안내 줄 )의 명령은 QAction 이 없다.
     if (hc::recycle::RecycleUi::Handles(Id)) return recycle_->Invoke(Id, Index);
     // 단축키로 부르면 꺼진 명령도 조용히 지나가지 않고 이유를 알린다.
@@ -1962,6 +1997,11 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
     bindModels();
     const auto TabId = Model->property("hc.tabId").toString().toStdString();
     const auto Location = Model->WorkspaceLocation();
+    if (hc::git::IsGit(Location) && activePanel_) {
+        QMenu Git(main_);
+        Git.setObjectName("hc.git.context");
+        if (activePanel_->Git()->ContextMenu(&Git, Cursor)) { Git.exec(Anchor); return true; }
+    }
     const auto PlaceOf = [](LocatorKind Kind) {
         switch (Kind) {
         case LocatorKind::Local: return Place::Local;
@@ -2078,6 +2118,10 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
         const auto Root = Target.items_.front().path_.left(3);
         Wait = Root.size() == 3 && Root[1] == ':' && GetDriveTypeW(reinterpret_cast<LPCWSTR>(Root.utf16())) == DRIVE_FIXED;
     }
+    if (!Background && activePanel_ && (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb))
+        connect(Menu, &QMenu::aboutToShow, Menu, [Menu, Panel = activePanel_, CursorView] {
+            if (Panel) Panel->Git()->ContextMenu(Menu, CursorView);
+        });
     const auto Choice = Menu->Exec(Anchor, Wait);
     if (Guard) Guard->deleteLater();
     if (!Choice) return true;
@@ -2684,6 +2728,7 @@ void CommandUiBridge::refreshActionState()
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
             if (It.value() && It.value()->isEnabled() && !hc::ui::IsSystemViewGlobalCommand(It.key())) { It.value()->setEnabled(false); systemDisabled_.insert(It.key()); }
     }
+    if (activePanel_ && activePanel_->Git()) activePanel_->Git()->UpdateCommands(this);
     if (terminalActive()) SyncTerminalKeys();
     else if (const auto Keys = documentKeys(); !Keys.isEmpty() ? functionBarKind_ != 5 || Keys != functionBarKeys_ : Kind != functionBarKind_ || recycleCaptions() != functionBarRecycle_)
         RefreshFunctionBar();
@@ -2835,6 +2880,7 @@ void CommandUiBridge::createCommandUi()
         const auto Id = hc::ui::CommandId(Command.Name);
         if (actions_.contains(Id)) continue;
         Add(Id, Command.Desc, [this, Id] {
+            if (activePanel_ && activePanel_->Git()->Execute(Id, commandIndex())) return;
             if (Id == "hc.navigate.systemEnvironment" || Id == "hc.navigate.systemProcesses" || Id == "hc.navigate.systemServices" || Id == "hc.navigate.systemRegistry") { Dispatch(Id, {}, "ui"); return; }
             if (environmentCommands_ && hc::environment::EnvironmentCommands::Handles(Id)) { environmentCommands_->Execute(Id); return; }
             if (hc::registry::RegistryCommands::Handles(Id)) { registryCommands_->Execute(Id); return; }
@@ -2994,6 +3040,7 @@ void CommandUiBridge::createCommandUi()
     MigrateMenuItem(MenuPath,BuiltInMenu,"media-file-1","convertSelection","hc.media.convertSelection",{},"file");
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
     hc::audio::MigrateAudioMenu(MenuPath, hc::settings::AppSettings());
+    MigrateMenuItem(MenuPath, BuiltInMenu, "git-navigation-1", "git", "hc.git.", {}, "navigate");
     hc::solo::MigrateViewMenu(MenuPath, hc::settings::AppSettings());
     hc::tabs::MigrateTabMenu(MenuPath, BuiltInMenu, hc::settings::AppSettings());
     MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
@@ -3309,9 +3356,8 @@ void CommandUiBridge::extractArchive() {
 void CommandUiBridge::openArchive(std::string InitialFormat)
 {
     const auto Context = captureFiles(commandIndex(), false);
-    auto* Model = findModel(Context.tabId_);
+    QPointer<CFSModel> Model = findModel(Context.tabId_);
     if (!Model || !Model->ProviderEnabled() || !Model->CanUseSnapshot()) return;
-    auto Reader = Model->SnapshotProvider();
     std::vector<hc::operations::OperationSource> Sources;
     if (!Context.selectionManifest_) for (const auto& At : SelectedEntries(Model, Context)) {
         const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};
@@ -3334,10 +3380,19 @@ void CommandUiBridge::openArchive(std::string InitialFormat)
     for(const auto& Source:Sources){if(Preview.size()==128)break;Preview.push_back(Source.entry_);}
     if(Context.selectionManifest_){auto Page=Context.selectionManifest_->Read(0,std::min<uint64_t>(Count,128),{});if(Page.HasValue())Preview=std::move(Page.Value().entries_);}
     hc::archive::CreationDialog Dialog(hc::settings::AppSettings(), SourceLocation, Directory, Count, main_, InitialFormat, std::move(Preview), Computer,
-        hc::remote::panel::DestinationResolver(SourceLocation, SourceLocation), !hc::remote::panel::ReadOnlyReason(SourceLocation).isEmpty());
+        hc::remote::panel::DestinationResolver(SourceLocation, SourceLocation), hc::git::IsGit(SourceLocation) || !hc::remote::panel::ReadOnlyReason(SourceLocation).isEmpty());
     if (Dialog.exec() != QDialog::Accepted) return;
+    if (!Model) return;
     hc::archive::CreateJobRequest Request; Request.value_ = Dialog.Request(); Request.creator_ = Dialog.Creator();
-    Request.sources_ = std::move(Sources); Request.selection_ = Context.selectionManifest_;
+    hc::operations::FileOperationRequest Input;
+    Input.sources_ = std::move(Sources);
+    Input.selection_ = Context.selectionManifest_;
+    Input.selectionRoot_ = SourceLocation;
+    const auto Ready = GitPanel::ConfigureCopy(PanelOf(Model), Input);
+    if (!Ready.HasValue()) { statusMessage(hc::ui::ErrorText(Ready.Failure())); return; }
+    if (!Ready.Value() || !Model) return;
+    Request.sources_ = std::move(Input.sources_);
+    Request.selection_ = std::move(Input.selection_);
     for (const auto& Source : Request.sources_) Request.value_.sources_.push_back(Source.entry_);
     const auto Saved = Dialog.SavePreferences();
     if (!Saved.HasValue()) hc::ui::MessageDialog::warning(main_, tr("압축 설정 저장"), hc::ui::ErrorText(Saved.Failure()));
@@ -4005,6 +4060,7 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
 void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index)
 {
     if (activePanel_ && activePanel_->TagEditor()) return;
+    if (activePanel_ && activePanel_->Git()->Blocked(Id)) { activePanel_->Git()->Execute(Id, Index); return; }
     if (Source == "cell-click" && recycle_->Blocks(Id)) return;
     if (recycle_->Intercept(Id, Index)) return;
     if (Id == "hc.file.mklink") { PromptLinkCreation(Index); return; }
@@ -4038,6 +4094,14 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
     hc::ui::FileOperationDialogRequest DialogRequest;
     DialogRequest.command_ = Id;
     DialogRequest.source_ = QString::fromStdString(Invocation.context_.location_.root_);
+    if (const auto At = hc::git::ParseLocation(Invocation.context_.location_)) {
+        const auto Known = hc::git::RepositoryRegistry::Shared().Find(At->repository_);
+        const auto Recent = hc::git::RepositoryRegistry::Shared().Opened(At->repository_, At->commit_);
+        const auto Revision = hc::ui::GitRevision(Recent ? Recent->label_ : QString{}, At->commit_);
+        const auto Folder = (Known ? Known->name_ : QStringLiteral("Git")) +
+            (At->path_.isEmpty() ? QString{} : '/' + hc::git::DisplayPath(At->path_));
+        DialogRequest.sourceText_ = tr("커밋 %1에서 꺼내기 · %2").arg(Revision, QDir::toNativeSeparators(Folder));
+    }
     DialogRequest.manifestSelection_ = bool(Invocation.context_.selectionManifest_);
     DialogRequest.nativeSource_ = Invocation.context_.location_.kind_ == LocatorKind::Local || Invocation.context_.location_.kind_ == LocatorKind::Smb;
     const auto SourcePc = hc::remote::panel::IsPeer(Invocation.context_.location_) ? hc::remote::panel::Id(Invocation.context_.location_) : QString{};
@@ -4065,6 +4129,13 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
             const auto Decoration = At.data(Qt::DecorationRole);
             DialogRequest.icons_.append(Decoration.typeId() == QMetaType::QIcon ? Decoration.value<QIcon>() : QIcon(Decoration.value<QPixmap>()));
             DialogRequest.directories_.append(Entry->storageEntry_->directory_);
+            if (hc::git::IsGit(Invocation.context_.location_))
+                DialogRequest.sizes_.append(Entry->storageEntry_->directory_ ? QString{} :
+                    QLocale().formattedDataSize(qint64(Entry->storageEntry_->size_), 2));
+        }
+        if (Id == "hc.file.copy" && Entry->storageEntry_->hints_.contains("git.path")) {
+            if (const auto Source = hc::git::ParseLocation(Entry->storageEntry_->locator_); Source && Source->path_.contains('/'))
+                FlatFolders.insert(QString::fromUtf8(Source->path_.left(Source->path_.lastIndexOf('/'))));
         }
         if (Model->IsFlatListing() && (Id == "hc.file.copy" || Id == "hc.file.move")) {
             const auto Relative = hc::flat::RelativeParent(Model->FlatBase(), QString::fromStdString(Entry->storageEntry_->locator_.root_));
@@ -4072,6 +4143,8 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         }
     }
     DialogRequest.flatFolders_ = int(FlatFolders.size());
+    if (Model->GetRoot() && Model->GetRoot()->property("hc.git.changed").toBool() && Invocation.context_.selectionManifest_)
+        DialogRequest.flatFolders_ = qMax(1, DialogRequest.flatFolders_);
     if (FromBin && !Outputs.empty()) {
         hc::recycle::MakeUnique(Outputs);
         int Renamed = 0;
@@ -4111,6 +4184,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
                         if (const auto* Mode = solo(); Mode && Mode->IsHidden(Other))
                             DialogRequest.hiddenNote_ = Other->objectName() == "cmpLeftPanel" ? tr("숨은 왼쪽 패널의 폴더입니다") : tr("숨은 오른쪽 패널의 폴더입니다");
                     }
+        if (hc::git::IsGit(Destination)) { statusMessage(tr("커밋 폴더는 읽기 전용입니다. 다른 대상 폴더를 선택하십시오.")); return; }
         const bool Archive = Destination.kind_ == LocatorKind::Archive;
         DialogRequest.copyEngine_ = !Archive && (Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy");
         // 다른 PC의 압축 파일은 안쪽 위치를 '/' 없이 적는다. 창에서는 내 PC의 압축 파일처럼 맨 위부터 적는다.
@@ -4135,24 +4209,40 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         DialogRequest.nativeDestination_ = ChoosePc || (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
         DialogRequest.providerKey_ = Destination.kind_ == LocatorKind::Local ? "local" : Destination.kind_ == LocatorKind::Smb ? "smb" : "";
         hc::ui::FileOperationDialog Dialog(DialogRequest, main_);
-        if (auto* Policy = Dialog.findChild<QComboBox*>("hc.operation.conflict")) {
-            const auto DefaultPolicy = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["fileConflict"].toString(hc::defaults::DefaultValue("options/fileConflict").toString());
-            Policy->setCurrentIndex(qMax(0, Policy->findData(DefaultPolicy)));
-        }
+        hc::ui::GitCopyDialog::SetDefaultConflict(Dialog);
         if (Dialog.exec() != QDialog::Accepted) return;
         const auto Input = Dialog.Input();
-        Invocation.parameters_["createParents"] = Dialog.CreateParents();
-        if (!NameOnly) Invocation.parameters_["background"] = Dialog.Background();
+        const auto Choices = hc::ui::GitCopyDialog::Read(Dialog);
+        if (!Choices.date_.isEmpty()) {
+            Invocation.parameters_["gitDate"] = Choices.date_.toStdString();
+            Invocation.parameters_["gitFiltered"] = Choices.filtered_;
+        }
+        Invocation.parameters_["createParents"] = Choices.parents_;
+        if (!NameOnly) Invocation.parameters_["background"] = Choices.background_;
         if (!NameOnly && DialogRequest.copyEngine_) {
             Invocation.parameters_["copyMetadata"] = Dialog.PreserveMetadata(); Invocation.parameters_["copyVerify"] = Dialog.VerifyCopy();
             Invocation.parameters_["copyAcl"] = Dialog.CopyAcl(); Invocation.parameters_["copyStreams"] = Dialog.CopyStreams();
             Invocation.parameters_["copyPattern"] = Dialog.IncludePattern().toStdString(); Invocation.parameters_["copySpeed"] = std::int64_t(Dialog.SpeedLimit());
         }
-        Invocation.parameters_["targetIsName"] = Dialog.TargetIsName();
+        Invocation.parameters_["targetIsName"] = Choices.rename_;
         Invocation.parameters_["openCreated"] = Dialog.OpenCreatedFolder();
-        if (DialogRequest.flatFolders_ > 0) Invocation.parameters_["keepStructure"] = Dialog.KeepStructure();
+        if (DialogRequest.flatFolders_ > 0) {
+            Invocation.parameters_["keepStructure"] = Dialog.KeepStructure();
+            if (!Dialog.KeepStructure() && hc::git::IsGit(Invocation.context_.location_)) {
+                QSet<QString> Names;
+                for (const auto& Name : DialogRequest.names_) {
+                    const auto Key = Name.toCaseFolded();
+                    if (Names.contains(Key)) {
+                        hc::ui::MessageDialog::information(main_, tr("같은 이름의 파일이 있습니다"),
+                            tr("한 폴더에 같은 이름의 파일을 둘 수 없습니다. 폴더 구조 유지를 선택하십시오."));
+                        return;
+                    }
+                    Names.insert(Key);
+                }
+            }
+        }
 
-        if (!NameOnly) Invocation.parameters_["conflict"] = Dialog.Conflict().toStdString();
+        if (!NameOnly) Invocation.parameters_["conflict"] = Choices.conflict_.toStdString();
         if (ChoosePc) {
             const auto Chosen = Dialog.Destination();
             if (Chosen.path_.isEmpty() || !Chosen.error_.isEmpty()) return;
@@ -4430,6 +4520,9 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
 {
     using namespace hc::operations;
     namespace R = hc::remote::panel;
+    if (hc::git::IsGit(Destination)) return;
+    if (std::any_of(RemoteSources.begin(), RemoteSources.end(), [](const auto& Source) { return hc::git::IsGit(Source.entry_.locator_); })
+        && Action != Qt::CopyAction) return;
     const bool Remote = R::IsRemote(Destination);
     std::optional<Locator> Inside;
     if (Destination.startsWith("hcl1"))
@@ -4463,14 +4556,14 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     }
     const auto PathKey = [](const QString& Path) { return QDir::cleanPath(QDir::fromNativeSeparators(Path)).toCaseFolded(); };
     QSet<QString> SourcePaths;
-    for (const auto& Path : Paths) SourcePaths.insert(R::IsRemote(Path) ? Path : PathKey(Path));
+    for (const auto& Path : Paths) SourcePaths.insert(R::IsRemote(Path) || hc::git::IsGit(Path) ? Path : PathKey(Path));
     std::vector<std::function<void()>> Selections;
     for (auto* View : main_->findChildren<CGridView*>()) if (auto* Model = qobject_cast<CFSModel*>(View->BaseModel())) {
         CommandContext Context; Context.tabId_ = Model->property("hc.tabId").toString().toStdString();
         for (const auto& Index : View->SelectedSourceIndexes()) {
             const auto Entry = Model->GetFileInfo(Index);
-            if (Entry && Entry->storageEntry_ && SourcePaths.contains(R::IsRemote(Entry->storageEntry_->locator_)
-                ? R::Path(Entry->storageEntry_->locator_) : PathKey(Model->GetFileFullPath(Index))))
+            if (Entry && Entry->storageEntry_ && SourcePaths.contains(R::IsRemote(Entry->storageEntry_->locator_) || hc::git::IsGit(Entry->storageEntry_->locator_)
+                ? R::StoredPath(Entry->storageEntry_->locator_) : PathKey(Model->GetFileFullPath(Index))))
                 Context.selection_.push_back(Entry->storageEntry_->id_);
         }
         if (auto Completion = captureSelectionRemoval(Context)) Selections.push_back(std::move(Completion));
@@ -4494,7 +4587,7 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
     QList<QUrl> Urls;
     if (RemoteSources.empty()) for (const auto& Path : Paths) {
-        if (R::IsRemote(Path)) return;
+        if (R::IsRemote(Path) || hc::git::IsGit(Path)) return;
         Urls.append(QUrl::fromLocalFile(Path));
     }
     using ImportResult = Result<FileOperationRequest>;
@@ -4510,6 +4603,7 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
         Request.bytesPerSecondLimit_ = quint64(qBound(0, Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()), 1048576)) * 1024 * 1024;
         std::vector<Locator> Affected{At};
         for (const auto& Source : Request.sources_) {
+            if (hc::git::IsGit(Source.entry_.locator_)) continue;
             if (R::IsRemote(Source.entry_.locator_)) {
                 if (auto Parent = R::Up(Source.entry_.locator_)) Affected.push_back(*Parent);
                 continue;
@@ -4517,6 +4611,9 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
             auto Parent = Source.entry_.locator_; Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString(); Affected.push_back(std::move(Parent));
         }
         const auto Submitted = [&](const std::string& Id) { affectedLocations_[Id] = Affected; jobSelections_[Id] = RemoveSelection; };
+        const auto Ready = GitPanel::ConfigureCopy(main_, Request);
+        if (!Ready.HasValue()) { statusMessage(hc::ui::ErrorText(Ready.Failure())); return; }
+        if (!Ready.Value()) return;
         auto Started = Packing ? addToArchive(std::move(Request), Pack, {}, Submitted) : fileJobs_->Submit(std::move(Request), OperationContext{});
         if (!Started.HasValue()) hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), hc::ui::ErrorText(Started.Failure()));
         else if (!Packing) Submitted(Started.Value().id_);
@@ -4646,6 +4743,11 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         if (Format != "full" && Format != "name" && Format != "parent" && Format != "stored") return Error{ErrorCategory::InvalidRequest, "copy-path-format-unknown"};
         QStringList Lines;
         const auto Add = [&](const QString& Path, const QString& Name) {
+            if (const auto At = hc::git::ParseLocation(Path)) {
+                const auto Parent = hc::git::ParentOf(*At);
+                Lines << (Format == "name" ? Name : Format == "parent" && Parent ? hc::git::Address(*Parent) : Path);
+                return;
+            }
             if (hc::remote::panel::IsRemote(Path)) {
                 const auto Location = hc::remote::panel::ParsePath(Path);
                 if (!Location) return;
@@ -4662,7 +4764,9 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         };
         if (Text("scope", "selection") == "folder") {
             const auto Here = Model->WorkspaceLocation();
-            if (hc::remote::panel::IsRemote(Here))
+            if (const auto At = hc::git::ParseLocation(Here))
+                Add(hc::git::Address(*At), At->path_.isEmpty() ? hc::git::ShortId(At->commit_) : hc::git::DisplayPath(At->path_).section('/', -1));
+            else if (hc::remote::panel::IsRemote(Here))
                 Add(hc::remote::panel::Path(Here), hc::remote::panel::LastSegment(Here, hc::settings::AppSettings().CommittedObject()["connections"].toObject()));
             else Add(Model->GetCurrentPathWithRoot(), QFileInfo(Model->GetCurrentPathWithRoot()).fileName());
         }
@@ -4672,8 +4776,8 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
                 if (const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{}; Item && Item->Name_ != "..") {
                     // 휴지통에서는 지우기 전의 경로가 쓸모 있다. 디스크의 $R… 경로는 따로 고른다.
                     const auto Original = Format != "stored" && Item->storageEntry_ && Model->IsRecycleView() ? hc::recycle::OriginalPath(*Item->storageEntry_) : QString{};
-                    Add(!Original.isEmpty() ? Original : Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)
-                        ? hc::remote::panel::Path(Item->storageEntry_->locator_) : Model->GetFileFullPath(At), Item->Name_);
+                    Add(!Original.isEmpty() ? Original : Item->storageEntry_ && (hc::remote::panel::IsRemote(Item->storageEntry_->locator_) || hc::git::IsGit(Item->storageEntry_->locator_))
+                        ? hc::remote::panel::StoredPath(Item->storageEntry_->locator_) : Model->GetFileFullPath(At), Item->Name_);
                 }
         }
         if (Lines.isEmpty()) return Error{ErrorCategory::InvalidRequest, "copy-path-selection-empty"};
@@ -4740,6 +4844,10 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
             if (const auto Selection = jobSelections_.find("clipboard"); Selection != jobSelections_.end()) jobSelections_[Id] = Selection->second;
             if (clipboard_->operation_ == hc::operations::FileOperation::Move) clipboardMoves_[Id] = clipboardToken_;
         };
+        const auto Token = clipboardToken_;
+        const auto Ready = GitPanel::ConfigureCopy(main_, Request);
+        if (!Ready.HasValue()) return Ready.Failure();
+        if (!Ready.Value() || !clipboard_ || Token != clipboardToken_) return CommandOutcome{};
         auto Started = Packing ? addToArchive(std::move(Request), std::move(Pack), Invocation.operation_, Submitted)
             : fileJobs_->Submit(std::move(Request), Invocation.operation_);
         if (!Started.HasValue()) return Started.Failure();
@@ -4995,7 +5103,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         const auto& Policy = std::get<std::string>(It->second);
         if (Policy != "ask" && Policy != "replace" && Policy != "skip")
             return Error{ErrorCategory::InvalidRequest, "invalid-conflict-policy"};
-        Request.conflict_ = Policy == "replace" ? ConflictPolicy::Replace : Policy == "skip" ? ConflictPolicy::Skip : ConflictPolicy::Ask;
+        hc::ui::GitCopyDialog::Apply(Request, QString::fromStdString(Policy), Request.createParents_);
     }
     const auto Kind = Model->IsFlatListing() ? Model->WorkspaceLocation().kind_ : Model->IsSearchResults() || Model->IsRecycleView() ? LocatorKind::Local : Invocation.context_.location_.kind_;
     if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Archive && Kind != LocatorKind::Plugin)
@@ -5020,6 +5128,20 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
             // 평면 보기 "폴더 구조 유지": 기준 폴더에 대한 상대 폴더를 대상 아래에 다시 만든다.
             if (KeepStructure) Request.sources_.back().relativeParent_ = hc::flat::RelativeParent(Model->FlatBase(), QString::fromStdString(Entry->storageEntry_->locator_.root_)).toStdString();
         }
+    if (hc::git::IsGit(Invocation.context_.location_)) {
+        if (Request.operation_ != hc::operations::FileOperation::Copy) return Error{ErrorCategory::Unsupported, "git-read-only"};
+        const auto It = Invocation.parameters_.find("gitDate");
+        const auto Date = It == Invocation.parameters_.end() ? QString{} : QString::fromStdString(std::get<std::string>(It->second));
+        const auto Filtered = Invocation.parameters_.contains("gitFiltered") ? std::optional<bool>(Flag("gitFiltered")) : std::nullopt;
+        const auto Gather = Invocation.parameters_.contains("keepStructure") && !Flag("keepStructure");
+        auto* Panel = PanelOf(Model);
+        if (!Panel) return Error{ErrorCategory::Unavailable, "git-copy-source-unavailable"};
+        const QPointer<CFSModel> Guard(Model);
+        const auto Ready = GitPanel::ConfigureCopy(Panel, Request, Date, Filtered, Gather);
+        if (!Guard || PanelOf(Guard) != Panel || PanelModel(Panel) != Guard) return CommandOutcome{};
+        if (!Ready.HasValue()) return Ready.Failure();
+        if (!Ready.Value()) return CommandOutcome{};
+    }
     if (Request.operation_ != hc::operations::FileOperation::Delete)
     {
         const auto Text = std::get<std::string>(Invocation.parameters_.at("destination"));
@@ -5051,8 +5173,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         && QDir::cleanPath(QFileInfo(QString::fromStdString(Request.destination_.root_)).absolutePath()).compare(QDir::cleanPath(SourceParent), Qt::CaseInsensitive) != 0;
     if (NativeTarget && (Flag("targetIsName") || RenameToOtherFolder)) {
         if (Request.selection_ || Request.sources_.size() != 1) return Error{ErrorCategory::InvalidRequest, "single-source-name-required"};
-        const QFileInfo Target(QString::fromStdString(Request.destination_.root_));
-        Request.destinationName_ = Target.fileName().toStdString(); Request.destination_.root_ = QDir::toNativeSeparators(Target.absolutePath()).toStdString();
+        hc::ui::GitCopyDialog::UseTargetName(Request);
         if (RenameToOtherFolder) Request.operation_ = hc::operations::FileOperation::Move;
     }
     const bool OnPeer = hc::remote::panel::IsPeer(Invocation.context_.location_);

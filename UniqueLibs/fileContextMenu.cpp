@@ -128,6 +128,7 @@ namespace hc::ui
         // 경로 복사의 형식 항목(전체 경로 · 이름 · 상위 폴더 경로)은 같은 명령이라 비운다 — 머리 항목에 그림이 있다.
         const auto Icon = !Picture.isNull() || Id == QStringLiteral("hc.clipboard.copyPath") ? Picture : fm::style::menuIcon(MenuIconKey(Id), this);
         auto* Action = new QAction(Icon, MenuText(Label, Mnemonic, State.key_), Into);
+        Action->setProperty("hc.commandId", Id);
         Action->setObjectName(QStringLiteral("hc.fileContext.") + Id + (Variant.isEmpty() ? QString{} : '.' + Variant));
         Action->setEnabled(State.enabled_);
         if (State.checkable_) { Action->setCheckable(true); Action->setChecked(State.checked_); }

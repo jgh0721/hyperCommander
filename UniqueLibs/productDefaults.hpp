@@ -393,6 +393,37 @@ DECLARE_CMD( BuiltInCMD_Panel_ShowBoth,           QObject::tr( "패널" ),    "h
 // 두 패널의 자리를 바꾼다. 탭을 좌우로 옮기는 키(쉼표, 마침표) 바로 옆 키를 쓴다.
 DECLARE_CMD( BuiltInCMD_Panel_SwapPosition,       QObject::tr( "패널" ),    "hc.panel.swapPosition",
              Qt::CTRL | Qt::ALT | Qt::Key_Slash,                          QObject::tr( "패널 좌우 위치 교환" ) );
+// Git. Ctrl+Alt+G는 레지스트리 보기, Ctrl+Shift+G는 G 드라이브라 쓰지 않는다.
+DECLARE_CMD( BuiltInCMD_Git_OpenCommit, QObject::tr( "Git" ), "hc.git.openCommit",
+             Qt::CTRL | Qt::ALT | Qt::Key_H, QObject::tr( "커밋을 폴더로 열기" ) );
+DECLARE_CMD( BuiltInCMD_Git_History, QObject::tr( "Git" ), "hc.git.history",
+             Qt::Key_unknown, QObject::tr( "Git 이력 보기" ) );
+DECLARE_CMD( BuiltInCMD_Git_FileHistory, QObject::tr( "Git" ), "hc.git.fileHistory",
+             Qt::Key_unknown, QObject::tr( "이 파일의 이력" ) );
+DECLARE_CMD( BuiltInCMD_Git_Menu, QObject::tr( "Git" ), "hc.git.menu",
+             Qt::Key_unknown, QObject::tr( "Git 메뉴 열기" ) );
+DECLARE_CMD( BuiltInCMD_Git_ChangedOnly, QObject::tr( "Git" ), "hc.git.changedOnly",
+             Qt::Key_unknown, QObject::tr( "커밋 폴더에서 달라진 파일만 보기" ) );
+DECLARE_CMD( BuiltInCMD_Git_LinkPanels, QObject::tr( "Git" ), "hc.git.linkPanels",
+             Qt::Key_unknown, QObject::tr( "커밋 폴더를 반대편과 함께 이동" ) );
+DECLARE_CMD( BuiltInCMD_Git_CompareSides, QObject::tr( "Git" ), "hc.git.compareSides",
+             Qt::Key_unknown, QObject::tr( "양쪽 커밋 비교" ) );
+DECLARE_CMD( BuiltInCMD_Git_CommitFiles, QObject::tr( "Git" ), "hc.git.commitFiles",
+             Qt::Key_unknown, QObject::tr( "이 커밋에서 바뀐 파일 보기" ) );
+DECLARE_CMD( BuiltInCMD_Git_ParentCommit, QObject::tr( "Git" ), "hc.git.parentCommit",
+             Qt::Key_unknown, QObject::tr( "부모 커밋으로 이동" ) );
+DECLARE_CMD( BuiltInCMD_Git_LatestCommit, QObject::tr( "Git" ), "hc.git.latestCommit",
+             Qt::Key_unknown, QObject::tr( "브랜치의 최신 커밋으로 이동" ) );
+DECLARE_CMD( BuiltInCMD_Git_ArchiveCommit, QObject::tr( "Git" ), "hc.git.archiveCommit",
+             Qt::Key_unknown, QObject::tr( "커밋 전체를 압축 파일로 저장" ) );
+DECLARE_CMD( BuiltInCMD_Git_CopyAddress, QObject::tr( "Git" ), "hc.git.copyAddress",
+             Qt::Key_unknown, QObject::tr( "커밋 폴더 주소 복사" ) );
+DECLARE_CMD( BuiltInCMD_Git_CopyCommitId, QObject::tr( "Git" ), "hc.git.copyCommitId",
+             Qt::Key_unknown, QObject::tr( "커밋 번호 복사" ) );
+DECLARE_CMD( BuiltInCMD_Git_WebPage, QObject::tr( "Git" ), "hc.git.webPage",
+             Qt::Key_unknown, QObject::tr( "커밋을 원격 웹 페이지에서 보기" ) );
+DECLARE_CMD( BuiltInCMD_Git_Settings, QObject::tr( "Git" ), "hc.git.settings",
+             Qt::Key_unknown, QObject::tr( "Git 설정 열기" ) );
 DECLARE_CMD( BuiltInCMD_Menu_Edit,                QObject::tr( "기타" ),    "hc.menu.edit",
              Qt::Key_unknown,                                           QObject::tr( "메뉴 파일 열기" ) );
 DECLARE_CMD( BuiltInCMD_App_Activate,             QObject::tr( "기타" ),    "hc.app.activate",
@@ -767,6 +798,21 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Panel_SoloRight,
     BuiltInCMD_Panel_ShowBoth,
     BuiltInCMD_Panel_SwapPosition,
+    BuiltInCMD_Git_OpenCommit,
+    BuiltInCMD_Git_History,
+    BuiltInCMD_Git_FileHistory,
+    BuiltInCMD_Git_Menu,
+    BuiltInCMD_Git_ChangedOnly,
+    BuiltInCMD_Git_LinkPanels,
+    BuiltInCMD_Git_CompareSides,
+    BuiltInCMD_Git_CommitFiles,
+    BuiltInCMD_Git_ParentCommit,
+    BuiltInCMD_Git_LatestCommit,
+    BuiltInCMD_Git_ArchiveCommit,
+    BuiltInCMD_Git_CopyAddress,
+    BuiltInCMD_Git_CopyCommitId,
+    BuiltInCMD_Git_WebPage,
+    BuiltInCMD_Git_Settings,
     BuiltInCMD_Menu_Edit,
     BuiltInCMD_App_Activate,
     BuiltInCMD_App_Exit,
@@ -1691,6 +1737,31 @@ namespace hc::defaults
                  // 목록 오른쪽 클릭이 여는 메뉴: "hc"(HC 문맥 메뉴) · "shell"(탐색기 메뉴). Shift+오른쪽 클릭은 반대 메뉴.
                  { "rightClickMenu",          "hc" } };
     }
+    // Git. program: "auto"(설치된 것, 없으면 내려받은 것) · "path". acquire: Git이 없을 때 "ask" · "auto" · "never".
+    // networkDrives: 네트워크 · 이동식 드라이브의 저장소를 "click"(누를 때만) · "auto" · "never".
+    // openIn: 커밋 폴더를 여는 곳 "opposite" · "tab". extractDate: 꺼낸 파일의 날짜 "last"(마지막으로 바꾼 커밋) · "commit" · "now".
+    // extractContent: "raw"(커밋에 저장된 그대로) · "filtered"(작업 폴더에 꺼낼 때처럼 변환).
+    // 저장소 번호, 최근에 연 커밋, 신뢰하는 저장소는 이 PC에만 뜻이 있어 설정이 아니라 GitRepositoriesFile()에 둔다.
+    inline QString GitRuntimeDirectory()
+    {
+        const auto Override = qEnvironmentVariable( "HC_GIT_RUNTIME_DIR" );
+        if( !Override.isEmpty() && QDir::isAbsolutePath( Override ) ) return QDir::cleanPath( Override );
+        return QStandardPaths::writableLocation( QStandardPaths::GenericDataLocation ) + "/HyperCommander/Git";
+    }
+    inline QString GitRepositoriesFile( const QString& SettingsDirectory ) { return QDir( SettingsDirectory ).filePath( "HyperCommander.git.json" ); }
+    inline QJsonObject Git()
+    {
+        return { { "version", 1 },
+                 { "program",        "auto" },
+                 { "programPath",    "" },
+                 { "acquire",        "ask" },
+                 { "branchButton",   true },
+                 { "networkDrives",  "click" },
+                 { "openIn",         "opposite" },
+                 { "lastChange",     true },
+                 { "extractDate",    "last" },
+                 { "extractContent", "raw" } };
+    }
     // 단독 모드(한 패널이 창 전체). autoOpen: 열 때 바로 단독 모드로 바꿀 화면.
     // quickPlacement: "full"(미리 보기가 창 전체) · "beside"(목록 옆), columns: "wide"(넓은 목록) · "same"(양쪽 보기와 같게).
     inline constexpr int SoloDetailWidth = 480, SoloDetailMinimum = 384, SoloListMinimum = 640;
@@ -1848,6 +1919,7 @@ namespace hc::defaults
                  { "filePanel",               FilePanel() },
                  { "solo",                    Solo() },
                  { "tabs",                    Tabs() },
+                 { "git",                     Git() },
                  { "thumbnails",              Thumbnails() },
                  { "audioPreview",            AudioPreview() },
                  { "videoPlayer",             VideoPlayer() },
@@ -2219,7 +2291,8 @@ namespace hc::defaults
             {"fileColorGroup.add", Qt::ALT | Qt::Key_W}, {"background", Qt::Key_F2},
             {"path.edit", Qt::Key_F2}, {"path.editAlternate", Qt::CTRL | Qt::Key_L},
             {"path.complete", Qt::CTRL | Qt::Key_Space}, {"quickFind.toggleMode", Qt::CTRL | Qt::Key_S}, {"window.systemMenu", Qt::ALT | Qt::Key_Space},
-            {"comic.save", Qt::CTRL | Qt::Key_S}, {"comic.switch", Qt::CTRL | Qt::Key_F6}};
+            {"comic.save", Qt::CTRL | Qt::Key_S}, {"comic.switch", Qt::CTRL | Qt::Key_F6},
+            {"git.findCommit", Qt::ALT | Qt::Key_F}};
         if (Id == "quickView.close") return BuiltInCMD_Src_QuickView.Default;
         return Keys.value(Id, QKeyCombination::fromCombined(0));
     }
@@ -2568,6 +2641,25 @@ namespace hc::defaults
             "          \"id\": \"enter-file\",\n"
             "          \"command\": \"hc.navigate.enterFile\",\n"
             "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "파일 내부로 들어가기") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"git\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "Git(&I)") "\",\n"
+            "          \"items\": [\n"
+            "            {\n"
+            "              \"id\": \"git-history\",\n"
+            "              \"command\": \"hc.git.history\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "이력 보기(&L)") "\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"id\": \"git-openCommit\",\n"
+            "              \"command\": \"hc.git.openCommit\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "커밋을 폴더로 열기(&H)…") "\"\n"
+            "            }\n"
+            "          ]\n"
             "        }\n"
             "      ]\n"
             "    },\n"

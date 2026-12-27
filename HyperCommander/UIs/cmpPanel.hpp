@@ -14,6 +14,7 @@
 namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class CommandLine; class SegmentedControl; class PanelStatusBar; class ProgressBar; class ErrorPanel; class StatusBand; }
 namespace hc::remote::panel { enum class State; }
 namespace hc::wfx { class Mount; }
+class GitPanel;
 class CFsModelT;
 class QMainUI;
 class CFSProxyModel;
@@ -61,6 +62,8 @@ class CmpPanel : public QWidget
 {
     Q_OBJECT
 
+    friend class GitPanel;
+    GitPanel* git_ = nullptr;
     struct TyTabState
     {
         int                         Index = -1;
@@ -182,6 +185,7 @@ public:
     void                            SetTabEmphasis(int Index, fm::style::TabEmphasis Emphasis);
     // 끌어 온 파일을 이 탭의 폴더가 받는다. 폴더가 아닌 탭이면 false.
     bool                            TabFileDrag(QEvent* Event, int Index, QWidget* At);
+    GitPanel*                       Git() const { return git_; }
     void                            AddTab(bool Navigate = true);
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});

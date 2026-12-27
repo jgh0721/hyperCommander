@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "cmpPanelGit.hpp"
 #include "dlgOpts.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/qtWorkspaceRestore.hpp"
@@ -468,6 +469,7 @@ void QMainOpts::LoadSettings()
     findChild<QPushButton*>("hc.settings.tags.clear")->setChecked(false);
     soloSettings_->Load(General);
     tabSettings_->Load(General);
+    gitSettings_->Load(General);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
     filePanelSupported_ = !Panel.contains("version") || Panel.value("version") == QJsonValue(1);
@@ -604,7 +606,8 @@ void QMainOpts::ShowComicSettings()
 
 void QMainOpts::ShowSearchPage(const QString& Page)
 {
-    if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
+    if (Page == "git") search_->SelectPage(gitSettings_);
+    else if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
     else if (Page == "connections") search_->SelectPage(connections_);
     else if (Page == "theme") search_->SelectPage(themeSettings_);
     else if (Page == "tabs") {
@@ -627,6 +630,7 @@ void QMainOpts::ShowPluginSettingsPage(const QString& Binary, bool Review)
 
 bool QMainOpts::SaveSettings()
 {
+    if (gitSettings_->DeferSave(false)) return false;
     if (pluginManagement_ && !pluginManagement_->Validate()) return false;
     auto& ProfileStore = hc::settings::AppSettings();
     if (connections_->isEnabled() && !connections_->Draft().isEmpty()
@@ -810,6 +814,7 @@ bool QMainOpts::SaveSettings()
     soloSettings_->Store(General);
     tabSettings_->Store(General);
     if (keyboardSettings_ && !keyboardSettings_->SaveFunctions(General)) return false;
+    gitSettings_->Store(General);
     if (themeModeEdited_) General["themeMode"] = QStringList{"light", "dark", "system"}.value(findChild<QComboBox*>("hc.settings.theme")->currentIndex(), "light");
     General["darkTitleBar"] = findChild<QCheckBox*>("hc.settings.darkTitle")->isChecked();
     General["showMainToolbar"] = findChild<QCheckBox*>("hc.settings.showMainToolbar")->isChecked();
@@ -990,6 +995,19 @@ bool QMainOpts::SaveSettings()
         search_->Reveal(Failure);
         return false;
     }
+    // 신뢰 목록의 기록 실패는 다시 적용해야 할 변경으로 통지된다. 성공 표시와 창 닫기를 보류한다.
+    bool PendingTrust = false;
+    const auto CommitWatch = connect(gitSettings_, &hc::git::ui::SettingsPage::edited, this, [&] { PendingTrust = true; });
+    gitSettings_->Commit();
+    disconnect(CommitWatch);
+    if (PendingTrust) {
+        findChild<QLabel*>("hc.settings.saveStatus")->setText(tr("Git 신뢰 목록을 저장하지 못했습니다. 다시 적용하십시오."));
+        search_->SelectPage(gitSettings_);
+        return false;
+    }
+    GitPanel::Initialize();
+    for (auto* Top : QApplication::topLevelWidgets()) for (auto* Panel : Top->findChildren<CmpPanel*>())
+        if (Panel->Git()) Panel->Git()->ReloadSettings();
     if (auto* Status = findChild<QLabel*>("hc.settings.saveStatus")) Status->setText(tr("적용 완료 · 이후 변경은 다시 적용하거나 취소하세요."));
     return true;
 }
@@ -1093,7 +1111,7 @@ void QMainOpts::on_btnRemoveWLX_clicked( bool checked )
 
 void QMainOpts::on_btnOK_clicked( bool checked )
 {
-    if (SaveSettings()) accept();
+    if (!gitSettings_->DeferSave(true) && SaveSettings()) accept();
 }
 
 void QMainOpts::on_btnCancel_clicked( bool checked )
@@ -1947,6 +1965,13 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     keyboardSettings_ = new hc::ui::KeyboardSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(keyboardSettings_);
     // Resolve page indices from widgets so removing a page cannot retarget navigation.
     menuSettings_ = new hc::ui::MenuBarSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(menuSettings_);
+    gitSettings_ = hc::git::ui::MakeSettingsPage(ui.stkOpts);
+    ui.stkOpts->addWidget(gitSettings_);
+    connect(gitSettings_, &hc::git::ui::SettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
+    connect(gitSettings_, &hc::git::ui::SettingsPage::saveReady, this, [this](bool Close) {
+        if (SaveSettings() && Close) accept();
+    });
+    connect(this, &QDialog::finished, gitSettings_, &hc::git::ui::SettingsPage::CancelPending);
     audioSettings_ = new hc::ui::AudioSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(audioSettings_);
     audioSettings_->SetChanged([this] { ui.btnApply->setEnabled(true); });
     auto* VideoScroll = new QScrollArea(ui.stkOpts);
@@ -2013,7 +2038,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
-        {tr("도구"), nullptr}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
+        {tr("도구"), nullptr}, {tr("Git"), gitSettings_}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
         {tr("오디오 도구"), audioSettings_}, {tr("동영상"), VideoScroll}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},

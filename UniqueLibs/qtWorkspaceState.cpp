@@ -74,6 +74,7 @@ QString LocationKey(const storage::Locator& Location) {
 }
 QString PluginPath(const storage::Locator& Location) {
     auto Path = QString::fromStdString(Location.root_);
+    if (Location.kind_ == storage::LocatorKind::Plugin && Location.root_.starts_with("git://")) return Path;
     if (remote::panel::IsRemote(Location)) return remote::panel::Path(Location);
     const auto Scheme = Path.indexOf("://");
     if (Scheme >= 0) { const auto Slash = Path.indexOf('/', Scheme + 3); Path = Slash < 0 ? "/" : Path.mid(Slash); }

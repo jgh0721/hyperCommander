@@ -1,4 +1,12 @@
 ﻿#include "stdafx.h"
+#include "git/gitFixture.hpp"
+#include <QTemporaryFile>
+#include "HyperCommander/UIs/cmpPanelGit.hpp"
+#include "HyperCommander/UIs/soloMode.hpp"
+#include "UniqueLibs/git/core/gitProcess.hpp"
+#include "UniqueLibs/git/core/gitProvider.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
+#include "UniqueLibs/archive/creationPlan.hpp"
 #include "UniqueLibs/inputGate.hpp"
 #include <winioctl.h>
 #include <io.h>
@@ -588,7 +596,25 @@ private:
         const auto Entry = Model->GetFileInfo(Index); auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
         return Host && Entry && Entry->storageEntry_ && Host->OpenFull(std::make_shared<hc::storage::ProviderContentSource>(Model->SnapshotProvider(), *Entry->storageEntry_));
     }
+private:
+#include "git/panelUi.inl"
+#include "git/panelReview.inl"
+#include "git/panelTabs.inl"
 private slots:
+    void gitPanelReviewUi_data()
+    {
+        QTest::addColumn<int>("number");
+        for (int I : {2, 1, 22, 4, 9, 8, 6, 5, 7, 10, 14, 17, 11, 12, 13, 15, 16, 18, 19, 20, 21, 23, 24,
+                      25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47})
+            QTest::newRow(qPrintable(QString::number(I))) << I;
+    }
+    void gitPanelReviewUi() { QFETCH(int, number); exerciseGitReview(number); }
+    void gitPanelUi() { exerciseGitPanel(); }
+    void gitPanelArchiveUi() { exerciseGitArchive(); }
+    void gitPanelTabsUi() { exerciseGitTabs(); }
+    void gitPanelBoardsUi() { captureGitPanelBoards(); }
+    void gitPanelTimingUi() { measureGitPanel(); }
+    void gitPanelSettingsUi() { exerciseGitSettings(); }
     void filePanelGroupingUi() { hc::tests::FilePanelGroupingUi(main_, panels_.front()); }
     void filePanelGroupingInputUi() { hc::tests::FilePanelGroupingInputUi(main_, panels_.front()); }
     void filePanelGroupingReentryUi() { hc::tests::FilePanelGroupingReentryUi(main_, panels_.front()); }
@@ -626,6 +652,7 @@ private slots:
         {
             const QStringList Allowed{"tabMenuUi", "tabToolMenuUi", "tabLockUi", "tabCloseUi", "tabOpenUi", "tabListUi", "tabGroupsUi", "tabDragUi", "tabMenuInputUi", "tabSettingsUi", "videoQuickDesignUi", "videoQuickPreviewUi", "remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "deferredExitUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("gitPanel")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("comic")
@@ -35738,6 +35765,20 @@ int main(int Argc, char** Argv)
     QStandardPaths::setTestModeEnabled(true);
     QTemporaryDir Config; if (!Config.isValid()) return 91;
     qputenv("HC_AUDIO_LOUDNESS_DIR", Config.filePath("loudness").toUtf8());
+    qputenv("HC_GIT_RUNTIME_DIR", Config.filePath("git").toUtf8());
+    QTemporaryFile PanelScreen("git-panel-screen-XXXXXX.json");
+    if ((Argc > 1 && QByteArray(Argv[1]).startsWith("gitPanel")) || qEnvironmentVariableIsSet("HC_GIT_PANEL_OFFSCREEN")) {
+        hc::test::IsolateGit();
+        if (Argc > 1 && QByteArray(Argv[1]) == "gitPanelTimingUi") qputenv("QTEST_FUNCTION_TIMEOUT", "1800000");
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        // 기본 가상 화면은 800×800이라 오른쪽 패널의 메뉴도 왼쪽으로 밀린다.
+        if (qEnvironmentVariableIsSet("HC_GIT_PANEL_IMAGES") && PanelScreen.open()) {
+            PanelScreen.write(R"({"screens":[{"name":"GitPanels","x":0,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]})");
+            PanelScreen.close();
+            qputenv("QT_QPA_PLATFORM", "offscreen:configfile=" + QFileInfo(PanelScreen).fileName().toUtf8());
+        }
+        qputenv("QT_QPA_FONTDIR", "C:/Windows/Fonts");
+    }
     QList<QByteArray> Arguments; for (int Index = 0; Index < Argc; ++Index) Arguments.append(Argv[Index]);
     Arguments.append("--config-dir");
     Arguments.append(qEnvironmentVariable("HC_TEST_CONFIG_DIR", Config.path()).toUtf8());

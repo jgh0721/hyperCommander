@@ -405,6 +405,9 @@ QString CmpPanel::PlaceText() const
 {
     const auto* Page = Terminal();
     const auto Path = Page ? RemotePanel::Path(Page->Folder()) : CurrentPath();
+    if (!Page && CurrentTabIndex() >= 0 && ui.tabWidget->currentWidget() &&
+        ui.tabWidget->currentWidget()->objectName() == "hc.git.page") return ui.tabWidget->tabText(CurrentTabIndex());
+    if (!Page && Path.startsWith("git://") && CurrentTabIndex() >= 0) return ui.tabWidget->tabText(CurrentTabIndex());
     if (!RemotePanel::IsRemote(Path)) return QDir::toNativeSeparators(hc::wfx::Shown(Path));
     const auto At = RemotePanel::ParsePath(Path);
     return At ? RemotePanel::Label(*At, ConnectionProfiles(), true) : RemotePanel::Readable(Path);

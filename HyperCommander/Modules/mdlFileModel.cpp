@@ -191,6 +191,13 @@ void CFsModelT::ChangeDirectory( const QModelIndex& Child )
         return;
     }
 
+    if (Node->storageEntry_ && Node->storageEntry_->locator_.root_.starts_with("git://")) {
+        const auto Uri = QString::fromStdString(Node->storageEntry_->locator_.root_);
+        const auto Root = GetRoot();
+        if (Root && Node->storageEntry_->directory_ && Uri.startsWith(Root->GetRoot() + '/'))
+            ChangeDirectory(Uri.mid(Root->GetRoot().size()));
+        return;
+    }
     if (Node->storageEntry_ && hc::remote::panel::IsRemote(Node->storageEntry_->locator_)) {
         const auto& Entry = *Node->storageEntry_;
         const auto Linked = Entry.hints_.find("linkDirectory");

@@ -2,6 +2,7 @@
 #include "../storage/archiveDiscovery.hpp"
 #include "../storage/materializedContent.hpp"
 #include "selectionPlan.hpp"
+#include <algorithm>
 #include <set>
 #include <deque>
 #include <tuple>
@@ -29,8 +30,12 @@ namespace hc::operations
                     const auto& Source = request_.sources_[Index];
                     if (!request_.renameNames_.empty())
                         pending_.push_back({Source, Child(Destination, request_.renameNames_[Index])});
-                    else
-                        pending_.push_back({Source, request_.operation_ == FileOperation::Rename ? Destination : Child(Destination, Source.entry_.name_)});
+                    else {
+                        auto Folder = Source.relativeParent_;
+                        std::replace(Folder.begin(), Folder.end(), '\\', '/');
+                        const auto Base = Folder.empty() ? Destination : Child(Destination, Folder);
+                        pending_.push_back({Source, request_.operation_ == FileOperation::Rename ? Destination : Child(Base, Source.entry_.name_)});
+                    }
                 }
                 if (request_.operation_ == FileOperation::MakeDirectory) pending_.push_back({{}, Destination});
                 // Copying folders discovers more items while planning.
@@ -380,6 +385,16 @@ namespace hc::operations
         {
             const auto& Source = Request.sources_[Index];
             if (!Source.reader_ || !SafeName(Source.entry_.name_)) return Error{ErrorCategory::InvalidRequest, "invalid-archive-source"};
+            if (!Source.relativeParent_.empty()) {
+                std::size_t Begin = 0;
+                for (;;) {
+                    const auto End = Source.relativeParent_.find('\\', Begin);
+                    if (Request.operation_ != FileOperation::Copy || !SafeName(Source.relativeParent_.substr(Begin, End - Begin)))
+                        return Error{ErrorCategory::InvalidRequest, "invalid-relative-parent"};
+                    if (End == std::string::npos) break;
+                    Begin = End + 1;
+                }
+            }
             if (Request.beginRemoval_ && (Source.entry_.locator_.kind_ != LocatorKind::Archive || Source.entry_.locator_.nesting_.empty()))
                 return Error{ErrorCategory::InvalidRequest, "invalid-joint-archive-source"};
             if (Request.operation_ != FileOperation::Copy && (!ValidLocation(Source.entry_.locator_) || Source.reader_ != Request.reader_))

@@ -205,6 +205,7 @@ void SettingsSearch::buildIndex()
             }
             Item.path_ = Path.join(tr(" › "));
             Item.aliases_ = aliases(Item.name_);
+            if (Nav->text() == "Git") Item.aliases_.append(QStringList{"git", tr("깃"), tr("커밋")});
             // 다른 페이지의 재생·음량 항목에는 오디오 도구 별칭을 붙이지 않는다.
             if (Widget->objectName() == "hc.settings.audio.openInternally")
                 Item.aliases_.append(tr("오디오 미리 듣기"));

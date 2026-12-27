@@ -4,6 +4,7 @@
 /// UIs
 #include "Components/terminalPage.hpp"
 #include "cmpPanel.hpp"
+#include "cmpPanelGit.hpp"
 
 /// 고유 라이브러리
 #include "UniqueLibs/commandMgr.hpp"
@@ -144,9 +145,14 @@ void QMainUI::syncCommandLine()
         const auto Run = Page ? tr("이 터미널에서 실행") : To.peer_ ? tr("%1의 터미널 탭에서 실행").arg(To.name_) : tr("이 서버의 터미널 탭에서 실행");
         commandLine_->lineEdit()->setPlaceholderText(tr("명령 입력 — Return: %1").arg(Run));
         commandLine_->setToolTip(To.peer_ ? tr("명령을 %1에서 실행합니다.").arg(To.name_) : tr("명령을 SSH 서버에서 실행합니다."));
+    } else if (Path.startsWith("git://")) {
+        const auto Description = Panel->Git()->TwoCommits() ? tr("명령은 저장소 폴더에서 실행합니다") :
+            tr("명령은 현재 작업 폴더에서 실행합니다");
+        commandLine_->lineEdit()->setPlaceholderText(Description);
+        commandLine_->setToolTip(Description);
     } else refreshCommandHelp();
     Panel->DescribePluginCommandLine(commandLine_);
-    const auto Note = Page ? tr("터미널에 입력 중 · 위 일곱 개를 뺀 키는 모두 %1로 보냅니다").arg(Page->Peer() ? Page->Name() : tr("서버")) : QString();
+    const auto Note = !Page && Panel->Git() ? Panel->Git()->Note() : Page ? tr("터미널에 입력 중 · 위 일곱 개를 뺀 키는 모두 %1로 보냅니다").arg(Page->Peer() ? Page->Name() : tr("서버")) : QString();
     if (!Note.isEmpty()) statusBar()->showMessage(Note);
     else if (statusBar()->currentMessage() == terminalNote_) statusBar()->clearMessage();
     terminalNote_ = Note;

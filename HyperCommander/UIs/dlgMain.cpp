@@ -1,4 +1,6 @@
 ﻿#include "stdafx.h"
+#include "HyperCommander/UIs/cmpPanelGit.hpp"
+#include "UniqueLibs/gitDisplay.hpp"
 #include "dlgMain.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/settings/openRequest.hpp"
@@ -729,6 +731,14 @@ void QMainUI::OnAddCurrentDirToFavorite()
 
     auto Current = Model->GetCurrentPathWithRoot();
     QString RemoteName;
+    if (const auto* Fs = qobject_cast<CFSModel*>(Model); Fs && hc::git::IsGit(Fs->WorkspaceLocation())) {
+        Current = QString::fromStdString(Fs->WorkspaceLocation().root_);
+        if (const auto At = hc::git::ParseLocation(Current)) {
+            const auto Known = hc::git::RepositoryRegistry::Shared().Find(At->repository_);
+            const auto Folder = At->path_.isEmpty() && Known ? Known->name_ : hc::git::DisplayPath(At->path_).section('/', -1);
+            RemoteName = Folder + " @ " + hc::git::ShortId(At->commit_);
+        }
+    }
     if (const auto* Fs = qobject_cast<CFSModel*>(Model);
         Fs && hc::remote::panel::IsRemote(Fs->WorkspaceLocation())) {
         Current = hc::remote::panel::Path(Fs->WorkspaceLocation());
@@ -859,6 +869,9 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
     }
     // QWidget dispatches activation/unblocking through event(), not changeEvent().
     if (Object == this) {
+        if (Event->type() == QEvent::WindowActivate) {
+            for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) if (Panel && Panel->Git()) Panel->Git()->Refresh();
+        }
         if (Event->type() == QEvent::WindowDeactivate) activationFocusPanel_ = nullptr;
         else if (Event->type() == QEvent::WindowActivate || Event->type() == QEvent::WindowUnblocked)
             requestInputFocusRestore(Event->type() == QEvent::WindowActivate);
@@ -1230,6 +1243,11 @@ void QMainUI::refreshCommandHelp()
 
 void QMainUI::updateCommandLinePrompt(const QString& Path)
 {
+    if (hc::git::IsGit(Path)) {
+        const auto* Panel = retrieveSrcPanel();
+        updateCommandLinePrompt(Panel && Panel->Git() ? Panel->Git()->WorkingDirectory() : QString{});
+        return;
+    }
     commandLine_->setPrompt(Path);
     auto* Prompt = commandLine_->findChild<QLabel*>();
     if (!Prompt) return;
@@ -1276,12 +1294,13 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
     if (State.tabs_.isEmpty()) return;
     const auto Location = State.tabs_.front().location_;
     const bool Remote = hc::remote::panel::IsRemote(Location);
-    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(hc::remote::panel::Readable(Panel->CurrentPath())); return; }
+    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(hc::git::IsGit(Panel->CurrentPath()) ? hc::ui::GitDisplay(Panel->CurrentPath()) : hc::remote::panel::Readable(Panel->CurrentPath())); return; }
     if (Command.startsWith("cd ", Qt::CaseInsensitive) && !hc::ui::commandLine::HasShellSyntax(Command)) {
         auto Path = Command.mid(3).trimmed();
         if (Path.startsWith("/d ", Qt::CaseInsensitive)) Path = Path.mid(3).trimmed();
         if (Path.startsWith('"') && Path.endsWith('"')) Path = Path.mid(1, Path.size() - 2);
         if (Path.isEmpty()) { statusBar()->showMessage(tr("이동할 경로를 입력하십시오.")); return; }
+        if (hc::git::IsGit(Path)) { Panel->ChangeCurrentPath(Path, {}); return; }
         if (Remote && !hc::remote::panel::IsRemote(Path)) {
             const auto Target = hc::remote::panel::Within(Location, Path, hc::settings::AppSettings().CommittedObject()["connections"].toObject());
             if (!Target) { statusBar()->showMessage(tr("이동할 경로를 확인하십시오: %1").arg(Path)); return; }
@@ -1291,10 +1310,11 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
         Panel->ChangeCurrentPath(Path, {}); return;
     }
     if (Remote && (holdPeerCommand(Command) || runInTerminal(Command))) return;
-    if (Location.kind_ != hc::storage::LocatorKind::Local && Location.kind_ != hc::storage::LocatorKind::Smb) {
-        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg((hc::remote::panel::IsRemote(Panel->CurrentPath()) ? Panel->CurrentPath() : QDir::toNativeSeparators(Panel->CurrentPath())))); return;
+    const auto Work = hc::git::IsGit(Location) ? Panel->Git()->WorkingDirectory() : QString{};
+    if (Work.isEmpty() && Location.kind_ != hc::storage::LocatorKind::Local && Location.kind_ != hc::storage::LocatorKind::Smb) {
+        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg((hc::git::IsGit(Panel->CurrentPath()) ? hc::ui::GitDisplay(Panel->CurrentPath()) : hc::remote::panel::IsRemote(Panel->CurrentPath()) ? Panel->CurrentPath() : QDir::toNativeSeparators(Panel->CurrentPath())))); return;
     }
-    const auto Directory = Panel->CurrentPath();
+    const auto Directory = Work.isEmpty() ? Panel->CurrentPath() : Work;
     const auto Error = hc::ui::commandLine::Launch(hc::ui::commandLine::Plan(Command, Directory, KeepOpen), Directory);
     statusBar()->showMessage(Error.isEmpty() ? tr("외부 실행 · %1 · %2").arg(QDir::toNativeSeparators(Directory), Command) : Error, 10000);
 }
@@ -1312,7 +1332,7 @@ void QMainUI::ShowSearchSettings(const QString& Page)
         if (auto* Panel = retrieveSrcPanel(); Panel && !QApplication::activeModalWidget()) Panel->AddPeerComputer();
         return;
     }
-    if (Page != "fileIndex" && Page != "theme" && Page != "tabs") return;
+    if (Page != "fileIndex" && Page != "theme" && Page != "tabs" && Page != "git") return;
     QMainOpts Dialog(this);
     if (auto* Panel = retrieveSrcPanel())
         Dialog.SetListView(qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())));
@@ -1331,7 +1351,7 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
         const auto Item = Value.toObject();
         const auto Side = Item["side"].toString();
         const auto Folder = Item["path"].toString();
-        const bool Known = hc::settings::PeerFolder(Folder) || hc::settings::AbsoluteFolder(Folder);
+        const bool Known = hc::git::ParseLocation(Folder).has_value() || hc::settings::PeerFolder(Folder) || hc::settings::AbsoluteFolder(Folder);
         if (Item.contains("cursor") && (!Known || !hc::settings::ChildName(Item["cursor"].toString()))) return false;
         if (Item.contains("newTab") && (!Known || !Item["newTab"].isBool())) return false;
         if (!Item["newTab"].toBool(true)) continue;

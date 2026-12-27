@@ -6,11 +6,16 @@
 namespace hc::operations {
 // Creates only missing parents, one scheduler commit per directory. Every
 // created directory has an outcome; cancellation retains completed parents.
+// One task prepares a whole list: nesting one task per folder would recurse
+// once per folder and overflow the worker stack.
 class DirectoryPreparation final : public IJobTask {
 public:
     DirectoryPreparation(storage::Locator Parent, std::shared_ptr<storage::IWritableStorage> Writer, std::unique_ptr<IJobTask> Inner,
         std::shared_ptr<const JobLanes> Base = {})
-        : current_(std::move(Parent)), writer_(std::move(Writer)), inner_(std::move(Inner)), base_(std::move(Base)) {}
+        : DirectoryPreparation(std::vector<storage::Locator>{std::move(Parent)}, std::move(Writer), std::move(Inner), std::move(Base)) {}
+    DirectoryPreparation(std::vector<storage::Locator> Folders, std::shared_ptr<storage::IWritableStorage> Writer, std::unique_ptr<IJobTask> Inner,
+        std::shared_ptr<const JobLanes> Base = {})
+        : folders_(std::move(Folders)), writer_(std::move(Writer)), inner_(std::move(Inner)), base_(std::move(Base)) { nextFolder(); }
     JobStep Advance(JobStepContext Context) override {
         if (const auto Error = Context.operation_.Check(writer_->Id())) return failed(*Error);
         if (planning_) {
@@ -21,7 +26,8 @@ public:
                     return failed({storage::ErrorCategory::InvalidRequest, "parent-is-not-directory", writer_->Id()});
                 planning_ = false;
                 JobStep Step{JobState::Running};
-                if (base_ && !missing_.empty()) {
+                if (missing_.empty()) nextFolder();
+                else if (base_) {
                     Step.nextLanes_ = *base_;
                     Step.nextLanes_->writes_.push_back("path:" + FileOperationPath(missing_.back().root_));
                 }
@@ -47,7 +53,10 @@ public:
             if (Existing.Value() && (!Existing.Value()->directory_ || (Existing.Value()->attributes_ & 0x400)))
                 return failed({storage::ErrorCategory::InvalidRequest, "parent-is-not-directory", writer_->Id()});
             missing_.pop_back(); ++parentOutcomes_; JobStep Step{JobState::Running};
-            if (missing_.empty() && base_) Step.narrowedWrites_ = base_->writes_;
+            if (missing_.empty()) {
+                if (base_) Step.narrowedWrites_ = base_->writes_;
+                nextFolder();
+            }
             Step.item_ = ItemOutcome{storage::Serialize(At), Existing.Value() ? ItemOutcome::Status::Skipped : ItemOutcome::Status::Completed, {}, true, false};
             return Step;
         }
@@ -78,9 +87,15 @@ public:
         Path.resize(End == 0 ? 1 : End); return At;
     }
 private:
+    void nextFolder()
+    {
+        planning_ = next_ < folders_.size();
+        if (planning_) current_ = std::move(folders_[next_++]);
+    }
     static JobStep failed(storage::Error Error) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Error); return Step; }
+    std::vector<storage::Locator> folders_; std::size_t next_ = 0;
     storage::Locator current_; std::shared_ptr<storage::IWritableStorage> writer_; std::unique_ptr<IJobTask> inner_;
-    std::vector<storage::Locator> missing_; bool planning_ = true;
+    std::vector<storage::Locator> missing_; bool planning_ = false;
     std::shared_ptr<const JobLanes> base_;
     std::uint64_t parentOutcomes_ = 0;
 };

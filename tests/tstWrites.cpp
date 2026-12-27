@@ -793,6 +793,46 @@ private slots:
         QCOMPARE(read(Base + "/to/file"), QByteArray("main")); QCOMPARE(QFileInfo::exists(root_->filePath(Base + "/to/file:notes")), SourceExtras && DestinationExtras);
         QCOMPARE(read(Base + "/file:notes"), QByteArray("extra")); QVERIFY(Result.cleanupErrors_.empty());
     }
+    void manyRelativeFolders_data()
+    {
+        QTest::addColumn<bool>("Move");
+        QTest::newRow("copy") << false;
+        QTest::newRow("move") << true;
+    }
+    void manyRelativeFolders()
+    {
+        // 폴더마다 준비 작업을 한 겹씩 씌우면 작업 스레드의 스택(1 MB)을 넘긴다.
+        if (kind_ != LocatorKind::Local) QSKIP("Local directory fixture.");
+        QFETCH(bool, Move);
+        constexpr int Folders = 600;
+        const auto Base = QString("many-folders-%1").arg(QTest::currentDataTag());
+        QVERIFY(QDir().mkpath(root_->filePath(Base + "/to/part7")));
+        FileOperationRequest Request;
+        Request.operation_ = Move ? hc::operations::FileOperation::Move : hc::operations::FileOperation::Copy;
+        for (int I = 0; I < Folders; ++I) {
+            const auto Folder = QString("part%1/inner").arg(I);
+            QVERIFY(QDir().mkpath(root_->filePath(Base + "/from/" + Folder)));
+            QVERIFY(write(Base + "/from/" + Folder + "/file.txt", QByteArray::number(I)));
+            auto Entry = reader_->Resolve(at(Base + "/from/" + Folder + "/file.txt"), {}).get();
+            QVERIFY(Entry.HasValue());
+            OperationSource Source{Entry.Value(), reader_, Move ? writer_ : std::shared_ptr<IWritableStorage>{}};
+            Source.relativeParent_ = QString(Folder).replace('/', '\\').toStdString();
+            Request.sources_.push_back(std::move(Source));
+        }
+        Request.destination_ = at(Base + "/to");
+        Request.destinationWriter_ = writer_;
+        JobScheduler Scheduler(std::make_shared<hc::commands::EventHub>(), 1);
+        auto Started = SubmitFileOperation(Scheduler, std::move(Request));
+        QVERIFY(Started.HasValue());
+        QVERIFY(Started.Value().completion_.wait_for(std::chrono::seconds(60)) == std::future_status::ready);
+        const auto Result = Started.Value().completion_.get();
+        QVERIFY2(Result.snapshot_.state_ == JobState::Completed, Result.snapshot_.error_ ? Result.snapshot_.error_->code_.c_str() : "transfer failed");
+        for (int I = 0; I < Folders; ++I) {
+            const auto Name = QString("part%1/inner/file.txt").arg(I);
+            QCOMPARE(read(Base + "/to/" + Name), QByteArray::number(I));
+            QCOMPARE(QFileInfo::exists(root_->filePath(Base + "/from/" + Name)), !Move);
+        }
+    }
     void listedTransferTotals()
     {
         QFETCH(bool, Move); QFETCH(bool, Manifest); QFETCH(int, Files); QFETCH(QString, Pattern); QFETCH(bool, Streams);

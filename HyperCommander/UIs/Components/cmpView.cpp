@@ -446,6 +446,25 @@ public:
 #endif
         Painter->save(); Painter->setFont(Font); Painter->setPen(Foreground);
         auto Effects = Read(CFSModel::FileEffectsRole).toJsonObject();
+        if (!Name && Effects.contains("gitTone")) {
+            // 비교 결과는 확장자 분류색과 독립적이다. 열을 옮기더라도 같은 의미로 보인다.
+            const auto Tone = Effects["gitTone"].toString();
+            Font.setWeight(Tone == "same" || Tone == "normal" ? QFont::Normal : QFont::Bold);
+            // 진한 선택 바탕에서는 나머지 칸과 같은 반전 글색을 쓴다.
+            using fm::style::Token;
+            const bool Inverted = invertedCursor(Appearance, State) ||
+                (State.marked && (Appearance.invertSelection || (State.active && Colors.fillsSelection())));
+            Foreground = Inverted ? Text.meta : Colors[Tone == "missing" ? Token::Danger :
+                Tone == "same" ? Token::Fg2 : Token::Fg];
+            if (!Inverted && State.marked && Tone == "missing") {
+                // 표준 테마는 옅은 선택색 위에도 삭제를 빨강으로 구별한다.
+                const auto Background = Colors[State.active ? Token::Sel : Token::SelIn];
+                for (int Step = 0; Step < 4 && fm::style::contrastRatio(Foreground, Background) < 4.5; ++Step)
+                    Foreground = Background.lightnessF() < 0.5 ? Foreground.lighter(110) : Foreground.darker(110);
+            }
+            Painter->setFont(Font);
+            Painter->setPen(Foreground);
+        }
 #ifdef HC_INSPECTOR_ENABLED
         if (Opt && !Opt->value("drawEffects").toBool()) Effects={};
 #endif
@@ -2563,7 +2582,7 @@ hc::columns::ColumnProfile CGridView::ColumnProfile() const
 std::function<ColumnView(const hc::columns::ColumnProfile&)> CGridView::columnBinder() const
 {
     const auto* Model = qobject_cast<const CFSModel*>(model_);
-    if (!wideWanted_ || flatProfile_ || everythingPresentation_ || !Model || Model->IsSearchResults()
+    if (!wideWanted_ || flatProfile_ || everythingPresentation_ || !Model || Model->property("hc.git.columns").toBool() || Model->IsSearchResults()
         || hc::wfx::Mounts::Shared().Find(Model->WorkspaceLocation()))
         return [](const hc::columns::ColumnProfile& Profile) { return BindColumnProfile(Profile); };
     const int Extension = std::max(96, QFontMetrics(view_->options().columnFont(), grid_).horizontalAdvance(tr("확장자")) + 28);
@@ -3346,14 +3365,15 @@ QStringList CGridView::DragPaths(const QModelIndex& Index) const
     const auto Item = model_->GetFileInfo(Source);
     // Shell menus may fall back to the current directory; drags must never do so.
     if (!Item || Item->Name_ == "..") return {};
-    if (Item->storageEntry_ && hc::remote::panel::IsRemote(Item->storageEntry_->locator_)) {
+    if (Item->storageEntry_ && (hc::remote::panel::IsRemote(Item->storageEntry_->locator_)
+        || Item->storageEntry_->locator_.root_.starts_with("git://"))) {
         const auto* Native = qobject_cast<CFSModel*>(model_);
         if (!Native || !Native->CanUseSnapshot() || Native->WorkspaceLocation().kind_ != hc::storage::LocatorKind::Plugin) return {};
         QStringList Paths;
         for (const auto& At : IsSourceSelected(Source) ? SelectedSourceIndexes() : QModelIndexList{Source}) {
             auto Selected = model_->GetFileInfo(At);
             if (!Selected || Selected->Name_ == ".." || !Selected->storageEntry_) return {};
-            Paths.append(hc::remote::panel::Path(Selected->storageEntry_->locator_));
+            Paths.append(hc::remote::panel::StoredPath(Selected->storageEntry_->locator_));
         }
         return Paths;
     }
@@ -3936,7 +3956,9 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                 QCoreApplication::sendEvent(Watched, &Release);
                 resetRenameClicks();
                 RemoteDrag Data;
-                const bool Remote = hc::remote::panel::IsRemote(Paths.front());
+                // 원격 연결을 만들지 않고 같은 프로세스 안에서 읽기 공급자만 넘긴다.
+                const bool Git = Paths.front().startsWith("git://");
+                const bool Remote = Git || hc::remote::panel::IsRemote(Paths.front());
                 if (Remote) {
                     auto* Native = qobject_cast<CFSModel*>(model_);
                     if (!Native || !Native->CanUseSnapshot() || !Native->GetRoot()) return true;
@@ -3945,7 +3967,7 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                         const auto File = Native->GetFileInfo(Native->index(Row, 0));
                         if (!File || File->Name_ == ".." || !File->storageEntry_) continue;
                         const auto& Entry = *File->storageEntry_;
-                        if (!Wanted.remove(hc::remote::panel::Path(Entry.locator_))) continue;
+                        if (!Wanted.remove(hc::remote::panel::StoredPath(Entry.locator_))) continue;
                         Data.sources_.push_back({Entry, Native->ProviderFor(Entry), Native->GetRoot()->WriteProvider()});
                     }
                     if (!Wanted.isEmpty() || Data.sources_.size() != size_t(Paths.size())) return true;
@@ -3969,7 +3991,8 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                 Mime->setData("application/x-hypercommander-drag-button", Button == Qt::RightButton ? "right" : "left");
                 Mime->setData("application/x-hypercommander-source-panel", FilePanelDragToken(this).toUtf8());
                 // Explorer must copy a left drag even on the same volume.
-                if (FromBin) Drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::MoveAction);
+                if (Git) Drag->exec(Qt::CopyAction, Qt::CopyAction);
+                else if (FromBin) Drag->exec(Qt::CopyAction | Qt::MoveAction, Qt::MoveAction);
                 else Drag->exec(Button == Qt::RightButton ? Qt::CopyAction | Qt::MoveAction | Qt::LinkAction : Qt::CopyAction, Qt::CopyAction);
                 Drag->deleteLater();
                 // 탐색기가 옮겨 간 항목의 기록을 지운다. 그대로 있는 항목은 건드리지 않는다.
@@ -5159,6 +5182,7 @@ std::optional<AutomaticColumnQuery> automaticColumnQuery(const CFSModel& Model, 
 
 bool CGridView::canSelectAutomaticColumns() const
 {
+    if (model_ && model_->property("hc.git.columns").toBool()) return false;
     return columnAdapter_ && columnAdapter_->Writable() && !manualColumns_ && !applyingAutoColumns_
         && !publishingDirectoryColumns_ && !IsEditing() && !flatPresentation_;
 }

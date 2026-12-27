@@ -57,6 +57,8 @@ namespace hc::ui
             {"hc.navigate.parent", "parent"}, {"hc.navigate.refresh", "refresh"}, {"hc.navigate.cancel", "stop"},
             {"hc.navigate.favorites", "star"}, {"hc.search.show", "findrange"}, {"hc.navigate.compatibility", "plug"},
             {"hc.navigate.enterFile", "enter"},
+            {"hc.git.history", "clock"}, {"hc.git.fileHistory", "clock"}, {"hc.git.openCommit", "commit"}, {"hc.git.parentCommit", "commit"},
+            {"hc.git.linkPanels", "chain"}, {"hc.git.commitFiles", "flat"}, {"hc.git.archiveCommit", "archive"}, {"hc.git.settings", "gear"},
             // 탭(hc-m-06)
             {"hc.tab.new", "tabnew"}, {"hc.tab.close", "tabclose"}, {"hc.tab.previous", "tabprev"}, {"hc.tab.next", "tabnext"},
             {"hc.tab.openParent", "parent"}, {"hc.tab.list", "flat"}, {"hc.tab.menu", "keyboard"}, {"hc.tab.moveToOther", "move"},
@@ -87,7 +89,7 @@ namespace hc::ui
     /// 기본 메뉴의 하위 메뉴(노드 id) 머리 항목 키.
     inline QString MenuIconKeyForNode( const QString& NodeId )
     {
-        static const QHash<QString, QString> Keys{{"archives", "archive"}, {"audio", "music"}, {"system", "wrench"}};
+        static const QHash<QString, QString> Keys{{"archives", "archive"}, {"audio", "music"}, {"system", "wrench"}, {"git", "branch"}};
         return Keys.value( NodeId );
     }
 

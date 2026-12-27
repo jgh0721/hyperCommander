@@ -177,6 +177,14 @@ namespace hc::ui
             Set(ErrorKind::InvalidInput, QObject::tr("경로가 너무 길거나 이 플러그인에서 사용할 수 없는 문자가 있습니다."));
         else if (Code == "wfx-interaction-required") Set(ErrorKind::AccessDenied, QObject::tr("플러그인의 질문에 답하려면 직접 연결하세요."));
         else if (Code == "wfx-preserved-stage") Set(ErrorKind::Changed, QObject::tr("받은 파일을 작업 폴더에 남겼습니다."));
+        else if (Code == "git-read-only") Set(ErrorKind::Unsupported, QObject::tr("커밋 폴더는 읽기 전용입니다."));
+        else if (Code == "git-copy-source-unavailable")
+            Set(ErrorKind::Unavailable, QObject::tr("저장소에서 선택한 커밋 내용을 읽을 수 없습니다."), QObject::tr("저장소 위치와 신뢰 설정을 확인하십시오."));
+        else if (Code == "git-lfs-disabled")
+            Set(ErrorKind::Unavailable, QObject::tr("Git LFS가 없어 LFS 파일을 변환해서 꺼낼 수 없습니다."),
+                QObject::tr("설정 › 도구 › Git에서 ‘내려받지 않음’을 바꾸거나, 꺼낼 내용을 ‘커밋에 저장된 그대로’로 고르십시오."));
+        else if (Code == "git-lfs-download-failed")
+            Set(ErrorKind::Unavailable, QObject::tr("Git LFS를 내려받거나 준비하지 못했습니다."), QObject::tr("Git 설정에서 다시 시도하십시오."));
         else if (Code == "7zip-format-read-only")
             Set(ErrorKind::Unsupported, QObject::tr("이 형식의 압축 파일 안은 바꿀 수 없습니다."), QObject::tr("압축을 푼 뒤 7z나 ZIP으로 다시 압축하세요."));
         else if (Code == "remote-archive-read-only")

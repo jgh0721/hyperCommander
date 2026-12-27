@@ -81,6 +81,7 @@ public:
     // 제목표시줄 미리 듣기의 현재 곡: 0 없음, 1 재생, 2 일시정지.
     void SetNowPlaying(const QString& Key, int State);
     static constexpr int NowPlayingRole = Qt::UserRole + 75;
+    void RefreshColumnRanks(const QString& Field);
     void SetColumnSorts(const QVector<hc::columns::SortDefinition>& Sorts);
     const QVector<hc::columns::SortDefinition>& ColumnSorts() const { return columnSorts_; }
     void SetGrouping(const hc::columns::GroupingState& State);

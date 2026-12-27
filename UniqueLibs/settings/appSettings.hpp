@@ -498,6 +498,19 @@ protected:
             if (!Tabs["closedCount"].isDouble() || Count < 0 || Count > hc::defaults::MaxClosedTabs || Count != double(qint64(Count))) RepairTabs("closedCount");
             General["tabs"] = Tabs;
         }
+        if (General.contains("git")) {
+            auto Git = General["git"].toObject();
+            const auto Base = hc::defaults::Git();
+            const auto RepairGit = [&](const QString& Key) { Git[Key] = Base[Key]; Report("general.git." + Key); };
+            for (auto It = Base.begin(); It != Base.end(); ++It) if (!Git.contains(It.key())) Git[It.key()] = It.value();
+            for (const auto* Key : {"branchButton", "lastChange"}) if (!Git[Key].isBool()) RepairGit(Key);
+            if (!Git["programPath"].isString()) RepairGit("programPath");
+            for (const auto& [Key, Values] : std::initializer_list<std::pair<const char*, QStringList>>{{"program", {"auto", "path"}},
+                     {"acquire", {"ask", "auto", "never"}}, {"networkDrives", {"click", "auto", "never"}}, {"openIn", {"opposite", "tab"}},
+                     {"extractDate", {"last", "commit", "now"}}, {"extractContent", {"raw", "filtered"}}})
+                if (!Values.contains(Git[Key].toString())) RepairGit(Key);
+            General["git"] = Git;
+        }
         if (General.contains("menuMigrations") && !General["menuMigrations"].isArray()) { General["menuMigrations"] = QJsonArray{}; Report("general.menuMigrations"); }
         auto Update = General.value("update").toObject();
         if (Update.contains("checkIntervalDays") && Update["checkIntervalDays"] != QJsonValue(UpdateCheckIntervalDays(Update))) {

@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/gitColumns.hpp"
 #include "cmpView.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 
@@ -11,6 +12,29 @@
 #include "thumbnailModel.hpp"
 #include <QtitanGrid.h>
 #include <QtnGridViewGraphics.h>
+
+namespace
+{
+    bool GitField(const hc::columns::ColumnDefinition& Column)
+    {
+        return Column.template_.isEmpty() && (Column.fieldId_ == hc::git::DifferenceColumn ||
+            Column.fieldId_ == hc::git::DateColumn);
+    }
+
+    bool CanGroupField(const hc::columns::ColumnDefinition& Column)
+    {
+        return hc::columns::SupportsGrouping(Column) || GitField(Column);
+    }
+
+    // 공용 검사는 파일 메타데이터만 안다. 비교 결과와 마지막 변경은 값별 그룹의
+    // 검증에만 같은 형식을 쓰고, 열 바인딩과 그룹 키는 원래 공급자의 값을 지킨다.
+    hc::columns::ColumnProfile GroupingTypes(hc::columns::ColumnProfile Profile)
+    {
+        if (Profile.grouping_ && std::any_of(Profile.columns_.cbegin(), Profile.columns_.cend(), GitField))
+            for (auto& Column : Profile.columns_) if (GitField(Column)) Column.fieldId_ = "file.type";
+        return Profile;
+    }
+}
 
 bool CGridView::GroupingActive() const { return view_ && view_->groupColumnCount() > 0; }
 QString CGridView::ColumnSourceText() const
@@ -135,7 +159,7 @@ void CGridView::initializeGrouping()
             const QUuid Id(Column->property("hc.columnId").toString());
             const auto Profile = ColumnProfile();
             const auto It = std::find_if(Profile.columns_.begin(), Profile.columns_.end(), [&](const auto& Item) { return Item.id_ == Id; });
-            if (It == Profile.columns_.end() || !hc::columns::SupportsGrouping(*It) || Index >= 3) { groupingTimer_.start(); return; }
+            if (It == Profile.columns_.end() || !CanGroupField(*It) || Index >= 3) { groupingTimer_.start(); return; }
             auto Level = hc::columns::GroupingState{true, Id, hc::columns::IsGroupingDate(It->fieldId_) ? "relativeDate" : "value", Qt::AscendingOrder};
             for (const auto& Saved : groupingLevels_) if (Saved.columnId_ == Id) Level = Saved;
             if (auto* Rule = view_->modelController()->sortRules()->groupRule(Index)) Level.order_ = Rule->order == Qtitan::SortDescending ? Qt::DescendingOrder : Qt::AscendingOrder;
@@ -187,7 +211,7 @@ bool CGridView::SetGrouping(const hc::columns::GroupingState& State)
 bool CGridView::SetGroupingLevels(const QVector<hc::columns::GroupingState>& Levels)
 {
     auto Check = ColumnProfile(); Check.grouping_ = hc::columns::ProfileGrouping{}; Check.grouping_->levels_ = Levels;
-    if (!hc::columns::ValidateGrouping(Check).isEmpty()) return false;
+    if (!hc::columns::ValidateGrouping(GroupingTypes(Check)).isEmpty()) return false;
     const auto Selected = CaptureSelection(); const auto Focus = CaptureFocus(); const auto Scroll = CaptureScrollState();
     if (groupingLevels_ != Levels) { groupExpansion_ = {}; groupLastFocus_.clear(); groupsExpandedByDefault_ = expandPolicy_ != hc::columns::ProfileGrouping::Expand::None; }
     groupingLevels_ = Levels; grouping_ = Levels.isEmpty() ? hc::columns::GroupingState{} : Levels.front();
@@ -198,7 +222,7 @@ bool CGridView::SetGroupingLevels(const QVector<hc::columns::GroupingState>& Lev
 }
 void CGridView::rememberGrouping()
 {
-    const auto Profile = ColumnProfile(); const auto Default = hc::columns::DefaultGroupingLevels(Profile);
+    const auto Profile = ColumnProfile(); const auto Default = hc::columns::DefaultGroupingLevels(GroupingTypes(Profile));
     groupingBySetOrder_.removeAll(Profile.id_);
     if (groupingLevels_ == Default) groupingBySet_.remove(Profile.id_);
     else {
@@ -208,16 +232,16 @@ void CGridView::rememberGrouping()
 }
 void CGridView::applySetGrouping(const hc::columns::ColumnProfile& Profile)
 {
-    auto Next = hc::columns::DefaultGroupingLevels(Profile);
+    auto Next = hc::columns::DefaultGroupingLevels(GroupingTypes(Profile));
     if (groupingBySet_.contains(Profile.id_)) {
         const auto Saved = groupingBySet_[Profile.id_];
         auto Check = Profile; Check.grouping_ = hc::columns::ProfileGrouping{};
         Check.grouping_->levels_ = Saved;
-        if (hc::columns::ValidateGrouping(Check).isEmpty()) {
+        if (hc::columns::ValidateGrouping(GroupingTypes(Check)).isEmpty()) {
             Next = Saved; groupingBySetOrder_.removeAll(Profile.id_); groupingBySetOrder_.prepend(Profile.id_);
         } else { groupingBySet_.remove(Profile.id_); groupingBySetOrder_.removeAll(Profile.id_); }
     }
-    const auto Options = Profile.grouping_ && hc::columns::ValidateGrouping(Profile).isEmpty()
+    const auto Options = Profile.grouping_ && hc::columns::ValidateGrouping(GroupingTypes(Profile)).isEmpty()
         ? *Profile.grouping_ : hc::columns::ProfileGrouping{};
     const bool Changed = groupingLevels_ != Next || expandPolicy_ != Options.expand_;
     expandPolicy_ = Options.expand_; hideGroupedColumn_ = Options.hideGroupedColumn_;
@@ -291,7 +315,7 @@ bool CGridView::configureGrouping()
     }
     parentPinned_ = Active;
     if (Model) Model->SetGroupingLevels(Effective, publishingDirectoryColumns_);
-    const auto Options = Profile.grouping_ && hc::columns::ValidateGrouping(Profile).isEmpty() ? *Profile.grouping_ : hc::columns::ProfileGrouping{};
+    const auto Options = Profile.grouping_ && hc::columns::ValidateGrouping(GroupingTypes(Profile)).isEmpty() ? *Profile.grouping_ : hc::columns::ProfileGrouping{};
     view_->options().setColumnHidingOnGroupingEnabled(hideGroupedColumn_);
     view_->options().setGroupsHeader(Options.groupsHeader_);
     bool Same = Active && view_->groupColumnCount() == Targets.size();
@@ -367,7 +391,7 @@ void CGridView::showGroupingMenu(Qtitan::ContextMenuEventArgs* Args)
     const auto Profile = ColumnProfile();
     const auto It = std::find_if(Profile.columns_.begin(), Profile.columns_.end(), [&](const auto& Item) { return Item.id_ == Id; });
     if (It != Profile.columns_.end()) {
-        if (hc::columns::SupportsGrouping(*It)) {
+        if (CanGroupField(*It)) {
             auto* GroupMenu = Menu->addMenu(tr("이 컬럼으로 그룹화")); GroupMenu->setObjectName("hc.grouping.byColumn");
             const auto Modes = hc::columns::IsGroupingDate(It->fieldId_) ? QStringList{"relativeDate", "date", "month"} : QStringList{"value"};
             for (const auto& Mode : Modes) {

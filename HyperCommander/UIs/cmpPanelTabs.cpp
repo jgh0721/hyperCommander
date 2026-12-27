@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
+#include "cmpPanelGit.hpp"
 
 /// 모듈
 
@@ -16,6 +17,8 @@
 
 /// 고유 라이브러리
 #include "UniqueLibs/builtInFsModel.hpp"
+#include "UniqueLibs/git/core/gitLocation.hpp"
+#include "UniqueLibs/gitDisplay.hpp"
 #include "UniqueLibs/menuIcons.hpp"
 #include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/recycle/recycleProvider.hpp"
@@ -73,6 +76,7 @@ QString ToolIconKey( const QString& Kind )
 {
     const char* Id = Kind == "registry" ? "hc.system.registry.open" : Kind == "environment" ? "hc.navigate.systemEnvironment"
         : Kind == "services" ? "hc.system.services.open" : Kind == "processes" ? "hc.system.processes.open" : nullptr;
+    if( Kind == "git" ) return QStringLiteral( "branch" );
     return Id ? hc::ui::MenuIconKey( QString::fromLatin1( Id ) ) : QString{};
 }
 
@@ -159,7 +163,7 @@ QString CmpPanel::ToolTitle( const TabState& Tab )
 {
     const auto Kind = SystemKind( Tab );
     return Kind == "processes" ? tr( "프로세스" ) : Kind == "services" ? tr( "서비스" ) : Kind == "environment" ? tr( "환경 변수" )
-        : Kind == "registry" ? tr( "레지스트리" ) : QString{};
+        : Kind == "registry" ? tr( "레지스트리" ) : Kind == "git" ? Tab.view_.value( "system" ).toObject()["title"].toString( tr( "Git 이력" ) ) : QString{};
 }
 
 QString CmpPanel::PlaceTitle( const TabState& Tab )
@@ -167,6 +171,7 @@ QString CmpPanel::PlaceTitle( const TabState& Tab )
     if( const auto Tool = ToolTitle( Tab ); !Tool.isEmpty() ) return Tool;
     const auto& At = Tab.location_;
     if( RemotePanel::IsRemote( At ) ) return RemotePanel::TabText( At, ConnectionProfiles() );
+    if( hc::git::IsGit( At ) ) return GitPanel::PlaceTitle( Tab );
     if( const auto Bin = hc::recycle::StoredTitle( At ); !Bin.isEmpty() ) return Bin;
     // 셸 위치는 이름이 아니라 CLSID로 저장된다. 열었을 때처럼 맨 위 위치로 적는다.
     const auto Path = At.kind_ == LocatorKind::Shell ? QStringLiteral( "\\" ) : QString::fromStdString( At.root_ );
@@ -187,6 +192,7 @@ QString CmpPanel::PlaceText( const TabState& Tab )
     if( !ToolTitle( Tab ).isEmpty() ) return tr( "도구" );
     const auto& At = Tab.location_;
     if( RemotePanel::IsRemote( At ) ) return RemotePanel::Label( At, ConnectionProfiles() );
+    if( hc::git::IsGit( At ) ) return hc::ui::GitDisplay( QString::fromStdString( At.root_ ) );
     if( const auto Bin = hc::recycle::StoredTitle( At ); !Bin.isEmpty() ) return Bin;
     if( At.kind_ == LocatorKind::Shell ) return tr( "내 PC" );
     auto Path = hc::wfx::Shown( QString::fromStdString( At.root_ ) );
@@ -216,7 +222,7 @@ fm::style::Glyph CmpPanel::PlaceGlyph( const TabState& Tab )
 
 QIcon CmpPanel::PlaceIcon( const TabState& Tab, const QWidget* Widget )
 {
-    const auto Key = ToolIconKey( SystemKind( Tab ) );
+    const auto Key = hc::git::IsGit( Tab.location_ ) && SystemKind( Tab ).isEmpty() ? QStringLiteral( "commit" ) : ToolIconKey( SystemKind( Tab ) );
     return Key.isEmpty() ? fm::style::tabGlyphIcon( PlaceGlyph( Tab ), Widget ) : fm::style::menuIcon( Key, Widget );
 }
 
@@ -227,6 +233,8 @@ QString CmpPanel::toolIcon( int Index ) const
     if( const auto Pending = ToolIconKey( pendingSystemKind( Index ) ); !Pending.isEmpty() ) return Pending;
     if( qobject_cast<const CRegistryView*>( State.SystemView ) || qobject_cast<const CRegistryDetailView*>( State.QuickView ) ) return ToolIconKey( "registry" );
     if( qobject_cast<const CEnvironmentView*>( State.SystemView ) || qobject_cast<const CEnvironmentDetailView*>( State.QuickView ) ) return ToolIconKey( "environment" );
+    if( GitPanel::Page( State.SystemView ) && !State.QuickView ) return ToolIconKey( "git" );
+    if( hc::git::IsGit( State.workspace_.location_ ) && !State.SystemView && !State.QuickView && !State.tool_ && pendingSystemKind( Index ).isEmpty() ) return QStringLiteral( "commit" );
     const auto* System = qobject_cast<const CSystemView*>( State.SystemView );
     return !System ? QString{} : ToolIconKey( System->ViewKind() == CSystemView::Kind::Services ? "services" : "processes" );
 }
@@ -238,6 +246,7 @@ fm::style::Glyph CmpPanel::tabGlyph( int Index ) const
     const auto& State = *vecTabStates[Index];
     if( const auto* Quick = qobject_cast<const CQuickView*>( State.QuickView ); Quick && !Quick->Title().isEmpty() )
         return Quick->IsModified() || Quick->IsDocument() ? Glyph::File : Glyph::Eye;
+    if( State.QuickView && State.QuickView->objectName() == QLatin1String( "hc.git.preview" ) ) return Glyph::Eye;
     if( Terminal( Index ) ) return Glyph::Terminal;
     const auto Pending = pendingSystemKind( Index );
     if( State.tool_ || TagEditor( Index ) || Pending == "tag" ) return Glyph::Tag;
@@ -296,14 +305,15 @@ CmpPanel::TabInfo CmpPanel::DescribeTab( int Index ) const
     if( !State ) return Info;
     const auto* Quick = qobject_cast<const CQuickView*>( State->QuickView );
     Info.id_ = State->workspace_.id_;
-    Info.preview_ = Quick;
-    Info.tool_ = !Quick && ( State->tool_ || State->SystemView || !pendingSystemKind( Index ).isEmpty() || State->QuickView );
+    // 두 버전의 차이도 빠른 보기 자리에 뜬다. 닫으면 원래 탭이 나온다.
+    Info.preview_ = Quick || ( State->QuickView && State->QuickView->objectName() == QLatin1String( "hc.git.preview" ) );
+    Info.tool_ = !Info.preview_ && ( State->tool_ || State->SystemView || !pendingSystemKind( Index ).isEmpty() || State->QuickView );
     Info.title_ = Quick && !Quick->Title().isEmpty() ? Quick->Title() : tabCaption( Index, &Info.note_ );
     const auto Tool = toolIcon( Index );
     Info.icon_ = Tool.isEmpty() ? fm::style::tabGlyphIcon( tabGlyph( Index ), this ) : fm::style::menuIcon( Tool, this );
     Info.color_ = State->workspace_.color_;
     Info.lock_ = State->workspace_.lock_.kind_;
-    Info.away_ = !Info.tool_ && !Quick && awayFromLock( State );
+    Info.away_ = !Info.tool_ && !Info.preview_ && awayFromLock( State );
     if( Info.tool_ ) Info.place_ = tr( "도구" );
     else
     {
@@ -563,6 +573,14 @@ std::optional<Locator> CmpPanel::ParentPlace( int Index ) const
     if( !State || State->tool_ || State->SystemView || !pendingSystemKind( Index ).isEmpty() ) return {};
     const auto Here = placeOf( State );
     auto At = Here;
+    if( const auto Commit = hc::git::ParseLocation( At ) )
+    {
+        // 커밋 안의 압축 파일을 보고 있으면 그 압축 파일이 있는 폴더로 나간다.
+        const auto* Model = static_cast<const CFSModel*>( State->Model );
+        if( Model && !State->pending_ && Model->GetRoot() && Model->GetRoot()->property( "hc.git.mount" ).isValid() ) return At;
+        const auto Up = hc::git::ParentOf( *Commit );
+        return Up ? std::optional( hc::git::ToLocator( *Up ) ) : std::nullopt;
+    }
     if( RemotePanel::IsRemote( At ) ) return RemotePanel::UpVisible( At );
     if( !At.nesting_.empty() )
     {
@@ -631,11 +649,17 @@ int CmpPanel::OpenFolderTab( const TabState& Tab, int From )
     // 상위 폴더로 갔으면 떠나온 폴더에 커서를 둔다.
     if( const auto State = vecTabStates.value( Index ); State && Origin.nesting_.empty() )
     {
-        const auto Up = RemotePanel::IsRemote( Origin ) ? RemotePanel::UpVisible( Origin ) : std::optional( hc::workspace::RecoveryParentLocation( Origin ) );
+        const auto Commit = hc::git::ParseLocation( Origin );
+        auto Up = RemotePanel::IsRemote( Origin ) ? RemotePanel::UpVisible( Origin ) : std::optional( hc::workspace::RecoveryParentLocation( Origin ) );
+        if( Commit )
+        {
+            const auto Parent = hc::git::ParentOf( *Commit );
+            Up = Parent ? std::optional( hc::git::ToLocator( *Parent ) ) : std::nullopt;
+        }
         if( Up && hc::workspace::SamePlace( *Up, Tab.location_ ) )
         {
             const bool Remote = RemotePanel::IsRemote( Origin );
-            State->revealName_ = Remote ? RemotePanel::Path( Origin ) : QDir::cleanPath( QDir::fromNativeSeparators( QString::fromStdString( Origin.root_ ) ) ).section( '/', -1 );
+            State->revealName_ = Remote ? RemotePanel::Path( Origin ) : Commit ? hc::git::DisplayPath( Commit->path_ ).section( '/', -1 ) : QDir::cleanPath( QDir::fromNativeSeparators( QString::fromStdString( Origin.root_ ) ) ).section( '/', -1 );
             State->revealFolder_ = Remote ? RemotePanel::Path( Tab.location_ ) : QString::fromStdString( Tab.location_.root_ );
         }
     }
@@ -684,6 +708,9 @@ Locator CmpPanel::placeOf( const TySpTabState& State ) const
     if( State->searchOrigin_ ) return State->searchOrigin_->location_;
     const auto* Model = static_cast<const CFSModel*>( State->Model );
     if( !Model || State->pending_ ) return State->workspace_.location_;
+    // 커밋 안의 압축 파일은 임시 사본으로 연다. 저장할 때처럼 원래 커밋 폴더를 위치로 삼는다.
+    if( const auto Root = Model->GetRoot(); Root && Root->property( "hc.git.mount" ).isValid() )
+        return { LocatorKind::Plugin, Root->property( "hc.git.mount" ).toString().toStdString() };
     auto At = Model->WorkspaceLocation();
     if( At.root_.empty() && At.nesting_.empty() ) return State->workspace_.location_;
     if( At.kind_ == LocatorKind::Plugin ) At.root_ = hc::workspace::PluginPath( At ).toStdString();
@@ -693,7 +720,11 @@ Locator CmpPanel::placeOf( const TySpTabState& State ) const
 bool CmpPanel::awayFromLock( const TySpTabState& State ) const
 {
     const auto& Lock = State->workspace_.lock_;
-    return Lock.kind_ != TabLockKind::None && !State->tool_ && !hc::workspace::SamePlace( placeOf( State ), Lock.location_ );
+    if( Lock.kind_ == TabLockKind::None || State->tool_ ) return false;
+    // 커밋 폴더 안의 압축 파일로 들어간 것도 떠난 것이다. 위치는 그 압축 파일이 있는 커밋 폴더로 적는다.
+    const auto* Model = static_cast<const CFSModel*>( State->Model );
+    if( Model && !State->pending_ && Model->GetRoot() && Model->GetRoot()->property( "hc.git.mount" ).isValid() ) return true;
+    return !hc::workspace::SamePlace( placeOf( State ), Lock.location_ );
 }
 
 void CmpPanel::keepLocked( const TySpTabState& State )

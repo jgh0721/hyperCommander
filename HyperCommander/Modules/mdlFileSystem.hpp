@@ -265,11 +265,19 @@ namespace nsHC
             if (writer_) features_ |= TyEnFSFeatures(FS_FEA_WRITABLE) | FS_FEA_MOVABLE | FS_FEA_DELETABLE | FS_FEA_RENAMABLE;
             readProvider_ = std::move(Reader);
         }
-        bool IsRemote() const override { return true; }
+        bool IsRemote() const override { return !root_.startsWith("git://"); }
         std::shared_ptr<hc::storage::IStorageProvider> ReadProvider() override { return readProvider_; }
         std::shared_ptr<hc::storage::IWritableStorage> WriteProvider() override { return writer_; }
         hc::storage::Locator ReadLocation(const QString& Path) const override
         {
+            if (root_.startsWith("git://")) {
+                // 모델은 구분자만 바꾼다. 저장소에 있던 역슬래시는 %5C로 남아 있다.
+                auto Text = QDir::fromNativeSeparators(Path);
+                if (Text.startsWith(root_ + '/')) Text.remove(0, root_.size());
+                if (!Text.startsWith('/')) Text.prepend('/');
+                if (!Text.endsWith('/')) Text.append('/');
+                return {hc::storage::LocatorKind::Plugin, (root_ + Text).toStdString()};
+            }
             if (hc::remote::panel::IsRemote(root_)) {
                 // The model's relative separators are internal. Literal backslashes
                 // in server names travel as %5C and must never become separators.

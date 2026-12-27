@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "creationPlan.hpp"
+#include "UniqueLibs/gitExtraction.hpp"
 #include "commonLibs/operations/remotePath.hpp"
 
 #include <deque>
@@ -13,6 +14,14 @@ using namespace operations;
 namespace {
 JobStep Failed(Error Failure) { JobStep Step{JobState::Failed}; Step.error_ = std::move(Failure); return Step; }
 Error Invalid(const char* Code) { return {ErrorCategory::InvalidRequest, Code, {"archive-create"}}; }
+// 폴더와 선택 목록 모두 같은 제외 사유를 작업 결과에 남긴다.
+bool SkipGitEntry(const EntrySnapshot& Entry, JobStep& Step)
+{
+    auto Item = git::Skipped(Entry);
+    if (!Item) return false;
+    Step.items_.push_back(std::move(*Item));
+    return true;
+}
 QString NativePath(QString Value)
 {
     Value = QDir::fromNativeSeparators(Value);
@@ -23,11 +32,20 @@ QString NativePath(QString Value)
 Locator Child(Locator Parent, const std::string& Name)
 {
     auto& Path = Parent.kind_ == LocatorKind::Archive ? Parent.nesting_.back().entry_ : Parent.root_;
-    if (!Path.ends_with('/') && !Path.ends_with('\\')) Path += '/'; Path += RemoteFile(Parent) ? RemoteComponent(Name) : Name; return Parent;
+    if (!Path.ends_with('/') && !Path.ends_with('\\')) Path += '/';
+    // 커밋 폴더의 자식은 원래 이름의 바이트를 URI 한 조각으로 인코딩한다.
+    const bool Git = Parent.kind_ == LocatorKind::Plugin && Parent.root_.starts_with("git://");
+    Path += RemoteFile(Parent) || Git ? RemoteComponent(Name) : Name;
+    return Parent;
 }
-bool SameLocation(Locator Left, Locator Right)
+bool SameLocation(Locator Left, Locator Right, bool Directory)
 {
     if (Left == Right) return true;
+    // 공급자의 커밋 폴더 주소만 마지막에 /가 붙는다. 대소문자와 경로 바이트는 그대로 비교한다.
+    if (Directory && Left.kind_ == LocatorKind::Plugin && Left.root_.starts_with("git://") && Right.root_.ends_with('/')) {
+        Right.root_.pop_back();
+        return Left == Right;
+    }
     if (Left.kind_ == Right.kind_ && (Left.kind_ == LocatorKind::Local || Left.kind_ == LocatorKind::Smb)
         && Left.root_.size() == Right.root_.size() && std::equal(Left.root_.begin(), Left.root_.end(), Right.root_.begin(),
             [](char A, char B) { return A == B || ((A == '/' || A == '\\') && (B == '/' || B == '\\')); })) return true;
@@ -224,7 +242,7 @@ JobStep CreationPlanner::Advance(JobStepContext Context)
     const auto Deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
     for (unsigned Count = 1; ; ++Count) {
         auto Step = advanceOne(Context);
-        if (Step.next_ != JobState::Preparing || Step.nextLanes_ || HasReadyOutput() || Count == 1024
+        if (Step.next_ != JobState::Preparing || !Step.items_.empty() || Step.nextLanes_ || HasReadyOutput() || Count == 1024
             || Context.pauseSignal_.stop_requested() || std::chrono::steady_clock::now() >= Deadline) {
             if (Step.next_ == JobState::Preparing && !Step.progress_) Step.progress_ = state_->progress().progress_;
             return Step;
@@ -244,12 +262,17 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
             auto Page = R.selection_->Read(S.selectionOffset_, 128, Context.operation_); if (!Page.HasValue()) return Failed(Page.Failure());
             if (Page.Value().entries_.empty() || Page.Value().entries_.size() > R.selection_->Count() - S.selectionOffset_) return Failed(Invalid("archive-create-selection-page"));
             if (!S.selectionOffset_) R.sources_.clear();
+            JobStep Step{JobState::Preparing};
             for (auto& Entry : Page.Value().entries_) {
+                if (!R.deleteSources_ && SkipGitEntry(Entry, Step)) continue;
+                const auto Root = Entry.hints_.find("git.selectionRoot");
+                const bool Authorized = !R.deleteSources_ && Reader->Id().value_ == "git" && Root != Entry.hints_.end()
+                    && Root->second == R.sourceRoot_.root_ && Entry.id_.key_ == Entry.locator_.root_;
                 if (Entry.id_.providerId_ != Reader->Id() || !IsSafeArchiveName(QString::fromStdString(Entry.name_))
-                    || !SameLocation(Child(R.sourceRoot_, Entry.name_), Entry.locator_)) return Failed(Invalid("archive-create-selection-container"));
+                    || (!Authorized && !SameLocation(Child(R.sourceRoot_, Entry.name_), Entry.locator_, Entry.directory_))) return Failed(Invalid("archive-create-selection-container"));
                 R.sources_.push_back({std::move(Entry), Reader, {}});
             }
-            S.selectionOffset_ += Page.Value().entries_.size(); return JobStep{JobState::Preparing};
+            S.selectionOffset_ += Page.Value().entries_.size(); return Step;
         }
         S.selected_ = true;
     }
@@ -257,7 +280,9 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         if (R.sources_.empty()) return Failed(Invalid("archive-create-empty-selection"));
         auto Valid = ValidateOutputLocation(R.destination_, R.sources_); if (!Valid.HasValue()) return Failed(Valid.Failure());
         if (!R.composition_.separateArchives_) S.outputs_.push_back({R.destination_});
+        JobStep Skips{JobState::Preparing};
         for (const auto& Source : R.sources_) {
+            if (!R.deleteSources_ && SkipGitEntry(Source.entry_, Skips)) continue;
             const auto Name = QString::fromStdString(Source.entry_.name_); if (!IsSafeArchiveName(Name)) return Failed(Invalid("archive-create-invalid-name"));
             if (R.deleteSources_ && !SupportsArchiveSourceRemoval(Source.entry_.locator_, Source.entry_.directory_, R.composition_))
                 return Failed(Invalid("archive-create-source-removal-unavailable"));
@@ -270,12 +295,14 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
                 S.outputs_.back().source_ = Source.entry_.locator_;
             } else if (R.completedOutputs_.contains(Serialize(R.destination_))) continue;
             else S.outputs_[0].source_ = R.sources_.size() == 1 ? Source.entry_.locator_ : R.sourceRoot_;
-            const auto Member = Source.entry_.directory_ && (!R.composition_.preservePaths_ || R.composition_.OmitSelectedFolderRoot()) ? QString{} : Name;
+            const auto Member = Source.entry_.directory_ && (!R.composition_.preservePaths_ || R.composition_.OmitSelectedFolderRoot())
+                ? QString{} : QString::fromUtf8(git::RelativePath(Source.entry_));
             S.pending_.push_back({Source, Member, Group, 0});
         }
         if (!R.composition_.separateArchives_ && R.completedOutputs_.contains(Serialize(R.destination_))) S.outputs_.clear();
         S.names_.resize(S.outputs_.size()); S.initialized_ = true;
         auto Step = S.progress();
+        Step.items_ = std::move(Skips.items_);
         if (R.selection_) {
             auto& Lanes = Step.nextLanes_.emplace();
             if (!R.composition_.separateArchives_ || R.deleteSources_)
@@ -318,15 +345,17 @@ JobStep CreationPlanner::advanceOne(const JobStepContext& Context)
         S.currentPath_ = Serialize(S.directory_.source_.entry_.locator_);
         auto Page = S.firstPage_ ? Result<EntryPage>{std::move(*S.firstPage_)} : S.cursor_->Next(128, Context.operation_).get(); S.firstPage_.reset(); if (!Page.HasValue()) return Failed(Page.Failure());
         if (Page.Value().entries_.empty() && !Page.Value().end_) return Failed(Invalid("archive-create-enumeration-no-progress"));
+        JobStep Step{JobState::Preparing};
         for (auto& Entry : Page.Value().entries_) {
+            if (!R.deleteSources_ && SkipGitEntry(Entry, Step)) continue;
             const auto Name = QString::fromStdString(Entry.name_);
             if (!IsSafeArchiveName(Name) || Entry.id_.providerId_ != S.directory_.source_.reader_->Id()
-                || !SameLocation(Child(S.directory_.source_.entry_.locator_, Entry.name_), Entry.locator_)) return Failed(Invalid("archive-create-child-container"));
+                || !SameLocation(Child(S.directory_.source_.entry_.locator_, Entry.name_), Entry.locator_, Entry.directory_)) return Failed(Invalid("archive-create-child-container"));
             if (Entry.directory_ && !R.composition_.includeSubdirectories_) continue;
             const auto Member = !R.composition_.preservePaths_ || S.directory_.member_.isEmpty() ? Name : S.directory_.member_ + '/' + Name;
             S.pending_.push_back({{std::move(Entry), S.directory_.source_.reader_, {}}, Member, S.directory_.group_, S.directory_.depth_ + 1, Page.Value().verifiedChildMetadata_});
         }
-        if (Page.Value().end_) S.cursor_.reset(); return JobStep{JobState::Preparing};
+        if (Page.Value().end_) S.cursor_.reset(); return Step;
     }
     State::Pending Next;
     if (S.collision_) {

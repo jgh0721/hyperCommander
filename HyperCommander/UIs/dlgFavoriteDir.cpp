@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dlgFavoriteDir.hpp"
+#include "UniqueLibs/gitDisplay.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/remote/favorite.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
@@ -185,7 +186,7 @@ void QFavoriteDirConfigure::arrangeLayout()
         connect(Menu->addAction(tr("이 PC의 폴더")), &QAction::triggered, this, [this, Command] {
             const auto Previous = items_.value(ui.lstDir->currentRow()).Path;
             const auto Folder = QFileDialog::getExistingDirectory(this, tr("이동할 폴더"),
-                RemotePanel::IsRemote(Previous) ? QString{} : Previous);
+                (RemotePanel::IsRemote(Previous) || Previous.startsWith("git://")) ? QString{} : Previous);
             if (Folder.isEmpty()) return;
             const auto Path = QDir::toNativeSeparators(Folder);
             if (Command) ui.edtCommand->setText(QStringLiteral("cd \"%1\"").arg(Path));
@@ -396,18 +397,23 @@ void QFavoriteDirConfigure::on_edtCommand_editingFinished()
     Item.Name       = Current->text();
     const auto Profiles = FavoriteProfiles();
     const auto Original = items_.value(ui.lstDir->currentRow());
-    Item.Path = RemotePanel::FavoritePath(ui.edtPath->text(), Original.Path, Profiles);
+    const auto Resolve = [&](const QString& Text, const QString& Before) {
+        if (hc::git::IsGit(Before) && Text == hc::ui::GitDisplay(Before)) return Before;
+        if (hc::git::IsGit(Text)) return Text;
+        return RemotePanel::FavoritePath(Text, Before, Profiles);
+    };
+    Item.Path = Resolve(ui.edtPath->text(), Original.Path);
     Item.Command = ui.edtCommand->text();
     if (Item.Command.startsWith("cd ", Qt::CaseInsensitive)) {
         const auto Previous = Original.Command.mid(3);
-        auto Target = RemotePanel::FavoritePath(Item.Command.mid(3), Previous, Profiles);
-        if (Previous == Original.Path && (RemotePanel::IsRemote(Target) || RemotePanel::IsRemote(Item.Path))) {
+        auto Target = Resolve(Item.Command.mid(3), Previous);
+        if (Previous == Original.Path && (RemotePanel::IsRemote(Target) || RemotePanel::IsRemote(Item.Path) || hc::git::IsGit(Target) || hc::git::IsGit(Item.Path))) {
             if (Item.Path == Original.Path && Target != Previous) {
                 Item.Path = Target;
-                ui.edtPath->setText(RemotePanel::FavoriteLabel(Item.Path, Profiles));
+                ui.edtPath->setText(hc::git::IsGit(Item.Path) ? hc::ui::GitDisplay(Item.Path) : RemotePanel::FavoriteLabel(Item.Path, Profiles));
             } else if (Item.Path != Original.Path && Target == Previous) {
                 Target = Item.Path;
-                ui.edtCommand->setText("cd " + RemotePanel::FavoriteLabel(Target, Profiles));
+                ui.edtCommand->setText("cd " + (hc::git::IsGit(Target) ? hc::ui::GitDisplay(Target) : RemotePanel::FavoriteLabel(Target, Profiles)));
             }
         }
         Item.Command = Item.Command.left(3) + Target;
@@ -485,7 +491,7 @@ void QFavoriteDirConfigure::refresh()
     for( const auto& Item : items_ )
     {
         auto* Row = new QListWidgetItem( Item.Name, ui.lstDir );
-        Row->setData( Qt::UserRole, Item.Path ); Row->setToolTip(RemotePanel::FavoriteLabel(Item.Path, FavoriteProfiles()));
+        Row->setData( Qt::UserRole, Item.Path ); Row->setToolTip(hc::git::IsGit(Item.Path) ? hc::ui::GitDisplay(Item.Path) : RemotePanel::FavoriteLabel(Item.Path, FavoriteProfiles()));
     }
     if( status_ ) status_->setText( tr( "항목 %1개 · 확인으로 저장 · 취소로 이전 내용 유지" ).arg( items_.size() ) );
 
@@ -516,6 +522,7 @@ void QFavoriteDirConfigure::refreshItem( const QString& Name )
     const auto Item = items_.value( ui.lstDir->currentRow() );
 
     const auto Profiles = FavoriteProfiles();
-    ui.edtCommand->setText(RemotePanel::FavoriteCommand(Item.Command, Profiles));
-    ui.edtPath->setText(RemotePanel::FavoriteLabel(Item.Path, Profiles));
+    ui.edtCommand->setText(Item.Command.startsWith("cd git://", Qt::CaseInsensitive)
+        ? "cd " + hc::ui::GitDisplay(Item.Command.mid(3)) : RemotePanel::FavoriteCommand(Item.Command, Profiles));
+    ui.edtPath->setText(hc::git::IsGit(Item.Path) ? hc::ui::GitDisplay(Item.Path) : RemotePanel::FavoriteLabel(Item.Path, Profiles));
 }

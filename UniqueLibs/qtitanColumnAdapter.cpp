@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/gitColumns.hpp"
 #include "qtitanColumnAdapter.hpp"
 #include "column_Defs.hpp"
 #include "startupTrace.hpp"
@@ -241,6 +242,17 @@ int QtitanColumnAdapter::contentWidth(const QString& Id) const
     });
     if (Definition == definition_.columns_.end() || !Definition->template_.isEmpty()) return 0;
     const auto& Field = Definition->fieldId_;
+    // 비교값은 목록을 연 뒤에 들어오므로 실제 행 표본이 비어 있어도 가장 긴 문구가 들어갈 폭을 둔다.
+    if (Field == hc::git::DifferenceColumn) {
+        auto Font = grid_->font();
+        Font.setBold(true);
+        const QFontMetrics Metrics(Font);
+        int Width = owner_ && owner_->property("hc.git.peer").toBool() ? 128 : 0;
+        for (const auto& Name : {QObject::tr("반대편 없음"), QObject::tr("현재 없음"),
+            QObject::tr("이름 바뀜"), QObject::tr("추적 안 함"), QObject::tr("확인 안 됨")})
+            Width = std::max(Width, Metrics.horizontalAdvance(Name) + textPadding_);
+        return Width;
+    }
     QStringList Samples;
     if (Field == "file.created" || Field == "file.modified" || Field == "file.accessed" || Field == "file.recycle.deleted")
         Samples.append(hc::columns::Format(hc::columns::CellValue::Ready(QDateTime(QDate(2000, 12, 28), QTime(23, 59, 59))), Definition->format_));

@@ -42,7 +42,9 @@ inline Result<std::uint64_t> Measure(IStorageProvider& Provider, const EntrySnap
     Context.freshEnumerationMetadata_ = true;
     // A share answers sizes with its listing. Opening every child instead costs
     // several round trips per file; sizes need no verified child revision.
-    if (IsNetwork(Root.locator_) && !native::IsRedirectedPath(QDir::toNativeSeparators(QString::fromStdString(Root.locator_.root_)).toStdWString()))
+    // Git은 트리에 크기가 이미 있다. 복사용 날짜와 대상 이름 검사는 필요 없다.
+    if (Provider.Id().value_ == "git" || (IsNetwork(Root.locator_) &&
+        !native::IsRedirectedPath(QDir::toNativeSeparators(QString::fromStdString(Root.locator_.root_)).toStdWString())))
         Context.allowUnavailableChildMetadata_ = true;
     while (!Pending.empty()) {
         if (const auto Failure = Context.Check(Provider.Id())) return *Failure;

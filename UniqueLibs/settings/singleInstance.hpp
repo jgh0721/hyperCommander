@@ -32,6 +32,7 @@ public:
     }
     // Keep canonical server paths intact in both startup and forwarded requests.
     static bool ServerPath(const QString& Path) {
+        if (Path.startsWith("git://")) return true; // 패널에서 전체 주소와 커밋을 검증한다.
         if (!Path.startsWith("sftp://") && !Path.startsWith("hc://")) return false;
         const auto At = remote::Parse(Path);
         return At && At->nesting_.empty() && remote::Uri(*At) == Path;

@@ -1,9 +1,11 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
+#include "UniqueLibs/gitDisplay.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "panelPathBar.hpp"
+#include "cmpPanelGit.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "dlgOpts.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
@@ -225,7 +227,8 @@ void CmpPanel::AddTab(bool Navigate)
         if (!Previous.tabs_.isEmpty()) {
             auto Saved = Previous.tabs_.value(Previous.active_); Saved.id_ = State->workspace_.id_;
             Saved.name_.clear(); Saved.color_ = 0; Saved.lock_ = {};
-            Saved.view_ = View->CaptureWorkspaceView();
+            if (Saved.view_.value("system").toObject().value("kind") != "git")
+                Saved.view_ = View->CaptureWorkspaceView();
             State->workspace_ = Saved; State->restoreSelection_ = true;
             // A new tab inherits its panel's display defaults, while navigation
             // and selection follow the current location.
@@ -235,6 +238,8 @@ void CmpPanel::AddTab(bool Navigate)
             Model->SetCurrentPath("\\"); Model->Refresh();
         }
     }
+    if (Navigate && State->workspace_.view_.value("system").toObject().value("kind") == "git")
+        restoreSystemView(State->Index);
     if (Navigate) {
         const int Last = int(vecTabStates.size()) - 1;
         if (const int Target = std::min(NewTabIndex(PreviousIndex), Last); Target >= 0 && Target < Last) {
@@ -284,6 +289,7 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
 {
     auto* View = static_cast<CGridView*>(State->View);
     auto* Model = static_cast<CFSModel*>(State->Model);
+    if (git_) git_->Adopt(Model);
     connect(View, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     connect(View, &CGridView::sigViewSettingsChanged, this, &CmpPanel::sigViewSettingsChanged);
     connect(View, &CGridView::sigViewSettingsChanged, this, [this, View] {
@@ -338,6 +344,7 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
         }
     });
     connect(Model, &CFSModel::sigChangedDirectory, this, &CmpPanel::OnChangedDirectory);
+    connect(View, &CGridView::sigPreviewSelectionChanged, this, [this] { if (git_) git_->FollowSelection(); });
     connect(Model, &CFSModel::DirectoryReadStarted, this, [this, State](const QString& Path, bool Archive) {
         State->navigationStatus_ = Archive ? tr("압축 파일 여는 중…") : tr("목록 조회 중…");
         State->navigationTarget_ = Path;
@@ -359,6 +366,8 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
             if (vecTabStates[Index]->Model == Model) { restoreTab(Index); break; }
     });
     connect(Model, &CFSModel::DirectoryReadFailed, this, [this, Model, Owner = std::weak_ptr<TyTabState>(State)](const QString& Path, bool Local) {
+        if (Model->property("hc.git.columns").toBool() && !Model->HasPlaceholder() &&
+            (!Owner.lock() || !Owner.lock()->navigationArchive_)) { git_->ReadFailed(Model); return; }
         const bool RemotePath = RemotePanel::IsRemote(Path);
         if (const auto Failure = Model->LastNavigationError(); RemotePath && Failure && RemotePanel::Dropped(QString::fromStdString(Failure->code_)))
             return remoteFailure(Model, Path, QString::fromStdString(Failure->code_));
@@ -493,6 +502,7 @@ void CmpPanel::bindTabViews(const TySpTabState& State)
 
 void CmpPanel::bindSystemView(CViewT* Page)
 {
+    if (GitPanel::Page(Page)) git_->Bind(Page);
     connect(Page, &CViewT::sig_NotifyViewActivated, this, &CmpPanel::sig_NotifyPanelActivated);
     if (auto* View = qobject_cast<CEnvironmentView*>(Page)) {
         const auto Refresh = [this, View] {
@@ -628,9 +638,11 @@ hc::workspace::PaneState CmpPanel::captureTabs(int OnlyTab, bool Tools) const
         }
         if (!State->pending_) {
             Tab.location_ = Model->WorkspaceLocation();
+            if (Model->GetRoot() && Model->GetRoot()->property("hc.git.mount").isValid())
+                Tab.location_ = {hc::storage::LocatorKind::Plugin, Model->GetRoot()->property("hc.git.mount").toString().toStdString()};
             if (!Model->GetRoot() && !Model->HasPlaceholder() && Tab.location_.root_.empty())
                 Tab.location_ = {hc::storage::LocatorKind::Local, QDir::toNativeSeparators(QDir::homePath()).toStdString()};
-            if (RemotePanel::IsRemote(Tab.location_)) {
+            if (hc::git::IsGit(Tab.location_) || RemotePanel::IsRemote(Tab.location_)) {
                 Tab.provider_.clear(); Tab.nativeRoot_.clear();
             } else if (Tab.location_.kind_ == hc::storage::LocatorKind::Plugin || Tab.location_.kind_ == hc::storage::LocatorKind::Archive) {
                 Tab.provider_ = Model->property("hc.workspaceProvider").toString();
@@ -645,10 +657,14 @@ hc::workspace::PaneState CmpPanel::captureTabs(int OnlyTab, bool Tools) const
             const auto Path = hc::workspace::PluginPath(Tab.location_);
             if (!Path.isEmpty()) Tab.location_.root_ = Path.toStdString();
         }
-        Tab.view_ = View->CaptureWorkspaceView();
+        git_->SaveColumns(Model, View);
+        Tab.view_ = Model->property("hc.git.columns").toBool() ? Model->property("hc.git.originView").toJsonObject() : View->CaptureWorkspaceView();
+        if (hc::git::IsGit(Tab.location_)) Tab.view_["gitDisplay"] = Model->property("hc.git.display").toJsonObject();
+        else Tab.view_.remove("gitDisplay");
         // 시스템 보기는 파일 보기 설정 옆에 따로 둔다. 파일 위치·선택은 덮기 전 그대로 저장된다.
         if (const auto* System = qobject_cast<const CSystemView*>(State->SystemView)) Tab.view_["system"] = System->CaptureState();
-        if (const auto* Tags=TagEditor(Index)) Tab.view_["system"]=Tags->CaptureState();
+        if (const auto Page = GitPanel::Page(State->SystemView)) Tab.view_["system"] = git_->Capture(Page);
+        else if (const auto* Tags=TagEditor(Index)) Tab.view_["system"]=Tags->CaptureState();
         else if (const auto* Environment = qobject_cast<const CEnvironmentView*>(State->SystemView)) Tab.view_["system"] = Environment->CaptureState();
         else if (const auto* Registry = qobject_cast<const CRegistryView*>(State->SystemView)) Tab.view_["system"] = Registry->CaptureState();
         Result.tabs_.append(std::move(Tab));
@@ -701,6 +717,10 @@ void CmpPanel::restoreTab(int Index)
     State->searchOrigin_.reset();
     static_cast<CGridView*>(State->View)->SetEverythingPresentation(false); static_cast<CGridView*>(State->View)->SetFlatPresentation(false);
     static_cast<CGridView*>(State->View)->ClearFlatProfile();
+    if (hc::git::IsGit(State->workspace_.location_)) {
+        git_->Navigate(Index, QString::fromStdString(State->workspace_.location_.root_));
+        return;
+    }
     // Reuse discovered volumes, retaining their cached labels and capabilities
     // without another filesystem-information query during workspace restore.
     nsHC::TySpFileSystem Native;
@@ -1159,6 +1179,7 @@ CRegistryView* CmpPanel::ShowRegistryView()
 void CmpPanel::applySystemTitle( int Index )
 {
     const auto Notify = qScopeGuard( [ this ] { emit sigTitleChanged(); } );
+    if (git_ && git_->ApplyTitle(Index)) return;
     if (const auto* Detail = qobject_cast<const CRegistryDetailView*>(GetFocusView(Index))) {
         const auto Title = tr("레지스트리 상세");
         const auto Tip = Detail->Location() ? Detail->Location()->Path() : Title;
@@ -1203,7 +1224,7 @@ QString CmpPanel::pendingSystemKind(int Index) const
     // []로 읽으면 없는 키가 생겨 저장할 상태가 바뀐다.
     const auto Kind = State->workspace_.view_.value("system").toObject().value("kind").toString();
     if (Kind == "tag") return hc::tag::TagView::Enabled() ? Kind : QString{};
-    return QStringList{"processes", "services", "environment", "registry"}.contains(Kind) ? Kind : QString{};
+    return QStringList{"processes", "services", "environment", "registry", "git"}.contains(Kind) ? Kind : QString{};
 }
 
 // 뷰와 모델은 탭을 고를 때 만든다. 그전에도 열었을 때와 같은 이름을 보인다.
@@ -1211,7 +1232,8 @@ QString CmpPanel::pendingSystemKind(int Index) const
 void CmpPanel::applyPendingTitle(int Index)
 {
     const auto Kind = pendingSystemKind(Index);
-    const auto Tool = Kind == "processes" ? tr("프로세스") : Kind == "services" ? tr("서비스")
+    const auto Tool = Kind == "git" ? vecTabStates[Index]->workspace_.view_.value("system").toObject()["title"].toString(tr("Git 이력"))
+        : Kind == "processes" ? tr("프로세스") : Kind == "services" ? tr("서비스")
         : Kind == "environment" ? tr("환경 변수") : Kind == "registry" ? tr("레지스트리") : QString{};
     if (Tool.isEmpty()) { restoreFileTitle(Index); return; }
     ui.tabWidget->setTabText(Index, Tool);
@@ -1225,6 +1247,7 @@ void CmpPanel::restoreFileTitle( int Index )
     const auto State = vecTabStates[Index];
     const auto* Model = static_cast<CFSModel*>( State->Model );
     const auto Where = !Model || State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    if (hc::git::IsGit(Where)) { git_->Title(Index, Where); return; }
     if (RemotePanel::IsRemote(Where)) {
         ui.tabWidget->setTabText(Index, RemotePanel::TabText(Where, ConnectionProfiles()));
         ui.tabWidget->setTabToolTip(Index, RemotePanel::Readable(RemotePanel::Path(Where)));
@@ -1450,6 +1473,11 @@ void CmpPanel::restoreSystemView( int Index )
         return;
     const auto Saved = vecTabStates[Index]->workspace_.view_.value( "system" ).toObject();
     const auto Kind = Saved.value( "kind" ).toString();
+    if (Kind == "git") {
+        const QScopedValueRollback<bool> Restoring(restoringSystem_, true);
+        git_->Restore(Saved);
+        return;
+    }
     if (Kind=="tag") {
         const QScopedValueRollback<bool> Restoring(restoringSystem_,true);
         auto* Model=static_cast<CFSModel*>(vecTabStates[Index]->Model);
@@ -1603,6 +1631,8 @@ void CmpPanel::ShowLocationMenu()
 // 다른 PC의 이름은 Windows처럼 대소문자를 가리지 않고, SSH 서버의 이름은 가린다.
 static bool SameFolder(const QString& First, const QString& Second)
 {
+    // 커밋 안의 경로는 대소문자를 가린다.
+    if (hc::git::IsGit(First) || hc::git::IsGit(Second)) return First == Second;
     if (!RemotePanel::IsRemote(First) && !RemotePanel::IsRemote(Second)) return QDir(First) == QDir(Second);
     return First.compare(Second, RemotePanel::IsPeer(First) ? Qt::CaseInsensitive : Qt::CaseSensitive) == 0;
 }
@@ -1654,7 +1684,8 @@ void CmpPanel::finishReveal( const TySpTabState& State )
     const auto Name = std::exchange(State->revealName_, QString{});
     const auto Folder = std::exchange(State->revealFolder_, QString{});
     const bool Remote = RemotePanel::IsRemote(Folder);
-    if (Model->LastNavigationError() || !SameFolder(Remote ? RemotePanel::Path(Model->WorkspaceLocation()) : Model->GetCurrentPathWithRoot(), Folder)) return;
+    const auto Now = Remote ? RemotePanel::Path(Model->WorkspaceLocation()) : hc::git::IsGit(Folder) ? QString::fromStdString(Model->WorkspaceLocation().root_) : Model->GetCurrentPathWithRoot();
+    if (Model->LastNavigationError() || !SameFolder(Now, Folder)) return;
     for( int Row = 0; Row < Model->rowCount(); ++Row )
     {
         const auto Entry = Model->GetFileInfo( Model->index( Row, 0 ) );
@@ -1695,7 +1726,7 @@ void CmpPanel::OpenQuickView( int TabIndex, const QString& FilePath )
 
 bool CmpPanel::CloseQuickView( int TabIndex )
 {
-    const bool RegistryDetail = IsToolTab(TabIndex) || TagDetail(TabIndex) || TabIndex >= 0 && TabIndex < vecTabStates.size() && (qobject_cast<CRegistryDetailView*>(vecTabStates[TabIndex]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView));
+    const bool RegistryDetail = (vecTabStates.value(TabIndex) && vecTabStates[TabIndex]->QuickView && vecTabStates[TabIndex]->QuickView->objectName() == "hc.git.preview") || IsToolTab(TabIndex) || TagDetail(TabIndex) || TabIndex >= 0 && TabIndex < vecTabStates.size() && (qobject_cast<CRegistryDetailView*>(vecTabStates[TabIndex]->QuickView) || qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView));
     Q_ASSERT( TabIndex >= 0 && TabIndex < ui.tabWidget->count() );
     if( TabIndex < 0 || TabIndex >= ui.tabWidget->count() )
         return false;
@@ -1737,6 +1768,7 @@ void CmpPanel::RefreshSource( int TabIndex )
 
     if (vecTabStates[TabIndex]->tool_) return;
     if (auto* Detail = qobject_cast<CRegistryDetailView*>(vecTabStates[TabIndex]->QuickView)) { if (Detail->Source()) Detail->Source()->Refresh(); return; }
+    if (auto* Page = GitPanel::Page(vecTabStates[TabIndex]->SystemView)) { Page->Refresh(); return; }
     if (auto* System = SystemView(TabIndex)) { System->Refresh(); return; }
     if (auto* Environment = EnvironmentView(TabIndex)) { Environment->Refresh(); return; }
     if (auto* Detail = qobject_cast<CEnvironmentDetailView*>(vecTabStates[TabIndex]->QuickView)) { if (Detail->Source()) Detail->Source()->Refresh(); return; }
@@ -1744,6 +1776,7 @@ void CmpPanel::RefreshSource( int TabIndex )
     if (vecTabStates[TabIndex]->pending_ || !vecTabStates[TabIndex]->Model) { restoreTab(TabIndex); return; }
     auto* Model = static_cast<CFSModel*>(vecTabStates[TabIndex]->Model);
     const auto At = Model->WorkspaceLocation();
+    if (TabIndex == CurrentTabIndex()) git_->Refresh();
     if (TabIndex == ui.tabWidget->currentIndex() && Model->HasPlaceholder() && RemotePanel::IsRemote(At))
         ChangeCurrentPath(RemotePanel::Path(At), {});
     else if (Model->HasPlaceholder()) restoreTab(TabIndex);
@@ -1803,6 +1836,11 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
     const auto EntryInfo = State->Model->GetFileInfo( ModelIndex );
     if (!EntryInfo) return;
     // 휴지통의 파일은 연결 프로그램으로 열지 않는다. 지운 파일을 고쳐 저장하면 어디에 남는지 알기 어렵다.
+    if (hc::git::IsGit(static_cast<CFSModel*>(State->Model)->WorkspaceLocation())) {
+        if (EntryInfo->Name_ == ".." || (EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) State->Model->ChangeDirectory(ModelIndex);
+        else git_->Execute("hc.viewer.open", SrcIndex);
+        return;
+    }
     if (EntryInfo->Name_ != ".." && !(EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
         const auto Bin = hc::recycle::ViewOf(static_cast<CFSModel*>(State->Model));
         if (Bin && Bin.kind_ != hc::recycle::PanelView::Kind::Raw) {
@@ -2006,6 +2044,10 @@ void CmpPanel::ChangeCurrentPath( const QString& Path, const QString& Parameter 
     if (!WasSearch && Path.trimmed() == CurrentPath() && !Model->HasPlaceholder()
         && !RemotePanel::IsRemote(Location)) return;
     auto Input = Path.trimmed();
+    if (hc::git::IsGit(Input)) {
+        git_->Navigate(Index, Input);
+        return;
+    }
     // 화면에 보인 'FTPS:\배포 서버' 같은 위치를 입력해도 이 연결 안에서 이동한다.
     if (const auto Mounted = hc::wfx::Mounts::Shared().Find(Location))
         if (const auto Inner = hc::wfx::ParseDisplay(*Mounted, Input); !Inner.isEmpty()) Input = Inner;
@@ -2146,6 +2188,7 @@ void CmpPanel::setActivePanel(bool Active)
     setProperty("hc.activePanel", Active);
     for (const auto& State : vecTabStates) {
         if (auto* Grid = qobject_cast<CGridView*>(State->View)) Grid->SetPanelActive(Active);
+        if (auto* Page = GitPanel::Page(State->SystemView)) Page->SetPanelActive(Active);
         if (auto* System = qobject_cast<CSystemView*>(State->SystemView)) System->SetPanelActive(Active);
         if (auto* Environment = qobject_cast<CEnvironmentView*>(State->SystemView)) Environment->SetPanelActive(Active);
         if (auto* Registry = qobject_cast<CRegistryView*>(State->SystemView)) Registry->SetPanelActive(Active);
@@ -2202,7 +2245,8 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
         }
     }
     const auto Requested = Model->property("hc.historyTarget");
-    hc::workspace::RecordNavigation(State->workspace_, Location, Requested.isValid() ? Requested.toInt() : -1);
+    if (!Model->GetRoot() || !Model->GetRoot()->property("hc.git.mount").isValid())
+        hc::workspace::RecordNavigation(State->workspace_, Location, Requested.isValid() ? Requested.toInt() : -1);
     Model->setProperty("hc.historyTarget", {});
     QJsonObject Connection{{"provider", QString{}}, {"nativeRoot", QString{}}};
     if (RemotePanel::IsRemote(Location)) {
@@ -2220,7 +2264,10 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
         if (!Retained.contains(Key)) State->workspace_.historyConnections_.remove(Key);
     // Labels are lexical: no existence/volume probe on the UI thread.
     auto Label = QDir::fromNativeSeparators(CurrentPath).section('/', -1);
-    if (RemotePanel::IsRemote(Location)) {
+    git_->DirectoryChanged(Model, Location);
+    if (hc::git::IsGit(Location)) {
+        git_->Title(Index, Location);
+    } else if (RemotePanel::IsRemote(Location)) {
         ui.tabWidget->setTabText(Index, RemotePanel::TabText(Location, ConnectionProfiles()));
         ui.tabWidget->setTabToolTip(Index, RemotePanel::Readable(RemotePanel::Path(Location)));
     } else if (!State->tool_ && !setPluginTabText(Index, CurrentPath)) { ui.tabWidget->setTabText(Index, Label.isEmpty() ? QDir::toNativeSeparators(CurrentPath) : Label); ui.tabWidget->setTabToolTip(Index, QDir::toNativeSeparators(CurrentPath)); }
@@ -2229,7 +2276,7 @@ void CmpPanel::OnChangedDirectory(const QString& CurrentPath)
     if (Index != ui.tabWidget->currentIndex()) { rewindLocked(Index); syncPanelChrome(); return; }
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
-        for (const auto& Item : State->workspace_.history_) history_->addItem(hc::wfx::Shown(RemotePanel::HistoryText(Item)));
+        for (const auto& Item : State->workspace_.history_) history_->addItem(hc::git::IsGit(Item) ? hc::ui::GitDisplay(QString::fromStdString(Item.root_)) : hc::wfx::Shown(RemotePanel::HistoryText(Item)));
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
     refreshChromeTimer_.stop();
@@ -2313,12 +2360,13 @@ void CmpPanel::on_tabWidget_currentChanged(int Index)
         CandidateModel->SetWatchEnabled(Selected && !paused_, !(Selected && !paused_) && CandidateModel->UsesDetailedDirectoryWatch());
     }
     if (WasPending || State->workspace_.view_.value("system").toObject()["kind"]=="tag") restoreSystemView(Index);
+    if (git_) git_->Switched();
     if (!State->revealName_.isEmpty()) finishReveal(State);
     viewMode_->setVisible(!State->SystemView || TagEditor(Index));
     if (search_) { QSignalBlocker Blocker(search_); search_->setText(Search()); }
     if (history_) {
         QSignalBlocker Blocker(history_); history_->clear();
-        for (const auto& Location : State->workspace_.history_) history_->addItem(hc::wfx::Shown(RemotePanel::HistoryText(Location)));
+        for (const auto& Location : State->workspace_.history_) history_->addItem(hc::git::IsGit(Location) ? hc::ui::GitDisplay(QString::fromStdString(Location.root_)) : hc::wfx::Shown(RemotePanel::HistoryText(Location)));
         history_->setCurrentIndex(State->workspace_.historyIndex_);
     }
     activateRemote(Index);
@@ -2531,7 +2579,7 @@ void CmpPanel::initializeUIs()
                 return Ok ? qMakePair(quint64(Available.QuadPart), quint64(Total.QuadPart)) : qMakePair(quint64(0), quint64(0));
             }));
         }
-        if (!RegistryView()) addRecycleLocations(Drives);
+        if (!RegistryView()) { addRecycleLocations(Drives); git_->AddLocations(Drives); }
         addPeerLocations(Drives);
         // 시스템 보기도 위치로 고른다. 드라이브를 고르면 보기를 걷고 그 루트로 간다.
         Drives->addSeparator();
@@ -2657,7 +2705,10 @@ void CmpPanel::initializeUIs()
         const int Newest = std::min(Last, std::max(State->workspace_.historyIndex_ + 4, HistoryMenuItems - 1));
         const int Oldest = std::max(0, Newest - (HistoryMenuItems - 1));
         for (int Index = Newest; Index >= Oldest; --Index) {
-            auto* Action = HistoryMenu->addAction(RemotePanel::Readable(RemotePanel::StoredPath(State->workspace_.history_[Index])));
+            const auto& Location = State->workspace_.history_[Index];
+            auto* Action = HistoryMenu->addAction(hc::git::IsGit(Location)
+                ? hc::ui::GitDisplay(QString::fromStdString(Location.root_)).replace("&", "&&")
+                : RemotePanel::Readable(RemotePanel::StoredPath(Location)));
             Action->setCheckable(true); Action->setChecked(Index == State->workspace_.historyIndex_);
             connect(Action, &QAction::triggered, this, [this, Index] { navigateHistoryIndex(Index); });
         }
@@ -2678,6 +2729,8 @@ void CmpPanel::initializeUIs()
     connect(search_, &QLineEdit::textChanged, this, [this](const QString& Text) { SetSearch(Text); });
     connect(path_, &fm::ui::BreadcrumbBar::pathEntered, this, [this](const QString& Path) {
         emit sig_NotifyPanelActivated();
+        if (path_->HasNamedPath() && hc::git::IsGit(CurrentPath()) &&
+            Path == QString(path_->accessibleDescription()).replace(" › ", "\\")) return;
         // 다른 사용자의 휴지통도 실제 경로는 같다. 앞 조각을 누르면 내 휴지통으로 돌아간다.
         if (const auto View = RecycleView(); path_->HasNamedPath() && View.kind_ == hc::recycle::PanelView::Kind::Others && Path == CurrentPath())
             emit sigRecycleCommandRequested("hc.recycle.open");
@@ -2712,6 +2765,7 @@ void CmpPanel::initializeUIs()
     initializeRemote();
     initializeTerminal();
     initializePlugin();
+    git_ = new GitPanel(this);
     initializeRecycle();
     status_ = new fm::ui::PanelStatusBar(this); status_->setObjectName("hc.panelStatus"); ui.verticalLayout->addWidget(status_);
     applyChromeMetrics();
@@ -2765,6 +2819,7 @@ void CmpPanel::applyChromeMetrics()
         if (Paper) Widget->setFixedHeight(Height);
         else { Widget->setMinimumHeight(0); Widget->setMaximumHeight(QWIDGETSIZE_MAX); }
     };
+    if (git_) git_->ApplyChrome();
     Band(ui.frmHDR, 32);
     Band(pathRow_, 32 + 8);
     // 경로 줄의 좌우는 도구 줄(탭 줄 안쪽 여백)과 같게 — 경로 칸 왼쪽이 드라이브 단추와, 방문 기록 단추 오른쪽이
@@ -2810,8 +2865,10 @@ QString CmpPanel::CurrentPath() const
     const auto State = vecTabStates[Index];
     const auto* Model = static_cast<CFSModel*>(State->Model);
     // Tab activation can reenter through focus events before materialization.
-    if (!Model) return RemotePanel::StoredPath(State->workspace_.location_);
+    if (!Model) return hc::git::IsGit(State->workspace_.location_) ? QString::fromStdString(State->workspace_.location_.root_)
+        : RemotePanel::StoredPath(State->workspace_.location_);
     const auto Location = State->pending_ ? State->workspace_.location_ : Model->WorkspaceLocation();
+    if (hc::git::IsGit(Location)) return QString::fromStdString(Location.root_);
     if (RemotePanel::IsRemote(Location)) return RemotePanel::Path(Location);
     return State->pending_ || Model->HasPlaceholder() ? QString::fromStdString(Location.root_) : Model->GetCurrentPathWithRoot();
 }
@@ -3170,6 +3227,17 @@ void CmpPanel::syncFlatChrome()
     const bool Flat = Model && Model->IsFlatListing();
     viewMode_->setToggleChecked(Flat);
     viewMode_->setToggleEnabled(Flat || CanStartFlatView());
+    const bool Commit = Model && hc::git::IsGit(Model->WorkspaceLocation());
+    for (auto* Button : {viewMode_->toggleButton(), viewMode_->toggleMenuButton()}) {
+        if (!Button) continue;
+        if (Commit && !Button->property("hc.git.flatTip").isValid()) {
+            Button->setProperty("hc.git.flatTip", Button->toolTip());
+            Button->setToolTip(tr("평면 보기는 로컬 또는 SMB의 실제 폴더에서만 사용할 수 있습니다. 커밋 폴더에서는 달라진 파일만 볼 수 있습니다."));
+        } else if (!Commit && Button->property("hc.git.flatTip").isValid()) {
+            Button->setToolTip(Button->property("hc.git.flatTip").toString());
+            Button->setProperty("hc.git.flatTip", {});
+        }
+    }
     flatChip_->setVisible(Flat);
     if (!Flat) return;
     const auto& Options = Model->FlatOptions();
@@ -3223,6 +3291,8 @@ bool CmpPanel::CanNavigateHistory(int Offset) const
     const int Index = ui.tabWidget->currentIndex(); if (Index < 0 || Index >= vecTabStates.size()) return false;
     const auto State = vecTabStates[Index]; const int Target = State->workspace_.historyIndex_ + Offset;
     // 시스템 보기에서 뒤로는 덮기 전 파일 목록으로 돌아간다.
+    if (Offset < 0 && State->Model && State->Model->GetRoot() &&
+        (State->Model->GetRoot()->property("hc.git.changed").toBool() || State->Model->GetRoot()->property("hc.git.mount").isValid())) return true;
     if (State->SystemView && !TagEditor() && Offset < 0) return true;
     return State->Model && !static_cast<CFSModel*>(State->Model)->IsLoading() && Target >= 0 && Target < State->workspace_.history_.size();
 }
@@ -3234,6 +3304,14 @@ void CmpPanel::NavigateHistory(int Offset)
     if (auto* Environment = EnvironmentView()) { if (Offset < 0) Environment->Back(); else if (Offset > 0) Environment->Forward(); return; }
     if (auto* Registry = RegistryView()) { if (Offset < 0) Registry->Back(); else if (Offset > 0) Registry->Forward(); return; }
     if (const auto State = retrieveFocusState(); State && State->SystemView && !TagEditor() && Offset < 0) { HideSystemView(); return; }
+    if (const auto State = retrieveFocusState(); Offset < 0 && State && State->Model && State->Model->GetRoot() &&
+        State->Model->GetRoot()->property("hc.git.changed").toBool()) { git_->Execute("hc.git.changedOnly"); return; }
+    // 커밋 안에서 연 압축은 영구 방문 기록에 넣지 않는다. 상위 폴더와 같은 길로 돌아간다.
+    if (const auto State = retrieveFocusState(); Offset < 0 && State && State->Model && State->Model->GetRoot() &&
+        State->Model->GetRoot()->property("hc.git.mount").isValid()) {
+        static_cast<CFSModel*>(State->Model)->ChangeDirectory("..");
+        return;
+    }
     if (CanNavigateHistory(Offset)) navigateHistoryIndex(retrieveFocusState()->workspace_.historyIndex_ + Offset);
 }
 void CmpPanel::navigateHistoryIndex(int Index)
@@ -3314,6 +3392,7 @@ void CmpPanel::syncPanelChrome()
     if (auto* Tags = TagDetail()) Tags->SetPane(detailPane_);
     syncStatusRow();
     syncPluginHeader();
+    if (git_ && git_->Sync()) { emit sigNavigationStateChanged(); return; }
     if (syncTerminal()) { emit sigNavigationStateChanged(); return; }
     // 레지스트리와 환경 변수는 자기 주소 줄이 있고, 프로세스와 서비스는 옮겨 다닐 경로가 없다. 같은 말을 두 줄에 쓰지 않는다.
     const bool OwnAddress = !DetailShown && (RegistryView() || EnvironmentView());
@@ -3403,7 +3482,8 @@ void CmpPanel::syncPanelChrome()
     drive_->setProperty("fm.remote", RemotePanel::IsRemote(Where));
     drive_->setProperty("fm.computer", false);
     drive_->update();
-    if (syncPeerDrive(Where)) {
+    if (git_->Header(Where)) {
+    } else if (syncPeerDrive(Where)) {
     } else if (RemotePanel::IsRemote(Where)) {
         const auto Name = RemotePanel::Profile(ConnectionProfiles(), RemotePanel::Id(Where))["name"].toString();
         drive_->setText(Name.isEmpty() ? RemotePanel::Id(Where) : Name);
@@ -3544,6 +3624,7 @@ void CmpPanel::processVolumeStatusText(const nsHC::TySpFileSystem& SpFileSystem)
 {
     const auto Current = retrieveFocusState();
     if (Terminal()) { ++capacityGeneration_; syncTerminal(); return; }
+    if (git_ && git_->Volume()) { ++capacityGeneration_; return; }
     if (const auto* Environment = EnvironmentView()) { ++capacityGeneration_; ui.lblVolumeStatus->setText(Environment->SummaryText()); return; }
     // 시스템 보기의 머리줄은 드라이브 용량 대신 요약을 보인다.
     if (Current && (Current->tool_ || qobject_cast<CRegistryDetailView*>(Current->QuickView) || qobject_cast<CEnvironmentDetailView*>(Current->QuickView))) {
@@ -3733,6 +3814,7 @@ void CmpPanel::processPanelStatusText()
     const auto& State = retrieveFocusState();
     syncRecycle();
     if (Terminal()) { syncTerminal(); return; }
+    if (git_ && git_->Status()) return;
     if (const auto* Comic = State ? qobject_cast<hc::comic::ComicDetailView*>(State->QuickView) : nullptr) {
         ui.lblStatus->setText(Comic->StatusLeft());
         if (status_) { status_->setLeftText(Comic->StatusLeft()); status_->setRightText(Comic->StatusRight()); status_->setToolTip({}); }
@@ -3800,7 +3882,11 @@ void CmpPanel::processPanelStatusText()
                            .arg( State->SelectedFileCount ).arg( State->footerFileCount_ )
                            .arg( State->SelectedDirectoryCount ).arg( State->footerDirectoryCount_ ) );
     auto ColumnSource = static_cast<CGridView*>(State->View)->ColumnSourceText();
-    if (RemotePanel::IsRemote(static_cast<CFSModel*>(State->Model)->WorkspaceLocation())) {
+    if (State->Model->property("hc.git.columns").toBool()) {
+        const auto* Grid = static_cast<CGridView*>(State->View);
+        ColumnSource = tr("열 세트: %1 · 그룹: %2").arg(Grid->ColumnProfile().title_,
+            Grid->ColumnProfile().grouping_ ? tr("달라진 점") : tr("없음"));
+    } else if (RemotePanel::IsRemote(static_cast<CFSModel*>(State->Model)->WorkspaceLocation())) {
         if (ColumnSource.startsWith(tr("열 세트: 원격 (자동)"))) ColumnSource = tr("열 세트: 원격(자동)");
         const auto Response = State->Model->property("hc.responseMs");
         if (Response.isValid()) ColumnSource += tr(" · 응답 %1 ms").arg(Response.toLongLong());
@@ -3821,6 +3907,13 @@ void CmpPanel::processPanelStatusText()
                 status_->setLeftText(tr("접근 거부")); status_->setRightText(tr("사용자 폴더 %1개").arg(Summary.unreadable_)); status_->setToolTip({});
                 return;
             }
+        }
+        if (SearchModel->GetRoot() && SearchModel->GetRoot()->property("hc.git.changed").toBool()) {
+            status_->setLeftText(tr("파일 %1 / %2개 선택 · %3 / %4").arg(State->SelectedFileCount).arg(State->footerFileCount_)
+                .arg(GetFormattedSizeText(State->SelectedSize, SizeStyle), GetFormattedSizeText(State->footerTotalSize_, SizeStyle)));
+            status_->setRightText(tr("전체 트리로 돌아가기 Alt+D"));
+            status_->setToolTip(ui.lblStatus->text());
+            return;
         }
         if (SearchModel->IsFlatListing()) {
             status_->setLeftText(tr("파일 %1 / %2개 선택 · %3 / %4").arg(State->SelectedFileCount).arg(State->footerFileCount_)

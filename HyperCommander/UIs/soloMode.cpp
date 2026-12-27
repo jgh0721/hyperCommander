@@ -217,10 +217,11 @@ CSoloMode::Plan CSoloMode::wanted() const
         auto* Shown = view( panel( Side ) );
         auto* List = view( panel( Main ) );
         if( !Shown || !List || panel( Side )->IsToolTab() ) continue;
-        if( qobject_cast<CQuickView*>( Shown ) )
+        const bool GitPreview = Shown->objectName() == "hc.git.preview";
+        if( qobject_cast<CQuickView*>( Shown ) || GitPreview )
         {
-            // 원본 패널이 파일 목록이 아니면 미리 보기는 그 화면과 상관이 없다.
-            if( List->GetViewMode() != CViewT::VM_GRID ) continue;
+            // 차이 보기는 이력 탭의 선택에서도 열린다.
+            if( List->GetViewMode() != CViewT::VM_GRID && !(GitPreview && List->objectName() == "hc.git.page") ) continue;
             if( hc::solo::CurrentSettings().previewBeside_ ) return { Shape::Detail, Main, Side, PreviewWidth };
             return { Shape::Preview, Main, Side, {} };
         }

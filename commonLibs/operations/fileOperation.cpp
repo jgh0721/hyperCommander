@@ -80,6 +80,19 @@ namespace hc::operations
             Path += Name;
             return Parent;
         }
+        Locator RelativeFolder(Locator At, const std::string& Relative)
+        {
+            if (Relative.empty()) return At;
+            if (!RemoteFile(At)) return Child(std::move(At), Relative);
+            // 원격 주소에서 구분자를 이름 일부로 인코딩하면 하위 폴더가 사라진다.
+            std::size_t Begin = 0;
+            for (;;) {
+                const auto End = Relative.find('\\', Begin);
+                At = Child(std::move(At), Relative.substr(Begin, End - Begin));
+                if (End == std::string::npos) return At;
+                Begin = End + 1;
+            }
+        }
         Locator Parent(Locator At)
         {
             auto& Path = EntryPath(At);
@@ -424,7 +437,7 @@ namespace hc::operations
                 rootFiles_.resize(request_.sources_.size());
                 renameRoots_.resize(request_.sources_.size());
                 for (std::size_t Root = 0; auto& Source : request_.sources_) {
-                    PlannedItem Item{Source, request_.operation_ == FileOperation::Rename ? request_.destination_ : Child(Source.relativeParent_.empty() ? request_.destination_ : Child(request_.destination_, Source.relativeParent_),
+                    PlannedItem Item{Source, request_.operation_ == FileOperation::Rename ? request_.destination_ : Child(RelativeFolder(request_.destination_, Source.relativeParent_),
                         !Source.targetName_.empty() ? Source.targetName_
                         : request_.destinationName_.empty() ? EntryLeaf(Source.entry_, request_.destination_) : request_.destinationName_)};
                     Item.replacementName_ = Source.targetName_;
@@ -3484,7 +3497,7 @@ namespace hc::operations
                 return Error{ErrorCategory::InvalidRequest, "invalid-operation-source"};
             if (Source.relativeParent_.empty()) continue;
             if ((Request.operation_ != FileOperation::Copy && Request.operation_ != FileOperation::Move) || Request.selection_
-                || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb))
+                || (Request.destination_.kind_ != LocatorKind::Local && Request.destination_.kind_ != LocatorKind::Smb && !RemoteFile(Request.destination_)))
                 return Error{ErrorCategory::InvalidRequest, "invalid-relative-parent"};
             std::size_t Begin = 0;
             for (;;) {
@@ -3556,7 +3569,7 @@ namespace hc::operations
                 if (!InteractiveDownload && RemoteFile(Source.entry_.locator_) && NativeFileKind(Request.destination_.kind_)
                     && !WindowsLeaf(!Source.targetName_.empty() ? Source.targetName_ : Request.destinationName_.empty() ? Source.entry_.name_ : Request.destinationName_))
                     return Error{ErrorCategory::InvalidRequest, "windows-name-invalid"};
-                const auto Target = Child(Source.relativeParent_.empty() ? Request.destination_ : Child(Request.destination_, Source.relativeParent_),
+                const auto Target = Child(RelativeFolder(Request.destination_, Source.relativeParent_),
                     !Source.targetName_.empty() ? Source.targetName_
                     : Request.destinationName_.empty() ? EntryLeaf(Source.entry_, Request.destination_) : Request.destinationName_);
                 if (SameOrWithin(Target, Source.entry_.locator_)) return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
@@ -3589,7 +3602,12 @@ namespace hc::operations
             }
         }
         std::unique_ptr<IJobTask> Task = std::make_unique<FileTask>(std::move(Request), PhasedOutputs ? Base : nullptr);
-        for (auto It = Relative.rbegin(); It != Relative.rend(); ++It) Task = std::make_unique<DirectoryPreparation>(Child(Destination, *It), Writer, std::move(Task), Base);
+        if (!Relative.empty()) {
+            std::vector<Locator> Folders;
+            Folders.reserve(Relative.size());
+            for (const auto& Folder : Relative) Folders.push_back(RelativeFolder(Destination, Folder));
+            Task = std::make_unique<DirectoryPreparation>(std::move(Folders), Writer, std::move(Task), Base);
+        }
         if (Parents && Relative.empty()) Task = std::make_unique<DirectoryPreparation>(At, Writer, std::move(Task), Base);
         return PreparedJob{std::move(Job), std::move(Task)};
     }

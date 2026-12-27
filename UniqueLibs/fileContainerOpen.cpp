@@ -253,6 +253,8 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
     // may cross the boundary into the tab, navigation history or workspace.
     QString RemoteMount;
     const auto Here = WorkspaceLocation();
+    const auto GitMount = Here.kind_ == LocatorKind::Plugin && Here.root_.starts_with("git://") ?
+        QString::fromStdString(Here.root_) : GetRoot() ? GetRoot()->property("hc.git.mount").toString() : QString{};
     if (hc::remote::panel::IsRemote(Request.entry_.locator_))
         RemoteMount = hc::remote::panel::Path(Request.entry_.locator_);
     else if (hc::remote::panel::IsRemote(Here) && !Here.nesting_.empty() && !Request.entry_.locator_.nesting_.empty()) {
@@ -293,7 +295,7 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
     using OpenResult = Result<hc::navigation::OpenedContainer>;
     auto* Watcher = new QFutureWatcher<OpenResult>(this); auto Stop = navigationStop_;
     connect(Watcher, &QObject::destroyed, [Stop]() mutable { Stop.request_stop(); });
-    connect(Watcher, &QFutureWatcher<OpenResult>::finished, this, [this, Watcher, Generation, Roots, ParentPath, FullPath, Rebase, RemoteMount, BeforeMount = std::move(BeforeMount)] {
+    connect(Watcher, &QFutureWatcher<OpenResult>::finished, this, [this, Watcher, Generation, Roots, ParentPath, FullPath, Rebase, RemoteMount, GitMount, Member = Node->Name_, BeforeMount = std::move(BeforeMount)] {
         auto Result = Watcher->future().takeResult(); Watcher->deleteLater(); if (Generation != generation_) return;
         loading_ = false; updateDirectoryWatchBusy();
         if (!Result.HasValue()) {
@@ -322,6 +324,11 @@ hc::storage::Result<hc::storage::Unit> CFSModel::EnterFile(const QModelIndex& In
             if (!RemoteMount.isEmpty()) Pack->setProperty("hc.remoteMount", RemoteMount);
             Pack->SetArchiveChain(Opened.location_, Opened.ancestors_); Pack->UseReadProvider(Opened.reader_);
             AppendRoot(nsHC::TySpFileSystem(Pack)); SetCurrentPath("/");
+        }
+        if (!GitMount.isEmpty()) {
+            GetRoot()->setProperty("hc.git.mount", GitMount);
+            GetRoot()->setProperty("hc.git.member", Member);
+            GetRoot()->setProperty("hc.git.return", ParentPath);
         }
         setProperty("hc.workspaceProvider", Opened.choice_.options_.manifestPath_); Refresh();
     });
