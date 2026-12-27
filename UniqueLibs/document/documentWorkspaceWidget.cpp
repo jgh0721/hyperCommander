@@ -4881,6 +4881,9 @@ namespace hc::document
     void DocumentWorkspaceWidget::publishHotExitSession(bool Closing)
     {
         if (hotExitPublishing_ || !IsIdle() || (!Closing && !sessionPublishing())) return;
+        // The closing session is final. The recovery timer still runs until the emptied window is gone and
+        // would replace it with a session without documents, so the next start would reopen nothing.
+        if (!Closing && hotExitReady_) return;
         if (!hotExitLock_) { if (Closing) cancelHotExitClose(tr("복구 폴더 잠금을 얻지 못했습니다.")); return; }
         const bool Periodic = PreferenceValue(appliedPreferences_, "textView/recoveryEnabled").toBool();
         if (!Closing && !Periodic && restoredOriginals_.empty()) return;

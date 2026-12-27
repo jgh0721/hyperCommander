@@ -162,16 +162,17 @@ private slots:
     }
     void hotExitWindowRoundTrip_data()
     {
-        QTest::addColumn<bool>("Conflict"); QTest::addColumn<bool>("Periodic"); QTest::addColumn<QString>("Draft");
+        QTest::addColumn<bool>("Conflict"); QTest::addColumn<bool>("Periodic"); QTest::addColumn<bool>("TimerAfterClose"); QTest::addColumn<QString>("Draft");
         const auto Draft = QString::fromUtf8("초안 😀\r\n");
-        QTest::newRow("unchanged") << false << false << Draft;
-        QTest::newRow("external-change") << true << false << Draft;
-        QTest::newRow("periodic") << false << true << Draft;
-        QTest::newRow("empty-content") << false << false << QString{};
+        QTest::newRow("unchanged") << false << false << false << Draft;
+        QTest::newRow("external-change") << true << false << false << Draft;
+        QTest::newRow("periodic") << false << true << false << Draft;
+        QTest::newRow("periodic-timer-after-close") << false << true << true << Draft;
+        QTest::newRow("empty-content") << false << false << false << QString{};
     }
     void hotExitWindowRoundTrip()
     {
-        QFETCH(bool, Conflict); QFETCH(bool, Periodic); QFETCH(QString, Draft); QTemporaryDir Root;
+        QFETCH(bool, Conflict); QFETCH(bool, Periodic); QFETCH(bool, TimerAfterClose); QFETCH(QString, Draft); QTemporaryDir Root;
         const auto Previous = qApp->property("documentViewsConfigDir");
         qApp->setProperty("documentViewsConfigDir", Root.path()); const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
         QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), QByteArray(R"({"schemaVersion":2,"documentViews":{"textView":{"hotExitPolicyVersion":1,"hotExitEnabled":true,"recoveryEnabled":false}}})").replace("false", Periodic ? "true" : "false")));
@@ -189,7 +190,11 @@ private slots:
             }
             QVERIFY(!Widget.RequestClose()); QTRY_VERIFY_WITH_TIMEOUT(Widget.RequestClose(), 10000);
             QVERIFY(Widget.Snapshot()["documents"].toArray().isEmpty()); QCOMPARE(Bytes(Path), QByteArray("base\r\n"));
+            // The recovery timer keeps running until the closed window is destroyed.
+            if (TimerAfterClose) { Widget.Checkpoint(); QTRY_VERIFY(Widget.IsIdle()); }
         }
+        const auto Closed = DocumentRecoveryStore(RecoveryRoot).ReadSession(WindowId); QVERIFY(Closed.HasValue());
+        QCOMPARE(Closed.Value()["documents"].toArray().size(), 1); QVERIFY(Closed.Value()["cleanShutdown"].toBool());
         if (Conflict) QVERIFY(Put(Path, "external\r\n"));
         DocumentWorkspaceWidget Restored(RecoveryRoot); Restored.show(); QVERIFY(Restored.RestoreHotExit(WindowId));
         QTRY_COMPARE(Restored.Snapshot()["documents"].toArray().size(), 1);
