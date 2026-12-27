@@ -13,7 +13,7 @@ class QtColumnProfileEditor;
 namespace hc::remote::ui { class Connections; }
 namespace hc::passwords { class SettingsPage; }
 namespace hc::video { class VideoSettingsPage; }
-namespace hc::ui { class SettingsSearch; class OsIntegrationSettings; class AliasBackend; class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class FontSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; class SoloSettingsPage; }
+namespace hc::ui { class SettingsSearch; class OsIntegrationSettings; class AliasBackend; class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class FontSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; class SoloSettingsPage; class TabSettingsPage; }
 
 
 class QMainOpts : public nsHC::QBaseUI
@@ -85,6 +85,7 @@ private:
     hc::ui::ThemeSettingsPage* themeSettings_ = nullptr;
     hc::ui::KeyboardSettingsPage* keyboardSettings_ = nullptr;
     hc::ui::SoloSettingsPage* soloSettings_ = nullptr;
+    hc::ui::TabSettingsPage* tabSettings_ = nullptr;
     hc::remote::ui::Connections* connections_ = nullptr;
     hc::passwords::SettingsPage* passwordSettings_ = nullptr;
 

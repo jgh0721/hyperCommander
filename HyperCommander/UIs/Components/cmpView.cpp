@@ -3441,7 +3441,7 @@ Qt::DropAction CGridView::ChooseFileDropAction(int Count, const QString& Destina
     return Chosen && Chosen->data().isValid() ? Qt::DropAction(Chosen->data().toInt()) : Qt::IgnoreAction;
 }
 
-void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background)
+void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background, bool OtherTab, const QString& Folder)
 {
     if (Event->type() == QEvent::DragLeave) { rightDrop_ = false; Event->accept(); return; }
     auto* Drop = static_cast<QDropEvent*>(Event);
@@ -3483,17 +3483,13 @@ void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background)
         if (Hit.info() == Qtitan::GridHitInfo::Cell) Index = Hit.modelIndex();
         else if (Hit.info() != Qtitan::GridHitInfo::Rows) { Reject(); return; }
     }
-    const auto PanelFor = [](const QWidget* Widget) {
-        for (; Widget; Widget = Widget->parentWidget()) if (const auto* Panel = qobject_cast<const CmpPanel*>(Widget)) return Panel;
-        return static_cast<const CmpPanel*>(nullptr);
-    };
     const auto* Source = qobject_cast<const CGridView*>(Drop->source());
     const auto SourcePanel = Drop->mimeData()->data("application/x-hypercommander-source-panel");
-    const bool SamePanel = (!SourcePanel.isEmpty() && SourcePanel == FilePanelDragToken(this).toUtf8())
-        || (Source && (Source == this || (PanelFor(Source) && PanelFor(Source) == PanelFor(this))));
+    // 같은 패널이라도 다른 탭의 폴더에는 놓을 수 있다. 끄는 도중 탭이 바뀌면 끌어온 목록은 이 목록이 아니다.
+    const bool SamePanel = !OtherTab && (Source ? Source == this : !SourcePanel.isEmpty() && SourcePanel == FilePanelDragToken(this).toUtf8());
     // 휴지통은 이동만 받는다. HC 에서 끈 파일은 놓은 뒤 확인을 받고 보낸다.
     auto* Listing = qobject_cast<CFSModel*>(model_);
-    if (const auto Bin = hc::recycle::ViewOf(Listing)) {
+    if (const auto Bin = Folder.isEmpty() ? hc::recycle::ViewOf(Listing) : hc::recycle::PanelView{}) {
         const bool Internal = !SourcePanel.isEmpty() || Source;
         const bool Takes = Bin.kind_ == hc::recycle::PanelView::Kind::Drive || Bin.kind_ == hc::recycle::PanelView::Kind::Everywhere;
         if (!Takes || SamePanel || FromBin || KeepSource || Paths.isEmpty() || !(Internal || Offered.testFlag(Qt::MoveAction))) { Reject(); return; }
@@ -3507,7 +3503,7 @@ void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background)
         Drop->setDropAction(!Offered.testFlag(Qt::MoveAction) ? Qt::CopyAction : Event->type() == QEvent::Drop ? Qt::TargetMoveAction : Qt::MoveAction);
         Drop->accept(); return;
     }
-    const auto Destination = FileDropDirectory(Index, SamePanel);
+    const auto Destination = Folder.isEmpty() ? FileDropDirectory(Index, SamePanel) : Folder;
     const auto Inside = DropInside(Destination);
     if (Internal || Inside || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
     const auto Place = Inside ? DropContainer(*Inside) : Destination;
@@ -3777,6 +3773,28 @@ void CGridView::positionColumnStatus()
     Overlay->setGeometry(Available - Width, 0, Width, Size.height());
 }
 
+bool CGridView::middleClick( const QMouseEvent& Event, bool Tile )
+{
+    const auto At = Event.position().toPoint();
+    QModelIndex Index;
+    if (Tile) {
+        const auto Item = thumbnails_->listView()->indexAt(At);
+        if (Item.isValid()) Index = thumbnailModel_->SourceIndex(Item.row());
+    } else if (const auto Hit = grid_->hitInfo(At); Hit.info() == Qtitan::GridHitInfo::Cell) Index = Hit.modelIndex();
+    if (Event.type() != QEvent::MouseButtonRelease) {
+        auto Source = Index;
+        while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model())) Source = Proxy->mapToSource(Source);
+        const auto Item = Source.isValid() && Source.model() == model_ ? model_->GetFileInfo(Source) : nsHC::TySpFileSource{};
+        middlePress_ = Item && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) ? QPersistentModelIndex(Index) : QPersistentModelIndex{};
+        return middlePress_.isValid();
+    }
+    const auto Pressed = std::exchange(middlePress_, {});
+    if (!Pressed.isValid()) return false;
+    if (Index == QModelIndex(Pressed))
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand("hc.tab.openFolder", Index);
+    return true;
+}
+
 bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
 {
     if (Watched == presentationStack_ && Event->type() == QEvent::Resize) positionColumnStatus();
@@ -3866,6 +3884,13 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
     }
     if (FileSurface && Event->type() == QEvent::KeyPress && static_cast<QKeyEvent*>(Event)->key() == Qt::Key_Escape && rightPressActive_) {
         rightPressActive_ = false; suppressMouseContextMenu_ = true; dragPaths_.clear();
+    }
+    // 폴더를 가운데 단추로 누르면 새 탭에서 연다. 커서와 선택은 그대로 둔다.
+    if ((GridViewport || TileViewport) && !IsEditing()
+        && (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::MouseButtonDblClick || Event->type() == QEvent::MouseButtonRelease)
+        && static_cast<QMouseEvent*>(Event)->button() == Qt::MiddleButton && middleClick(*static_cast<QMouseEvent*>(Event), TileViewport)) {
+        Event->accept();
+        return true;
     }
     if (GridViewport || TileViewport) {
         if (Event->type() == QEvent::MouseButtonPress) {

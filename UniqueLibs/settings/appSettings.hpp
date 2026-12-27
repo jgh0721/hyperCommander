@@ -59,7 +59,7 @@ struct ConfigPaths {
     }
 };
 
-enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options, Connections };
+enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options, Connections, TabGroups };
 inline QString SectionName(Section Value)
 {
     switch (Value) {
@@ -74,6 +74,7 @@ inline QString SectionName(Section Value)
     case Section::Automation: return "automation";
     case Section::Options: return "options";
     case Section::Connections: return "connections";
+    case Section::TabGroups: return "tabGroups";
     }
     return {};
 }
@@ -356,6 +357,9 @@ protected:
             General["themeMode"] = Selected["dark"].toBool() ? "dark" : "light";
         const auto Audio = General.value("audioPreview");
         if (Audio.isObject()) General["audioPreview"] = hc::defaults::MigrateAudioPreview(Audio.toObject());
+        // 탭 두 번 누르기는 단독 모드 설정에서 탭 설정으로 옮겼다. 꺼 둔 값을 이어받는다.
+        if (!General.contains("tabs") && General.value("solo").toObject().value("tabDoubleClick") == QJsonValue(false))
+            General["tabs"] = QJsonObject{{"doubleClick", "none"}};
         if (!General.isEmpty()) Document["general"] = General;
     }
     // MergeDefaults가 빠진 값과 형식을 처리한다. 여기서는 범위를 벗어난 필드만 복구한다.
@@ -474,13 +478,25 @@ protected:
             const auto RepairSolo = [&](const QString& Key) { Solo[Key] = Base[Key]; Report("general.solo." + Key); };
             // 값을 더한 뒤의 옛 설정에는 없을 수 있다. 없으면 기본값을 채우고 알리지 않는다.
             for (auto It = Base.begin(); It != Base.end(); ++It) if (!Solo.contains(It.key())) Solo[It.key()] = It.value();
-            for (const auto* Key : {"tabDoubleClick", "rememberState"}) if (!Solo[Key].isBool()) RepairSolo(Key);
+            if (!Solo["rememberState"].isBool()) RepairSolo("rememberState");
             if (!QStringList{"wide", "same"}.contains(Solo["columns"].toString())) RepairSolo("columns");
             if (!QStringList{"full", "beside"}.contains(Solo["quickPlacement"].toString())) RepairSolo("quickPlacement");
             const auto Targets = Solo["autoOpen"].toArray();
             if (!Solo["autoOpen"].isArray() || std::ranges::any_of(Targets, [](const QJsonValue& Value) { return !hc::defaults::SoloAutoTargets().contains(Value.toString()); }))
                 RepairSolo("autoOpen");
             General["solo"] = Solo;
+        }
+        if (General.contains("tabs")) {
+            auto Tabs = General["tabs"].toObject();
+            const auto Base = hc::defaults::Tabs();
+            const auto RepairTabs = [&](const QString& Key) { Tabs[Key] = Base[Key]; Report("general.tabs." + Key); };
+            for (auto It = Base.begin(); It != Base.end(); ++It) if (!Tabs.contains(It.key())) Tabs[It.key()] = It.value();
+            const auto Choices = hc::defaults::TabChoices();
+            for (auto It = Choices.cbegin(); It != Choices.cend(); ++It) if (!It->contains(Tabs[It.key()].toString())) RepairTabs(It.key());
+            for (const auto* Key : {"openExisting", "switcher"}) if (!Tabs[Key].isBool()) RepairTabs(Key);
+            const auto Count = Tabs["closedCount"].toDouble(-1);
+            if (!Tabs["closedCount"].isDouble() || Count < 0 || Count > hc::defaults::MaxClosedTabs || Count != double(qint64(Count))) RepairTabs("closedCount");
+            General["tabs"] = Tabs;
         }
         if (General.contains("menuMigrations") && !General["menuMigrations"].isArray()) { General["menuMigrations"] = QJsonArray{}; Report("general.menuMigrations"); }
         auto Update = General.value("update").toObject();

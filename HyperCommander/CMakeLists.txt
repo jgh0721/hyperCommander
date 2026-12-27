@@ -176,6 +176,7 @@ set(PROJECT_UI_SRC
         UIs/cmnUiUtils.hpp
         UIs/cmpPanel.cpp
         UIs/cmpPanelRemote.cpp
+        UIs/cmpPanelTabs.cpp
         UIs/cmpPanelPeer.cpp
         UIs/cmpPanelTerminal.cpp
         UIs/cmpPanelPlugin.cpp
@@ -186,6 +187,14 @@ set(PROJECT_UI_SRC
         UIs/panelSplitter.cpp
         UIs/panelSplitter.hpp
         UIs/soloMode.cpp
+        UIs/tabGroupDialogs.cpp
+        UIs/tabGroupDialogs.hpp
+        UIs/tabManager.cpp
+        UIs/tabManager.hpp
+        UIs/tabPopups.cpp
+        UIs/tabPopups.hpp
+        UIs/tabSettingsPage.cpp
+        UIs/tabSettingsPage.hpp
         UIs/soloMode.hpp
         UIs/soloTabBar.cpp
         UIs/soloTabBar.hpp

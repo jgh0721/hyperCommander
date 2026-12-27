@@ -42,6 +42,7 @@
 #include <utility>
 #include "Components/cmpView.hpp"
 #include "soloMode.hpp"
+#include "tabManager.hpp"
 #include "previewFullscreen.hpp"
 #include "UIs/dlgOpts.hpp"
 #include "UIs/dlgFavoriteDir.hpp"
@@ -103,6 +104,7 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     resize(std::min(1360, Available.width() * 9 / 10), std::min(850, Available.height() * 9 / 10));
     ui.splitter->setSizes({1, 1});
     initializeSolo();
+    initializeTabs();
 
     // Restore the native window and splitter before the caller's first show().
     // Panel tabs still start in initialize(), after commands and signals exist.
@@ -612,6 +614,9 @@ DEFINE_HC_COMMAND_EX( QMainUI, NavigatePath )
     if( Args.isEmpty() == true )
         return;
 
+    if( tabs_ && tabs_->ShowExisting( Args[ 0 ] ) )
+        return;
+
     Pane->ChangeCurrentPath( Args[ 0 ], Args.size() == 2 ? Args[1] : "" );
 }
 
@@ -683,6 +688,17 @@ void QMainUI::initializeSolo()
     connect( solo_, &CSoloMode::changed, this, Update );
     connect( this, &QMainUI::sigActivePanelChanged, State, Update );
     Update();
+}
+
+void QMainUI::initializeTabs()
+{
+    tabs_ = new CTabManager( this, solo_, ui.cmpLeftPanel, ui.cmpRightPanel, [this] { return retrieveSrcPanel(); } );
+    connect( tabs_, &CTabManager::panelRequested, this, [this]( int Index ) {
+        // 메뉴나 팝업이 닫히면서 돌아오는 포커스 복구가 이 요청을 되돌리지 않게 한다.
+        KeepInputFocus();
+        activatePanel( Index );
+    } );
+    connect( tabs_, &CTabManager::settingsRequested, this, [this] { ShowSearchSettings( "tabs" ); } );
 }
 
 DEFINE_HC_COMMAND( QMainUI, FileEdit )
@@ -900,7 +916,8 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Commands = TyStCommandMgr::GetInstance();
             const auto Id = hc::ui::ShortcutCommand(*Key, Commands->Retrieve());
-            if (Id == "hc.terminal.toggle" || Id == "hc.connection.add" || Id == "hc.tab.close" || Id == "hc.tab.moveToLeft" || Id == "hc.tab.moveToRight" || Id == "hc.navigate.favorites") {
+            if (Id == "hc.terminal.toggle" || Id == "hc.connection.add" || Id == "hc.tab.close" || Id == "hc.tab.moveToLeft" || Id == "hc.tab.moveToRight" || Id == "hc.navigate.favorites"
+                || (CTabManager::Handles(Id) && !Id.startsWith("hc.tab.openFolder"))) {
                 if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
                 Key->accept();
                 return true;
@@ -1295,7 +1312,7 @@ void QMainUI::ShowSearchSettings(const QString& Page)
         if (auto* Panel = retrieveSrcPanel(); Panel && !QApplication::activeModalWidget()) Panel->AddPeerComputer();
         return;
     }
-    if (Page != "fileIndex" && Page != "theme") return;
+    if (Page != "fileIndex" && Page != "theme" && Page != "tabs") return;
     QMainOpts Dialog(this);
     if (auto* Panel = retrieveSrcPanel())
         Dialog.SetListView(qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())));

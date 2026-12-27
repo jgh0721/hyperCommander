@@ -8,6 +8,8 @@
 #include "ui_cmpPanel.h"
 #include "Components/cmpView.hpp"
 #include "Modules/mdlFileSystem.hpp"
+#include <fmstyle/Glyphs.h>
+#include <fmstyle/TabMarks.h>
 
 namespace fm::ui { class PanelTabStrip; class BreadcrumbBar; class DriveButton; class CommandLine; class SegmentedControl; class PanelStatusBar; class ProgressBar; class ErrorPanel; class StatusBand; }
 namespace hc::remote::panel { enum class State; }
@@ -91,6 +93,11 @@ class CmpPanel : public QWidget
         // 평면 보기 중 패널 메뉴에서 고른 평면 폴더 세트. 평면을 끝내면 지운다.
         QUuid flatChosen_;
         bool                       pending_ = false, restoreSelection_ = false;
+        // 잠긴 탭이 잠근 폴더를 떠나기 직전의 모습. 잠근 폴더에 있으면 비어 있다.
+        std::optional<hc::workspace::TabState> lockKept_;
+        // 잠근 폴더를 다시 여는 중이다. 이때 도착한 위치는 사용자가 옮긴 것이 아니라 그 폴더의 다른 표기다.
+        bool                       lockSettling_ = false;
+        QString                    lockTarget_;
         // 뒤에 있는 동안 끊겼던 연결이 돌아왔다. 앞으로 올 때 목록을 새로 읽는다.
         bool                       remoteStale_ = false;
         // 파일 목록 없이 QuickView 자리의 화면만 보이는 탭(만화 정보). 작업공간에 저장하지 않고, 화면을 닫으면 탭도 닫는다.
@@ -112,7 +119,69 @@ public:
     Q_INVOKABLE void                RefreshVolumeList() const;
     void                            NotifyDriveRemoved(const QString& Root);
 
-    bool                            MoveCurrentTabTo(CmpPanel* Target);
+    bool                            MoveCurrentTabTo(CmpPanel* Target) { return MoveTabTo(Target, CurrentTabIndex()); }
+    // 탭 관리(cmpPanelTabs.cpp). 순번은 지금 보이는 순서다.
+    struct TabInfo
+    {
+        QString                     id_, title_, note_, place_;
+        QIcon                       icon_;
+        int                         color_ = 0;
+        hc::workspace::TabLockKind  lock_ = hc::workspace::TabLockKind::None;
+        // tool_: 폴더가 아닌 화면(프로세스, 터미널, 태그 …), preview_: 빠른 보기, away_: 잠근 폴더를 떠나 있다.
+        bool                        tool_ = false, preview_ = false, away_ = false;
+    };
+    TabInfo                         DescribeTab(int Index) const;
+    // 붙인 이름과, 이름을 비웠을 때 보이는 이름.
+    std::pair<QString, QString>     DescribeName(int Index) const;
+    void                            ActivateTab(int Index);
+    // 탭 정보만으로 아는 이름 · 위치 · 그림. 끊긴 네트워크 위치에 묻지 않는다.
+    static QString                  PlaceTitle(const hc::workspace::TabState& Tab);
+    static QString                  PlaceText(const hc::workspace::TabState& Tab);
+    static fm::style::Glyph         PlaceGlyph(const hc::workspace::TabState& Tab);
+    static QIcon                    PlaceIcon(const hc::workspace::TabState& Tab, const QWidget* Widget);
+    static QString                  ToolTitle(const hc::workspace::TabState& Tab);
+    fm::ui::PanelTabStrip*          TabStrip() const { return tabs_; }
+    bool                            IsLeft() const { return objectName() == QLatin1String("cmpLeftPanel"); }
+    int                             FindTab(const QString& Id) const;
+    QStringList                     TabIds() const;
+    // 최근에 본 순서. 지금 탭이 맨 앞이다.
+    QStringList                     RecentTabs() const;
+    // Ctrl+Tab 이 따르는 순서(설정).
+    QStringList                     SwitchOrder() const;
+    bool                            CanCloseTab(int Index) const;
+    bool                            CloseTabAt(int Index) { return closeTabAt(Index); }
+    // Ctrl+W 와 가운데 단추. 잠긴 탭은 닫지 않고 알린다(설정).
+    void                            RequestCloseTab(int Index);
+    void                            ClearLockNotice();
+    // 잠긴 탭은 남긴다. 닫은 수를 돌려준다.
+    int                             CloseTabs(const QStringList& Ids);
+    // 같은 위치를 연 탭 가운데 닫을 것. 잠긴 탭, 지금 탭, 앞에 있는 탭 순으로 하나를 남긴다.
+    QStringList                     DuplicatePlaces() const;
+    // 새 탭 위치(설정)에 따른 순번.
+    int                             NewTabIndex(int From) const;
+    int                             InsertTab(hc::workspace::TabState Tab, int At, bool Show);
+    void                            DuplicateTab(int Index);
+    // 목록의 폴더나 탭의 상위 폴더를 새 탭으로 열 때 쓸 정보. 열 수 없는 항목이면 비어 있다.
+    std::optional<hc::workspace::TabState> FolderTab(const QModelIndex& SrcIndex) const;
+    // 선택을 읽지 않는 가벼운 확인. 메뉴와 명령의 사용 가능 상태에 쓴다.
+    bool                            IsFolder(const QModelIndex& SrcIndex) const;
+    std::optional<hc::storage::Locator> ParentPlace(int Index) const;
+    std::optional<hc::workspace::TabState> ParentTab(int Index) const;
+    // 이미 같은 폴더를 연 탭이 있으면(설정) 그 탭으로 간다.
+    int                             OpenFolderTab(const hc::workspace::TabState& Tab, int From);
+    int                             FindPlace(const hc::storage::Locator& Place) const;
+    void                            RenameTab(int Index, const QString& Name, int Color);
+    void                            SetTabColor(int Index, int Color);
+    void                            SetTabLock(int Index, hc::workspace::TabLockKind Kind);
+    // 이동 허용 탭: 잠근 폴더로 돌아가거나, 지금 폴더로 다시 잠근다.
+    void                            ReturnToLock(int Index);
+    void                            RelockHere(int Index);
+    // 도구 탭은 패널을 옮기지 않는다. At 이 음수면 끝에 놓는다.
+    bool                            MoveTabTo(CmpPanel* Target, int Index, int At = -1);
+    bool                            CopyTabTo(CmpPanel* Target, int Index, int At = -1);
+    void                            SetTabEmphasis(int Index, fm::style::TabEmphasis Emphasis);
+    // 끌어 온 파일을 이 탭의 폴더가 받는다. 폴더가 아닌 탭이면 false.
+    bool                            TabFileDrag(QEvent* Event, int Index, QWidget* At);
     void                            AddTab(bool Navigate = true);
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
@@ -279,6 +348,10 @@ signals:
     void                            sigTitleChanged();
     // 보이는 화면이 바뀌었다(탭 전환, 미리 보기·상세·도구 열고 닫기). 같은 화면이어도 여러 번 올 수 있다.
     void                            sigContentChanged();
+    // 파일 탭을 닫았다. 닫기 직전의 모습과 순번.
+    void                            sigTabClosed(const hc::workspace::TabState& Tab, int Index);
+    // 탭의 수 · 순서 · 이름 · 색 · 잠금이 바뀌었을 수 있다.
+    void                            sigTabsChanged();
 
 private:
     friend class QMainUI;
@@ -295,7 +368,32 @@ private:
     void                            applyChromeMetrics();
     QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
-    void                            closeTabAt(int Index);
+    bool                            closeTabAt(int Index);
+    // 탭 이름 · 잠금(cmpPanelTabs.cpp).
+    hc::storage::Locator            placeOf(const TySpTabState& State) const;
+    bool                            awayFromLock(const TySpTabState& State) const;
+    hc::workspace::TabState         lockedState(const TySpTabState& State) const;
+    // 이 탭의 방문 기록만 이어받은 새 탭. 이름 · 색 · 잠금 · 선택 · 보기 방식은 비운다.
+    hc::workspace::TabState         freshTab(int Index) const;
+    // 잠근 폴더를 떠나기 직전에 부른다. 선택과 커서까지 기억한다.
+    void                            keepLocked(const TySpTabState& State);
+    // 폴더 고정 탭이 다른 폴더에 도착했다. 잠근 탭은 그 자리에 남기고, 도착한 목록은 새 탭이 된다.
+    void                            splitLockedTab(const TySpTabState& State);
+    // 보이지 않게 된 이동 허용 탭을 잠근 폴더로 되돌린다. 목록은 다시 볼 때 읽는다.
+    void                            rewindLocked(int Index);
+    QString                         tabCaption(int Index, QString* Note = nullptr) const;
+    QString                         tabTip(int Index) const;
+    fm::style::Glyph                tabGlyph(int Index) const;
+    // 시스템 도구 탭의 메뉴 그림 이름. 다른 탭이면 비어 있다.
+    QString                         toolIcon(int Index) const;
+    void                            moveTab(int From, int To);
+    void                            renumberTabs();
+    void                            stepTab(int Delta);
+    int                             tabAfterClose(int Closed) const;
+    void                            markRecent(const QString& Id);
+    void                            showLockNotice(int Index);
+    QStringList                     recent_;
+    QPointer<QWidget>               lockNotice_;
     int                             fileTabCount() const;
     hc::workspace::PaneState        captureTabs(int OnlyTab, bool Tools) const;
     void                            navigateHistoryIndex(int Index);

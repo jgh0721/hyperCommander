@@ -48,7 +48,6 @@ class SoloSettingsPage final : public QWidget
     // 키는 이 창의 키보드 화면에서 막 바꿨을 수 있어 보일 때마다 다시 읽는다.
     void        showKeys();
 
-    fm::ui::Switch*  doubleClick_ = nullptr;
     fm::ui::Switch*  remember_ = nullptr;
     QComboBox*       columns_ = nullptr;
     QComboBox*       placement_ = nullptr;

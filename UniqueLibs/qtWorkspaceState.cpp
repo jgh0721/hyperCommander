@@ -246,14 +246,109 @@ QJsonObject MergeView(const QJsonObject& Parent, const QJsonObject& Override) {
             ? QJsonValue(MergeView(Result.value(It.key()).toObject(), It.value().toObject())) : QJsonValue(It.value());
     return Result;
 }
+namespace {
+// 저장된 탭 하나를 읽는다. 돌려주는 글이 비어 있지 않으면 읽지 못한 까닭이다.
+QString ReadTab(const QJsonObject& TabObject, bool Legacy, TabState& Tab) {
+    if (Legacy) {
+        if (!Text(TabObject.value("path"))) return QStringLiteral("workspace-invalid-location");
+        const auto Path = TabObject.value("path").toString();
+        if (remote::panel::IsRemote(Path)) return QStringLiteral("workspace-invalid-location");
+        Tab.location_ = {Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toStdString()};
+        Tab.id_ = NewId();
+    } else {
+        if (!TabObject.value("location").isObject()) return QStringLiteral("workspace-invalid-location");
+        const auto Location = DecodeLocation(TabObject.value("location").toObject());
+        if (!Location || !Text(TabObject.value("id"), 128)) return QStringLiteral("workspace-invalid-location");
+        Tab.location_ = *Location; Tab.id_ = TabObject.value("id").toString();
+    }
+    if (TabObject.contains("provider") && !Text(TabObject.value("provider"), 2048)) return QStringLiteral("workspace-invalid-provider");
+    Tab.provider_ = MigrateProvider(TabObject.value("provider").toString());
+    if (TabObject.contains("nativeRoot") && !Text(TabObject.value("nativeRoot"))) return QStringLiteral("workspace-invalid-provider-root");
+    Tab.nativeRoot_ = TabObject.value("nativeRoot").toString();
+    if (TabObject.contains("selection")) {
+        if (!TabObject.value("selection").isArray() || TabObject.value("selection").toArray().size() > MaxSelections) return QStringLiteral("workspace-selection-limit");
+        for (const auto& Selection : TabObject.value("selection").toArray()) {
+            if (!Text(Selection, 131072)) return QStringLiteral("workspace-invalid-selection");
+            Tab.selection_.append(Selection.toString());
+        }
+    }
+    if (TabObject.contains("focus") && !Text(TabObject.value("focus"), 131072)) return QStringLiteral("workspace-invalid-focus");
+    Tab.focus_ = TabObject.value("focus").toString();
+    if (TabObject.contains("view") && !TabObject.value("view").isObject()) return QStringLiteral("workspace-invalid-view");
+    Tab.view_ = TabObject.value("view").toObject();
+    if (TabObject.contains("historyConnections")) {
+        if (!TabObject.value("historyConnections").isObject()) return QStringLiteral("workspace-invalid-history-connections");
+        Tab.historyConnections_ = TabObject.value("historyConnections").toObject();
+        if (Tab.historyConnections_.size() > MaxHistory) return QStringLiteral("workspace-history-limit");
+        for (auto It = Tab.historyConnections_.begin(); It != Tab.historyConnections_.end(); ++It) {
+            if (It.key().size() > 131072 || !It.value().isObject() || !Text(It.value().toObject().value("provider"), 2048)
+                || !Text(It.value().toObject().value("nativeRoot"))) return QStringLiteral("workspace-invalid-history-connection");
+            auto Connection = It.value().toObject();
+            Connection["provider"] = MigrateProvider(Connection["provider"].toString()); It.value() = Connection;
+        }
+    }
+    if (TabObject.contains("history")) {
+        if (!TabObject.value("history").isArray() || TabObject.value("history").toArray().size() > MaxHistory) return QStringLiteral("workspace-history-limit");
+        for (const auto& Entry : TabObject.value("history").toArray()) {
+            if (!Entry.isObject()) return QStringLiteral("workspace-invalid-history");
+            const auto Location = DecodeLocation(Entry.toObject()); if (!Location) return QStringLiteral("workspace-invalid-history");
+            Tab.history_.append(*Location);
+        }
+    }
+    Tab.historyIndex_ = int(Tab.history_.size()) - 1;
+    if (TabObject.contains("historyIndex")) {
+        const auto Cursor = TabObject.value("historyIndex");
+        if (!Cursor.isDouble() || Cursor.toDouble() != Cursor.toInt(-2) || Cursor.toInt() < -1 || Cursor.toInt() >= Tab.history_.size()) return QStringLiteral("workspace-invalid-history-index");
+        Tab.historyIndex_ = Cursor.toInt();
+    }
+    Tab.name_ = Text(TabObject.value("name"), MaxTabName) ? TabObject.value("name").toString().trimmed() : QString{};
+    if (const auto Color = TabObject.value("color").toInt(); Color > 0 && Color <= MaxTabColor) Tab.color_ = Color;
+    if (const auto Lock = TabObject.value("lock").toObject(); Lock.value("kind") == "closed" || Lock.value("kind") == "open")
+        if (const auto Location = DecodeLocation(Lock.value("location").toObject()); Location && Text(Lock.value("provider"), 2048) && Text(Lock.value("nativeRoot")))
+            Tab.lock_ = {Lock.value("kind") == "open" ? TabLockKind::Open : TabLockKind::Closed, *Location, MigrateProvider(Lock.value("provider").toString()),
+                Lock.value("nativeRoot").toString(), Text(Lock.value("focus"), 131072) ? Lock.value("focus").toString() : QString{}};
+    return {};
+}
+}
+QJsonObject EncodeTab(const TabState& Tab) {
+    QJsonArray History; for (const auto& Location : Tab.history_) History.append(EncodeLocation(Location));
+    QJsonObject Result{{"id", Tab.id_}, {"location", EncodeLocation(Tab.location_)}, {"provider", Tab.provider_}, {"nativeRoot", Tab.nativeRoot_},
+        {"selection", QJsonArray::fromStringList(Tab.selection_)}, {"focus", Tab.focus_}, {"view", Tab.view_}, {"history", History}, {"historyConnections", Tab.historyConnections_}, {"historyIndex", Tab.historyIndex_}};
+    if (!Tab.name_.isEmpty()) Result["name"] = Tab.name_;
+    if (Tab.color_ > 0) Result["color"] = Tab.color_;
+    if (Tab.lock_.kind_ != TabLockKind::None) Result["lock"] = QJsonObject{{"kind", Tab.lock_.kind_ == TabLockKind::Open ? "open" : "closed"},
+        {"location", EncodeLocation(Tab.lock_.location_)}, {"provider", Tab.lock_.provider_}, {"nativeRoot", Tab.lock_.nativeRoot_}, {"focus", Tab.lock_.focus_}};
+    return Result;
+}
+std::optional<TabState> DecodeTab(const QJsonObject& Object, QString* Error) {
+    TabState Result;
+    auto Problem = ReadTab(Object, false, Result);
+    if (Problem.isEmpty() && Result.id_.isEmpty()) Problem = QStringLiteral("workspace-duplicate-tab");
+    if (Error) *Error = Problem;
+    return Problem.isEmpty() ? std::optional(std::move(Result)) : std::nullopt;
+}
+bool SamePlace(const storage::Locator& A, const storage::Locator& B) {
+    using storage::LocatorKind;
+    if (LocationKey(A) == LocationKey(B)) return true;
+    if (A.kind_ != B.kind_ || A.nesting_.size() != B.nesting_.size() || remote::panel::IsRemote(A) || remote::panel::IsRemote(B)) return false;
+    if (A.kind_ == LocatorKind::Plugin) return false;
+    const auto Plain = [](const std::string& Value, bool Folder) {
+        auto Path = QDir::fromNativeSeparators(QString::fromStdString(Value));
+        if (Path.startsWith("//?/UNC/", Qt::CaseInsensitive)) Path = "//" + Path.mid(8);
+        else if (Path.startsWith("//?/")) Path = Path.mid(4);
+        while (Path.endsWith('/') && Path.size() > (Folder ? 3 : 1)) Path.chop(1);
+        return Path;
+    };
+    if (Plain(A.root_, true).compare(Plain(B.root_, true), Qt::CaseInsensitive) != 0) return false;
+    // 압축 파일 안은 대소문자를 가리는 형식이 있다.
+    for (std::size_t Level = 0; Level < A.nesting_.size(); ++Level)
+        if (A.nesting_[Level].provider_ != B.nesting_[Level].provider_ || Plain(A.nesting_[Level].entry_, false) != Plain(B.nesting_[Level].entry_, false)) return false;
+    return true;
+}
 QByteArray Encode(const State& Value) {
     const auto Pane = [](const PaneState& Input) {
         QJsonArray Tabs;
-        for (const auto& Tab : Input.tabs_) {
-            QJsonArray History; for (const auto& Location : Tab.history_) History.append(EncodeLocation(Location));
-            Tabs.append(QJsonObject{{"id", Tab.id_}, {"location", EncodeLocation(Tab.location_)}, {"provider", Tab.provider_}, {"nativeRoot", Tab.nativeRoot_},
-                {"selection", QJsonArray::fromStringList(Tab.selection_)}, {"focus", Tab.focus_}, {"view", Tab.view_}, {"history", History}, {"historyConnections", Tab.historyConnections_}, {"historyIndex", Tab.historyIndex_}});
-        }
+        for (const auto& Tab : Input.tabs_) Tabs.append(EncodeTab(Tab));
         return QJsonObject{{"active", Input.active_}, {"tabs", Tabs}};
     };
     QJsonObject Result{{"version", 2}, {"id", Value.id_}, {"left", Pane(Value.left_)}, {"right", Pane(Value.right_)},
@@ -287,61 +382,10 @@ Loaded Decode(const QByteArray& Bytes) {
         if (Pane.active_ < 0 || Pane.active_ >= Tabs.size() || Object.value("active").toDouble() != Pane.active_) return Fail("workspace-invalid-active-tab");
         for (const auto& Item : Tabs) {
             if (!Item.isObject()) return Fail("workspace-invalid-tab");
-            auto TabObject = Item.toObject(); TabState Tab;
-            if (Legacy) {
-                if (!Text(TabObject.value("path"))) return Fail("workspace-invalid-location");
-                const auto Path = TabObject.value("path").toString();
-                if (remote::panel::IsRemote(Path)) return Fail("workspace-invalid-location");
-                Tab.location_ = {Path.startsWith("\\\\") ? storage::LocatorKind::Smb : storage::LocatorKind::Local, Path.toStdString()};
-                Tab.id_ = NewId();
-            } else {
-                if (!TabObject.value("location").isObject()) return Fail("workspace-invalid-location");
-                const auto Location = DecodeLocation(TabObject.value("location").toObject());
-                if (!Location || !Text(TabObject.value("id"), 128)) return Fail("workspace-invalid-location");
-                Tab.location_ = *Location; Tab.id_ = TabObject.value("id").toString();
-            }
+            TabState Tab;
+            if (const auto Problem = ReadTab(Item.toObject(), Legacy, Tab); !Problem.isEmpty()) return Fail(Problem);
             if (Tab.id_.isEmpty() || Ids.contains(Tab.id_)) return Fail("workspace-duplicate-tab");
             Ids.insert(Tab.id_);
-            if (TabObject.contains("provider") && !Text(TabObject.value("provider"), 2048)) return Fail("workspace-invalid-provider");
-            Tab.provider_ = MigrateProvider(TabObject.value("provider").toString());
-            if (TabObject.contains("nativeRoot") && !Text(TabObject.value("nativeRoot"))) return Fail("workspace-invalid-provider-root");
-            Tab.nativeRoot_ = TabObject.value("nativeRoot").toString();
-            if (TabObject.contains("selection")) {
-                if (!TabObject.value("selection").isArray() || TabObject.value("selection").toArray().size() > MaxSelections) return Fail("workspace-selection-limit");
-                for (const auto& Selection : TabObject.value("selection").toArray()) {
-                    if (!Text(Selection, 131072)) return Fail("workspace-invalid-selection");
-                    Tab.selection_.append(Selection.toString());
-                }
-            }
-            if (TabObject.contains("focus") && !Text(TabObject.value("focus"), 131072)) return Fail("workspace-invalid-focus");
-            Tab.focus_ = TabObject.value("focus").toString();
-            if (TabObject.contains("view") && !TabObject.value("view").isObject()) return Fail("workspace-invalid-view");
-            Tab.view_ = TabObject.value("view").toObject();
-            if (TabObject.contains("historyConnections")) {
-                if (!TabObject.value("historyConnections").isObject()) return Fail("workspace-invalid-history-connections");
-                Tab.historyConnections_ = TabObject.value("historyConnections").toObject();
-                if (Tab.historyConnections_.size() > MaxHistory) return Fail("workspace-history-limit");
-                for (auto It = Tab.historyConnections_.begin(); It != Tab.historyConnections_.end(); ++It) {
-                    if (It.key().size() > 131072 || !It.value().isObject() || !Text(It.value().toObject().value("provider"), 2048)
-                        || !Text(It.value().toObject().value("nativeRoot"))) return Fail("workspace-invalid-history-connection");
-                    auto Connection = It.value().toObject();
-                    Connection["provider"] = MigrateProvider(Connection["provider"].toString()); It.value() = Connection;
-                }
-            }
-            if (TabObject.contains("history")) {
-                if (!TabObject.value("history").isArray() || TabObject.value("history").toArray().size() > MaxHistory) return Fail("workspace-history-limit");
-                for (const auto& Entry : TabObject.value("history").toArray()) {
-                    if (!Entry.isObject()) return Fail("workspace-invalid-history");
-                    const auto Location = DecodeLocation(Entry.toObject()); if (!Location) return Fail("workspace-invalid-history");
-                    Tab.history_.append(*Location);
-                }
-            }
-            Tab.historyIndex_ = int(Tab.history_.size()) - 1;
-            if (TabObject.contains("historyIndex")) {
-                const auto Cursor = TabObject.value("historyIndex");
-                if (!Cursor.isDouble() || Cursor.toDouble() != Cursor.toInt(-2) || Cursor.toInt() < -1 || Cursor.toInt() >= Tab.history_.size()) return Fail("workspace-invalid-history-index");
-                Tab.historyIndex_ = Cursor.toInt();
-            }
             Pane.tabs_.append(std::move(Tab));
         }
     }

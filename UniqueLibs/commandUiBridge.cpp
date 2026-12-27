@@ -34,8 +34,10 @@
 #include "navigationError.hpp"
 #include "HyperCommander/UIs/dlgMain.hpp"
 #include "HyperCommander/UIs/soloMode.hpp"
+#include "HyperCommander/UIs/tabManager.hpp"
 #include "HyperCommander/UIs/previewFullscreen.hpp"
 #include "UniqueLibs/soloSettings.hpp"
+#include "UniqueLibs/tabs/tabSettings.hpp"
 #include "HyperCommander/UIs/Components/terminalPage.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
@@ -1774,6 +1776,9 @@ bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index
     if (Id == "hc.file.copy" && recycleCaptions() == 2 && recycle_->Intercept(Id, Index)) return true;
     // A play shortcut can arrive before the 250 ms action timer sees the new row.
     if (Id == "hc.audio.playPause") refreshActionState();
+    // 탭 명령의 사용 가능 상태는 부르는 순간에 다시 본다. 방금 닫은 탭도 바로 다시 열 수 있다.
+    if (CTabManager::Handles(Id))
+        if (auto* Manager = tabs()) { Manager->Invoke(Id, commandIndex()); return true; }
     if (auto* Command = Action(Id)) {
         if (Command->isEnabled()) Command->trigger();
         return true;
@@ -1934,6 +1939,10 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     } else if (Id == "hc.navigate.linkTarget") {
         Allow(Single && Native && hc::filecontext::LinkKindOf(Cursor->attributes_, Cursor->reparseTag_, Cursor->name_) != hc::filecontext::LinkKind::None,
             tr("심볼릭 링크 · 정션 · 바로 가기 하나를 고르면 사용할 수 있습니다."));
+    } else if (Id == "hc.tab.openFolder" || Id == "hc.tab.openFolderOther") {
+        // 명령의 상태는 커서를 본다. 메뉴는 누른 항목을 본다.
+        const auto* Panel = View ? PanelOf(qobject_cast<CFSModel*>(View->BaseModel())) : nullptr;
+        Allow(Single && Cursor->directory_ && Panel, tr("폴더 하나를 고르면 사용할 수 있습니다."));
     } else if (Id == "hc.view.hidden") {
         State.checkable_ = true; State.checked_ = View && View->ShowsHiddenItems();
     } else if (Id == "hc.view.columns" || Id == "hc.clipboard.copyPath") {
@@ -2446,10 +2455,12 @@ void CommandUiBridge::RefreshShortcutLabels()
         }
         const auto Keys = Index->value(hc::ui::CommandId(It.key()));
         QStringList Labels;
-        for (const auto& Key : Keys) Labels.append(Key.toString(QKeySequence::NativeText));
+        // Qt 는 Shift+Tab 을 Backtab 으로 적는다. 자판에 있는 이름으로 보인다.
+        for (const auto& Key : Keys) Labels.append(Key.toString(QKeySequence::NativeText).replace("Backtab", "Tab"));
         const auto Label = Labels.value(0);
         const auto Base = Command->property("hc.baseLabel").toString();
         Command->setProperty("hc.keyLabel", Label);
+        Command->setProperty("hc.ownKeyLabel", Label);
         Command->setToolTip(Base + (Labels.isEmpty() ? tr(" · 단축키 없음") : " · " + Labels.join(", ")));
         Command->setText(Base + (Label.isEmpty() ? QString{} : "\t" + Label));
     }
@@ -2509,6 +2520,36 @@ CSoloMode* CommandUiBridge::solo() const
     return Main ? Main->Solo() : nullptr;
 }
 
+CTabManager* CommandUiBridge::tabs() const
+{
+    const auto* Main = qobject_cast<QMainUI*>(main_.data());
+    return Main ? Main->Tabs() : nullptr;
+}
+
+bool CommandUiBridge::StepTab(int Delta)
+{
+    auto* Manager = tabs();
+    return Manager && Manager->Step(Delta);
+}
+
+void CommandUiBridge::refreshTabCommands()
+{
+    auto* Manager = tabs();
+    if (!Manager || !activePanel_) return;
+    for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
+        if (It.value() && CTabManager::Handles(It.key())) It.value()->setEnabled(Manager->CanInvoke(It.key()));
+    Manager->RefreshSections();
+    // 키를 따로 지정하지 않았으면 지금 패널에서 같은 일을 하는 '왼쪽/오른쪽 패널로 이동' 키를 보인다.
+    if (auto* Move = Action("hc.tab.moveToOther"); Move && Move->property("hc.ownKeyLabel").toString().isEmpty()) {
+        const auto* Side = Action(activePanel_->IsLeft() ? "hc.tab.moveToRight" : "hc.tab.moveToLeft");
+        const auto Key = Side ? Side->property("hc.keyLabel").toString() : QString{};
+        if (Move->property("hc.keyLabel").toString() != Key || !Move->text().endsWith(Key)) {
+            Move->setProperty("hc.keyLabel", Key);
+            Move->setText(Move->property("hc.baseLabel").toString() + (Key.isEmpty() ? QString{} : "\t" + Key));
+        }
+    }
+}
+
 void CommandUiBridge::refreshActionState()
 {
     const bool Tags=hc::tag::TagView::Enabled();
@@ -2536,6 +2577,7 @@ void CommandUiBridge::refreshActionState()
         if (auto* Full = Action("hc.viewer.fullscreen")) Full->setEnabled(Mode->Fullscreen().CanToggle());
         if (auto* Swap = Action("hc.panel.swapPosition")) Swap->setEnabled(Mode->CanExchange());
     }
+    refreshTabCommands();
     if (auto* Back = Action("hc.navigate.back")) Back->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(-1));
     if (auto* Forward = Action("hc.navigate.forward")) Forward->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(1));
     const auto* Model = PanelModel(activePanel_);
@@ -2820,6 +2862,7 @@ void CommandUiBridge::createCommandUi()
                 return;
             }
             if (Id.startsWith("hc.navigate.gotoDrive")) { Dispatch(Id, {}, "ui"); return; }
+            if (CTabManager::Handles(Id)) { if (auto* Manager = tabs()) Manager->Invoke(Id, commandIndex()); return; }
             if (Id.startsWith("hc.tab.")) { Dispatch(Id, {}, "ui"); return; }
             if (Id == "hc.viewer.quick" || Id == "hc.viewer.open") { Dispatch(Id, {}, "ui"); return; }
             // These operations retain their list-local context and are
@@ -2903,6 +2946,8 @@ void CommandUiBridge::createCommandUi()
         };
         Bind(); connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, Bind);
     }
+    // 탭 관리가 연 탭의 목록에도 이 창의 신호를 건다.
+    if (auto* Manager = tabs()) connect(Manager, &CTabManager::tabsOpened, this, [this] { bindModels(); refreshActionState(); });
     Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
     Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
     Add("hc.search.window", tr("파일 검색 창 열기 (HyperSearch)"), [this] {
@@ -2922,6 +2967,7 @@ void CommandUiBridge::createCommandUi()
     // 오디오 조작은 명령행·팝오버에 포커스가 있어도 동작한다.
     for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.search.window", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
                            "hc.viewer.fullscreen", "hc.panel.showBoth", "hc.panel.soloLeft", "hc.panel.soloRight", "hc.panel.swapPosition",
+                           "hc.tab.menu", "hc.tab.list", "hc.tab.reopen",
                            "hc.audio.playPause", "hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"}) {
         auto* Key = new QShortcut(Window); Key->setContext(Qt::WindowShortcut);
         const auto Update = [Key, Id] { Key->setKeys(hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), Id)); };
@@ -2939,6 +2985,7 @@ void CommandUiBridge::createCommandUi()
             if (Item->objectName() == "hc.menu.automation") Sections.insert("automation", Menu);
         }
     }
+    if (const auto* Manager = tabs()) Sections.insert(Manager->Sections());
     const auto BuiltInMenu = hc::defaults::MenuBarDefaults();
     const auto MenuPath = hc::defaults::MenuBarFile(hc::settings::Paths().directory_);
     MigrateMenuItem(MenuPath,BuiltInMenu,"tag-menu-1","tag","hc.tag.");
@@ -2948,6 +2995,7 @@ void CommandUiBridge::createCommandUi()
     MigrateMenuItem(MenuPath, BuiltInMenu, "audio-1", "audio", "hc.audio.");
     hc::audio::MigrateAudioMenu(MenuPath, hc::settings::AppSettings());
     hc::solo::MigrateViewMenu(MenuPath, hc::settings::AppSettings());
+    hc::tabs::MigrateTabMenu(MenuPath, BuiltInMenu, hc::settings::AppSettings());
     MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
     MigrateMenuItem(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
     userMenu_ = new hc::ui::UserMenu(Window->findChild<QMenuBar*>("menubar"), MenuPath, BuiltInMenu, actions_, Sections,

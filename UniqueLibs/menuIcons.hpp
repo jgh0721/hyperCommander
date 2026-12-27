@@ -59,6 +59,8 @@ namespace hc::ui
             {"hc.navigate.enterFile", "enter"},
             // 탭(hc-m-06)
             {"hc.tab.new", "tabnew"}, {"hc.tab.close", "tabclose"}, {"hc.tab.previous", "tabprev"}, {"hc.tab.next", "tabnext"},
+            {"hc.tab.openParent", "parent"}, {"hc.tab.list", "flat"}, {"hc.tab.menu", "keyboard"}, {"hc.tab.moveToOther", "move"},
+            {"hc.tab.rename", "rename"}, {"hc.tab.lock", "lock"}, {"hc.tab.reopen", "undo"}, {"hc.tab.settings", "gear"},
             // 태그(hc-06)
             {"hc.tag.quickEdit", "tag"}, {"hc.tag.view", "tagedit"}, {"hc.tag.save", "save"}, {"hc.tag.revert", "undo"},
             {"hc.tag.detail", "twopanel"}, {"hc.tag.lookup", "chain"}, {"hc.tag.workInfo", "disc"}, {"hc.tag.organize", "organize"},
@@ -93,6 +95,7 @@ namespace hc::ui
     inline QString MenuIconKeyForSection( const QString& Section )
     {
         static const QHash<QString, QString> Keys{{"plugins", "puzzle"}, {"automation", "bolt"},
+            {"tabColor", "tag"}, {"tabLock", "lock"}, {"tabRecent", "history"}, {"tabGroups", "layoutsave"},
             {"hc.menu.wfx.open", "drive"}, {"hc.menu.wdx.query", "info"}, {"hc.menu.dopus.open", "drive"},
             {"hc.menu.dopus.query", "info"}, {"hc.menu.automation", "script"}};
         return Keys.value( Section );

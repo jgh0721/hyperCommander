@@ -7,6 +7,7 @@
 #include "UniqueLibs/video/videoFormats.hpp"
 #include "UniqueLibs/directoryRefreshSettings.hpp"
 #include "UniqueLibs/soloSettings.hpp"
+#include "UniqueLibs/tabs/tabSettings.hpp"
 #include <QtTest>
 #include <QDirIterator>
 #include <QTemporaryDir>
@@ -243,22 +244,45 @@ private slots:
         // 없는 값은 조용히 채우고, 잘못된 값만 기본값으로 고쳐 알린다.
         auto Missing = Values; Missing.remove("quickPlacement"); QVERIFY(Load(Missing));
         { Repository Settings(Temp.path()); QCOMPARE(Settings.Read(Section::General).toObject()["solo"].toObject(), Values); QVERIFY(Settings.Issues().filter("general.solo").isEmpty()); }
-        QVERIFY(Load({{"version", 1}, {"tabDoubleClick", "yes"}, {"rememberState", 1}, {"columns", "huge"}, {"quickPlacement", true}, {"autoOpen", QJsonArray{"unknown"}}}));
+        QVERIFY(Load({{"version", 1}, {"rememberState", 1}, {"columns", "huge"}, {"quickPlacement", true}, {"autoOpen", QJsonArray{"unknown"}}}));
         {
             Repository Settings(Temp.path()); QCOMPARE(Settings.Read(Section::General).toObject()["solo"].toObject(), hc::defaults::Solo());
-            for (const auto* Key : {"tabDoubleClick", "rememberState", "columns", "quickPlacement", "autoOpen"}) QVERIFY2(Settings.Issues().contains(QString("general.solo.") + Key), Key);
+            for (const auto* Key : {"rememberState", "columns", "quickPlacement", "autoOpen"}) QVERIFY2(Settings.Issues().contains(QString("general.solo.") + Key), Key);
         }
-        // 저장한 값이 없으면 기본값: 탭 두 번 누르기 · 상태 기억 · 넓은 열 켬, 빠른 보기는 창 전체.
+        // 저장한 값이 없으면 기본값: 상태 기억 · 넓은 열 켬, 빠른 보기는 창 전체.
         const auto Base = hc::solo::ReadSettings({});
-        QVERIFY(Base.tabDoubleClick_ && Base.rememberState_ && Base.wideColumns_ && !Base.previewBeside_ && Base.autoOpen_.isEmpty());
-        const auto Read = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"tabDoubleClick", false}, {"rememberState", false}, {"columns", "same"},
+        QVERIFY(Base.rememberState_ && Base.wideColumns_ && !Base.previewBeside_ && Base.autoOpen_.isEmpty());
+        const auto Read = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"rememberState", false}, {"columns", "same"},
             {"quickPlacement", "beside"}, {"autoOpen", QJsonArray{"quickView", "quickView", "unknown", "terminal"}}}}});
-        QVERIFY(!Read.tabDoubleClick_ && !Read.rememberState_ && !Read.wideColumns_ && Read.previewBeside_);
+        QVERIFY(!Read.rememberState_ && !Read.wideColumns_ && Read.previewBeside_);
         QCOMPARE(Read.autoOpen_, QStringList({"quickView", "terminal"}));
         // 모르는 값과 다른 버전의 값은 기본값으로 읽는다.
-        const auto Wrong = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"columns", "huge"}, {"quickPlacement", 3}, {"tabDoubleClick", "no"}}}});
-        QVERIFY(Wrong.wideColumns_ && !Wrong.previewBeside_ && Wrong.tabDoubleClick_);
+        const auto Wrong = hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 1}, {"columns", "huge"}, {"quickPlacement", 3}}}});
+        QVERIFY(Wrong.wideColumns_ && !Wrong.previewBeside_);
         QVERIFY(!hc::solo::ReadSettings({{"solo", QJsonObject{{"version", 2}, {"quickPlacement", "beside"}}}}).previewBeside_);
+    }
+    void tabSettings()
+    {
+        QTemporaryDir Temp;
+        const auto Load = [&](const QJsonObject& General) {
+            const QJsonObject Data{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")}, {"general", General}};
+            return Write(ProfileConfig::FileName(Temp.path()), QJsonDocument(Data).toJson());
+        };
+        // 단독 모드 설정에 있던 탭 두 번 누르기를 이어받는다.
+        QVERIFY(Load({{"solo", QJsonObject{{"version", 1}, {"tabDoubleClick", false}}}}));
+        { Repository Settings(Temp.path()); const auto Read = hc::tabs::ReadSettings(Settings.Read(Section::General).toObject()); QCOMPARE(Read.doubleClick_, QString("none")); QCOMPARE(Read.middleClick_, QString("close")); }
+        QVERIFY(Load({{"solo", QJsonObject{{"version", 1}, {"tabDoubleClick", true}}}}));
+        { Repository Settings(Temp.path()); QCOMPARE(hc::tabs::ReadSettings(Settings.Read(Section::General).toObject()).doubleClick_, QString("solo")); }
+        // 잘못된 값만 기본값으로 고쳐 알린다.
+        QVERIFY(Load({{"tabs", QJsonObject{{"version", 1}, {"afterClose", "nowhere"}, {"order", "recent"}, {"closedCount", 9999}, {"switcher", "yes"}}}}));
+        {
+            Repository Settings(Temp.path()); const auto Read = hc::tabs::ReadSettings(Settings.Read(Section::General).toObject());
+            QCOMPARE(Read.afterClose_, QString("previous")); QCOMPARE(Read.order_, QString("recent")); QCOMPARE(Read.closedCount_, 20); QVERIFY(Read.switcher_ && !Read.openExisting_);
+            for (const auto* Key : {"afterClose", "closedCount", "switcher"}) QVERIFY2(Settings.Issues().contains(QString("general.tabs.") + Key), Key);
+            QVERIFY(!Settings.Issues().contains("general.tabs.order"));
+        }
+        // 다른 버전의 값은 읽지 않는다.
+        QCOMPARE(hc::tabs::ReadSettings({{"tabs", QJsonObject{{"version", 2}, {"order", "recent"}}}}).order_, QString("position"));
     }
     void soloMenuMigration()
     {

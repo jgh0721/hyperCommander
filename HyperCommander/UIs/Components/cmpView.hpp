@@ -158,7 +158,8 @@ public:
     QStringList DragPaths(const QModelIndex& Index) const;
     QString FileDropDirectory(const QModelIndex& Index, bool SameView) const;
     // 끌어 온 파일을 받는다. Background 면 At 이 목록 밖이라도 이 목록의 폴더를 대상으로 한다.
-    void HandleFileDrag(QEvent* Event, QWidget* At, bool Background);
+    // OtherTab 이면 같은 패널의 다른 탭으로 놓는 것이고, Folder 가 있으면 이 목록 대신 그 폴더에 놓는다.
+    void HandleFileDrag(QEvent* Event, QWidget* At, bool Background, bool OtherTab = false, const QString& Folder = {});
     Qt::DropAction ChooseFileDropAction(int Count, const QString& Destination, Qt::DropActions Allowed, const QPoint& Position);
     QStringList ShellMenuPaths(const QModelIndex& Index = {}, bool UseSelection = true) const;
     bool ShowShellMenu(const QModelIndex& Index = {}, bool AtCursor = false);
@@ -416,6 +417,9 @@ private:
     QPersistentModelIndex           lastNameClickIndex_;
     QElapsedTimer                   lastNameClickTime_;
     QPoint                          dragPressPosition_;
+    // 가운데 단추로 누른 폴더. 같은 폴더에서 떼면 새 탭에서 연다.
+    QPersistentModelIndex           middlePress_;
+    bool                            middleClick(const QMouseEvent& Event, bool Tile);
     QStringList                     dragPaths_;
     Qt::MouseButton                 dragButton_ = Qt::NoButton;
     QPointF                         rightPressGlobalPosition_;

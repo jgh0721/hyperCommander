@@ -127,7 +127,6 @@ class CSoloMode : public QObject
     void        syncPreviews();
     void        syncColumns( const Plan& Next );
     void        buildTabBar( int Index );
-    void        fillTabMenu( QMenu* Menu, int Index );
     bool        previewOpen() const;
     void        bindPreview( CQuickView* View );
     static CViewT* view( const CmpPanel* Panel );

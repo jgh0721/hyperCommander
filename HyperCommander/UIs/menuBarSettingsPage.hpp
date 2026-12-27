@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/tabs/tabSettings.hpp"
 #include "UniqueLibs/userMenu.hpp"
 #include "commandSelector.hpp"
 #include <fmwidgets/Card.h>
@@ -7,6 +8,12 @@
 #include <memory>
 
 namespace hc::ui {
+inline QSet<QString> MenuSections()
+{
+    QSet<QString> Result{"plugins", "automation"};
+    for (const auto& Name : hc::tabs::MenuSections()) Result.insert(Name);
+    return Result;
+}
 class MenuBarSettingsPage final : public QWidget {
 public:
     explicit MenuBarSettingsPage(QWidget* Parent = nullptr) : QWidget(Parent) {
@@ -64,7 +71,7 @@ public:
         editable_ = Import(exists_ ? original_ : defaults()); base_ = Document();
     }
     bool Import(const QByteArray& Data) {
-        const auto D = MenuDefinition::Parse(Data, command_->Commands(), {"plugins", "automation"});
+        const auto D = MenuDefinition::Parse(Data, command_->Commands(), MenuSections());
         if (!D.error_.isEmpty()) { status_->setText(tr("메뉴 형식 오류: %1").arg(D.error_)); return false; }
         loading_ = true; tree_->clear();
         std::function<void(QTreeWidgetItem*, const QJsonArray&)> Fill = [&](QTreeWidgetItem* Parent, const QJsonArray& Items) {
@@ -90,7 +97,7 @@ public:
     bool Dirty() const { return editable_ && Document() != base_; }
     bool Validate() {
         if (!editable_) return !Dirty();
-        const auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), {"plugins", "automation"});
+        const auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), MenuSections());
         status_->setText(D.error_.isEmpty() ? D.issues_.isEmpty() ? tr("메뉴 구성을 확인했습니다. 적용 전 미리보기입니다.") : D.issues_.join("\n") : tr("메뉴 형식 오류: %1").arg(D.error_));
         return D.error_.isEmpty();
     }
@@ -143,7 +150,7 @@ private:
     }
     void updatePreview() {
         if (!preview_ || !status_) return; preview_->clear(); qDeleteAll(preview_->findChildren<QMenu*>(QString{}, Qt::FindDirectChildrenOnly));
-        auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), {"plugins", "automation"});
+        auto D = MenuDefinition::Parse(Bytes(), command_->Commands(), MenuSections());
         if (!D.error_.isEmpty()) { status_->setText(tr("메뉴 형식 오류: %1").arg(D.error_)); return; }
         D.TranslateDefaultLabels(QJsonDocument::fromJson(defaults()).object()["menus"].toArray());
         std::function<void(QMenu*, const QList<MenuNode>&)> Fill = [&](QMenu* Menu, const QList<MenuNode>& Nodes) {

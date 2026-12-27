@@ -186,6 +186,7 @@ bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& 
             if (!Focus) return false;
         }
         if (bridge_ && Id == "hc.panel.toggleSolo" && bridge_->PressSoloKey(Modified)) return true;
+        if (bridge_ && (Id == "hc.tab.next" || Id == "hc.tab.previous") && bridge_->StepTab(Id == "hc.tab.next" ? 1 : -1)) return true;
         if (bridge_ && bridge_->ExecuteCommand(Id, CursorIndex)) return true;
         return InvokeCommand( Id, CursorIndex );
     });

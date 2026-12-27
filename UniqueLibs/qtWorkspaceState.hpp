@@ -9,6 +9,13 @@
 #include "commonLibs/storage/storage.hpp"
 
 namespace hc::workspace {
+// 탭 잠금. Closed: 폴더 고정(다른 폴더로 가면 새 탭에서 연다), Open: 이동 허용(탭을 떠나면 잠근 폴더로 돌아온다).
+enum class TabLockKind { None, Closed, Open };
+struct TabLock {
+    TabLockKind kind_ = TabLockKind::None;
+    storage::Locator location_;
+    QString provider_, nativeRoot_, focus_;
+};
 struct TabState {
     QString id_;
     storage::Locator location_;
@@ -20,7 +27,12 @@ struct TabState {
     QVector<storage::Locator> history_;
     QJsonObject historyConnections_;
     int historyIndex_ = -1;
+    // 사용자가 붙인 이름과 색(1..MaxTabColor). 비었거나 0이면 폴더 이름을 그대로 쓴다.
+    QString name_;
+    int color_ = 0;
+    TabLock lock_;
 };
+inline constexpr int MaxTabColor = 6, MaxTabName = 200;
 struct PaneState {
     QVector<TabState> tabs_;
     int active_ = 0;
@@ -53,6 +65,12 @@ QString SelectionKey(const storage::EntrySnapshot& Entry);
 QJsonObject MergeView(const QJsonObject& Parent, const QJsonObject& Override);
 Loaded Decode(const QByteArray& Bytes);
 QByteArray Encode(const State& Value);
+// 탭 하나. 작업공간과 탭 묶음이 같은 형식을 쓴다. 이름과 색과 잠금은 있을 때만 적는다.
+QJsonObject EncodeTab(const TabState& Tab);
+// 이름, 색, 잠금은 형식이 달라도 탭을 버리지 않고 그 값만 버린다.
+std::optional<TabState> DecodeTab(const QJsonObject& Object, QString* Error = nullptr);
+// 대소문자, 끝의 구분자, 슬래시 방향만 다른 로컬·SMB 위치는 같은 곳으로 본다.
+bool SamePlace(const storage::Locator& A, const storage::Locator& B);
 Loaded Load(hc::settings::JsonStore& Settings);
 bool Save(hc::settings::JsonStore& Settings, Loaded& Previous, const State& Value);
 

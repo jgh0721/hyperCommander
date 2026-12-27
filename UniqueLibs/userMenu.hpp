@@ -198,6 +198,7 @@ private:
                 if (Node.separator_) { Menu->addSeparator(); continue; }
                 if (!Node.section_.isEmpty()) {
                     if (auto* Section = sections_.value(Node.section_).data()) {
+                        if (!Node.label_.isEmpty()) Section->setTitle(Node.label_);
                         Menu->addMenu(Section); SetMenuIcon(Section->menuAction(), MenuIconKeyForSection(Node.section_));
                     }
                     continue;

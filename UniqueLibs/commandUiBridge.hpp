@@ -22,6 +22,7 @@ class QtViewerHost;
 class CQuickView;
 class QuickVideo;
 class CSoloMode;
+class CTabManager;
 class QAction;
 class QJsonArray;
 class QVBoxLayout;
@@ -66,6 +67,8 @@ public:
     hc::storage::Result<QStringList> CompareArguments(const QModelIndex& Index = {});
     // 단독 전환 키. 같은 명령이라도 F11 처럼 혼자 누르는 키는 미리 보기에서 전체 화면 키가 된다.
     bool PressSoloKey(bool Modified);
+    // Ctrl+Tab. 전환 창이 맡았으면 true.
+    bool StepTab(int Delta);
     bool ExecuteCommand(const QString& Id, const QModelIndex& Index = {});
     void OpenRegistryImport(CFSModel* Model, const QModelIndex& Index);
     void OpenRegistrySourceEditor(const QString& Path);
@@ -161,6 +164,8 @@ private:
     void createActions();
     void createCommandUi();
     CSoloMode* solo() const;
+    CTabManager* tabs() const;
+    void refreshTabCommands();
     void refreshActionState();
     // 제출 단계의 실패는 진행 창이 없으므로 여기서 알린다.
     void submitFileInvocation(hc::commands::CommandInvocation Invocation, const QString& Id);

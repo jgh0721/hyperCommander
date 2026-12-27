@@ -97,8 +97,6 @@ SoloSettingsPage::SoloSettingsPage( QWidget* Parent ) : QWidget( Parent )
     };
 
     auto* Switching = AddCard( Columns, 0, tr( "전환" ) );
-    doubleClick_ = Toggle( "hc.settings.solo.tabDoubleClick" );
-    AddRow( Switching, tr( "탭을 두 번 누르면 단독 모드 전환" ), doubleClick_ );
     remember_ = Toggle( "hc.settings.solo.rememberState" );
     AddRow( Switching, tr( "다시 시작할 때 마지막 상태로 열기" ), remember_ );
     AddHint( Switching, tr( "단독 모드였는지, 어느 패널이었는지, 나눔 비율을 함께 기억합니다." ) );
@@ -139,7 +137,7 @@ SoloSettingsPage::SoloSettingsPage( QWidget* Parent ) : QWidget( Parent )
         targets_.emplace_back( Target, Check );
     }
     // 설정 찾기에서 다른 말로도 나오게 한다.
-    doubleClick_->setProperty( "hc.settings.aliases", QStringList{ "solo", tr( "한쪽만" ), tr( "패널 하나" ), "F11" } );
+    remember_->setProperty( "hc.settings.aliases", QStringList{ "solo", tr( "한쪽만" ), tr( "패널 하나" ), "F11" } );
     placement_->setProperty( "hc.settings.aliases", QStringList{ "solo", "quick view", tr( "전체 화면" ) } );
     Load( {} );
 }
@@ -150,7 +148,6 @@ void SoloSettingsPage::Load( const QJsonObject& General )
     const auto Saved = General.value( "solo" ).toObject();
     writable_ = Saved.value( "version" ).toInt( 1 ) == 1;
     const auto Values = hc::solo::ReadSettings( General );
-    doubleClick_->setChecked( Values.tabDoubleClick_ );
     remember_->setChecked( Values.rememberState_ );
     columns_->setCurrentIndex( columns_->findData( Values.wideColumns_ ? "wide" : "same" ) );
     placement_->setCurrentIndex( placement_->findData( Values.previewBeside_ ? "beside" : "full" ) );
@@ -165,7 +162,6 @@ void SoloSettingsPage::Store( QJsonObject& General ) const
     if( !writable_ ) return;
     auto Values = General.value( "solo" ).toObject();
     Values["version"] = 1;
-    Values["tabDoubleClick"] = doubleClick_->isChecked();
     Values["rememberState"] = remember_->isChecked();
     Values["columns"] = columns_->currentData().toString();
     Values["quickPlacement"] = placement_->currentData().toString();

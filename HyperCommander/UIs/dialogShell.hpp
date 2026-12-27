@@ -41,6 +41,8 @@ public:
     fm::ui::Button* CancelButton() const { return cancel_; }
     void SetTitle(const QString& Text);
     void SetSummary(const QString& Text);
+    // 머리의 그림을 메뉴 그림 키로 정한다(fmstyle/MenuIcons.h).
+    void SetIconKey(const QString& Key);
     void SetMessage(const QString& Text, bool Error = false);
     void SetAcceptEnabled(bool Enabled);
     void SetInitialInput(QLineEdit* Input);

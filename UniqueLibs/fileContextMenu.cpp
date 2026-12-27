@@ -242,6 +242,10 @@ namespace hc::ui
         // 기본 동작: Enter가 실제로 하는 일(5.1절). 굵게 표시하며 차단 해제는 기본 동작이 되지 않는다.
         defaultAction_ = addCommand(this, "hc.navigate.open", result_.default_.label_, 'O', icon(result_.default_.icon_, Tone::Normal), {}, {}, nullptr,
             QObject::tr("Enter와 같습니다."));
+        if (target_.totalCount_ == 1 && target_.items_.size() == 1 && target_.items_.front().directory_) {
+            addCommand(this, "hc.tab.openFolder", QObject::tr("새 탭에서 열기"), 'W', {});
+            addCommand(this, "hc.tab.openFolderOther", QObject::tr("반대 패널의 새 탭에서 열기"), 'B', {});
+        }
         if (defaultAction_) setDefaultAction(defaultAction_);
         section_ = addSection(QObject::tr("제안")); section_->setObjectName("hc.fileContext.suggestions");
         placeholder_ = addAction(icon(Icon::Clock, Tone::Muted), QObject::tr("추가 제안 확인 중…"));

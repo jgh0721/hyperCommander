@@ -91,6 +91,43 @@ DECLARE_CMD( BuiltInCMD_Tab_MoveToRight, QObject::tr( "탭" ), "hc.tab.moveToRig
              Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier | Qt::Key_Period, QObject::tr( "현재 탭을 오른쪽 패널로 이동" ) );
 DECLARE_CMD( BuiltInCMD_Tab_Close,                QObject::tr( "탭" ),     "hc.tab.close",
              Qt::ControlModifier | Qt::Key_W,                           QObject::tr( "탭 닫기" ) );
+// 탭 관리. 새 기본 키는 네 개뿐이고 나머지는 탭 메뉴( Ctrl+F10 )의 글자 키로 쓴다.
+DECLARE_CMD( BuiltInCMD_Tab_Menu,                 QObject::tr( "탭" ),     "hc.tab.menu",
+             Qt::ControlModifier | Qt::Key_F10,                         QObject::tr( "탭 메뉴 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_List,                 QObject::tr( "탭" ),     "hc.tab.list",
+             Qt::ControlModifier | Qt::AltModifier | Qt::Key_L,         QObject::tr( "탭 목록" ) );
+DECLARE_CMD( BuiltInCMD_Tab_Reopen,               QObject::tr( "탭" ),     "hc.tab.reopen",
+             Qt::ControlModifier | Qt::AltModifier | Qt::Key_W,         QObject::tr( "닫은 탭 다시 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_OpenFolder,           QObject::tr( "탭" ),     "hc.tab.openFolder",
+             Qt::ControlModifier | Qt::Key_Up,                          QObject::tr( "커서의 폴더를 새 탭에서 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_OpenFolderOther,      QObject::tr( "탭" ),     "hc.tab.openFolderOther",
+             Qt::Key_unknown,                                           QObject::tr( "커서의 폴더를 반대 패널의 새 탭에서 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_OpenParent,           QObject::tr( "탭" ),     "hc.tab.openParent",
+             Qt::Key_unknown,                                           QObject::tr( "상위 폴더를 새 탭으로 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_MoveToOther,          QObject::tr( "탭" ),     "hc.tab.moveToOther",
+             Qt::Key_unknown,                                           QObject::tr( "현재 탭을 반대 패널로 이동" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CopyToOther,          QObject::tr( "탭" ),     "hc.tab.copyToOther",
+             Qt::Key_unknown,                                           QObject::tr( "현재 탭을 반대 패널에 복사" ) );
+DECLARE_CMD( BuiltInCMD_Tab_Rename,               QObject::tr( "탭" ),     "hc.tab.rename",
+             Qt::Key_unknown,                                           QObject::tr( "탭 이름 바꾸기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_Lock,                 QObject::tr( "탭" ),     "hc.tab.lock",
+             Qt::Key_unknown,                                           QObject::tr( "탭 잠금 전환" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CloseOthers,          QObject::tr( "탭" ),     "hc.tab.closeOthers",
+             Qt::Key_unknown,                                           QObject::tr( "다른 탭 모두 닫기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CloseLeft,            QObject::tr( "탭" ),     "hc.tab.closeLeft",
+             Qt::Key_unknown,                                           QObject::tr( "왼쪽 탭 모두 닫기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CloseRight,           QObject::tr( "탭" ),     "hc.tab.closeRight",
+             Qt::Key_unknown,                                           QObject::tr( "오른쪽 탭 모두 닫기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CloseSame,            QObject::tr( "탭" ),     "hc.tab.closeSame",
+             Qt::Key_unknown,                                           QObject::tr( "같은 위치의 탭 정리" ) );
+DECLARE_CMD( BuiltInCMD_Tab_CloseOthersBoth,      QObject::tr( "탭" ),     "hc.tab.closeOthersBoth",
+             Qt::Key_unknown,                                           QObject::tr( "양쪽 패널의 다른 탭 모두 닫기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_SaveGroup,            QObject::tr( "탭" ),     "hc.tab.saveGroup",
+             Qt::Key_unknown,                                           QObject::tr( "지금 탭을 묶음으로 저장" ) );
+DECLARE_CMD( BuiltInCMD_Tab_Groups,               QObject::tr( "탭" ),     "hc.tab.groups",
+             Qt::Key_unknown,                                           QObject::tr( "탭 묶음 관리" ) );
+DECLARE_CMD( BuiltInCMD_Tab_Settings,             QObject::tr( "탭" ),     "hc.tab.settings",
+             Qt::Key_unknown,                                           QObject::tr( "탭 설정" ) );
 
 DECLARE_CMD( BuiltInCMD_Src_QuickView,            QObject::tr( "원본" ),    "hc.viewer.quick",
              Qt::ControlModifier | Qt::Key_Q,                           QObject::tr( "빠른 보기 창" ) );
@@ -593,6 +630,24 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Tab_MoveToLeft,
     BuiltInCMD_Tab_MoveToRight,
     BuiltInCMD_Tab_Close,
+    BuiltInCMD_Tab_Menu,
+    BuiltInCMD_Tab_List,
+    BuiltInCMD_Tab_Reopen,
+    BuiltInCMD_Tab_OpenFolder,
+    BuiltInCMD_Tab_OpenFolderOther,
+    BuiltInCMD_Tab_OpenParent,
+    BuiltInCMD_Tab_MoveToOther,
+    BuiltInCMD_Tab_CopyToOther,
+    BuiltInCMD_Tab_Rename,
+    BuiltInCMD_Tab_Lock,
+    BuiltInCMD_Tab_CloseOthers,
+    BuiltInCMD_Tab_CloseLeft,
+    BuiltInCMD_Tab_CloseRight,
+    BuiltInCMD_Tab_CloseSame,
+    BuiltInCMD_Tab_CloseOthersBoth,
+    BuiltInCMD_Tab_SaveGroup,
+    BuiltInCMD_Tab_Groups,
+    BuiltInCMD_Tab_Settings,
 
     BuiltInCMD_Src_QuickView,
 
@@ -1643,11 +1698,34 @@ namespace hc::defaults
     inline QJsonObject Solo()
     {
         return { { "version", 1 },
-                 { "tabDoubleClick",          true },
                  { "rememberState",           true },
                  { "columns",                 "wide" },
                  { "quickPlacement",          "full" },
                  { "autoOpen",                QJsonArray{} } };
+    }
+    // 탭 관리. afterClose: 닫은 뒤 고를 탭, order: Ctrl+Tab 순서, lockedNavigate: 폴더 고정 탭에서 다른 폴더로 갈 때,
+    // lockedClose: 잠긴 탭을 Ctrl+W 나 가운데 단추로 닫을 때. 새 탭 위치는 general.newTabPosition 에 그대로 둔다.
+    inline QHash<QString, QStringList> TabChoices()
+    {
+        return { { "afterClose", { "previous", "right", "left" } }, { "order", { "position", "recent" } },
+                 { "lockedNavigate", { "newTab", "reuse" } }, { "lockedClose", { "notify", "close" } },
+                 { "doubleClick", { "solo", "close", "rename", "lock", "none" } }, { "middleClick", { "close", "duplicate", "none" } },
+                 { "emptyDoubleClick", { "newTab", "none" } } };
+    }
+    inline constexpr int MaxClosedTabs = 50;
+    inline QJsonObject Tabs()
+    {
+        return { { "version", 1 },
+                 { "afterClose",              "previous" },
+                 { "openExisting",            false },
+                 { "closedCount",             20 },
+                 { "order",                   "position" },
+                 { "switcher",                true },
+                 { "lockedNavigate",          "newTab" },
+                 { "lockedClose",             "notify" },
+                 { "doubleClick",             "solo" },
+                 { "middleClick",             "close" },
+                 { "emptyDoubleClick",        "newTab" } };
     }
     inline QJsonObject Thumbnails()
     {
@@ -1769,6 +1847,7 @@ namespace hc::defaults
                  { "functionCaptions",        QJsonArray{} },
                  { "filePanel",               FilePanel() },
                  { "solo",                    Solo() },
+                 { "tabs",                    Tabs() },
                  { "thumbnails",              Thumbnails() },
                  { "audioPreview",            AudioPreview() },
                  { "videoPlayer",             VideoPlayer() },
@@ -1843,6 +1922,7 @@ namespace hc::defaults
                                 { "dopusViewer",             QJsonArray{} } } },
                  { "columns",                 QJsonObject{} },
                  { "automation",              QJsonObject{ { "version", 2 }, { "scripts", QJsonArray{} } } },
+                 { "tabGroups",               QJsonObject{ { "version", 1 }, { "items", QJsonArray{} } } },
                  { "options",                 Options( ExistingInstallation ) } };
     }
     // File locations and compatibility recovery values are product policy as well.
@@ -2498,22 +2578,133 @@ namespace hc::defaults
             "        {\n"
             "          \"id\": \"newtab\",\n"
             "          \"command\": \"hc.tab.new\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "새 탭") "\"\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "새 탭(&T)") "\"\n"
             "        },\n"
             "        {\n"
-            "          \"id\": \"closetab\",\n"
-            "          \"command\": \"hc.tab.close\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 닫기") "\"\n"
+            "          \"id\": \"tab-parent\",\n"
+            "          \"command\": \"hc.tab.openParent\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "상위 폴더를 새 탭으로(&P)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-folder\",\n"
+            "          \"command\": \"hc.tab.openFolder\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "선택한 폴더를 새 탭으로(&W)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
             "        },\n"
             "        {\n"
             "          \"id\": \"prevtab\",\n"
             "          \"command\": \"hc.tab.previous\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "이전 탭") "\"\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "이전 탭(&B)") "\"\n"
             "        },\n"
             "        {\n"
             "          \"id\": \"nexttab\",\n"
             "          \"command\": \"hc.tab.next\",\n"
-            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "다음 탭") "\"\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "다음 탭(&F)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-list\",\n"
+            "          \"command\": \"hc.tab.list\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 목록(&I)…") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-menu\",\n"
+            "          \"command\": \"hc.tab.menu\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 메뉴 열기(&K)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-move\",\n"
+            "          \"command\": \"hc.tab.moveToOther\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "반대 패널로 이동(&M)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-copy\",\n"
+            "          \"command\": \"hc.tab.copyToOther\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "반대 패널에 복사(&Y)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-rename\",\n"
+            "          \"command\": \"hc.tab.rename\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "이름 바꾸기(&N)…") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-color\",\n"
+            "          \"section\": \"tabColor\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "색(&O)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-lock\",\n"
+            "          \"section\": \"tabLock\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "잠금(&L)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"closetab\",\n"
+            "          \"command\": \"hc.tab.close\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 닫기(&C)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-close-many\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "여러 탭 닫기(&E)") "\",\n"
+            "          \"items\": [\n"
+            "            {\n"
+            "              \"id\": \"tab-close-others\",\n"
+            "              \"command\": \"hc.tab.closeOthers\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "다른 탭 모두 닫기(&A)") "\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"id\": \"tab-close-left\",\n"
+            "              \"command\": \"hc.tab.closeLeft\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "왼쪽 탭 모두 닫기(&F)") "\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"id\": \"tab-close-right\",\n"
+            "              \"command\": \"hc.tab.closeRight\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "오른쪽 탭 모두 닫기(&R)") "\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"id\": \"tab-close-same\",\n"
+            "              \"command\": \"hc.tab.closeSame\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "같은 위치의 탭 정리(&X)") "\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"type\": \"separator\"\n"
+            "            },\n"
+            "            {\n"
+            "              \"id\": \"tab-close-both\",\n"
+            "              \"command\": \"hc.tab.closeOthersBoth\",\n"
+            "              \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "양쪽 패널의 다른 탭 모두 닫기(&B)") "\"\n"
+            "            }\n"
+            "          ]\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-reopen\",\n"
+            "          \"command\": \"hc.tab.reopen\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "닫은 탭 다시 열기(&Z)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-recent\",\n"
+            "          \"section\": \"tabRecent\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "최근에 닫은 탭(&R)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"type\": \"separator\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-groups\",\n"
+            "          \"section\": \"tabGroups\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 묶음(&G)") "\"\n"
+            "        },\n"
+            "        {\n"
+            "          \"id\": \"tab-settings\",\n"
+            "          \"command\": \"hc.tab.settings\",\n"
+            "          \"label\": \"" QT_TRANSLATE_NOOP("UserMenu", "탭 설정(&S)…") "\"\n"
             "        }\n"
             "      ]\n"
             "    },\n"

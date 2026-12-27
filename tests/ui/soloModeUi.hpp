@@ -288,9 +288,9 @@ inline void SoloPanelsUi( QMainUI* Main )
     emit Tabs->tabBarDoubleClicked( 0 );
     QTRY_VERIFY( !Solo->Active() );
     auto General = hc::settings::AppSettings().Read( hc::settings::Section::General ).toObject();
-    auto Values = hc::defaults::Solo();
-    Values["tabDoubleClick"] = false;
-    General["solo"] = Values;
+    auto Values = hc::defaults::Tabs();
+    Values["doubleClick"] = "none";
+    General["tabs"] = Values;
     QVERIFY( hc::settings::AppSettings().Put( hc::settings::Section::General, General ) );
     emit Tabs->tabBarDoubleClicked( 0 );
     QTest::qWait( 50 );

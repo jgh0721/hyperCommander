@@ -117,37 +117,6 @@ void CSoloMode::buildTabBar( int Index )
     connect( Bar, &CSoloTabBar::fileDrag, this, [this, Panel]( QEvent* Event, QWidget* At ) { panel( 1 - indexOf( Panel ) )->FileDragEvent( Event, At ); } );
     connect( Panel, &CmpPanel::sig_NotifyCurrentDirectory, this, &CSoloMode::syncTabBars );
     connect( Panel, &CmpPanel::sigFileRevealed, this, [this, Panel] { if( IsHidden( Panel ) ) emit panelRequested( indexOf( Panel ) ); } );
-    connect( Strip->tabBar(), &QTabBar::tabBarDoubleClicked, this, [this, Panel]( int Tab ) {
-        if( Tab < 0 || !hc::solo::CurrentSettings().tabDoubleClick_ ) return;
-        if( active_ ) ShowBoth(); else ShowOnly( indexOf( Panel ) );
-    } );
-    Strip->tabBar()->setContextMenuPolicy( Qt::CustomContextMenu );
-    connect( Strip->tabBar(), &QWidget::customContextMenuRequested, this, [this, Panel, Tabs = Strip->tabBar()]( const QPoint& At ) {
-        if( Tabs->tabAt( At ) < 0 ) return;
-        auto* Menu = new fm::ui::Menu( Tabs );
-        Menu->setObjectName( "hc.tabMenu" );
-        Menu->setAttribute( Qt::WA_DeleteOnClose );
-        fillTabMenu( Menu, indexOf( Panel ) );
-        Menu->popup( Tabs->mapToGlobal( At ) );
-    } );
-}
-
-void CSoloMode::fillTabMenu( QMenu* Menu, int Index )
-{
-    const auto Add = [&]( const QString& Text, const QString& Key, const char* Icon, auto Run ) {
-        auto* Action = Menu->addAction( Key.isEmpty() ? Text : Text + '\t' + Key );
-        hc::ui::SetMenuIcon( Action, Icon );
-        connect( Action, &QAction::triggered, this, Run );
-    };
-    const auto Key = KeyText( "hc.panel.toggleSolo" );
-    if( active_ ) Add( tr( "양쪽 보기" ), Key, "twopanel", [this] { ShowBoth(); } );
-    else Add( tr( "이 패널만 보기" ), Key, "solo", [this, Index] { ShowOnly( Index ); } );
-    Add( tr( "반대 패널만 보기" ), {}, "", [this, Index] { ShowOnly( 1 - Index ); } );
-    if( const auto* Quick = qobject_cast<CQuickView*>( view( panel( Index ) ) ); Quick && Quick->OptionsMenu() )
-    {
-        Menu->addSeparator();
-        Menu->addAction( tr( "보기 방식" ) )->setMenu( Quick->OptionsMenu() );
-    }
 }
 
 bool CSoloMode::previewOpen() const

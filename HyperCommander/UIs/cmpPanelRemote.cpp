@@ -413,7 +413,9 @@ QString CmpPanel::PlaceText() const
 QString CmpPanel::TitleText() const
 {
     const int Index = CurrentTabIndex();
-    const auto Name = Index >= 0 ? ui.tabWidget->tabText(Index) : QString();
+    // 붙인 이름은 터미널과 원격 폴더에서도 탭의 이름이다.
+    if (const auto State = vecTabStates.value(Index); State && !State->workspace_.name_.isEmpty()) return State->workspace_.name_;
+    const auto Name = Index >= 0 ? tabCaption(Index) : QString();
     if (!Name.isEmpty() && !Terminal() && (SystemView(Index) || RegistryView(Index) || EnvironmentView(Index) || !RemotePanel::IsRemote(CurrentPath()))) return Name;
     return PlaceText();
 }

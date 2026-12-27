@@ -6,6 +6,7 @@
 #include "UniqueLibs/qtWorkspaceState.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/qtDirectoryTracker.hpp"
+#include "UniqueLibs/tabs/tabGroups.hpp"
 
 using namespace hc::workspace;
 class WorkspaceTests : public QObject {
@@ -24,6 +25,19 @@ private:
         return Value;
     }
 private slots:
+    void tabGroups()
+    {
+        using hc::tabs::Group;
+        hc::workspace::TabState Tab; Tab.id_ = "one"; Tab.location_ = {hc::storage::LocatorKind::Local, "C:\\Synthetic"}; Tab.name_ = QStringLiteral("초안"); Tab.color_ = 3;
+        Tab.lock_ = {hc::workspace::TabLockKind::Open, {hc::storage::LocatorKind::Local, "C:\\Synthetic"}};
+        const Group Value{QStringLiteral("월말 보고"), {Tab}, {Tab, Tab}, true};
+        const auto Read = hc::tabs::ReadGroups({{"version", 1}, {"items", QJsonArray{hc::tabs::EncodeGroup(Value), QJsonObject{{"name", "empty"}}, QJsonObject{{"name", ""}, {"left", QJsonArray{}}}}}});
+        QCOMPARE(Read.size(), 1); QCOMPARE(Read[0].name_, Value.name_); QVERIFY(Read[0].replace_);
+        QCOMPARE(Read[0].left_.size(), 1); QCOMPARE(Read[0].right_.size(), 2);
+        QCOMPARE(Read[0].left_[0].name_, Tab.name_); QCOMPARE(Read[0].left_[0].color_, 3); QCOMPARE(Read[0].left_[0].lock_.kind_, hc::workspace::TabLockKind::Open);
+        QVERIFY(Read[0].left_[0].location_ == Tab.location_);
+        QVERIFY(hc::tabs::ReadGroups({{"version", 2}, {"items", QJsonArray{hc::tabs::EncodeGroup(Value)}}}).isEmpty());
+    }
     void remoteLocations()
     {
         namespace R = hc::remote::panel;

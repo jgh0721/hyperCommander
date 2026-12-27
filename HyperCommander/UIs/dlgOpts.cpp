@@ -28,6 +28,7 @@
 #include "fontSettingsPage.hpp"
 #include "keyboardSettingsPage.hpp"
 #include "soloSettingsPage.hpp"
+#include "tabSettingsPage.hpp"
 #include "soloMode.hpp"
 #include "osIntegrationSettings.hpp"
 #include "settingsSearch.hpp"
@@ -214,6 +215,10 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     auto* SizeBody = new QWidget; auto* SizeRows = new QVBoxLayout(SizeBody); SizeScroll->setWidget(SizeBody); SizeRows->setSpacing(12);
     auto* IconScroll = new QScrollArea(PanelTabs); IconScroll->setWidgetResizable(true);
     IconScroll->setFrameShape(QFrame::NoFrame); PanelTabs->addTab(IconScroll, tr("아이콘"));
+    auto* TabScroll = new QScrollArea(PanelTabs); TabScroll->setWidgetResizable(true); TabScroll->setObjectName("hc.settings.filePanelTabPage");
+    TabScroll->setFrameShape(QFrame::NoFrame); PanelTabs->addTab(TabScroll, tr("탭"));
+    tabSettings_ = new hc::ui::TabSettingsPage; TabScroll->setWidget(tabSettings_);
+    connect(tabSettings_, &hc::ui::TabSettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
     auto* SoloScroll = new QScrollArea(PanelTabs); SoloScroll->setWidgetResizable(true); SoloScroll->setObjectName("hc.settings.filePanelSolo");
     SoloScroll->setFrameShape(QFrame::NoFrame); PanelTabs->addTab(SoloScroll, tr("단독 모드"));
     soloSettings_ = new hc::ui::SoloSettingsPage; SoloScroll->setWidget(soloSettings_);
@@ -462,6 +467,7 @@ void QMainOpts::LoadSettings()
     }
     findChild<QPushButton*>("hc.settings.tags.clear")->setChecked(false);
     soloSettings_->Load(General);
+    tabSettings_->Load(General);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
     filePanelSupported_ = !Panel.contains("version") || Panel.value("version") == QJsonValue(1);
@@ -531,7 +537,6 @@ void QMainOpts::LoadSettings()
     findChild<QCheckBox*>("hc.settings.closeToTray")->setChecked(General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool()));
     auto* UpdateInterval = findChild<QComboBox*>("hc.settings.updateCheckInterval");
     UpdateInterval->setCurrentIndex(UpdateInterval->findData(hc::settings::UpdateCheckIntervalDays(General["update"].toObject())));
-    findChild<QComboBox*>("hc.settings.newTabPosition")->setCurrentIndex(qMax(0, QStringList{"last", "right", "left", "first"}.indexOf(General["newTabPosition"].toString(hc::defaults::DefaultValue("general/newTabPosition").toString()))));
     fontSettings_->Load(Appearance["fonts"].toObject(), General);
 
 
@@ -602,6 +607,10 @@ void QMainOpts::ShowSearchPage(const QString& Page)
     if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
     else if (Page == "connections") search_->SelectPage(connections_);
     else if (Page == "theme") search_->SelectPage(themeSettings_);
+    else if (Page == "tabs") {
+        search_->SelectPage(ui.pgDisplay);
+        findChild<QTabWidget*>("hc.settings.filePanelTabs")->setCurrentWidget(findChild<QScrollArea*>("hc.settings.filePanelTabPage"));
+    }
 }
 
 void QMainOpts::ShowListSettingsPage(const QUuid& FlatProfile)
@@ -799,6 +808,7 @@ bool QMainOpts::SaveSettings()
         General["filePanel"] = Panel;
     }
     soloSettings_->Store(General);
+    tabSettings_->Store(General);
     if (keyboardSettings_ && !keyboardSettings_->SaveFunctions(General)) return false;
     if (themeModeEdited_) General["themeMode"] = QStringList{"light", "dark", "system"}.value(findChild<QComboBox*>("hc.settings.theme")->currentIndex(), "light");
     General["darkTitleBar"] = findChild<QCheckBox*>("hc.settings.darkTitle")->isChecked();
@@ -812,7 +822,6 @@ bool QMainOpts::SaveSettings()
     const int UpdateDays = findChild<QComboBox*>("hc.settings.updateCheckInterval")->currentData().toInt();
     Update["checkIntervalDays"] = UpdateDays; Update["automaticCheck"] = UpdateDays != 0;
     General["update"] = Update;
-    General["newTabPosition"] = QStringList{"last", "right", "left", "first"}.value(findChild<QComboBox*>("hc.settings.newTabPosition")->currentIndex(), "last");
     fontSettings_->StoreGeneral(General);
     General["thumbnails"] = thumbnailSettings_->Save();
     General["audioPreview"] = audioSettings_->Save(General.value("audioPreview").toObject());
@@ -1349,9 +1358,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     UpdateInterval->setAccessibleName(tr("업데이트 점검 주기"));
     UpdateInterval->setToolTip(tr("선택한 주기가 지나면 실행 중 새 버전을 확인합니다. ‘안함’이어도 정보창에서 직접 확인할 수 있습니다."));
     StartupForm->addRow(tr("업데이트 점검 주기(&U)"), UpdateInterval);
-    // The new-tab position belongs to the same "시작과 창" card on the board.
     auto* Tabs = Startup; auto* TabForm = StartupForm;
-    auto* TabPosition = new QComboBox(Tabs); TabPosition->setObjectName("hc.settings.newTabPosition"); TabPosition->addItems({tr("마지막"), tr("현재 탭 오른쪽"), tr("현재 탭 왼쪽"), tr("처음")}); TabForm->addRow(tr("새 탭 위치"), TabPosition);
     auto* TabNote = new QLabel(tr("보기·열 설정은 탭별로 기억합니다. 전체 기본값과 현재 탭의 예외는 ‘파일 패널’에서 구분합니다."), Tabs); TabNote->setWordWrap(true); TabForm->addRow(TabNote);
     aliases_ = new hc::ui::OsIntegrationSettings(GeneralBody, Backend);
     GeneralGrid->addWidget(aliases_, 1, 0, 1, 2);
@@ -1372,7 +1379,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     auto* One = new fm::filelist::RecordPreview(PreviewCard); auto* Two = new fm::filelist::RecordPreview(PreviewCard); One->setObjectName("hc.settings.oneLinePreview"); Two->setObjectName("hc.settings.twoLinePreview");
     const QList<fm::filelist::RecordPreview::Row> PreviewFiles{{"Projects", tr("폴더")}, {tr("긴 파일 이름과 확장자를 보존하는 자료.tar.gz"), "7.2 MB", true}, {"MainWindow.cpp", "24.1 KB", false, true}};
     One->SetRows(PreviewFiles); Two->SetRows(PreviewFiles); PreviewRows->addWidget(One); PreviewRows->addWidget(Two); PreviewRows->addStretch();
-    auto* Header = new fm::ui::DialogHeader(ui.pgDisplay); Header->setTitle(tr("파일 패널")); Header->setSubtitle(tr("목록 표시, 크기와 정렬, 아이콘, 단독 모드를 탭으로 나눕니다.")); qobject_cast<QVBoxLayout*>(ui.pgDisplay->layout())->insertWidget(0, Header);
+    auto* Header = new fm::ui::DialogHeader(ui.pgDisplay); Header->setTitle(tr("파일 패널")); Header->setSubtitle(tr("목록 표시, 크기와 정렬, 아이콘, 탭, 단독 모드를 탭으로 나눕니다.")); qobject_cast<QVBoxLayout*>(ui.pgDisplay->layout())->insertWidget(0, Header);
     // Cursor and selection inversion sit on one line above the previews.
     auto* StateCard = new QWidget(PreviewCard); auto* StateRows = new QHBoxLayout(StateCard); StateRows->setContentsMargins(0, 0, 0, 0); PreviewRows->insertWidget(0, StateCard);
     inverseCursor_ = new QCheckBox(StateCard); inverseCursor_->setObjectName("hc.settings.inverseCursor");

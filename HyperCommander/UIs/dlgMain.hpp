@@ -15,6 +15,7 @@ namespace fm::ui
 class QSHChangeNotify;
 class CTerminalPage;
 class CSoloMode;
+class CTabManager;
 namespace hc::update { class UpdateController; }
 
 class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
@@ -31,6 +32,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void                 ShowSearchSettings(const QString& Page);
     // 단독 모드(한 패널이 양쪽 패널 자리를 모두 쓴다).
     CSoloMode*           Solo() const { return solo_; }
+    CTabManager*         Tabs() const { return tabs_; }
     // 두 패널의 자리를 바꾼다. 단독 모드와 전체 화면에서는 false.
     bool                 SwapPanels();
 
@@ -114,6 +116,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     // 패널을 앞에 두고 키 입력을 옮긴다. 단독 모드에서 숨은 패널이면 먼저 보인다.
     void             activatePanel( int Index );
     void             initializeSolo();
+    void             initializeTabs();
     void             updateCommandLinePrompt(const QString& Path);
     void             refreshCommandHelp();
     void             executeCommandLine( const QString& Command, bool KeepOpen );
@@ -151,5 +154,6 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     QString               workspaceWindowWarning_;
     hc::update::UpdateController* update_ = nullptr;
     CSoloMode*                    solo_ = nullptr;
+    CTabManager*                  tabs_ = nullptr;
     bool canRestartForUpdate() const;
 };

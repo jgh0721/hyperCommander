@@ -5,6 +5,7 @@
 #include "nativePathCompletion.hpp"
 #include "commonLibs/Qt/elidedLabel.hpp"
 #include <fmstyle/Glyphs.h>
+#include <fmstyle/MenuIcons.h>
 #include <fmstyle/StylePaint.h>
 #include <fmstyle/ThemeManager.h>
 #include "UniqueLibs/renameSelection.hpp"
@@ -212,6 +213,7 @@ DialogShell::DialogShell(const QString& Title, QWidget* Parent)
 
 void DialogShell::SetTitle(const QString& Text) { setWindowTitle(Text); header_->setTitle(Text); }
 void DialogShell::SetSummary(const QString& Text) { header_->setSubtitle(Text); }
+void DialogShell::SetIconKey(const QString& Key) { header_->setProperty(fm::style::kMenuIconProperty, Key); header_->update(); }
 void DialogShell::SetMessage(const QString& Text, bool Error)
 {
     message_->SetError(Error);

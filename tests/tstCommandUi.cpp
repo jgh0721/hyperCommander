@@ -6,6 +6,7 @@
 #include "UniqueLibs/renameSelection.hpp"
 #include "UniqueLibs/navigationError.hpp"
 #include "UniqueLibs/userMenu.hpp"
+#include "UniqueLibs/tabs/tabSettings.hpp"
 #include "UniqueLibs/commandUiWidgets.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/settings/fileColorRules.hpp"
@@ -53,6 +54,41 @@ bool Write(const QString& Path, const QByteArray& Bytes)
 class CommandUiTests : public QObject {
     Q_OBJECT
 private slots:
+    void tabMenuMigration()
+    {
+        using hc::settings::Repository;
+        const auto Bytes = [](const QString& Path) { QFile File(Path); return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray{}; };
+        const auto Write = [](const QString& Path, const QByteArray& Data) { QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Data) == Data.size(); };
+        const auto Fresh = hc::defaults::MenuBarDefaults();
+        const auto Items = [](const QByteArray& Data) {
+            for (const auto& Menu : QJsonDocument::fromJson(Data).object()["menus"].toArray()) if (Menu.toObject()["id"] == "tabs") return Menu.toObject()["items"].toArray();
+            return QJsonArray{};
+        };
+        const auto Parses = [](const QByteArray& Data) { return hc::ui::MenuDefinition::Parse(Data, {}, {"plugins", "automation", "tabColor", "tabLock", "tabRecent", "tabGroups"}).error_; };
+        QCOMPARE(Parses(Fresh), QString());
+        const auto Entry = [](const char* Id, const char* Command, const QString& Label) { return QJsonObject{{"id", Id}, {"command", Command}, {"label", Label}}; };
+        const QJsonArray Stock{Entry("newtab", "hc.tab.new", QStringLiteral("새 탭")), Entry("closetab", "hc.tab.close", QStringLiteral("탭 닫기")),
+            Entry("prevtab", "hc.tab.previous", QStringLiteral("이전 탭")), Entry("nexttab", "hc.tab.next", QStringLiteral("다음 탭"))};
+        const auto File = [&](const QJsonArray& Tabs) { return QJsonDocument(QJsonObject{{"schemaVersion", 1}, {"menus", QJsonArray{QJsonObject{{"id", "tabs"}, {"label", QStringLiteral("탭(&T)")}, {"items", Tabs}}}}}).toJson(); };
+        QTemporaryDir Temp; const auto Path = hc::defaults::MenuBarFile(Temp.path());
+        {   // 고치지 않은 옛 메뉴는 새 메뉴로 바뀐다.
+            Repository Settings(Temp.path()); QVERIFY(Write(Path, File(Stock)));
+            hc::tabs::MigrateTabMenu(Path, Fresh, Settings);
+            QCOMPARE(Items(Bytes(Path)), Items(Fresh)); QCOMPARE(Parses(Bytes(Path)), QString());
+            // 한 번만 한다.
+            QVERIFY(Write(Path, File(Stock))); hc::tabs::MigrateTabMenu(Path, Fresh, Settings); QCOMPARE(Items(Bytes(Path)), Stock);
+        }
+        QTemporaryDir Other; const auto Second = hc::defaults::MenuBarFile(Other.path());
+        {   // 고친 메뉴는 순서와 이름을 두고 빠진 항목만 끝에 더한다.
+            Repository Settings(Other.path());
+            const QJsonArray Own{Entry("mine", "hc.tab.new", QStringLiteral("내 새 탭(&O)")), Entry("closetab", "hc.tab.close", QStringLiteral("탭 닫기"))};
+            QVERIFY(Write(Second, File(Own))); hc::tabs::MigrateTabMenu(Second, Fresh, Settings);
+            const auto Now = Items(Bytes(Second));
+            QVERIFY(Now.size() > Own.size()); QCOMPARE(Now[0], Own[0]); QCOMPARE(Now[1], Own[1]);
+            int New = 0; for (const auto& Item : Now) New += Item.toObject()["command"] == "hc.tab.new"; QCOMPARE(New, 1);
+            QVERIFY2(Parses(Bytes(Second)).isEmpty(), qPrintable(Parses(Bytes(Second))));
+        }
+    }
     void indexedCommandLookup_data()
     {
         QTest::addColumn<QString>("Name");
@@ -1110,7 +1146,7 @@ private slots:
     }
     void defaultResource()
     {
-        const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation"});
+        const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation", "tabColor", "tabLock", "tabRecent", "tabGroups"});
         QVERIFY2(Definition.error_.isEmpty(), qPrintable(Definition.error_)); QCOMPARE(Definition.menus_.size(), 10);
         QVERIFY(hc::defaults::MenuBarDefaults().contains("hc.tag.organize"));
     }
@@ -1140,7 +1176,7 @@ private slots:
         QCOMPARE(CommandId(Keys.value(QKeySequence("Alt+F7")[0])), "hc.search.window");
         QCOMPARE(CommandId(Keys.value(QKeySequence("Ctrl+Alt+F")[0])), "hc.search.everything");
         QCOMPARE(CommandId(Keys.value(QKeySequence("Ctrl+Alt+F12")[0])), "hc.viewer.returnFocus");
-        const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation"});
+        const auto Definition = MenuDefinition::Parse(hc::defaults::MenuBarDefaults(), {}, {"plugins", "automation", "tabColor", "tabLock", "tabRecent", "tabGroups"});
         for (const auto& Menu : Definition.menus_) {
             if (Menu.id_ != "navigate") continue;
             QStringList Items;
@@ -1161,7 +1197,7 @@ private slots:
             // A menu-bar.json written by an earlier version keeps that version's stock label.
             auto Bytes = hc::defaults::MenuBarDefaults();
             Bytes.replace(QStringLiteral("파일 색인 서비스에서 찾기").toUtf8(), Saved.toUtf8());
-            auto Definition = MenuDefinition::Parse(Bytes, {}, {"plugins", "automation"});
+            auto Definition = MenuDefinition::Parse(Bytes, {}, {"plugins", "automation", "tabColor", "tabLock", "tabRecent", "tabGroups"});
             if (!Definition.error_.isEmpty()) return QStringLiteral("error: ") + Definition.error_;
             Definition.TranslateDefaultLabels(Defaults);
             const auto Find = [&](auto&& Self, const QList<hc::ui::MenuNode>& Nodes) -> QString {
@@ -1180,7 +1216,7 @@ private slots:
     void stockSelectionMenuUpgradePreservesUserFile()
     {
         QTemporaryDir Directory; QMenuBar Bar; QAction Select("Select", &Bar), Toggle("Toggle", &Bar);
-        QMenu Plugins("Plugins", &Bar), Scripts("Automation", &Bar);
+        QMenu Plugins("Plugins", &Bar), Scripts("Automation", &Bar), Colors("Colors", &Bar), Locks("Locks", &Bar), Recent("Recent", &Bar), Groups("Groups", &Bar);
         auto Root = QJsonDocument::fromJson(hc::defaults::MenuBarDefaults()).object(); auto Menus = Root["menus"].toArray();
         for (qsizetype I = 0; I < Menus.size(); ++I) if (Menus[I].toObject()["id"] == "select") {
             auto Old = Menus[I].toObject();
@@ -1190,7 +1226,7 @@ private slots:
         Root["menus"] = Menus; const auto Bytes = QJsonDocument(Root).toJson();
         const auto Path = Directory.filePath("menu-bar.json"); QFile File(Path); QVERIFY(File.open(QIODevice::WriteOnly));
         QCOMPARE(File.write(Bytes), Bytes.size()); File.close();
-        UserMenu Menu(&Bar, Path, hc::defaults::MenuBarDefaults(), {{"hc.selection.select", &Select}, {"hc.selection.invert", &Toggle}}, {{"plugins", &Plugins}, {"automation", &Scripts}});
+        UserMenu Menu(&Bar, Path, hc::defaults::MenuBarDefaults(), {{"hc.selection.select", &Select}, {"hc.selection.invert", &Toggle}}, {{"plugins", &Plugins}, {"automation", &Scripts}, {"tabColor", &Colors}, {"tabLock", &Locks}, {"tabRecent", &Recent}, {"tabGroups", &Groups}});
         QVERIFY(Menu.Reload()); QVERIFY(Bar.findChild<QAction*>("hc.userMenu.select-items"));
         QVERIFY(File.open(QIODevice::ReadOnly)); QCOMPARE(File.readAll(), Bytes);
     }
@@ -1200,9 +1236,9 @@ private slots:
         // 하위 메뉴는 기본 노드 id, 구역은 머리 항목, 표에 없는 명령은 키를 붙이지 않는다.
         QTemporaryDir Directory; QMenuBar Bar; QAction Select("Select", &Bar), Copy("Copy", &Bar), Create("Create", &Bar);
         Copy.setIcon(fm::style::menuIcon(u"copy"));
-        QMenu Plugins("Plugins", &Bar), Scripts("Automation", &Bar);
+        QMenu Plugins("Plugins", &Bar), Scripts("Automation", &Bar), Colors("Colors", &Bar), Locks("Locks", &Bar), Recent("Recent", &Bar), Groups("Groups", &Bar);
         UserMenu Menu(&Bar, Directory.filePath("menu-bar.json"), hc::defaults::MenuBarDefaults(),
-            {{"hc.selection.select", &Select}, {"hc.file.copy", &Copy}, {"hc.archive.create", &Create}}, {{"plugins", &Plugins}, {"automation", &Scripts}});
+            {{"hc.selection.select", &Select}, {"hc.file.copy", &Copy}, {"hc.archive.create", &Create}}, {{"plugins", &Plugins}, {"automation", &Scripts}, {"tabColor", &Colors}, {"tabLock", &Locks}, {"tabRecent", &Recent}, {"tabGroups", &Groups}});
         QVERIFY(Menu.Reload());
         for (auto* Root : Bar.actions()) QVERIFY2(qobject_cast<fm::ui::Menu*>(Root->menu()), qPrintable(Root->text()));
         auto* SelectItem = Bar.findChild<QAction*>("hc.userMenu.select-items"); QVERIFY(SelectItem);
@@ -1215,6 +1251,9 @@ private slots:
         QCOMPARE(Bar.findChild<QAction*>("hc.userMenu.zip")->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("compress"));
         QCOMPARE(Plugins.menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("puzzle"));
         QCOMPARE(Scripts.menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("bolt"));
+        // 메뉴 파일에 이름을 적은 구역은 그 이름으로, 적지 않은 구역은 만든 쪽의 이름으로 보인다.
+        QCOMPARE(Colors.title(), QStringLiteral("색(&O)")); QCOMPARE(Plugins.title(), QStringLiteral("Plugins"));
+        QCOMPARE(Locks.menuAction()->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("lock"));
         // 이 실행에 없는 명령(사용할 수 없어 꺼진 항목)도 그림은 같다 — 꺼짐 색으로 그려진다
         QCOMPARE(Bar.findChild<QAction*>("hc.userMenu.edit")->property(fm::style::kMenuIconProperty).toString(), QStringLiteral("edit"));
         // 표의 키는 모두 그림이 있다

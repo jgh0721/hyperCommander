@@ -29,7 +29,6 @@ namespace hc::solo
 // 설정 › 파일 패널 › 단독 모드(general.solo). 없는 값과 잘못된 값은 기본값을 쓴다.
 struct Settings
 {
-    bool        tabDoubleClick_ = true;
     bool        rememberState_ = true;
     bool        wideColumns_ = true;
     bool        previewBeside_ = false;
@@ -47,7 +46,6 @@ inline Settings ReadSettings( const QJsonObject& General )
         return Allowed.contains( Value ) ? Value : Base.value( Key ).toString();
     };
     Settings Result;
-    Result.tabDoubleClick_ = Object.value( "tabDoubleClick" ).toBool( Base.value( "tabDoubleClick" ).toBool() );
     Result.rememberState_ = Object.value( "rememberState" ).toBool( Base.value( "rememberState" ).toBool() );
     Result.wideColumns_ = Text( "columns", { "wide", "same" } ) == "wide";
     Result.previewBeside_ = Text( "quickPlacement", { "full", "beside" } ) == "beside";
