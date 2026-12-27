@@ -239,6 +239,8 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
 {
     SavePosition();
     Cancel();
+    // 다른 창에서 바꾼 모델을 첫 쪽부터 쓰도록 이전 책의 작업을 멈춘 뒤 갱신한다.
+    if (Book) ImageUpscaleSettings::Instance().Reload();
     book_ = std::move(Book);
     if (book_) book_->private_ = readsPrivately();
     scrollClock_.invalidate(); webtoonLookahead_ = 1; direction_ = 1;

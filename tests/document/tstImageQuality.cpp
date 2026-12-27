@@ -681,6 +681,27 @@ private slots:
         for (int Try = 0; Try < 20 && !Quiet; ++Try) Quiet = Settled();
         QVERIFY(Quiet);
     }
+    void comicReloadsSavedUpscaleModel()
+    {
+        QTemporaryDir Root;
+        QVERIFY(Drawing({360, 420}).save(Root.filePath("1.png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.SetPrivate(true);
+        auto& Upscale = ImageUpscaleSettings::Instance();
+        QCOMPARE(Upscale.Options().model_, QStringLiteral("anime4k"));
+        // 설정 창처럼 파일에만 저장해 기존 리더가 가진 선택과 다르게 만든다.
+        for (const auto& Model : QStringList{"waifu2x", "anime4k"}) {
+            AppSettings Preferences;
+            Preferences.setValue("imageView/upscale/model", Model);
+            Preferences.sync();
+            QCOMPARE(Preferences.status(), QSettings::NoError);
+            QVERIFY(Upscale.Options().model_ != Model);
+            View.Load(Book.Value());
+            QCOMPARE(Upscale.Options().model_, Model);
+        }
+    }
     void upscaleSettingsAreSeparate()
     {
         auto& Settings = ImageUpscaleSettings::Instance();
