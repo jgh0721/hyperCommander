@@ -23,6 +23,7 @@
 #include <QListWidget>
 #include <QVBoxLayout>
 #include <QScreen>
+#include <io.h>
 #include <iostream>
 #include <QScrollBar>
 #include <QImageReader>
@@ -2278,7 +2279,14 @@ class ImageReadingTests : public QObject
             Zip.addFile("1.png", Png());
             Zip.close();
         }
-        QVERIFY(!Client->Enumerate(Outside.filePath("other.cbz").toStdString(), false, {}).HasValue());
+        // A name alone opens nothing. A client that can read the file itself shows it and is served.
+        const auto Other = Outside.filePath("other.cbz");
+        for (const auto& Op : {"open", "stream", "extract"}) {
+            const auto Named = hc::plugins::CallImageArchive(Endpoint, {{"op", Op}, {"path", Other}, {"ordinals", QJsonArray{"0"}}}, {});
+            QVERIFY(!Named.HasValue());
+            QCOMPARE(Named.Failure().code_, std::string("image-archive-source-denied"));
+        }
+        QVERIFY(Client->Enumerate(Other.toStdString(), false, {}).HasValue());
         auto Forged = Endpoint;
         Forged["token"] = "wrong";
         hc::storage::OperationContext Short;
@@ -3287,6 +3295,80 @@ private slots:
         QCOMPARE(First.Value().image_.pixelColor(0,0),QColor(Qt::red));
         QCOMPARE(Second.Value().image_.pixelColor(0,0),QColor(Qt::green));
         QCOMPARE(QFileInfo(Path).size(),qint64(Directory));
+        QCOMPARE(Book.Value()->listingWarning_,QString("image-recovery-partial-directory"));
+        // Said on the page the book opens at, never in a tooltip that follows the pointer.
+        ImageReadingView View;View.SetPrivate(true);View.resize(900,700);View.Load(Book.Value());View.SetMode(ImageReadingView::Single);View.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!View.IsBusy() && !View.CurrentImage().isNull(),20000);
+        const auto Notice=[&]{
+            const auto Image=View.viewport()->grab(QRect(0,0,900,60)).toImage();int Count=0;
+            for(int Y=0;Y<Image.height();++Y)for(int X=0;X<Image.width();++X)Count+=Image.pixelColor(X,Y).lightness()<70;
+            return Count>2000;
+        };
+        if(qEnvironmentVariableIsSet("HC_NOTICE_CAPTURE"))View.grab().save(qEnvironmentVariable("HC_NOTICE_CAPTURE"));
+        QVERIFY(Notice());QVERIFY(View.toolTip().isEmpty());
+        View.GoTo(1);QTRY_VERIFY_WITH_TIMEOUT(!View.IsBusy() && View.State()["presentedPage"].toInt()==1,20000);
+        QVERIFY(!Notice());QVERIFY(View.toolTip().isEmpty());
+    }
+    // A refusal or a lost connection of the archive broker says nothing about the archive.
+    void brokerFailureIsNotDamage()
+    {
+        QTemporaryDir Root;
+        QVERIFY(QDir(Root.path()).mkpath("shelf") && QDir(Root.path()).mkpath("other"));
+        const auto Shelf = Root.filePath("shelf/1.zip"), Other = Root.filePath("other/2.zip");
+        for (const auto& Path : {Shelf, Other}) {
+            QZipWriter Zip(Path);
+            Zip.addFile("1.png", Png(Qt::red));
+            Zip.addFile("2.png", Png(Qt::green));
+            Zip.close();
+        }
+        auto Started = plug::ImageArchiveBroker::Start();
+        QVERIFY(Started.HasValue());
+        auto Broker = std::move(Started.Value());
+        Broker->Allow(Shelf);
+        Broker->BindClient(std::uint32_t(QCoreApplication::applicationPid()));
+        const auto Endpoint = Broker->Endpoint();
+        qputenv("HC_IMAGE_ARCHIVE_BROKER", QJsonDocument(Endpoint).toJson(QJsonDocument::Compact).toBase64());
+        const auto Restore = qScopeGuard([] { qunsetenv("HC_IMAGE_ARCHIVE_BROKER"); });
+        const auto Opens = [](const QString& Path) {
+            const auto Book = OpenImageBook(Path);
+            QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
+            QCOMPARE(Book.Value()->listingWarning_, QString());
+            QCOMPARE(Book.Value()->pages_.size(), 2);
+            const auto Page = ReadImagePage(Book.Value(), 1);
+            QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());
+            QCOMPARE(Page.Value().image_.pixelColor(0, 0), QColor(Qt::green));
+        };
+        Opens(Shelf);
+        // Opened inside the viewer, from its recent documents or its explorer.
+        Opens(Other);
+        // The broker forgets its files whenever the viewer has no document.
+        const auto Kept = OpenImageBook(Shelf);
+        QVERIFY(Kept.HasValue());
+        Broker->Clear();
+        QVERIFY(ReadImagePage(Kept.Value(), 0).HasValue());
+        Opens(Shelf);
+
+        // Only a file that this process can read itself is served. A name alone is not enough.
+        const auto Ask = [&](const QString& Path, const QString& Shown) {
+            const auto Admitted = plug::CallImageArchive(Endpoint, {{"op", "admit"}, {"path", Path}, {"file", Shown}});
+            QVERIFY(!Admitted.HasValue());
+            const auto Opened = plug::CallImageArchive(Endpoint, {{"op", "open"}, {"path", Path}});
+            QVERIFY(!Opened.HasValue());
+            QCOMPARE(Opened.Failure().code_, std::string("image-archive-source-denied"));
+            QCOMPARE(Opened.Failure().category_, hc::storage::ErrorCategory::AccessDenied);
+        };
+        Broker->Clear();
+        QFile Foreign(Shelf);
+        QVERIFY(Foreign.open(QIODevice::ReadOnly));
+        const auto Handle = QString::number(quint64(_get_osfhandle(Foreign.handle())));
+        Ask(Other, "0");
+        Ask(Other, "not-a-handle");
+        Ask(Other, Handle);
+
+        Broker.reset();
+        const auto Lost = OpenImageBook(Other);
+        QVERIFY(!Lost.HasValue());
+        QVERIFY(Lost.Failure().retryable_);
     }
     void tiffPagesAndChangedSources()
     {
@@ -6317,7 +6399,7 @@ private slots:
         // What a new document opens right after Clear must not be cleared with the old one.
         for (int I = 0; I < 20; ++I) {
             Broker->Clear();
-            QVERIFY(!Client->Enumerate(Path.toStdString(), false, {}).HasValue());
+            QVERIFY(!plug::CallImageArchive(Broker->Endpoint(), {{"op", "open"}, {"path", Path}}, {}).HasValue());
             Broker->Clear();
             QThread::msleep(I * 3);
             Broker->Clear();

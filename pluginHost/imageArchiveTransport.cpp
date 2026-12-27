@@ -350,6 +350,20 @@ class Stream final : public IArchiveReadSession
     std::uint32_t last_;
     bool end_ = false;
 };
+// HyperCommander names the files that it hands to the viewer. A file opened inside the viewer is
+// refused until this process shows the broker that it can read the file itself.
+Result<ImageArchiveReply> CallForFile(const QJsonObject &Endpoint, const QJsonObject &Request, const OperationContext &Context)
+{
+    auto Reply = CallImageArchive(Endpoint, Request, Context);
+    if (Reply.HasValue() || Reply.Failure().code_ != "image-archive-source-denied") return Reply;
+    const auto Path = Request["path"].toString();
+    const WinHandle File(CreateFileW(native::FilePath(Path).toStdWString().c_str(), GENERIC_READ,
+                                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+    if (!File.Valid()) return Reply;
+    const auto Admitted = CallImageArchive(Endpoint, {{"op", "admit"}, {"path", Path},
+                                                      {"file", QString::number(reinterpret_cast<quintptr>(File.Get()))}}, Context);
+    return Admitted.HasValue() ? CallImageArchive(Endpoint, Request, Context) : Reply;
+}
 class Backend final : public IArchiveBackend
 {
   public:
@@ -358,7 +372,7 @@ class Backend final : public IArchiveBackend
     }
     Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Path, bool, OperationContext C) override
     {
-        auto Reply = CallImageArchive(endpoint_, {{"op", "open"}, {"path", QString::fromStdString(Path)}}, C);
+        auto Reply = CallForFile(endpoint_, {{"op", "open"}, {"path", QString::fromStdString(Path)}}, C);
         if (!Reply.HasValue())
             return Reply.Failure();
         return std::unique_ptr<IArchiveListing>(new Listing(endpoint_, Reply.Value().json_["id"].toString()));
@@ -370,7 +384,7 @@ class Backend final : public IArchiveBackend
             return Failure("image-archive-single-entry");
         const auto Last = Ordinals.back();
         QJsonArray Indices;for(const auto Ordinal:Ordinals)Indices.append(QString::number(Ordinal));
-        auto Reply = CallImageArchive(
+        auto Reply = CallForFile(
             endpoint_,
             {{"op", "stream"}, {"path", QString::fromStdString(Path)}, {"ordinals",Indices}},
             C);
@@ -380,7 +394,7 @@ class Backend final : public IArchiveBackend
     }
     Result<Unit> Extract(std::string Path, ArchiveHeader Expected, std::string Output, OperationContext Context) override
     {
-        auto Reply = CallImageArchive(endpoint_, {{"op", "extract"}, {"path", QString::fromStdString(Path)},
+        auto Reply = CallForFile(endpoint_, {{"op", "extract"}, {"path", QString::fromStdString(Path)},
                                                    {"expected", EncodeArchiveHeader(Expected)}}, Context);
         if (!Reply.HasValue()) return Reply.Failure();
         Stream Input(endpoint_, Reply.Value().json_["id"].toString(), 0);

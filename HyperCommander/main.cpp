@@ -6,6 +6,7 @@
 #include "UniqueLibs/fonts/startupFontWarmup.hpp"
 #include "UniqueLibs/startupTrace.hpp"
 #include "UniqueLibs/indexStartup.hpp"
+#include "commonLibs/win/restrictedEnvironment.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include <QTimer>
 #include "HyperCommanderUpdater/updateTransaction.hpp"
@@ -20,6 +21,7 @@
 
 int main( int argc, char* argv[] )
 {
+    hc::win::DropViewerEnvironment();
     hc::fonts::StartupFontWarmup FontWarmup(argc, argv);
     hc::startup::Record("main.enter");
     if (!hc::update::StartupAllowed(hc::update::ExecutableRoot())) {

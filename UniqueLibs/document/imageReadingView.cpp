@@ -320,6 +320,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
         currentSource_ = {};
     rebuild(false);
     GoTo(qBound(0, index_, int(book_->pages_.size()) - 1), Restored && !Selected ? Entry["relative"].toDouble() : 0);
+    listingNoticePage_ = book_->listingWarning_.isEmpty() ? -1 : index_;
     changed();
 }
 void ImageReadingView::expandSubpages()
@@ -1354,7 +1355,6 @@ std::optional<int> ImageReadingView::missingAhead() const
 void ImageReadingView::paintEvent(QPaintEvent *)
 {
     QTimer::singleShot(0,this,&ImageReadingView::prefetch);
-    setToolTip(book_ && !book_->listingWarning_.isEmpty()?tr("일부 목록만 확인했습니다: %1").arg(book_->listingWarning_):QString{});
     QPainter Painter(viewport());
     Painter.fillRect(viewport()->rect(), surroundBrush());
     if (!book_)
@@ -1366,7 +1366,17 @@ void ImageReadingView::paintEvent(QPaintEvent *)
     if (mode_ != Webtoon) {
         paintGroup(Painter);
         if (presentedPage_ == index_) watermarks_->PaintFills(Painter);
-        if (!pageWarnings_.value(index_).isEmpty()) {
+        if (index_ == listingNoticePage_) {
+            // Said once, on the page the book opens at. It must not follow the pointer over every page.
+            // The navigation bar covers the lower edge just after opening.
+            const auto Text = tr("압축 파일의 일부가 손상되어 읽을 수 있는 쪽만 표시합니다.");
+            const QFontMetrics Metrics(Painter.font());
+            const QSizeF Size(Metrics.horizontalAdvance(Text) + 36, Metrics.height() + 16);
+            const QRectF Notice(QPointF((viewport()->width() - Size.width()) / 2, 16), Size);
+            ImageReadingNavigator::PaintOverlay(Painter, Notice, Notice.height() / 2);
+            Painter.setPen(QColor(0xf1, 0xf4, 0xf8));
+            Painter.drawText(Notice, Qt::AlignCenter, Text);
+        } else if (!pageWarnings_.value(index_).isEmpty()) {
             Painter.setPen(surroundText());
             Painter.drawText(QRect(8,viewport()->height()-32,viewport()->width()-16,28),tr("손상된 파일에서 복구한 이미지입니다."));
         }

@@ -9,6 +9,8 @@
 #include "pipeChannel.hpp"
 #include "UniqueLibs/qtArchivePassword.hpp"
 #include "commonLibs/storage/nativeNetworkPath.hpp"
+#include "UniqueLibs/nativeFilePath.hpp"
+#include <QDir>
 #include <QLocalServer>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -172,6 +174,15 @@ class SharedPayload final
     bool ready_ = false;
 };
 
+QString FinalPath(HANDLE File)
+{
+    std::wstring Name(32768, L'\0');
+    for (const DWORD Form : {FILE_NAME_NORMALIZED, FILE_NAME_OPENED})
+        if (const auto Length = GetFinalPathNameByHandleW(File, Name.data(), DWORD(Name.size()), Form); Length && Length < Name.size())
+            return QString::fromWCharArray(Name.data(), Length);
+    return {};
+}
+
 // The viewer's explorer shows the registered PCs. The viewer never names a path, a peer or a
 // revision: it can only return the numbers handed out here. Numbers list a folder or open one
 // file for reading; nothing here writes, watches or runs anything on the other PC.
@@ -313,6 +324,29 @@ struct ImageArchiveBroker::State
             !roots_.contains(QFileInfo(Canonical).absolutePath().toCaseFolded()))
             return false;
         resolved_.insert(Path);
+        return true;
+    }
+    // The viewer also opens files that nobody handed to it, for example from its recent documents.
+    // A name alone opens nothing: the viewer shows a handle with which it already reads this very
+    // file, so the broker gives away only what that process could read itself.
+    bool admit(const QString &Path, const QString &Shown)
+    {
+        if (ImageArchiveKindForPath(Path) == ImageArchiveKind::None || !QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) return false;
+        const WinHandle Client(OpenProcess(PROCESS_DUP_HANDLE, FALSE, client_));
+        HANDLE Raw = nullptr;
+        if (!Client.Valid() || !DuplicateHandle(Client.Get(), reinterpret_cast<HANDLE>(quintptr(Shown.toULongLong())), GetCurrentProcess(),
+            &Raw, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+        const WinHandle Held(Raw);
+        char Byte = 0;
+        DWORD Count = 0;
+        if (GetFileType(Held.Get()) != FILE_TYPE_DISK || !ReadFile(Held.Get(), &Byte, 1, &Count, nullptr) || !Count) return false;
+        const WinHandle Named(CreateFileW(native::FilePath(Path).toStdWString().c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+        const auto Target = Named.Valid() ? FinalPath(Named.Get()) : QString();
+        const auto Canonical = QFileInfo(Path).canonicalFilePath();
+        if (Target.isEmpty() || Canonical.isEmpty() || Target != FinalPath(Held.Get())) return false;
+        std::lock_guard Lock(mutex_);
+        files_.insert(Canonical.toCaseFolded());
         return true;
     }
     bool trusted(HANDLE Pipe) const
@@ -500,7 +534,7 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
     const auto Denied = [&] { Reply = {{"error", "image-archive-source-denied"}}; };
     const auto Add = [&](const std::shared_ptr<ArchiveResource> &Opened) {
         Resource = Epoch->Insert(Opened);
-        if (Resource.isEmpty()) Denied();
+        if (Resource.isEmpty()) Fail(Error{ErrorCategory::Unavailable, "image-archive-resource-limit", {"image-archive"}, {}, true, "retry"});
         else Reply["id"] = Resource;
     };
     const auto Op = Request["op"].toString(), Id = Request["id"].toString(), Path = Request["path"].toString();
@@ -628,7 +662,7 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
         // Text previews need only the endpoint; initialize archive support on its first use.
         const auto Allowed = Kind != ImageArchiveKind::None && allowed(Path);
         const auto Backend = Allowed ? Epoch->Backend(Kind) : nullptr;
-        if (!Allowed) Denied();
+        if (!Allowed) Fail(Error{ErrorCategory::AccessDenied, "image-archive-source-denied"});
         else if (!Backend) Fail(Error{ErrorCategory::Unavailable, "image-book-backend-unavailable"});
         else if (Op == "open") {
             auto Opened = ImageArchiveCatalog::Open(Path, [&](OperationContext Inner) {
@@ -712,6 +746,10 @@ bool ImageArchiveBroker::State::answer(std::stop_token Stop, ImageArchivePipe &P
                 if (!Chunk.HasValue() || (Chunk.Value().eof_ && Ordinal.Value() == Value->last_)) Epoch->Take(Id);
             }
         }
+    }
+    else if (Op == "admit")
+    {
+        if (!admit(Path, Request["file"].toString())) Fail(Error{ErrorCategory::AccessDenied, "image-archive-source-denied"});
     }
     else if (Op == "release")
     {

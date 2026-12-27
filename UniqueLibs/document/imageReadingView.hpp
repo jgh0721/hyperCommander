@@ -259,6 +259,7 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     bool upscaleSlow_ = false;
     QHash<QString, RenderWork> pending_;
     QHash<int, QString> pageErrors_, pageWarnings_;
+    int listingNoticePage_ = -1; // The page that says that the archive is damaged.
     // Failed pages that may be read later, for example because the server did not answer in time.
     QSet<int> passingErrors_;
     std::uint64_t generation_ = 0;

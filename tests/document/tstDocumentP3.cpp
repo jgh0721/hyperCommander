@@ -1288,6 +1288,20 @@ void isolatedComicArchiveReading(){
     const auto Next=Surface.SendDocument({{"action","reading.volume"},{"direction",1},{"documentId",Id}});QVERIFY(Next.HasValue());
     QVERIFY(Wait([&]{return Doc(Surface.Details().documentState_,Id)["view"].toObject()["reading"].toObject()["book"].toString()==Root.filePath("comic 02.cbz");}));
     QVERIFY(!Doc(Surface.Details().documentState_,Id)["dirty"].toBool());
+    // A book opened inside the viewer, as from its recent documents. The host never named this folder.
+    QVERIFY(QDir().mkpath(Root.filePath("elsewhere")));
+    const auto Other=Root.filePath("elsewhere/other.zip");QVERIFY(QFile::copy(Root.filePath("comic 01.cbz"),Other));
+    const auto Opened=Surface.SendDocument({{"action","open"},{"path",Other}});QVERIFY(Opened.HasValue());
+    QJsonObject Reading;
+    const bool Found=Wait([&]{
+        for(const auto& Item:Surface.Details().documentState_["documents"].toArray()){
+            const auto Candidate=Item.toObject()["view"].toObject()["reading"].toObject();
+            if(Candidate["book"].toString()==Other)Reading=Candidate;
+        }
+        return !Reading.isEmpty();
+    });
+    QVERIFY2(Found,QJsonDocument(Surface.Details().documentState_).toJson(QJsonDocument::Compact).constData());
+    QCOMPARE(Reading["pageCount"].toInt(),2);QCOMPARE(Reading["listingWarning"].toString(),QString());
     Surface.Close();QVERIFY(Wait([&]{return Controller.IsIdle();}));
 }
 void optionalIsolatedComicLandscapeReading(){

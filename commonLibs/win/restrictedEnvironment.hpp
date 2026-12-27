@@ -18,4 +18,11 @@ namespace hc::win
         }
         return Result;
     }
+
+    // A program started from the built-in viewer inherits the viewer's environment. The archive broker
+    // named there serves only the viewer itself, so every archive this program opens would fail.
+    inline void DropViewerEnvironment()
+    {
+        qunsetenv( "HC_IMAGE_ARCHIVE_BROKER" );
+    }
 }

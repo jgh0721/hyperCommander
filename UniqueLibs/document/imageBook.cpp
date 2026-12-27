@@ -475,10 +475,21 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
         };
         if (Front && Book->remote_ && QStringList{"rar", "cbr"}.contains(Info.suffix().toLower()) && !ContinuesElsewhere(*Book))
             ShowFront(*Book, Context, IsPage, Front, FrontBounds);
+        // Another request may end the shared worker, and a connection may drop. Neither says
+        // anything about the archive, so it must not be shown as a damaged one.
+        const auto Passing = [](const storage::Error& E) {
+            return E.category_ != storage::ErrorCategory::AccessDenied && (E.retryable_ || E.code_ == "cancelled");
+        };
+        int Restarts = 2;
         auto Listing = Enumerate();
+        while (!Listing.HasValue() && Passing(Listing.Failure()) && Restarts-- > 0) {
+            if (auto Stop = Context.Check({"image-book"})) return *Stop;
+            Listing = Enumerate();
+        }
         if (!Listing.HasValue()) {
             if(auto Stop=Context.Check({"image-book"}))return *Stop;
-            if(!QStringList{"zip","cbz","zipx"}.contains(Info.suffix().toLower()) || Listing.Failure().category_==storage::ErrorCategory::AccessDenied)return Listing.Failure();
+            if(!QStringList{"zip","cbz","zipx"}.contains(Info.suffix().toLower()) || Listing.Failure().category_==storage::ErrorCategory::AccessDenied
+                || Passing(Listing.Failure()))return Listing.Failure();
             auto Recovered=zipRecovery::Scan(Book->path_,Context);if(!Recovered.HasValue())return Listing.Failure();
             for(const auto& E:Recovered.Value())if(IsPage(E.name_)){
                 ImagePage Page;Page.name_=E.name_;Page.ordinal_=Book->pages_.size();Page.id_=Book->revision_+":recovered:"+QString::number(E.offset_);
@@ -489,21 +500,20 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
             Book->listingWarning_="image-recovery-partial-directory";
         }else {
         std::uint32_t Ordinal = 0;
-        for (int Restarts = 2;;)
+        for (;;)
         {
             if(Context.reportProgress_)Context.reportProgress_({0,std::uint64_t(Ordinal),0,{},Book->path_.toStdString()});
             auto Batch = Listing.Value()->Next(4096, Context);
             if (!Batch.HasValue()) {
                 if(auto Stop=Context.Check({"image-book"}))return *Stop;
-                // Another request ended the shared worker. The part read so far is not a damaged archive.
-                if (Batch.Failure().code_ == "cancelled") {
-                    if (!Restarts--) return Batch.Failure();
+                // The part read so far is not a damaged archive.
+                if (Passing(Batch.Failure()) && Restarts-- > 0) {
                     Listing = Enumerate();
                     if (!Listing.HasValue()) return Listing.Failure();
                     Book->pages_.clear(); Ordinal = 0;
                     continue;
                 }
-                if(Book->pages_.isEmpty())return Batch.Failure();
+                if(Book->pages_.isEmpty() || Passing(Batch.Failure()))return Batch.Failure();
                 Book->listingWarning_=QString::fromStdString(Batch.Failure().code_);break;
             }
             for (auto &Entry : Batch.Value().entries_)
