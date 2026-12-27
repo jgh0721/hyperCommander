@@ -310,6 +310,8 @@ set(UNIQUELIBS_SRC
         ../commonLibs/operations/archiveOperation.hpp
         ../commonLibs/storage/materializedContent.hpp
         ../commonLibs/commands/commandBus.hpp
+        ../UniqueLibs/quickVideo.cpp
+        ../UniqueLibs/quickVideo.hpp
         ../UniqueLibs/commandUiBridge.cpp
         ../UniqueLibs/commandUiBridge.hpp
         ../UniqueLibs/fileContextMenu.cpp
@@ -504,6 +506,8 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/audio/audioQueue.hpp
         ../UniqueLibs/audio/audioEngine.cpp
         ../UniqueLibs/audio/audioEngine.hpp
+        ../UniqueLibs/video/videoCommands.hpp
+        ../UniqueLibs/video/videoFormats.hpp
         ../UniqueLibs/audio/audioSession.cpp
         ../UniqueLibs/audio/audioSession.hpp
         ../UniqueLibs/system/systemSupport.cpp
@@ -549,12 +553,12 @@ if(HC_TAG_TMDB)
     qt_add_resources(HyperCommander tmdb_credit PREFIX "/tag" FILES "${HC_TAG_TMDB_LOGO}")
 endif()
 add_subdirectory("${PROJECT_SOURCE_DIR}/externalLibs/libebur128" "${CMAKE_CURRENT_BINARY_DIR}/libebur128")
-target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter hc_tag_fingerprint hc_media_ffmpeg hc_ebur128)
+target_link_libraries(HyperCommander PRIVATE hc_startup_fonts hc_media_converter hc_tag_fingerprint hc_media_ffmpeg hc_ebur128 hc_video_ui hc_video_service)
 
 # Export the actual target inputs so the legacy VS project can be checked for drift.
 set(HC_SOURCE_INVENTORY "")
 set(HC_PROJECT_INVENTORY "")
-foreach(HC_INVENTORY_TARGET IN ITEMS HyperCommander hc_archive_creation hc_passwords hc_script_runtime hc_builtin_iso hc_builtin_sevenzip hc_builtin_unegg hc_viewer_core hc_viewer_qt hc_plugin_viewer_qt hc_plugin_viewer_sessions hc_wcx_backend hc_plugin_contract hc_plugin_manifest hc_plugin_process hc_update_core hc_update_qt)
+foreach(HC_INVENTORY_TARGET IN ITEMS HyperCommander hc_system hc_archive_creation hc_passwords hc_script_runtime hc_builtin_iso hc_builtin_sevenzip hc_builtin_unegg hc_viewer_core hc_viewer_qt hc_plugin_viewer_qt hc_plugin_viewer_sessions hc_wcx_backend hc_plugin_contract hc_plugin_manifest hc_plugin_process hc_update_core hc_update_qt)
     get_target_property(HC_SOURCE_INPUTS ${HC_INVENTORY_TARGET} SOURCES)
     get_target_property(HC_SOURCE_DIRECTORY ${HC_INVENTORY_TARGET} SOURCE_DIR)
     get_target_property(HC_TARGET_BINARY_DIRECTORY ${HC_INVENTORY_TARGET} BINARY_DIR)
@@ -668,6 +672,9 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
     if(TARGET hc_remote_fixture_client)
         list(REMOVE_ITEM HC_PRODUCT_LIBRARIES hc_remote_client)
         list(APPEND HC_PRODUCT_LIBRARIES hc_remote_fixture_client)
+        if(NOT HC_PRODUCT_SIGNING)
+            target_compile_definitions(hc_remote_fixture_client PRIVATE HC_VIDEO_FIXTURE=1)
+        endif()
         add_dependencies(hc_smb_tests hc_remote_test_host hc_remote_loopback)
         # The panel tests start the receiving PC from this executable.
         if(TARGET hc_remote_10b_tests)

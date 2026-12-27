@@ -85,6 +85,7 @@ namespace hc::document
         state_->inspector_ = hc::inspector::Install(state_->window_.get(), state_->window_.get());
 #endif
         state_->window_->setProperty("hc.quickPreview", state_->preview_);
+        state_->window_->setProperty("hc.videoChild", !state_->preview_ && qApp->property("hc.hostStateEvent").isValid());
         if (state_->preview_ && qApp->property("hc.compactPreview").toBool())
             state_->window_->setProperty("hc.compactPreview", true);
         state_->window_->ConfigureHwp(MakeProductHwpRuntime(QCoreApplication::applicationDirPath(),QByteArray(HC_RHWP_APPROVED_INVENTORY_SHA256)));

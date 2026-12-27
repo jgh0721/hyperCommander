@@ -517,6 +517,22 @@ int main(int Count, char** Arguments) {
             for (const auto Path : {"HyperSearch.exe", "Libs/RootFiles/HyperSearch.exe"}) { CheckProductRelative(Path); ++Passed; }
             for (const auto Path : {"HyperSearch.json", "HyperSearch.exe.bak", "HyperSearch/HyperSearch.exe"})
                 Reject([&] { CheckProductRelative(Path); });
+            // Both the installed inventory (with or without avfilter) and its replacement
+            // go through ParseInventory. No new required file may strand an old installation.
+            for (const bool WithFilter : {false, true}) {
+                std::string Entries;
+                for (const auto* Name : {"HyperCommander.exe", "HyperCommanderAdmin.exe", "HyperEditor.exe",
+                         "Libs/platforms/qwindows.dll", "Libs/ffmpeg/avcodec-63.dll", "Libs/ffmpeg/avfilter-12.dll"}) {
+                    if (!WithFilter && std::string_view(Name) == "Libs/ffmpeg/avfilter-12.dll") continue;
+                    if (!Entries.empty()) Entries += ',';
+                    Entries += std::string(R"({"path":")") + Name + R"(","sha256":")" + HashBytes(Name) + R"(","size":1})";
+                }
+                const auto Parsed = ParseInventory(
+                    R"({"schemaVersion":1,"product":"HyperCommander","configuration":"Release","layoutVersion":1,)"
+                    R"("updaterProtocol":1,"version":"2026.12.25.1","files":[)" + Entries + "]}");
+                if (Parsed.files_.size() != (WithFilter ? 6 : 5)) throw std::runtime_error("ffmpeg-update-layout");
+                ++Passed;
+            }
             QTemporaryDir HashDir;
             if (!HashDir.isValid()) throw std::runtime_error("hash-fixture");
             SshCarriers(HashDir.path());
@@ -536,9 +552,11 @@ int main(int Count, char** Arguments) {
                     "Addons/WFX/HyperSsh/extra.dll", "Addons/WFX/Other/plugin.wfx64", "Addons/WDX/Other/plugin.wdx64", "Addons/WDX/HyperTag/user.wdx64", "HyperCommander.json", "HyperIndexer.json", "hc-indexd.exe.bak", "config/settings.json", "Addons/WCX/User/a.dll", ".update/active.json", "Plugins/User/a.dll", "HyperCompareOther.exe", "HyperCompareCli.exe.bak"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"Addons/WFX/HyperSsh/HyperSsh.dll", "Addons/WFX/HyperSsh/HyperSsh.json", "Addons/WFX/HyperSsh/source-lock.json",
                     "Addons/WDX/HyperTag/hc_tag_core.dll", "Addons/WDX/HyperTag/hypertag.json", "Addons/WDX/HyperTag/source-lock.json",
+                    "Libs/ffmpeg/avfilter-12.dll", "Licenses/FFmpeg/licenses/libass.txt", "Licenses/FFmpeg/licenses/fribidi.txt",
+                    "Licenses/FFmpeg/licenses/freetype.txt", "Licenses/FFmpeg/licenses/harfbuzz.txt",
                     "Libs/ExifTool/exiftool.exe", "Libs/ExifTool/exiftool_files/perl532.dll", "Libs/ExifTool/exiftool_files/exiftool.pl", "Libs/XMPToolkit/hc-xmp.dll",
                     "Libs/RootFiles/Addons/WDX/HyperTag/hc_tag_core.dll", "Libs/libheif/libheif.dll", "Libs/Chromaprint/chromaprint.dll", "Libs/ImageUpscale/waifu2x-cunet-x2.onnx", "Libs/ImageUpscale/lama-manga-graph.onnx", "hc-indexd.exe", "Libs/RootFiles/hc-indexd.exe", "Addons/WCX/IsoImage/hc_isoimage_wcx.wcx64", "HyperCompare.exe", "HyperCompareCli.exe", "opengl32sw.dll", "Qt6Core.dll", "vcruntime140_1.dll", "d3dcompiler_47.dll", "Libs/platforms/qwindows.dll", "product-inventory.json"}) { CheckProductRelative(Text); ++Passed; }
-            for (const auto Text : {"Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });
+            for (const auto Text : {"avfilter-12.dll", "Qt6Core.exe", "opengl32sw.dll.bak", "Libs", "Qt6/Core.dll", "libs/platforms/qwindows.dll"}) Reject([&] { CheckProductRelative(Text); });
             for (const auto Text : {"HyperCompareOther.exe", "Addons/WCX/User/custom.dll"}) {
                 try { CheckProductRelative(Text); throw std::logic_error("unowned-path-accepted"); }
                 catch (const std::runtime_error& Error) {

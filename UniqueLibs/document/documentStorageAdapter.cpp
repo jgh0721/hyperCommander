@@ -1,4 +1,5 @@
 ﻿#include "documentStorageAdapter.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 #include "commonLibs/document/epub/epubPackage.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "UniqueLibs/document/sqlite/sqliteFormat.hpp"
@@ -364,6 +365,26 @@ namespace hc::document
         auto Before=Reader->Resolve(Location,Context.Bounded()).get();if(!Before.HasValue())return Before.Failure();
         documentReadRevision(Before.Value(),Canonical);
         const auto Suffix = QFileInfo(Path).suffix().toLower();
+        const auto Video = ReadPrefix["videoSettings"].toObject();
+        const auto Extensions = hc::video::VideoExtensions(Video);
+        if (Extensions.contains(Suffix)) {
+            QByteArray Header;
+            if (Suffix == "ts" || Suffix == "vob") {
+                QFile File(Canonical);
+                if (!File.open(QIODevice::ReadOnly)) return Error{ErrorCategory::AccessDenied, "document-open-denied"};
+                Header = File.read(512);
+            }
+            if (hc::video::IsVideoDocument(Suffix, Header, Extensions)) {
+                TextInput Input;
+                Input.path_ = Canonical;
+                Input.source_ = Before.Value();
+                Input.viewId_ = "video";
+                // 읽기 전용 슬롯의 식별자다. 저장 검증용 내용 해시로 쓰지 않는다.
+                Input.hash_ = hc::crypto::Sha256::Hash((Canonical + QString::number(FileInfo.size()) + '/'
+                    + QString::number(FileInfo.lastModified().toMSecsSinceEpoch())).toUtf8());
+                return Input;
+            }
+        }
         if (hc::document::IsWebDocumentFormat(Suffix)) {
             if (!Unlimited && Before.Value().size_ > DocumentByteLimit) return Error{ErrorCategory::BudgetExceeded,"p0-text-byte-limit"};
             TextInput Input; Input.path_ = Canonical; Input.source_ = Before.Value(); Input.viewId_ = Suffix;

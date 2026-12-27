@@ -11,6 +11,9 @@
 #include "UniqueLibs/document/hwpProcessBackend.hpp"
 #include "UniqueLibs/document/markdownProcessView.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
+#include "UniqueLibs/document/documentThemeAdapter.hpp"
+#include "UniqueLibs/document/archiveDraftDirectory.hpp"
 #include <cwchar>
 #include <algorithm>
 #include <type_traits>
@@ -118,12 +121,17 @@ extern "C" BOOL DVP_IdentifyFileW(HWND, LPWSTR File, LPVIEWERPLUGINFILEINFOW Inf
     if (!GetFileAttributesExW(File, GetFileExInfoStandard, &Attributes) || (Attributes.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return FALSE;
     bool Image = false;
     for(const auto Item:hc::document::ImageDocumentExtensions){std::wstring Candidate=L".";Candidate.append(Item.begin(),Item.end());Image|=_wcsicmp(Ext,Candidate.c_str())==0;}
-    if (!Supported && !Image && !(Supported = LooksLikeText(File, Abort))) return FALSE;
+    const auto Suffix = QString::fromWCharArray(Ext).mid(1).toLower();
+    const bool Video = !Suffix.isEmpty() && (std::ranges::find(hc::document::VideoDocumentExtensions,
+        Suffix.toStdString()) != hc::document::VideoDocumentExtensions.end()
+        || (!Supported && hc::video::VideoExtensions(hc::document::DocumentThemeAdapter::ReadProductTheme(
+            hc::document::DocumentConfigDirectory())["general"].toObject()["videoPlayer"].toObject()).contains(Suffix)));
+    if (!Supported && !Video && !Image && !(Supported = LooksLikeText(File, Abort))) return FALSE;
     bool Database=false;
     for(const auto Item:hc::document::SqliteDocumentExtensions){std::wstring Candidate=L".";Candidate.append(Item.begin(),Item.end());Database|=_wcsicmp(Ext,Candidate.c_str())==0;}
     const bool Document=Database||_wcsicmp(Ext,L".pdf")==0||_wcsicmp(Ext,L".hwp")==0||_wcsicmp(Ext,L".hwpx")==0||_wcsicmp(Ext,L".docx")==0||_wcsicmp(Ext,L".xlsx")==0||_wcsicmp(Ext,L".pptx")==0||_wcsicmp(Ext,L".epub")==0;
-    Info->dwFlags = DVPFIF_CanReturnViewer; Info->wMajorType = Document?DVPMajorType_Other:Image?DVPMajorType_Image:DVPMajorType_Text;
-    Copy(Info->lpszInfo, Info->cchInfoMax, L"DOCX / XLSX / PPTX / PDF / HWP / HWPX / EPUB / SQLite / text / image"); return TRUE;
+    Info->dwFlags = DVPFIF_CanReturnViewer; Info->wMajorType = (Document || Video)?DVPMajorType_Other:Image?DVPMajorType_Image:DVPMajorType_Text;
+    Copy(Info->lpszInfo, Info->cchInfoMax, L"DOCX / XLSX / PPTX / PDF / HWP / HWPX / EPUB / SQLite / text / image / video"); return TRUE;
 }
 extern "C" HWND DVP_CreateViewer(HWND Parent, LPRECT Rect, DWORD Flags)
 {

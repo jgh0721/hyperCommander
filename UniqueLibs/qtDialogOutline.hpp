@@ -20,6 +20,14 @@ inline QColor DialogOutlineColor(const QDialog* Dialog)
     return fm::style::themeColorsFor(Dialog)[Dialog->isActiveWindow() ? fm::style::Token::Focus : fm::style::Token::Fg2];
 }
 
+inline bool ApplyRoundedWindowBorder(HWND Handle, const QColor& Color)
+{
+    const COLORREF Line = RGB(Color.red(), Color.green(), Color.blue());
+    const DWM_WINDOW_CORNER_PREFERENCE Corner = DWMWCP_ROUND;
+    return SUCCEEDED(DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, &Corner, sizeof(Corner)))
+        && SUCCEEDED(DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, &Line, sizeof(Line)));
+}
+
 namespace detail {
 /// Windows 제목 표시줄이 있으면 기존 DWM 테두리의 색만 바꾼다.
 /// 지원하지 않는 Windows에서는 시스템 기본 테두리를 유지한다.
@@ -100,10 +108,7 @@ private:
         if (rounded_) {
             if (QGuiApplication::platformName() != "windows") return;
             const auto Color = fm::style::themeColorsFor(dialog_)[fm::style::Token::Line];
-            const COLORREF Line = RGB(Color.red(), Color.green(), Color.blue());
-            const DWM_WINDOW_CORNER_PREFERENCE Corner = DWMWCP_ROUND;
-            if (SUCCEEDED(DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, &Corner, sizeof(Corner)))
-                && SUCCEEDED(DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, &Line, sizeof(Line)))) return;
+            if (ApplyRoundedWindowBorder(Handle, Color)) return;
         }
         const COLORREF Border = DWMWA_COLOR_NONE;
         DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, &Border, sizeof(Border));

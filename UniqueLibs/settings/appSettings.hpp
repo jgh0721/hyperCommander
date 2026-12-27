@@ -358,6 +358,57 @@ protected:
         if (Audio.isObject()) General["audioPreview"] = hc::defaults::MigrateAudioPreview(Audio.toObject());
         if (!General.isEmpty()) Document["general"] = General;
     }
+    // MergeDefaults가 빠진 값과 형식을 처리한다. 여기서는 범위를 벗어난 필드만 복구한다.
+    static QJsonObject normalizeVideo(QJsonObject Video, QStringList& Issues)
+    {
+        const auto Defaults = hc::defaults::VideoPlayer();
+        const auto Validate = [&](QJsonObject& Values, const QJsonObject& Base, const QString& Prefix) {
+            const auto Check = [&](const QString& Key, bool Valid) {
+                if (Valid) return;
+                Values[Key] = Base.value(Key);
+                Issues.append(Prefix + Key);
+            };
+            const auto Range = [&](const QString& Key, int Low, int High) {
+                const int Number = Values.value(Key).toInt(-1);
+                Check(Key, Number >= Low && Number <= High);
+            };
+            const auto Choice = [&](const QString& Key, const QStringList& Choices) {
+                Check(Key, Choices.contains(Values.value(Key).toString()));
+            };
+            if (Prefix == "general.videoPlayer.") {
+                Choice("quickAction", {"still", "mutedPlay", "play"});
+                Choice("viewerStart", {"play", "still"});
+                Choice("atEnd", {"stop", "repeat", "next"});
+                Choice("hardwareDecoding", {"auto", "off"});
+                Choice("pipOnExit", {"close", "keep"});
+                Choice("pipSize", {"small", "normal", "large"});
+                Choice("pipCorner", {"topLeft", "topRight", "bottomLeft", "bottomRight"});
+                Range("volume", 0, 200);
+                Range("posterPercent", 0, 100);
+                Range("stepSeconds", 1, 60);
+                Range("materializeLimitMiB", 16, 8192);
+                Check("audioDevice", Values.value("audioDevice").toString().size() <= 1024);
+                Check("extensions", Values.value("extensions").toString().size() <= 1024);
+                for (const auto* Key : {"subtitleLanguages", "audioLanguage"})
+                    Check(Key, Values.value(Key).toString().size() <= 128);
+            } else {
+                Range("size", 50, 200);
+                Range("bottom", 0, 40);
+                Range("outline", 0, 4);
+                const auto Font = Values.value("font").toString().trimmed();
+                Check("font", !Font.isEmpty() && Font.size() <= 128);
+                Choice("encoding", {"auto", "UTF-8", "CP949", "Shift_JIS", "GB18030", "UTF-16LE", "UTF-16BE"});
+                static const QRegularExpression Color("^#[0-9A-Fa-f]{6}$"), Background("^#[0-9A-Fa-f]{8}$");
+                Check("color", Color.match(Values.value("color").toString()).hasMatch());
+                Check("background", Background.match(Values.value("background").toString()).hasMatch());
+            }
+        };
+        Validate(Video, Defaults, "general.videoPlayer.");
+        auto Subtitle = Video.value("subtitle").toObject();
+        Validate(Subtitle, Defaults.value("subtitle").toObject(), "general.videoPlayer.subtitle.");
+        Video["subtitle"] = Subtitle;
+        return Video;
+    }
     void normalize(QJsonObject& Document, QStringList& Issues) override
     {
         const auto Report = [&](const QString& Path) { if (!Issues.contains(Path)) Issues.append(Path); };
@@ -392,6 +443,7 @@ protected:
             }
             General["refresh"] = Refresh;
         }
+        General["videoPlayer"] = normalizeVideo(General.value("videoPlayer").toObject(), Issues);
         if (General.contains("audioPreview")) {
             auto Audio = General["audioPreview"].toObject();
             const auto Whole = [&](const char* Key, int Low, int High) {

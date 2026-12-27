@@ -235,12 +235,21 @@
       "note": "Selected build/runtime inputs only; private modules bind to this kit. Distribution qualification is separate."
     },
     {
+      "name": "FFmpeg",
+      "version": "9.0.2",
+      "license": "LGPL-2.1-or-later",
+      "source": "https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz",
+      "root": "D:/Qt/Qt-6.12.1-VC2026-X64-H-MD-2026-11-26",
+      "inputs": ["src/ffmpeg", "bin/avutil-61.dll", "bin/swresample-7.dll", "bin/swscale-10.dll", "bin/avcodec-63.dll", "bin/avformat-63.dll", "bin/avfilter-12.dll"],
+      "note": "Qt shared runtime, including avfilter. LinkedPorts and original notices are shipped under Licenses/FFmpeg. Filters use libass 0.17.5, FreeType 2.14.3, HarfBuzz 14.6.0, FriBidi 1.0.17, Brotli 1.2.0, bzip2 1.0.8, libpng 1.6.59, zlib-ng 2.3.3 and oneVPL 2.17.0."
+    },
+    {
       "name": "QtitanDataGrid",
-      "version": "9.3.0 with waterColorStyle and HC-QTN-006/007/008/009 extensions",
+      "version": "10.0.0 with waterColorStyle and HC-QTN-006/007/008/009 extensions",
       "license": "LicenseRef-Commercial-QtitanDataGrid",
       "source": "https://www.devmachines.com/qtitandatagrid-overview.html",
       "root": "externalLibs/waterColorStyle/third_party/QtitanDataGrid",
-      "inputs": ["upstream/9.3.0", "patches", "integration.json"],
+      "inputs": ["upstream/10.0.0", "patches", "integration.json"],
       "note": "Licensed source and ordered patches live in the private nested submodule; only its gitlink belongs in the public parent. Keep generated inventories local."
     },
     {

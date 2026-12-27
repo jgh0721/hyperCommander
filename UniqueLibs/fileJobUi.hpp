@@ -56,7 +56,8 @@ public:
         hc::storage::OperationContext Context, bool ShowForeground = true);
     std::shared_ptr<hc::operations::IFileElevationService> ElevationService() const;
     // 삭제·이동·이름 변경 직전에 원본 경로를 알린다. 미리 듣기가 그 파일을 놓도록 쓴다.
-    void SetBeforeMutation(std::function<void(const QStringList&)> Hook) { beforeMutation_ = std::move(Hook); }
+    using MutationSubmitted = std::function<void(const std::string&)>;
+    void SetBeforeMutation(std::function<MutationSubmitted(const QStringList&)> Hook) { beforeMutation_ = std::move(Hook); }
     QString SubmitSecurityJob(const QString& Path,bool Grant,const QJsonObject& Restore={}) override;
     QObject* RenameOwner() override { return this; }
     hc::operations::JobScheduler& RenameScheduler() override { return scheduler_; }
@@ -73,9 +74,14 @@ public:
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:
+    friend class SmbTests;
+    MutationSubmitted reserveMutation(const hc::operations::FileOperationRequest& Request);
+    hc::storage::Result<hc::operations::JobHandle> submitPeer(hc::remote::panel::PeerWork Work,
+        bool ShowForeground, MutationSubmitted Bind);
     static void transferSettings(hc::operations::FileOperationRequest& Request, hc::storage::OperationContext& Context);
     hc::storage::Result<hc::operations::JobHandle> track(hc::storage::Result<hc::operations::JobHandle> Submitted,
-        hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true);
+        hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true,
+        MutationSubmitted* Bind = nullptr);
     void controlAll(hc::operations::JobControl Control);
     bool backgroundJob(const std::string& Id);
     void reorderSelected(int Direction);
@@ -186,7 +192,7 @@ private:
     std::map<std::string, hc::storage::OperationContext> retryContexts_;
     QPushButton* managerOpen_ = nullptr;
     QPushButton* indicator_ = nullptr;
-    std::function<void(const QStringList&)> beforeMutation_;
+    std::function<MutationSubmitted(const QStringList&)> beforeMutation_;
     QCheckBox* autoClose_ = nullptr;
     bool detailed_ = false;
     bool appliedShowRecords_ = false;

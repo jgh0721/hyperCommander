@@ -143,6 +143,50 @@
 <context>
     <name>QObject</name>
     <message>
+        <source>모노</source>
+        <translation>Mono</translation>
+    </message>
+    <message>
+        <source>스테레오</source>
+        <translation>Stereo</translation>
+    </message>
+    <message>
+        <source>%1채널</source>
+        <translation>%1 channels</translation>
+    </message>
+    <message>
+        <source>그래픽 카드에서 %1 영상을 디코딩할 수 없습니다.</source>
+        <translation>Your graphics card cannot decode %1 video.</translation>
+    </message>
+    <message>
+        <source>그래픽 카드의 영상 디코딩 장치를 초기화할 수 없습니다.</source>
+        <translation>Could not initialize the video decoder on your graphics card.</translation>
+    </message>
+    <message>
+        <source>추가 읽기 실패로 지연 시간을 조정했습니다.</source>
+        <translation>The delay was adjusted because the additional read failed.</translation>
+    </message>
+    <message>
+        <source>동영상 재생기에 포커스가 있을 때 동작합니다.</source>
+        <translation>Applies when the video player has focus.</translation>
+    </message>
+    <message>
+        <source>다음 동영상</source>
+        <translation>Next video</translation>
+    </message>
+    <message>
+        <source>이전 동영상</source>
+        <translation>Previous video</translation>
+    </message>
+    <message>
+        <source>다음 곡</source>
+        <translation>Next track</translation>
+    </message>
+    <message>
+        <source>이전 곡</source>
+        <translation>Previous track</translation>
+    </message>
+    <message>
         <source>일시 중지</source>
         <translation>Pause</translation>
     </message>
@@ -1255,6 +1299,74 @@
     <message>
         <source>안쪽 압축 파일을 먼저 밖으로 꺼내세요.</source>
         <translation>Extract the inner archive first.</translation>
+    </message>
+    <message>
+        <source>한국어</source>
+        <translation>Korean</translation>
+    </message>
+    <message>
+        <source>영어</source>
+        <translation>English</translation>
+    </message>
+    <message>
+        <source>일본어</source>
+        <translation>Japanese</translation>
+    </message>
+    <message>
+        <source>중국어</source>
+        <translation>Chinese</translation>
+    </message>
+    <message>
+        <source>자막 %1</source>
+        <translation>Subtitle %1</translation>
+    </message>
+    <message>
+        <source>오디오 %1</source>
+        <translation>Audio %1</translation>
+    </message>
+    <message>
+        <source>끔</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>없음</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>하드웨어 디코딩</source>
+        <translation>Hardware decoding</translation>
+    </message>
+    <message>
+        <source>CPU 디코딩</source>
+        <translation>CPU decoding</translation>
+    </message>
+    <message>
+        <source>오디오: %1</source>
+        <translation>Audio: %1</translation>
+    </message>
+    <message>
+        <source>자막: %1</source>
+        <translation>Subtitles: %1</translation>
+    </message>
+    <message>
+        <source>소리 0.1초 빠르게</source>
+        <translation>Audio 0.1 s earlier</translation>
+    </message>
+    <message>
+        <source>자막 0.5초 빠르게</source>
+        <translation>Subtitles 0.5 s earlier</translation>
+    </message>
+    <message>
+        <source>소리 0.1초 느리게</source>
+        <translation>Audio 0.1 s later</translation>
+    </message>
+    <message>
+        <source>자막 0.5초 느리게</source>
+        <translation>Subtitles 0.5 s later</translation>
+    </message>
+    <message>
+        <source>%1초</source>
+        <translation>%1 s</translation>
     </message>
 </context>
 <context>
@@ -4516,6 +4628,1240 @@ Same in %1 files</translation>
     <message>
         <source>☰ 끌어서 순서 변경 · Alt+↑↓</source>
         <translation>☰ Drag to reorder · Alt+↑↓</translation>
+    </message>
+</context>
+<context>
+    <name>QuickVideo</name>
+    <message>
+        <source>동영상 열기를 취소했습니다.</source>
+        <translation>Opening the video was canceled.</translation>
+    </message>
+    <message>
+        <source>동영상을 한 개만 선택하세요.</source>
+        <translation>Select one video.</translation>
+    </message>
+    <message>
+        <source>임시 파일 크기 제한(%1 MiB)을 초과했습니다.
+
+%2</source>
+        <translation>The file exceeds the temporary file limit of %1 MiB.
+
+%2</translation>
+    </message>
+    <message>
+        <source>동영상을 임시 파일로 꺼내는 중…
+
+%1 · %2
+크기 제한 %3 MiB</source>
+        <translation>Preparing a temporary copy…
+
+%1 · %2
+Limit %3 MiB</translation>
+    </message>
+    <message>
+        <source>파일 형식을 확인하는 중…
+
+%1</source>
+        <translation>Checking the file type…
+
+%1</translation>
+    </message>
+    <message>
+        <source>동영상을 꺼낼 수 없습니다. %1</source>
+        <translation>Cannot prepare the video. %1</translation>
+    </message>
+</context>
+<context>
+    <name>VideoCommands</name>
+    <message>
+        <source>재생 · 일시정지</source>
+        <translation>Play / pause</translation>
+    </message>
+    <message>
+        <source>뒤로</source>
+        <translation>Seek backward</translation>
+    </message>
+    <message>
+        <source>앞으로</source>
+        <translation>Seek forward</translation>
+    </message>
+    <message>
+        <source>30초 뒤로</source>
+        <translation>Back 30 seconds</translation>
+    </message>
+    <message>
+        <source>30초 앞으로</source>
+        <translation>Forward 30 seconds</translation>
+    </message>
+    <message>
+        <source>이전 프레임</source>
+        <translation>Previous frame</translation>
+    </message>
+    <message>
+        <source>다음 프레임</source>
+        <translation>Next frame</translation>
+    </message>
+    <message>
+        <source>음량 높이기</source>
+        <translation>Volume up</translation>
+    </message>
+    <message>
+        <source>음량 낮추기</source>
+        <translation>Volume down</translation>
+    </message>
+    <message>
+        <source>음소거</source>
+        <translation>Mute</translation>
+    </message>
+    <message>
+        <source>이전 챕터</source>
+        <translation>Previous chapter</translation>
+    </message>
+    <message>
+        <source>다음 챕터</source>
+        <translation>Next chapter</translation>
+    </message>
+    <message>
+        <source>이전 영상</source>
+        <translation>Previous video</translation>
+    </message>
+    <message>
+        <source>다음 영상</source>
+        <translation>Next video</translation>
+    </message>
+    <message>
+        <source>자막 바꾸기</source>
+        <translation>Switch subtitles</translation>
+    </message>
+    <message>
+        <source>자막 0.5초 빠르게</source>
+        <translation>Subtitles 0.5 s earlier</translation>
+    </message>
+    <message>
+        <source>자막 0.5초 느리게</source>
+        <translation>Subtitles 0.5 s later</translation>
+    </message>
+    <message>
+        <source>오디오 트랙 바꾸기</source>
+        <translation>Switch audio track</translation>
+    </message>
+    <message>
+        <source>느리게</source>
+        <translation>Slower</translation>
+    </message>
+    <message>
+        <source>빠르게</source>
+        <translation>Faster</translation>
+    </message>
+    <message>
+        <source>보통 속도</source>
+        <translation>Normal speed</translation>
+    </message>
+    <message>
+        <source>A–B 구간 반복</source>
+        <translation>A–B repeat</translation>
+    </message>
+    <message>
+        <source>현재 장면 저장</source>
+        <translation>Save current frame</translation>
+    </message>
+    <message>
+        <source>현재 장면 복사</source>
+        <translation>Copy current frame</translation>
+    </message>
+    <message>
+        <source>PIP 창</source>
+        <translation>Picture in picture</translation>
+    </message>
+    <message>
+        <source>전체 화면</source>
+        <translation>Full screen</translation>
+    </message>
+    <message>
+        <source>전체 화면 전환</source>
+        <translation>Toggle full screen</translation>
+    </message>
+    <message>
+        <source>재생 정보</source>
+        <translation>Playback information</translation>
+    </message>
+    <message>
+        <source>처음부터</source>
+        <translation>Go to start</translation>
+    </message>
+    <message>
+        <source>전체 화면 끝내기 · PIP 닫기</source>
+        <translation>Exit full screen / close PIP</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::DocumentSettingsDialog</name>
+    <message>
+        <source>다른 동영상 단축키를 선택하십시오.</source>
+        <translation>Choose a different video shortcut.</translation>
+    </message>
+    <message>
+        <source>동영상 단축키를 저장하지 못했습니다. %1</source>
+        <translation>Could not save video shortcuts. %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::DocumentWorkspaceWidget</name>
+    <message>
+        <source>%1 — HyperViewer</source>
+        <translation>%1 — HyperViewer</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::RecentDocumentStore</name>
+    <message>
+        <source>동영상 · %1</source>
+        <translation>Video · %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::VideoDocument</name>
+    <message>
+        <source>미디어 변환 창을 열지 못했습니다.</source>
+        <translation>Could not open the media converter.</translation>
+    </message>
+    <message>
+        <source>챕터</source>
+        <translation>Chapters</translation>
+    </message>
+    <message>
+        <source>%1부터 이어 봅니다 · 처음부터 %2</source>
+        <translation>Resuming at %1 · Press %2 to start over</translation>
+    </message>
+    <message>
+        <source>챕터 %1개</source>
+        <translation>Chapters (%1)</translation>
+    </message>
+    <message>
+        <source>창에 맞춤</source>
+        <translation>Fit to window</translation>
+    </message>
+    <message>
+        <source>원래 크기</source>
+        <translation>Original size</translation>
+    </message>
+    <message>
+        <source>시계 방향 90°</source>
+        <translation>Rotate 90° clockwise</translation>
+    </message>
+    <message>
+        <source>현재 장면 저장</source>
+        <translation>Save current frame</translation>
+    </message>
+    <message>
+        <source>장면 저장</source>
+        <translation>Save frame</translation>
+    </message>
+    <message>
+        <source>A–B 구간 반복</source>
+        <translation>A–B repeat</translation>
+    </message>
+    <message>
+        <source>구간 반복</source>
+        <translation>Repeat segment</translation>
+    </message>
+    <message>
+        <source>재생 정보</source>
+        <translation>Playback information</translation>
+    </message>
+    <message>
+        <source>재생(&amp;P)</source>
+        <translation>&amp;Playback</translation>
+    </message>
+    <message>
+        <source>자막 · 오디오(&amp;S)</source>
+        <translation>&amp;Subtitles and audio</translation>
+    </message>
+    <message>
+        <source>자막</source>
+        <translation>Subtitles</translation>
+    </message>
+    <message>
+        <source>오디오</source>
+        <translation>Audio</translation>
+    </message>
+    <message>
+        <source>재생 속도</source>
+        <translation>Playback speed</translation>
+    </message>
+    <message>
+        <source>더 보기</source>
+        <translation>More</translation>
+    </message>
+    <message>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::CornerGuide</name>
+    <message>
+        <source>왼쪽 위</source>
+        <translation>Top left</translation>
+    </message>
+    <message>
+        <source>오른쪽 위</source>
+        <translation>Top right</translation>
+    </message>
+    <message>
+        <source>왼쪽 아래</source>
+        <translation>Bottom left</translation>
+    </message>
+    <message>
+        <source>오른쪽 아래</source>
+        <translation>Bottom right</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::PipWindow</name>
+    <message>
+        <source>PIP 창</source>
+        <translation>Picture in picture</translation>
+    </message>
+    <message>
+        <source>원래 자리로</source>
+        <translation>Return to player</translation>
+    </message>
+    <message>
+        <source>뷰어로 열기</source>
+        <translation>Open in viewer</translation>
+    </message>
+    <message>
+        <source>작게</source>
+        <translation>Small</translation>
+    </message>
+    <message>
+        <source>보통</source>
+        <translation>Medium</translation>
+    </message>
+    <message>
+        <source>크게</source>
+        <translation>Large</translation>
+    </message>
+    <message>
+        <source>항상 위</source>
+        <translation>Always on top</translation>
+    </message>
+    <message>
+        <source>모서리에 붙이기</source>
+        <translation>Snap to corners</translation>
+    </message>
+    <message>
+        <source>자막</source>
+        <translation>Subtitles</translation>
+    </message>
+    <message>
+        <source>PIP 닫기</source>
+        <translation>Close PIP</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::SubtitleDialog</name>
+    <message>
+        <source>%1 · 보통</source>
+        <translation>%1 · Regular</translation>
+    </message>
+    <message>
+        <source>%1 · 굵게</source>
+        <translation>%1 · Bold</translation>
+    </message>
+    <message>
+        <source>자막 설정</source>
+        <translation>Subtitle settings</translation>
+    </message>
+    <message>
+        <source>바꾸면 재생 중인 영상에 바로 보입니다</source>
+        <translation>Changes appear immediately during playback</translation>
+    </message>
+    <message>
+        <source>글꼴</source>
+        <translation>Font</translation>
+    </message>
+    <message>
+        <source>굵게</source>
+        <translation>Bold</translation>
+    </message>
+    <message>
+        <source>크기</source>
+        <translation>Size</translation>
+    </message>
+    <message>
+        <source>아래쪽 간격</source>
+        <translation>Bottom margin</translation>
+    </message>
+    <message>
+        <source>테두리</source>
+        <translation>Outline</translation>
+    </message>
+    <message>
+        <source>글자색</source>
+        <translation>Text color</translation>
+    </message>
+    <message>
+        <source>흰색</source>
+        <translation>White</translation>
+    </message>
+    <message>
+        <source>노란색</source>
+        <translation>Yellow</translation>
+    </message>
+    <message>
+        <source>하늘색</source>
+        <translation>Sky blue</translation>
+    </message>
+    <message>
+        <source>배경</source>
+        <translation>Background</translation>
+    </message>
+    <message>
+        <source>없음</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>반투명 검정</source>
+        <translation>Translucent black</translation>
+    </message>
+    <message>
+        <source>문자 인코딩</source>
+        <translation>Text encoding</translation>
+    </message>
+    <message>
+        <source>자동 감지</source>
+        <translation>Auto-detect</translation>
+    </message>
+    <message>
+        <source>자동 감지 · 지금 %1</source>
+        <translation>Auto-detect · Current %1</translation>
+    </message>
+    <message>
+        <source>SMI · SRT 글자가 깨질 때만 바꿉니다.</source>
+        <translation>Change only if SMI or SRT text looks wrong.</translation>
+    </message>
+    <message>
+        <source>ASS 자막은 파일에 정한 모양 그대로 표시</source>
+        <translation>Keep the original styling of ASS subtitles</translation>
+    </message>
+    <message>
+        <source>그림 자막(PGS · VobSub)은 크기와 위치만 바뀝니다.</source>
+        <translation>Only size and position apply to image subtitles (PGS and VobSub).</translation>
+    </message>
+    <message>
+        <source>기본값으로</source>
+        <translation>Reset to defaults</translation>
+    </message>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>확인(&amp;O)</source>
+        <translation>&amp;OK</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::SubtitleSample</name>
+    <message>
+        <source>해가 기울면 골짜기부터 어두워집니다.</source>
+        <translation>As the sun sets, the valley darkens first.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoChapters</name>
+    <message>
+        <source>Ctrl+PgUp · PgDn</source>
+        <translation>Ctrl+PgUp · PgDn</translation>
+    </message>
+    <message>
+        <source>챕터 %1개</source>
+        <translation>%1 chapters</translation>
+    </message>
+    <message>
+        <source>챕터</source>
+        <translation>Chapters</translation>
+    </message>
+    <message>
+        <source>챕터 %1</source>
+        <translation>Chapter %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoPlayerWidget</name>
+    <message>
+        <source>세부 정보</source>
+        <translation>Details</translation>
+    </message>
+    <message>
+        <source>음량 %1%</source>
+        <translation>Volume %1%</translation>
+    </message>
+    <message>
+        <source>%1%2초</source>
+        <translation>%1%2 s</translation>
+    </message>
+    <message>
+        <source>소리 켜기</source>
+        <translation>Unmute</translation>
+    </message>
+    <message>
+        <source>음소거</source>
+        <translation>Mute</translation>
+    </message>
+    <message>
+        <source>자막: %1</source>
+        <translation>Subtitles: %1</translation>
+    </message>
+    <message>
+        <source>끔</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>오디오: %1</source>
+        <translation>Audio: %1</translation>
+    </message>
+    <message>
+        <source>자막 싱크 %1초</source>
+        <translation>Subtitle sync %1 s</translation>
+    </message>
+    <message>
+        <source>구간 반복 해제</source>
+        <translation>A–B repeat off</translation>
+    </message>
+    <message>
+        <source>자막 고르기</source>
+        <translation>Choose subtitles</translation>
+    </message>
+    <message>
+        <source>파일 안</source>
+        <translation>Embedded</translation>
+    </message>
+    <message>
+        <source>같은 폴더</source>
+        <translation>Same folder</translation>
+    </message>
+    <message>
+        <source>직접 연 파일</source>
+        <translation>Opened manually</translation>
+    </message>
+    <message>
+        <source>그림 자막</source>
+        <translation>Image subtitles</translation>
+    </message>
+    <message>
+        <source>기본</source>
+        <translation>Default</translation>
+    </message>
+    <message>
+        <source>강제</source>
+        <translation>Forced</translation>
+    </message>
+    <message>
+        <source>없음</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>보조 자막</source>
+        <translation>Secondary subtitles</translation>
+    </message>
+    <message>
+        <source>자막 파일 열기…</source>
+        <translation>Open subtitle file…</translation>
+    </message>
+    <message>
+        <source>자막 파일 열기</source>
+        <translation>Open subtitle file</translation>
+    </message>
+    <message>
+        <source>자막 파일 (*.srt *.smi *.ass *.ssa *.vtt *.idx *.sub)</source>
+        <translation>Subtitle files (*.srt *.smi *.ass *.ssa *.vtt *.idx *.sub)</translation>
+    </message>
+    <message>
+        <source>자막 설정…</source>
+        <translation>Subtitle settings…</translation>
+    </message>
+    <message>
+        <source>오디오 트랙 고르기</source>
+        <translation>Choose audio track</translation>
+    </message>
+    <message>
+        <source>오디오 트랙</source>
+        <translation>Audio track</translation>
+    </message>
+    <message>
+        <source> · 기본</source>
+        <translation> · Default</translation>
+    </message>
+    <message>
+        <source>시스템 기본</source>
+        <translation>System default</translation>
+    </message>
+    <message>
+        <source>출력 장치</source>
+        <translation>Output device</translation>
+    </message>
+    <message>
+        <source>출력 장치 설정을 저장하지 못했습니다.</source>
+        <translation>Could not save the output device setting.</translation>
+    </message>
+    <message>
+        <source>시스템 기본 · 연결 대기</source>
+        <translation>System default · Waiting for device</translation>
+    </message>
+    <message>
+        <source>재생 속도</source>
+        <translation>Playback speed</translation>
+    </message>
+    <message>
+        <source>  보통</source>
+        <translation>  Normal</translation>
+    </message>
+    <message>
+        <source>음높이 유지</source>
+        <translation>Preserve pitch</translation>
+    </message>
+    <message>
+        <source>더 보기</source>
+        <translation>More</translation>
+    </message>
+    <message>
+        <source>현재 장면 저장</source>
+        <translation>Save current frame</translation>
+    </message>
+    <message>
+        <source>현재 장면 복사</source>
+        <translation>Copy current frame</translation>
+    </message>
+    <message>
+        <source>A–B 구간 반복</source>
+        <translation>A–B repeat</translation>
+    </message>
+    <message>
+        <source> · A %1</source>
+        <translation> · A %1</translation>
+    </message>
+    <message>
+        <source> · %1–%2</source>
+        <translation> · %1–%2</translation>
+    </message>
+    <message>
+        <source>자동</source>
+        <translation>Auto</translation>
+    </message>
+    <message>
+        <source>늘이기</source>
+        <translation>Stretch</translation>
+    </message>
+    <message>
+        <source>화면 비율</source>
+        <translation>Aspect ratio</translation>
+    </message>
+    <message>
+        <source>회전</source>
+        <translation>Rotate</translation>
+    </message>
+    <message>
+        <source>멈춤</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>반복</source>
+        <translation>Repeat</translation>
+    </message>
+    <message>
+        <source>다음 영상</source>
+        <translation>Next video</translation>
+    </message>
+    <message>
+        <source>끝나면</source>
+        <translation>When playback ends</translation>
+    </message>
+    <message>
+        <source>재생 정보</source>
+        <translation>Playback information</translation>
+    </message>
+    <message>
+        <source>미디어 변환…</source>
+        <translation>Convert media…</translation>
+    </message>
+    <message>
+        <source>뷰어에서 크게 보기	F3</source>
+        <translation>Open in viewer	F3</translation>
+    </message>
+    <message>
+        <source>코덱</source>
+        <translation>Codec</translation>
+    </message>
+    <message>
+        <source>해상도</source>
+        <translation>Resolution</translation>
+    </message>
+    <message>
+        <source>프레임 속도</source>
+        <translation>Frame rate</translation>
+    </message>
+    <message>
+        <source>비트레이트</source>
+        <translation>Bit rate</translation>
+    </message>
+    <message>
+        <source>디코딩 방식</source>
+        <translation>Decoder</translation>
+    </message>
+    <message>
+        <source>놓친 프레임</source>
+        <translation>Dropped frames</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>동영상 재생기</source>
+        <translation>Video player</translation>
+    </message>
+    <message>
+        <source>영상 표시 표면을 연결하지 못했습니다.</source>
+        <translation>Could not attach the video display surface.</translation>
+    </message>
+    <message>
+        <source>PIP 창</source>
+        <translation>Picture in picture</translation>
+    </message>
+    <message>
+        <source>PIP 창에서 재생하고 있습니다</source>
+        <translation>Playing in the PIP window</translation>
+    </message>
+    <message>
+        <source>다른 파일을 골라도 PIP 창은 계속 재생됩니다.</source>
+        <translation>Playback continues in PIP when you select another file.</translation>
+    </message>
+    <message>
+        <source>여기로 가져오기</source>
+        <translation>Bring back here</translation>
+    </message>
+    <message>
+        <source>PIP 닫기</source>
+        <translation>Close PIP</translation>
+    </message>
+    <message>
+        <source>여는 중</source>
+        <translation>Opening</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>현재 장면을 가져오지 못했습니다.</source>
+        <translation>Could not capture the current frame.</translation>
+    </message>
+    <message>
+        <source>현재 장면을 복사했습니다.</source>
+        <translation>Current frame copied.</translation>
+    </message>
+    <message>
+        <source>PNG 이미지 (*.png)</source>
+        <translation>PNG image (*.png)</translation>
+    </message>
+    <message>
+        <source>현재 장면을 저장했습니다.</source>
+        <translation>Current frame saved.</translation>
+    </message>
+    <message>
+        <source>현재 장면을 저장하지 못했습니다.</source>
+        <translation>Could not save the current frame.</translation>
+    </message>
+    <message>
+        <source>재생</source>
+        <translation>Play</translation>
+    </message>
+    <message>
+        <source>10초 뒤로</source>
+        <translation>Back 10 seconds</translation>
+    </message>
+    <message>
+        <source>10초 앞으로</source>
+        <translation>Forward 10 seconds</translation>
+    </message>
+    <message>
+        <source>원래 자리로</source>
+        <translation>Return to player</translation>
+    </message>
+    <message>
+        <source>이전 영상</source>
+        <translation>Previous video</translation>
+    </message>
+    <message>
+        <source>자막</source>
+        <translation>Subtitles</translation>
+    </message>
+    <message>
+        <source>PIP 창으로 보기</source>
+        <translation>Open in PIP</translation>
+    </message>
+    <message>
+        <source>전체 화면 끝내기</source>
+        <translation>Exit full screen</translation>
+    </message>
+    <message>
+        <source>전체 화면</source>
+        <translation>Full screen</translation>
+    </message>
+    <message>
+        <source>일시정지</source>
+        <translation>Pause</translation>
+    </message>
+    <message>
+        <source>%1를 여는 중</source>
+        <translation>Opening %1</translation>
+    </message>
+    <message>
+        <source>%1을 여는 중</source>
+        <translation>Opening %1</translation>
+    </message>
+    <message>
+        <source>보호된 영상이라 재생할 수 없습니다</source>
+        <translation>Cannot play this protected video</translation>
+    </message>
+    <message>
+        <source>저작권 보호(DRM)가 걸린 파일입니다.</source>
+        <translation>This file uses digital rights management (DRM).</translation>
+    </message>
+    <message>
+        <source>이 영상을 받은 서비스의 앱에서 재생하십시오.</source>
+        <translation>Use the app from the service that provided the video.</translation>
+    </message>
+    <message>
+        <source>영상 정보를 찾지 못했습니다</source>
+        <translation>Video information unavailable</translation>
+    </message>
+    <message>
+        <source>파일이 끝까지 저장되지 않은 것 같습니다.</source>
+        <translation>The file appears to be incomplete.</translation>
+    </message>
+    <message>
+        <source>내려받기나 복사가 끝났는지 확인하십시오.</source>
+        <translation>Check that the download or copy has finished.</translation>
+    </message>
+    <message>
+        <source>지원하지 않는 영상입니다</source>
+        <translation>Unsupported video</translation>
+    </message>
+    <message>
+        <source>이 영상의 코덱을 지원하지 않습니다.</source>
+        <translation>The video codec is unsupported.</translation>
+    </message>
+    <message>
+        <source>다른 프로그램으로 열어 보십시오.</source>
+        <translation>Try opening it in another application.</translation>
+    </message>
+    <message>
+        <source>영상 파일을 읽을 수 없습니다</source>
+        <translation>Cannot read the video file</translation>
+    </message>
+    <message>
+        <source>파일을 찾을 수 없거나 읽을 권한이 없습니다.</source>
+        <translation>The file is missing or you do not have permission to read it.</translation>
+    </message>
+    <message>
+        <source>파일 위치와 권한을 확인하고 다시 시도하십시오.</source>
+        <translation>Check the file location and permissions, then try again.</translation>
+    </message>
+    <message>
+        <source>재생기가 멈췄습니다</source>
+        <translation>The player stopped responding</translation>
+    </message>
+    <message>
+        <source>영상을 재생하던 프로세스가 종료되었습니다.</source>
+        <translation>The video playback process has ended.</translation>
+    </message>
+    <message>
+        <source>다시 시도하면 보던 위치부터 엽니다.</source>
+        <translation>Retry to resume from your last position.</translation>
+    </message>
+    <message>
+        <source>재생기를 시작할 수 없습니다</source>
+        <translation>Cannot start the player</translation>
+    </message>
+    <message>
+        <source>FFmpeg 파일이 없거나 버전이 맞지 않습니다.</source>
+        <translation>FFmpeg files are missing or incompatible.</translation>
+    </message>
+    <message>
+        <source>HyperCommander를 다시 설치하고 시도하십시오.</source>
+        <translation>Reinstall HyperCommander and try again.</translation>
+    </message>
+    <message>
+        <source>기본 프로그램으로 열기</source>
+        <translation>Open with default app</translation>
+    </message>
+    <message>
+        <source>파일 정보</source>
+        <translation>File information</translation>
+    </message>
+    <message>
+        <source>다시 시도</source>
+        <translation>Retry</translation>
+    </message>
+    <message>
+        <source>지금 다시 시도</source>
+        <translation>Retry now</translation>
+    </message>
+    <message>
+        <source>%1과 연결이 끊겼습니다</source>
+        <translation>Disconnected from %1</translation>
+    </message>
+    <message>
+        <source>네트워크 폴더</source>
+        <translation>Network folder</translation>
+    </message>
+    <message>
+        <source>%1초 뒤 다시 연결합니다 · %2번 중 %3번째</source>
+        <translation>Reconnecting in %1 s · Attempt %3 of %2</translation>
+    </message>
+    <message>
+        <source>이 영상은 CPU로 재생합니다</source>
+        <translation>Using CPU decoding for this video</translation>
+    </message>
+    <message>
+        <source>그래픽 카드가 %1을 지원하지 않아 4K는 끊길 수 있습니다.</source>
+        <translation>Your graphics card does not support %1 decoding. 4K video may stutter.</translation>
+    </message>
+    <message>
+        <source>그래픽 카드가 %1을 지원하지 않아 끊길 수 있습니다.</source>
+        <translation>Your graphics card does not support %1 decoding. Playback may stutter.</translation>
+    </message>
+    <message>
+        <source>그래픽 카드가 %1를 지원하지 않아 4K는 끊길 수 있습니다.</source>
+        <translation>Your graphics card does not support %1 decoding. 4K video may stutter.</translation>
+    </message>
+    <message>
+        <source>그래픽 카드가 %1를 지원하지 않아 끊길 수 있습니다.</source>
+        <translation>Your graphics card does not support %1 decoding. Playback may stutter.</translation>
+    </message>
+    <message>
+        <source>소리 없이 재생하고 있습니다</source>
+        <translation>Playing without sound</translation>
+    </message>
+    <message>
+        <source>출력 장치를 연결하면 소리가 바로 나옵니다.</source>
+        <translation>Sound will resume when an output device connects.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoSettingsPage</name>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>빠른 보기(Ctrl+Q)와 뷰어(F3)의 재생, 자막, PIP 창을 설정합니다.</source>
+        <translation>Configure playback, subtitles and PIP in Quick View (Ctrl+Q) and the viewer (F3).</translation>
+    </message>
+    <message>
+        <source>빠른 보기</source>
+        <translation>Quick View</translation>
+    </message>
+    <message>
+        <source>파일을 고르면</source>
+        <translation>When selecting a file</translation>
+    </message>
+    <message>
+        <source>대표 장면에서 멈춰 있기</source>
+        <translation>Pause on a preview frame</translation>
+    </message>
+    <message>
+        <source>소리 없이 바로 재생</source>
+        <translation>Play muted</translation>
+    </message>
+    <message>
+        <source>바로 재생</source>
+        <translation>Play immediately</translation>
+    </message>
+    <message>
+        <source>목록에서 Ctrl+Alt+↑ 를 누르면 재생합니다.</source>
+        <translation>Press Ctrl+Alt+↑ in the file list to play.</translation>
+    </message>
+    <message>
+        <source>음소거를 풀면 소리가 나옵니다.</source>
+        <translation>Unmute to hear sound.</translation>
+    </message>
+    <message>
+        <source>파일을 고를 때마다 소리가 나옵니다.</source>
+        <translation>Sound plays each time you select a file.</translation>
+    </message>
+    <message>
+        <source>전체 길이의 %1%</source>
+        <translation>%1% of the duration</translation>
+    </message>
+    <message>
+        <source>대표 장면</source>
+        <translation>Preview frame</translation>
+    </message>
+    <message>
+        <source>재생</source>
+        <translation>Playback</translation>
+    </message>
+    <message>
+        <source>뷰어에서 열면</source>
+        <translation>When opening in the viewer</translation>
+    </message>
+    <message>
+        <source>영상이 끝나면</source>
+        <translation>When playback ends</translation>
+    </message>
+    <message>
+        <source>멈춤</source>
+        <translation>Stop</translation>
+    </message>
+    <message>
+        <source>반복</source>
+        <translation>Repeat</translation>
+    </message>
+    <message>
+        <source>다음 영상</source>
+        <translation>Next video</translation>
+    </message>
+    <message>
+        <source>%1초</source>
+        <translation>%1 s</translation>
+    </message>
+    <message>
+        <source>← · → 간격</source>
+        <translation>← / → seek interval</translation>
+    </message>
+    <message>
+        <source>하드웨어 디코딩</source>
+        <translation>Hardware decoding</translation>
+    </message>
+    <message>
+        <source>자동</source>
+        <translation>Auto</translation>
+    </message>
+    <message>
+        <source>끔</source>
+        <translation>Off</translation>
+    </message>
+    <message>
+        <source>본 위치를 기억해 이어 보기</source>
+        <translation>Remember playback position and resume</translation>
+    </message>
+    <message>
+        <source>5분보다 긴 영상만 기억합니다.</source>
+        <translation>Only videos longer than 5 minutes are remembered.</translation>
+    </message>
+    <message>
+        <source>재생을 시작하면 오디오 미리 듣기 멈춤</source>
+        <translation>Pause audio previews when video starts</translation>
+    </message>
+    <message>
+        <source>자막 · 오디오</source>
+        <translation>Subtitles and audio</translation>
+    </message>
+    <message>
+        <source>자막 언어</source>
+        <translation>Subtitle language</translation>
+    </message>
+    <message>
+        <source>한국어, 영어 순서</source>
+        <translation>Korean, then English</translation>
+    </message>
+    <message>
+        <source>영어, 한국어 순서</source>
+        <translation>English, then Korean</translation>
+    </message>
+    <message>
+        <source>한국어</source>
+        <translation>Korean</translation>
+    </message>
+    <message>
+        <source>영어</source>
+        <translation>English</translation>
+    </message>
+    <message>
+        <source>일본어</source>
+        <translation>Japanese</translation>
+    </message>
+    <message>
+        <source>맞는 자막이 없으면 끔으로 시작합니다.</source>
+        <translation>Subtitles start off if no language matches.</translation>
+    </message>
+    <message>
+        <source>오디오 언어</source>
+        <translation>Audio language</translation>
+    </message>
+    <message>
+        <source>파일의 기본 트랙</source>
+        <translation>Default track in file</translation>
+    </message>
+    <message>
+        <source>이름이 같은 자막 파일 자동 연결</source>
+        <translation>Automatically load matching subtitle files</translation>
+    </message>
+    <message>
+        <source>자막 설정…</source>
+        <translation>Subtitle settings…</translation>
+    </message>
+    <message>
+        <source>자막 모양</source>
+        <translation>Subtitle appearance</translation>
+    </message>
+    <message>
+        <source>PIP 창</source>
+        <translation>Picture in picture</translation>
+    </message>
+    <message>
+        <source>프로그램을 끝내면</source>
+        <translation>When exiting</translation>
+    </message>
+    <message>
+        <source>PIP 창도 닫기</source>
+        <translation>Close the PIP window</translation>
+    </message>
+    <message>
+        <source>PIP 창은 계속 재생</source>
+        <translation>Keep playing in PIP</translation>
+    </message>
+    <message>
+        <source>본 위치는 기억합니다.</source>
+        <translation>Playback position will be saved.</translation>
+    </message>
+    <message>
+        <source>PIP 창을 닫으면 재생도 끝납니다.</source>
+        <translation>Closing the PIP window stops playback.</translation>
+    </message>
+    <message>
+        <source>처음 크기</source>
+        <translation>Initial size</translation>
+    </message>
+    <message>
+        <source>보통 · 480 × 270</source>
+        <translation>Medium · 480 × 270</translation>
+    </message>
+    <message>
+        <source>작게 · 320 × 180</source>
+        <translation>Small · 320 × 180</translation>
+    </message>
+    <message>
+        <source>크게 · 640 × 360</source>
+        <translation>Large · 640 × 360</translation>
+    </message>
+    <message>
+        <source>처음 위치</source>
+        <translation>Initial position</translation>
+    </message>
+    <message>
+        <source>오른쪽 아래</source>
+        <translation>Bottom right</translation>
+    </message>
+    <message>
+        <source>왼쪽 아래</source>
+        <translation>Bottom left</translation>
+    </message>
+    <message>
+        <source>왼쪽 위</source>
+        <translation>Top left</translation>
+    </message>
+    <message>
+        <source>오른쪽 위</source>
+        <translation>Top right</translation>
+    </message>
+    <message>
+        <source>항상 위</source>
+        <translation>Always on top</translation>
+    </message>
+    <message>
+        <source>화면 모서리에 붙이기</source>
+        <translation>Snap to screen corners</translation>
+    </message>
+    <message>
+        <source>창을 최소화하면 PIP로 전환</source>
+        <translation>Switch to PIP when minimized</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoSurface</name>
+    <message>
+        <source>영상</source>
+        <translation>Video</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoTimeline</name>
+    <message>
+        <source>재생 위치</source>
+        <translation>Playback position</translation>
+    </message>
+</context>
+<context>
+    <name>hc::video::VideoVolume</name>
+    <message>
+        <source>음량</source>
+        <translation>Volume</translation>
+    </message>
+</context>
+<context>
+    <name>CQuickView</name>
+    <message>
+        <source>미리 보기 닫기</source>
+        <translation>Close preview</translation>
+    </message>
+    <message>
+        <source>선택 따라가기</source>
+        <translation>Follow selection</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <source>파일 패널로</source>
+        <translation>File panel</translation>
+    </message>
+</context>
+<context>
+    <name>QMainOpts</name>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+</context>
+<context>
+    <name>QSlider</name>
+    <message>
+        <source>음량</source>
+        <translation>Volume</translation>
+    </message>
+</context>
+<context>
+    <name>QWidget</name>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>오른쪽 아래</source>
+        <translation>Bottom right</translation>
+    </message>
+    <message>
+        <source>오른쪽 위</source>
+        <translation>Top right</translation>
+    </message>
+    <message>
+        <source>왼쪽 아래</source>
+        <translation>Bottom left</translation>
+    </message>
+    <message>
+        <source>왼쪽 위</source>
+        <translation>Top left</translation>
+    </message>
+    <message>
+        <source>해가 기울면 골짜기부터 어두워집니다.</source>
+        <translation>As the sun sets, the valley darkens first.</translation>
     </message>
 </context>
 </TS>

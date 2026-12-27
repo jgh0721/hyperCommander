@@ -13,6 +13,8 @@
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/document/imagePerformance.hpp"
 #include "UniqueLibs/document/archiveDraftDirectory.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 #include "UniqueLibs/document/comicCache.hpp"
 #include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QFile>
@@ -221,6 +223,27 @@ namespace hc::plugins
             }
             if (Input.error() != QFileDevice::NoError || !Output.flush()) return Invalid("archive-draft-copy");
             return Hash.Result();
+        }
+        Result<Unit> CheckVideoMaterialization(IContentSource& Source, OperationContext Context)
+        {
+            const auto& Entry = Source.Describe();
+            if (Entry.size_ <= 16ull * 1024 * 1024) return Unit{};
+            const settings::Repository Profile(document::DocumentConfigDirectory());
+            const auto Options = Profile.Read(settings::Section::General).toObject()["videoPlayer"].toObject();
+            const auto Limit = quint64(qBound(16, Options["materializeLimitMiB"].toInt(1024), 8192)) * 1024 * 1024;
+            if (Entry.size_ <= Limit) return Unit{};
+            const auto Suffix = QFileInfo(QString::fromUtf8(Entry.name_)).suffix().toLower();
+            const auto Extensions = video::VideoExtensions(Options);
+            if (!Extensions.contains(Suffix)) return Unit{};
+            QByteArray Header;
+            if (Suffix == "ts" || Suffix == "vob") {
+                auto Read = ReadDetectionPrefix(Source, Entry, Context, 512);
+                if (!Read.HasValue()) return Read.Failure();
+                Header = std::move(Read.Value());
+            }
+            if (video::IsVideoDocument(Suffix, Header, Extensions))
+                return Error{ErrorCategory::BudgetExceeded, "document-video-limit"};
+            return Unit{};
         }
         Result<QByteArray> DraftHash(const QString& Path)
         {
@@ -597,6 +620,10 @@ namespace hc::plugins
                 }
                 if (!Materializer) { auto Created = Factory(); if (!Created.HasValue()) return Created.Failure(); Materializer = std::move(Created.Value()); }
                 if (!Materializer) return Invalid("viewer-materializer-required");
+                if (DirectInputAllowed) {
+                    auto Check = CheckVideoMaterialization(*Source, WorkContext);
+                    if (!Check.HasValue()) return Check.Failure();
+                }
                 MaterializationRequest Input{Source, {}, {}};
                 QByteArray PrivatePrefix = Detection.prefix_;
                 if (!PrefixReady) {
@@ -840,7 +867,7 @@ namespace hc::plugins
                         }
                     }
                     Lease.reset(); NativePrefix.clear(); Detection = {}; PrefixReady = ExtensionReady = false;
-                    Source = Next->inputs_.front().source_; Options.writer_ = Next->inputs_.front().writer_; Entry = Source->Describe();
+                    Source = Next->inputs_.front().source_; Options.video_ = Next->inputs_.front().video_; Options.writer_ = Next->inputs_.front().writer_; Entry = Source->Describe();
                     Detection.size_ = Entry->size_;
                     {
                         std::lock_guard Lock(State->mutex_); auto& Details = State->details_;
@@ -893,6 +920,12 @@ namespace hc::plugins
                     OpenRequest["file"] = Carrier.fileName();
                     OpenRequest["readPrefix"] = Remote->Prefix();
                 }
+                if (DirectInputAllowed) {
+                    auto Prefix = OpenRequest["readPrefix"].toObject();
+                    Prefix["video"] = Options.video_;
+                    Prefix["temporary"] = !IsDirectNative(*Entry);
+                    OpenRequest["readPrefix"] = Prefix;
+                }
                 auto Opened = UiCall([&](OperationContext Calls){ return Host->ViewerCall(WireKind::ViewerOpen, OpenRequest, Calls); });
                 if (!Opened.HasValue())
                 {
@@ -914,7 +947,7 @@ namespace hc::plugins
                     // can still be parsing. Bind only after its slot is stable.
                     hc::document::DocumentProgressWatch Watch(Options.initialContentStall_);
                     auto WaitTrace=std::make_unique<hc::document::ImageTraceSpan>("viewer.initial-content");
-                    QByteArray Hash; bool Replaced = false;
+                    QByteArray Hash; bool Replaced = false, ReadOnlyVideo = false;
                     for (;;) {
                         const auto PollStarted = std::chrono::steady_clock::now();
                         auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); }); if (!Current.HasValue()) return Current.Failure();
@@ -944,6 +977,7 @@ namespace hc::plugins
                                 const bool MarkdownSource = Slot["sourceReady"].toBool()
                                     && Slot["view"].toObject()["markdown"].toObject()["pending"].toBool();
                                 if (EpubSource || MarkdownSource || ImageSource || (Current.Value()["idle"].toBool() && !Slot["loading"].toBool() && Slot["lifecycle"].toString() == "ready")) {
+                                    ReadOnlyVideo = Slot["view"].toObject()["viewId"] == "video";
                                     Hash = QByteArray::fromHex(Slot["inputSha256"].toString().toLatin1());
                                     break;
                                 }
@@ -957,7 +991,7 @@ namespace hc::plugins
                     WaitTrace.reset();
                     if (Replaced) ReplacedLease = Lease;
                     else {
-                    const bool ReadOnlyBook = DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry) || IsRemoteDocument(*Entry));
+                    const bool ReadOnlyBook = ReadOnlyVideo || (DirectInputAllowed && (IsDirectBook(*Entry) || IsNestedBook(*Entry) || IsRemoteDocument(*Entry)));
                     auto Writer = ReadOnlyBook ? std::shared_ptr<IWritableStorage>{} : Options.writer_;
                     if (!ReadOnlyBook && !Writer && (Entry->locator_.kind_ == LocatorKind::Local || Entry->locator_.kind_ == LocatorKind::Smb) && !(Entry->attributes_ & 1u))
                         Writer = MakeNativeWritableStorage(Entry->locator_.kind_, MakeNativeReadProvider(Entry->locator_.kind_));
@@ -1105,6 +1139,10 @@ namespace hc::plugins
                             const bool Remote = ArchiveBroker && IsRemoteDocument(Input.source_->Describe());
                             if(!Remote && !DirectBook && !DirectImage && !Materializer){auto Created=Factory();if(!Created.HasValue()){Result=Created.Failure();break;}Materializer=std::move(Created.Value());}
                             hc::document::ImageTraceSpan PrepareTrace("viewer.prepare-input",QString::fromUtf8(Input.source_->Describe().locator_.root_));
+                            if (!Remote && !DirectBook && !DirectImage) {
+                                auto Check = CheckVideoMaterialization(*Input.source_, Reading);
+                                if (!Check.HasValue()) { Result = Check.Failure(); break; }
+                            }
                             MaterializationRequest Extraction{Input.source_, {}, {}};
                             if (Replacing && IsRemoteNestedBook(Input.source_->Describe()) && NestedBookFront::Supports(QString::fromUtf8(Input.source_->Describe().name_))) {
                                 auto Front = std::make_shared<NestedBookFront>([&](const QString& File) {
@@ -1131,8 +1169,11 @@ namespace hc::plugins
                             const auto Writeback = !ReadOnlyBook && ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
                             const auto Token = Document->Bind(Input.source_, Writer, Writeback, Materialized.Value(), {}, Selected->purpose_ != ViewerPurpose::QuickPreview);
                             if (Token.isEmpty()) { Result = Invalid("document-source-binding"); break; }
+                            auto Prefix = Remote ? static_cast<RemoteLease*>(Materialized.Value().get())->Prefix() : ReadPrefix(Input.source_);
+                            Prefix["video"] = Input.video_;
+                            Prefix["temporary"] = !DirectImage;
                             Inputs.append(QJsonObject{{"path", QString::fromStdString(Materialized.Value()->LocalPath())},
-                                {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", Remote ? static_cast<RemoteLease*>(Materialized.Value().get())->Prefix() : ReadPrefix(Input.source_)}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
+                                {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", Prefix}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
                                 {"archiveFolder", Document->HasArchiveFolder(Token)}});
                         }
                         // A newer selection is already queued. Nothing of this one was opened and its end is not an error.

@@ -119,6 +119,7 @@
 #include "commonLibs/operations/providerInteractionTask.hpp"
 #include "qtViewerHost.hpp"
 #include "audio/audioSession.hpp"
+#include "quickVideo.hpp"
 #include "system/systemCommands.hpp"
 #include "HyperCommander/UIs/audioPopover.hpp"
 #include "HyperCommander/UIs/audioTitleWidget.hpp"
@@ -639,6 +640,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     comics_ = new hc::comic::ComicUi(comicBridge_.get(), Main);
     recycle_ = new hc::recycle::RecycleUi(std::make_unique<RecycleBridge>(this), this);
     audio_ = new hc::audio::AudioSession(this);
+    video_ = new QuickVideo(this);
     audio_->SetPlaybackLease([Guard = QPointer<FileJobUi>(fileJobs_)](const QString& Path) {
         return Guard ? Guard->Scheduler().TryReadPath(Path.toStdString()) : std::shared_ptr<void>{};
     });
@@ -651,7 +653,10 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     // 환경 설정을 다시 읽으면(ReloadSettings) 막대 움직임 설정도 바로 따른다.
     connect(audio_, &hc::audio::AudioSession::sigModeChanged, this, &CommandUiBridge::refreshNowPlayingAnimation);
     // 재생 중인 파일은 엔진이 열고 있어 삭제·이동·이름 변경이 공유 위반으로 실패한다(실측). 작업 전에 놓는다.
-    fileJobs_->SetBeforeMutation([Session = QPointer<hc::audio::AudioSession>(audio_)](const QStringList& Paths) { if (Session) Session->ReleaseIfTarget(Paths); });
+    fileJobs_->SetBeforeMutation([Session = QPointer<hc::audio::AudioSession>(audio_), Video = QPointer<QuickVideo>(video_)](const QStringList& Paths) {
+        if (Session) Session->ReleaseIfTarget(Paths);
+        return Video ? Video->Release(Paths) : std::function<void(const std::string&)>{};
+    });
     // 강제 종료로 남은 미리 듣기 임시 파일은 시작이 끝난 뒤 정리한다(계획 D20).
     QTimer::singleShot(3000, audio_, [Session = audio_] { Session->RecoverTemporaryFiles(); });
     // 시작을 늦추지 않도록 엔진과 켜 둔 AI 채우기 모델을 나중에 받는다.
@@ -722,6 +727,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
         if (!Guard || !Guard->main_) return;
         if (auto Node = Guard->jobCompletions_.extract(Result.snapshot_.id_); !Node.empty())
             QTimer::singleShot(0, Guard, [Completion = std::move(Node.mapped()), Result] { Completion(Result); });
+        Guard->video_->Finished(Result);
         if (auto Selection = Guard->jobSelections_.find(Result.snapshot_.id_); Selection != Guard->jobSelections_.end()) {
             const auto Saved = std::move(Selection->second); Guard->jobSelections_.erase(Selection);
             if (Saved && Result.snapshot_.state_ == hc::operations::JobState::Completed && !Result.snapshot_.cancelRequested_
@@ -965,7 +971,7 @@ Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariant
     CommandInvocation Invocation;
     Invocation.id_ = Id.toStdString();
     Invocation.context_ = Id.startsWith("hc.clipboard.") && Id != "hc.clipboard.paste" ? captureFiles(Index, false)
-        : Id.startsWith("hc.viewer.") ? captureFiles(Index, Id != "hc.viewer.open")
+        : Id.startsWith("hc.viewer.") ? captureFiles(Index, Id != "hc.viewer.open" || Source == "video")
         : Id.startsWith("hc.file.") ? captureFiles(Index, Id == "hc.file.rename") : Capture(Index);
     if (activePanel_ && Id.startsWith("hc.navigate.") && Invocation.context_.tabId_.empty()) {
         if (auto* Model=activePanel_->TagSource()) {
@@ -1588,6 +1594,10 @@ QModelIndex CommandUiBridge::commandIndex() const
     return Row.isValid() && Row.type() == Qtitan::GridRow::DataRow ? Row.modelIndex(0) : QModelIndex{};
 }
 
+void CommandUiBridge::ReloadVideoSettings() { video_->Reload(); }
+void CommandUiBridge::MinimizeVideo() { if (video_) video_->Minimized(); }
+void CommandUiBridge::HideVideoToTray() { if (video_) video_->HiddenToTray(); }
+
 void CommandUiBridge::playPauseAudio()
 {
     if (!audio_) return;
@@ -1596,20 +1606,23 @@ void CommandUiBridge::playPauseAudio()
         && activePanel_ && Focus && (Focus == activePanel_ || activePanel_->isAncestorOf(Focus));
     // Windows 전역 키도 활성 파일 패널에서는 선택 곡을 사용한다.
     // 다른 앱에 포커스가 있으면 현재 곡을 유지한 채 일시정지/재개한다.
-    if (!audio_->IsActive() || PanelInput) {
+    if ((!audio_->IsActive() && !video_->HasLast()) || PanelInput) {
         const auto Index = SourceIndex(commandIndex());
         const auto* Model = qobject_cast<const CFSModel*>(Index.model());
         const auto Item = Model && Index.isValid() ? Model->GetFileInfo(Index) : nullptr;
+        if (Item && Item->storageEntry_ && video_->PlaySelection(*Item->storageEntry_)) return;
         if (Item && Item->storageEntry_ && audio_->CanPlay(*Item->storageEntry_)) {
             const auto* Current = audio_->Current();
             if (!Current || Current->key_ != hc::workspace::SelectionKey(*Item->storageEntry_)
-                || Current->path_ != Model->GetFileFullPath(Index)) {
+                || Current->path_ != Model->GetFileFullPath(Index)
+                || (video_->UseVideo() && audio_->State() == hc::audio::SessionState::Playing))
                 StartAudioPreview(activePanel_, Index);
-                return;
-            }
+            else audio_->PlayPause();
+            return;
         }
     }
-    audio_->PlayPause();
+    if (video_->UseVideo()) video_->Control(hc::video::Action::Toggle);
+    else audio_->PlayPause();
 }
 
 bool CommandUiBridge::StartAudioPreview(CmpPanel* Panel, const QModelIndex& Index)
@@ -1690,10 +1703,16 @@ void CommandUiBridge::refreshNowPlayingAnimation()
 
 void CommandUiBridge::refreshAudioActions()
 {
-    const bool Active = audio_ && audio_->IsActive();
+    const bool Active = (audio_ && audio_->IsActive()) || video_->HasLast();
     if (auto* Command = Action("hc.audio.playPause")) Command->setEnabled(true);
-    for (const auto* Id : {"hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"})
+    const bool CanStep = Active && (!video_->UseVideo() || video_->CanStepLast());
+    for (const auto* Id : {"hc.audio.next", "hc.audio.prev"})
+        if (auto* Command = Action(Id)) Command->setEnabled(CanStep);
+    for (const auto* Id : {"hc.audio.stop", "hc.audio.seekForward", "hc.audio.seekBack"})
         if (auto* Command = Action(Id)) Command->setEnabled(Active);
+    if (auto* Next = Action("hc.audio.next")) Next->setText(video_->UseVideo() ? tr("다음 동영상") : tr("다음 곡"));
+    if (auto* Prev = Action("hc.audio.prev")) Prev->setText(video_->UseVideo() ? tr("이전 동영상") : tr("이전 곡"));
+    if (auto* Locate = Action("hc.audio.locate")) Locate->setEnabled(audio_ && audio_->IsActive());
 }
 
 void CommandUiBridge::createAudioUi(QWidget* Window)
@@ -1737,7 +1756,10 @@ bool CommandUiBridge::PressSoloKey(bool Modified)
 {
     auto* Mode = solo();
     if (!Mode) return false;
-    Mode->PressKey(Modified);
+    // The main window's QShortcut can consume the key before the separate
+    // player receives KeyPress, particularly while activation is in flight.
+    if (Modified && video_ && video_->LeaveFullscreen()) Mode->ShowBoth();
+    else Mode->PressKey(Modified);
     return true;
 }
 
@@ -1750,6 +1772,8 @@ bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index
     if (recycle_->RefuseIfBlocked(Id)) return true;
     // 휴지통으로의 복사는 꺼 두지만, 단축키로 부르면 패널에서 까닭과 대신할 명령을 보인다.
     if (Id == "hc.file.copy" && recycleCaptions() == 2 && recycle_->Intercept(Id, Index)) return true;
+    // A play shortcut can arrive before the 250 ms action timer sees the new row.
+    if (Id == "hc.audio.playPause") refreshActionState();
     if (auto* Command = Action(Id)) {
         if (Command->isEnabled()) Command->trigger();
         return true;
@@ -2580,9 +2604,9 @@ void CommandUiBridge::refreshActionState()
             // a modal command still carries its original source model.
             if (Index.isValid() && Index.model() == Model)
                 if (const auto Item = Model->GetFileInfo(Index))
-                    Playable = Item->storageEntry_ && audio_->CanPlay(*Item->storageEntry_);
+                    Playable = Item->storageEntry_ && (audio_->CanPlay(*Item->storageEntry_) || video_->CanPlay(*Item->storageEntry_));
         }
-        Command->setEnabled(Playable || (audio_ && audio_->IsActive()));
+        Command->setEnabled(Playable || (audio_ && audio_->IsActive()) || video_->HasLast() || (quick_ && quick_->HasVideo()));
     }
     if (auto* Command = Action("hc.file.ads.allowInternetBlock"))
         Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
@@ -2735,11 +2759,11 @@ void CommandUiBridge::createCommandUi()
     });
     // 오디오 미리 듣기. 목록 루프의 기본 처리(InvokeCommand)로 빠지지 않도록 먼저 만든다.
     Add("hc.audio.playPause", tr("재생/일시정지"), [this] { playPauseAudio(); });
-    Add("hc.audio.stop", tr("정지"), [this] { audio_->Stop(); });
-    Add("hc.audio.next", tr("다음 곡"), [this] { audio_->Next(); });
-    Add("hc.audio.prev", tr("이전 곡"), [this] { audio_->Previous(); });
-    Add("hc.audio.seekForward", tr("5초 앞으로"), [this] { audio_->SeekBy(5000); });
-    Add("hc.audio.seekBack", tr("5초 뒤로"), [this] { audio_->SeekBy(-5000); });
+    Add("hc.audio.stop", tr("정지"), [this] { if (video_->UseVideo()) video_->Control(hc::video::Action::Stop); else audio_->Stop(); });
+    Add("hc.audio.next", tr("다음 곡"), [this] { if (video_->UseVideo()) video_->StepLast(1); else audio_->Next(); });
+    Add("hc.audio.prev", tr("이전 곡"), [this] { if (video_->UseVideo()) video_->StepLast(-1); else audio_->Previous(); });
+    Add("hc.audio.seekForward", tr("5초 앞으로"), [this] { if (video_->UseVideo()) video_->Control(hc::video::Action::SeekBy, 5000); else audio_->SeekBy(5000); });
+    Add("hc.audio.seekBack", tr("5초 뒤로"), [this] { if (video_->UseVideo()) video_->Control(hc::video::Action::SeekBy, -5000); else audio_->SeekBy(-5000); });
     Add("hc.audio.locate", tr("재생 중인 파일 위치 보기"), [this] { LocateAudio(); });
     createAudioUi(Window);
     system_ = new hc::sys::SystemCommands(Window, this, [this] { return activePanel_.data(); });
@@ -2774,8 +2798,8 @@ void CommandUiBridge::createCommandUi()
             if (hc::registry::RegistryCommands::Handles(Id)) { registryCommands_->Execute(Id); return; }
             if (hc::sys::SystemCommands::Handles(Id)) { system_->Execute(Id); return; }
             if (auto* Mode = solo()) {
-                if (Id == "hc.panel.toggleSolo") { Mode->Toggle(); return; }
-                if (Id == "hc.panel.showBoth") { Mode->ShowBoth(); return; }
+                if (Id == "hc.panel.toggleSolo") { PressSoloKey(true); return; }
+                if (Id == "hc.panel.showBoth") { video_->LeaveFullscreen(); Mode->ShowBoth(); return; }
                 if (Id == "hc.panel.swapPosition") { static_cast<QMainUI*>(main_.data())->SwapPanels(); return; }
                 if (Id == "hc.viewer.fullscreen") { Mode->ToggleFullscreen(); return; }
                 if (Id == "hc.panel.soloLeft" || Id == "hc.panel.soloRight") { Mode->ShowOnly(Id == "hc.panel.soloRight" ? 1 : 0); return; }
@@ -3033,11 +3057,11 @@ void CommandUiBridge::PromptMedia(const QModelIndex &Index)
     showMediaDialog(Context, Paths);
 }
 
-void CommandUiBridge::showMediaDialog(const CommandContext &Context, const QStringList &Paths)
+void CommandUiBridge::showMediaDialog(const CommandContext &Context, const QStringList &Paths, std::shared_ptr<void> Lease)
 {
     auto *Dialog = new hc::media::MediaDialog(Paths, main_);
     Dialog->setAttribute(Qt::WA_DeleteOnClose);
-    Dialog->onStart_ = [this, Dialog, Context] {
+    Dialog->onStart_ = [this, Dialog, Context, Lease] {
         if (Dialog->property("hc.submitted").toBool())
             return;
         auto Batch = std::make_shared<hc::media::Batch>();
@@ -3056,7 +3080,7 @@ void CommandUiBridge::showMediaDialog(const CommandContext &Context, const QStri
         Job.request_.deferred_ = Dialog->Deferred();
         auto Submitted = fileJobs_->Submit(
             std::move(Job), tr("포맷 변환"),
-            [Batch](const hc::operations::JobResult &, OperationContext Operation) {
+            [Batch, Lease](const hc::operations::JobResult &, OperationContext Operation) {
                 auto Retry = hc::media::PrepareJob(Batch);
                 Retry.request_.operation_ = std::move(Operation);
                 return hc::storage::Result<hc::operations::PreparedJob>(std::move(Retry));
@@ -3542,6 +3566,43 @@ void CommandUiBridge::openDataPlugin(bool Metadata, bool Dopus)
     Dialog->show();
 }
 
+bool CommandUiBridge::openQuick(CmpPanel* SourcePanel)
+{
+    CmpPanel* Target = nullptr;
+    for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != SourcePanel) { Target = Panel; break; }
+    if (!Target || !Target->GetFocusView(Target->UseFileTab()))
+        return false;
+    Target->OpenQuickView(Target->CurrentTabIndex(), {});
+    quick_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
+    if (!quick_) return false;
+    quickPanel_ = Target; quickSource_ = SourcePanel;
+    if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) {
+        auto* SelectionTimer = new QTimer(quick_);
+        SelectionTimer->setSingleShot(true);
+        SelectionTimer->setTimerType(Qt::PreciseTimer);
+        connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer] {
+            const bool Settling = hc::ui::InputGate::Settling(PreviewQuietMs);
+            SelectionTimer->start(!Settling ? 1 : SelectionTimer->isActive() ? PreviewBurstMs : PreviewQuietMs);
+        });
+        connect(SelectionTimer, &QTimer::timeout, this, [this, SelectionTimer] {
+            if (hc::ui::InputGate::Settling(PreviewQuietMs)) {
+                const auto Elapsed = hc::ui::InputGate::SinceInput();
+                const int Remaining = Elapsed < 0 ? 0 : PreviewQuietMs - int(qMin<qint64>(Elapsed, PreviewQuietMs));
+                SelectionTimer->start(Remaining > 0 ? Remaining : 10);
+                return;
+            }
+            refreshPreview();
+        });
+    }
+    connect(quick_, &CQuickView::CloseRequested, this, [this, Preview = quick_] {
+        if (Preview && quick_ == Preview) closeQuick();
+    }, Qt::QueuedConnection);
+    connect(quick_, &CQuickView::FollowSelectionRequested, this, [this] { quickKey_.clear(); refreshPreview(); });
+    connect(quick_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+    video_->Bind(quick_);
+    return true;
+}
+
 void CommandUiBridge::returnQuickFocus()
 {
     if (!quickSource_ || !main_) return;
@@ -3582,6 +3643,7 @@ void CommandUiBridge::closeQuick()
         Quick->CloseView();
         Quick->deleteLater();
     }
+    video_->Bind(nullptr);
     returnQuickFocus();
     quick_.clear(); quickPanel_.clear(); quickSource_.clear(); quickKey_.clear();
 }
@@ -3638,6 +3700,9 @@ void CommandUiBridge::refreshPreview()
     auto* View = qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex()));
     if (!Model || !View || !Model->CanUseSnapshot() || !Model->ProviderEnabled())
     { quick_->CloseView(); quickKey_.clear(); return; }
+    // The selection timer can run before the action timer applies a completed
+    // rename. Resolve its destination first so we never preview an interim row.
+    finishCreatedFileFocus();
     const auto Focused = View->BaseView()->focusedRow();
     const auto Index = Focused.isValid() && Focused.type() == Qtitan::GridRow::DataRow ? SourceIndex(Focused.modelIndex(0)) : QModelIndex{};
     const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
@@ -3645,7 +3710,9 @@ void CommandUiBridge::refreshPreview()
     { quick_->CloseView(); quickKey_.clear(); return; }
     const auto Key = previewKey(Model, Index);
     syncPreviewPosition();
-    if (quickKey_ == Key) return;
+    if (quickKey_ == Key) {
+        if (!quick_->HasVideo() || View->SelectedSourceIndexes().size() <= 1) return;
+    } else if (quickKey_ == Key + "#multiple" && View->SelectedSourceIndexes().size() > 1) return;
     quickKey_ = Key;
     Dispatch("hc.viewer.preview", {}, "preview", Index);
 }
@@ -3674,6 +3741,8 @@ Result<std::string> CommandUiBridge::captureDocument(const CommandInvocation& In
         auto EntryReader = Model->ProviderFor(*Entry->storageEntry_);
         auto EntryWriter = Model->IsSearchResults() ? MakeNativeWritableStorage(Entry->storageEntry_->locator_.kind_, EntryReader) : Writer;
         Request.documents_.push_back({std::make_shared<ProviderContentSource>(EntryReader, *Entry->storageEntry_), EntryWriter});
+        if (Request.intent_ == hc::document::DocumentIntent::View)
+            Request.documents_.back().video_ = video_->Handoff(PanelOf(Model), *Entry->storageEntry_);
     }
     const auto Context = Invocation.context_;
     Request.stillCurrent_ = [Guard = QPointer<CFSModel>(Model), Context, Reader] {
@@ -3732,37 +3801,7 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     auto* SourcePanel = PanelOf(Model);
     if (Invocation.id_ == "hc.viewer.quick")
     {
-        CmpPanel* Target = nullptr;
-        for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != SourcePanel) { Target = Panel; break; }
-        if (!Target || !Target->GetFocusView(Target->UseFileTab()))
-            return Error{ErrorCategory::Unavailable, "preview-panel-unavailable"};
-        Target->OpenQuickView(Target->CurrentTabIndex(), {});
-        quick_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
-        if (!quick_) return Error{ErrorCategory::Internal, "preview-surface-unavailable"};
-        quickPanel_ = Target; quickSource_ = SourcePanel;
-        if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) {
-            auto* SelectionTimer = new QTimer(quick_);
-            SelectionTimer->setSingleShot(true);
-            SelectionTimer->setTimerType(Qt::PreciseTimer);
-            connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer] {
-                const bool Settling = hc::ui::InputGate::Settling(PreviewQuietMs);
-                SelectionTimer->start(!Settling ? 1 : SelectionTimer->isActive() ? PreviewBurstMs : PreviewQuietMs);
-            });
-            connect(SelectionTimer, &QTimer::timeout, this, [this, SelectionTimer] {
-                if (hc::ui::InputGate::Settling(PreviewQuietMs)) {
-                    const auto Elapsed = hc::ui::InputGate::SinceInput();
-                    const int Remaining = Elapsed < 0 ? 0 : PreviewQuietMs - int(qMin<qint64>(Elapsed, PreviewQuietMs));
-                    SelectionTimer->start(Remaining > 0 ? Remaining : 10);
-                    return;
-                }
-                refreshPreview();
-            });
-        }
-        connect(quick_, &CQuickView::CloseRequested, this, [this, Preview = quick_] {
-            if (Preview && quick_ == Preview) closeQuick();
-        }, Qt::QueuedConnection);
-        connect(quick_, &CQuickView::FollowSelectionRequested, this, [this] { quickKey_.clear(); refreshPreview(); });
-        connect(quick_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+        if (!openQuick(SourcePanel)) return Error{ErrorCategory::Unavailable, "preview-panel-unavailable"};
     }
     else if (Invocation.id_ != "hc.viewer.preview") return Error{ErrorCategory::Unsupported, "viewer-command-unavailable"};
     if (!quick_ || quickSource_ != SourcePanel || !quickPanel_
@@ -3772,7 +3811,9 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
     if (Selected->directory_)
         quick_->SetInformation(tr("디렉터리 정보\n\n이름: %1\n위치: %2\n\n하위 항목 수와 전체 크기: 미계산")
             .arg(QString::fromStdString(Selected->name_), QString::fromStdString(Selected->locator_.root_)));
-    else if (audio_ && audio_->CanPlay(*Selected)) {
+    else if (video_->Preview(Content, Writer)) {
+        // The selection may still be waiting for its signature or a private local copy.
+    } else if (audio_ && audio_->CanPlay(*Selected)) {
         const auto Path = Model->GetFileFullPath(SelectedIndex);
         quick_->SetAudioInformation(*audio_, *Selected, Path);
         if (Invocation.id_ == "hc.viewer.quick") {
@@ -5199,8 +5240,12 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         {
             auto Writer = DestinationWriter(); if (!Writer.HasValue()) return Writer.Failure(); Request.destinationWriter_ = Writer.Value();
         }
+        const auto RenameFrom = Request.operation_ == hc::operations::FileOperation::Rename && NativeTarget && Request.sources_.size() == 1
+            ? QString::fromStdString(Request.sources_.front().entry_.locator_.root_) : QString{};
         Started = fileJobs_->Submit(std::move(Request), Invocation.operation_, Deferred, Background, ShowForeground,
             !Invocation.parameters_.contains("companions") || Flag("companions"));
+        if (Started.HasValue() && !RenameFrom.isEmpty())
+            video_->Rename(Started.Value().id_, RenameFrom, QString::fromStdString(FullTarget.root_));
     }
     if (!Started.HasValue()) return Started.Failure();
     affectedLocations_.emplace(Started.Value().id_, std::move(Affected));

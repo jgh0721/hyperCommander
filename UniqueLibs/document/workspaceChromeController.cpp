@@ -154,6 +154,7 @@ namespace hc::document
         for (auto& Action : contributedEdit_) if (Action && editMenu_) editMenu_->removeAction(Action);
         for (auto& Action : contributedView_) if (Action && viewMenu_) viewMenu_->removeAction(Action);
         contributedEdit_.clear(); contributedView_.clear();
+        if (active_.tracksMenu_) menu_->removeAction(active_.tracksMenu_->menuAction());
         if (attachedMenu_) menu_->removeAction(attachedMenu_->menuAction());
         attachedMenu_.clear();
         if (contributionMenu_) { menu_->removeAction(contributionMenu_->menuAction()); delete contributionMenu_; contributionMenu_ = nullptr; }
@@ -164,7 +165,7 @@ namespace hc::document
         for (qsizetype Index = 0; SameActions && Index < activeActions_.size(); ++Index)
             SameActions = activeActions_[Index].data() == Contribution.menuActions_[Index];
         const bool SameContribution = active_.viewId_ == Contribution.viewId_ && active_.menuTitle_ == Contribution.menuTitle_
-            && SameActions && active_.menu_ == Contribution.menu_ && active_.editActions_ == Contribution.editActions_
+            && SameActions && active_.menu_ == Contribution.menu_ && active_.tracksMenu_ == Contribution.tracksMenu_ && active_.editActions_ == Contribution.editActions_
             && active_.viewActions_ == Contribution.viewActions_;
         if (SameContribution) { active_ = std::move(Contribution); apply(); return; }
         clearContributed();
@@ -178,6 +179,7 @@ namespace hc::document
         if (active_.menu_) {
             active_.menu_->setTitle(active_.menuTitle_);
             attachedMenu_ = active_.menu_; Insert(active_.menu_);
+            if (active_.tracksMenu_) Insert(active_.tracksMenu_);
         } else if (!active_.menuActions_.isEmpty()) {
             contributionMenu_ = new QMenu(active_.menuTitle_, menu_);
             QString Label;

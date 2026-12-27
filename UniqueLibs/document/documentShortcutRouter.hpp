@@ -30,6 +30,8 @@ public:
         candidates_.clear();
         const auto Aliases = hc::defaults::edit::ShortcutAliases();
         for (const auto& Item : DocumentShortcutRegistry::Commands()) {
+            // 재생기는 전체 화면과 같은 shortcuts.videoView 키를 직접 처리한다.
+            if (Item.scope_ == "videoView") continue;
             const auto Binding = DocumentShortcutRegistry::NormalizeNavigationKeys(
                 QKeySequence::fromString(bindings_[Item.id_].toString(), QKeySequence::PortableText));
             const auto Add = [&](const QKeySequence& Keys, bool Executes) {

@@ -9,6 +9,7 @@
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include "UniqueLibs/qtViewerHost.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
 #include "commonLibs/columns/columnProfileStorage.hpp"
@@ -154,8 +155,11 @@ void QMainUI::applyChromeMetrics()
 void QMainUI::changeEvent( QEvent* Event )
 {
     QMainWindow::changeEvent(Event);
-    if (Event->type() == QEvent::WindowStateChange)
+    if (Event->type() == QEvent::WindowStateChange) {
         updateWindowFrame();
+        if (isMinimized() && !static_cast<QWindowStateChangeEvent*>(Event)->oldState().testFlag(Qt::WindowMinimized))
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->MinimizeVideo();
+    }
 }
 
 void QMainUI::requestInputFocusRestore(bool Activating)
@@ -197,7 +201,8 @@ void QMainUI::restoreInputFocus()
     }
     auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
     const bool SystemInput = View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL);
-    if (Panel && !SystemInput && !qobject_cast<CGridView*>(View)) {
+    const auto* Quick = qobject_cast<CQuickView*>(View);
+    if (Panel && !SystemInput && !qobject_cast<CGridView*>(View) && !(Quick && Quick->HasVideo())) {
         // A passive file preview returns keyboard navigation to the file list.
         auto* Other = Panel == ui.cmpLeftPanel ? ui.cmpRightPanel : ui.cmpLeftPanel;
         auto* Files = qobject_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex()));
@@ -878,6 +883,19 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
     if (Widget && Widget->window() == this && (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress)) {
         auto* Panel = retrieveSrcPanel();
         auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
+        if (auto* Quick = qobject_cast<CQuickView*>(View); Quick && Quick->HasVideo() && Quick->isAncestorOf(Widget)) {
+            auto* Key = static_cast<QKeyEvent*>(Event);
+            const auto Id = hc::ui::ShortcutCommand(*Key, TyStCommandMgr::GetInstance()->Retrieve());
+            if ((Key->key() == Qt::Key_Tab && Key->modifiers() == Qt::NoModifier) || Id == "hc.viewer.returnFocus"
+                || Id == "hc.viewer.open") {
+                if (Event->type() == QEvent::KeyPress) {
+                    if (Id == "hc.viewer.open") emit Quick->VideoViewerRequested();
+                    else emit Quick->ReturnFocusRequested();
+                }
+                Key->accept();
+                return true;
+            }
+        }
         if (View && View->GetViewMode() == CViewT::VM_DETAIL && (Widget == Panel || Panel->isAncestorOf(Widget))) {
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Commands = TyStCommandMgr::GetInstance();
@@ -921,7 +939,17 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
 bool QMainUI::RequestExit()
 {
     QScopedValueRollback<bool> Exiting(exiting_, true);
-    return close();
+    if (close()) return true;
+
+    // Only a viewer drain defers exit. A rejected save or confirmation must not affect the next X.
+    if (property("hc.viewer.closePending").toBool())
+        if (auto* Host = dynamic_cast<QtViewerHost*>(findChild<QObject*>("hc.viewer.host", Qt::FindDirectChildrenOnly)))
+            Host->retryClose_ = [this] {
+                if (update_ && update_->RestartRequested()) { close(); return; }
+                // A hidden tray window cannot trigger lastWindowClosed.
+                if (RequestExit()) qApp->quit();
+            };
+    return false;
 }
 
 void QMainUI::closeEvent( QCloseEvent* Event )
@@ -930,6 +958,7 @@ void QMainUI::closeEvent( QCloseEvent* Event )
     auto* Background=hc::rules::BackgroundController::Instance();
     if (!Updating && exiting_ && Background && !Background->ConfirmExit(this)) { Event->ignore(); return; }
     if (!Updating && !exiting_ && Background && Background->HideToTray()) {
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->HideVideoToTray();
         qApp->setQuitOnLastWindowClosed(false);
         Event->ignore();
         hide();

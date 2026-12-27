@@ -245,6 +245,7 @@ namespace hc::document
         }
         if (hc::document::IsOfficeDocumentFormat(Kind)) return RecentDocumentStore::tr("%1 문서 · %2").arg(Kind.toUpper(), Folder);
         if( Kind == QLatin1String( "hwp" ) || Kind == QLatin1String( "hwpx" ) ) return RecentDocumentStore::tr( "한글 문서 · %1" ).arg( Folder );
+        if( Kind == QLatin1String( "video" ) ) return RecentDocumentStore::tr( "동영상 · %1" ).arg( Folder );
         if( Kind == QLatin1String( "sqlite" ) ) return RecentDocumentStore::tr( "SQLite 데이터베이스 · %1" ).arg( Folder );
         return Folder;
     }

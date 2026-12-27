@@ -1,5 +1,11 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/inputGate.hpp"
+#include <winioctl.h>
+#include <io.h>
+#include "UniqueLibs/quickVideo.hpp"
+#include "UniqueLibs/video/ui/videoPlayerWidget.hpp"
+#include "UniqueLibs/video/ui/videoSurface.hpp"
+#include "UniqueLibs/video/ui/videoControls.hpp"
 #include "document/markdownPreviewState.hpp"
 #include "UniqueLibs/qtAutomation.hpp"
 #include "UniqueLibs/automation/ruleDialog.hpp"
@@ -42,6 +48,7 @@
 #include "HyperCommander/UIs/fileColorRulesPage.hpp"
 #include "UniqueLibs/settings/singleInstance.hpp"
 #include "UniqueLibs/settings/openRequest.hpp"
+#include "UniqueLibs/settings/openReceiver.hpp"
 #include "UniqueLibs/remote/locationMime.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "HyperCommander/UIs/fileToolsDialogs.hpp"
@@ -95,6 +102,7 @@
 #include <QMimeData>
 #include <QClipboard>
 #include <QtTest>
+#include <QScopedValueRollback>
 #include <QListView>
 #include <mutex>
 #include <set>
@@ -114,6 +122,7 @@
 #include "solFavoriteDirMgr.hpp"
 #include "UIs/menuBarSettingsPage.hpp"
 #include "remote/settingsCapture.hpp"
+#include "video/settingsCapture.hpp"
 #include "remote/loopback.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
@@ -612,7 +621,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
+            const QStringList Allowed{"videoQuickDesignUi", "videoQuickPreviewUi", "remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "deferredExitUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -2118,6 +2127,1397 @@ private slots:
         State.left_.tabs_[State.left_.active_].view_["system"] = QJsonObject{{"kind", "services"}, {"stateFilter", 1}};
         main_->RestoreWorkspace(State);
         QTRY_VERIFY(Left->SystemView() && Left->SystemView()->ViewKind() == CSystemView::Kind::Services);
+    }
+
+    void videoQuickDesignUi()
+    {
+        using namespace hc::video;
+        using fm::style::Token;
+        const auto Out = qEnvironmentVariable("HC_VIDEO_QUICK_SHOTS");
+        if (Out.isEmpty()) QSKIP("HC_VIDEO_QUICK_SHOTS not set");
+        const hc::tests::VideoCaptureFonts Fonts(true);
+        const auto Translation = qEnvironmentVariable("HC_VIDEO_QUICK_QM");
+        QTranslator English;
+        if (!Translation.isEmpty()) {
+            QVERIFY(English.load(Translation));
+            QVERIFY(qApp->installTranslator(&English));
+        }
+        QVERIFY(QDir().mkpath(Out));
+        // Exercise the real window, panel, controls and menus. Only the decoder is replaced.
+        struct Frame final : IVideoSession {
+            QImage image_ = QImage(qEnvironmentVariable("HC_VIDEO_UI_SCENE"));
+            void Submit(const hc::video::Command&) override {}
+            void Show(bool Playing)
+            {
+                MediaInfo M;
+                M.durationMs_ = 504000;
+                M.fps_ = 23.976;
+                M.codec_ = "HEVC";
+                M.size_ = {3840, 2160};
+                M.bitDepth_ = 10;
+                M.subtitles_ = {{1, "ko", "SRT", {}, {}, false, true}, {2, "ko", "ASS", "한국어 (청각 장애인용)"},
+                    {3, "en", "PGS", {}, {}, true}, {4, "ja", "SMI", {}, "산의 하루.ja.smi", false, false, false, hc::video::Source::Sidecar}};
+                M.audio_ = {{5, "ko", "E-AC-3", "5.1", {}, true}, {6, "en", "AAC", "스테레오"},
+                    {7, "ko", "AAC", "스테레오", "화면 해설 (한국어)"}};
+                M.chapters_ = {{0, "새벽"}, {72000, "해돋이"}, {158000, "한낮"}, {310000, "해 질 녘"}, {422000, "밤"}};
+                publishInfo(M);
+                PlaybackSnapshot S;
+                S.state_ = Playing ? State::Playing : State::Paused;
+                S.positionMs_ = 161000;
+                S.bufferedMs_ = 290000;
+                S.audio_ = 5;
+                S.subtitle_ = 1;
+                publishSnapshot(S);
+            }
+            bool eventFilter(QObject* Object, QEvent* Event) override
+            {
+                if (Event->type() != QEvent::Paint) return false;
+                auto* Surface = static_cast<QWidget*>(Object);
+                QPainter Paint(Surface);
+                Paint.fillRect(Surface->rect(), QColor("#0f0f0d"));
+                QRect Rect({}, image_.size().scaled(Surface->size(), Qt::KeepAspectRatio));
+                Rect.moveCenter(Surface->rect().center());
+                Paint.drawImage(Rect, image_);
+                return true;
+            }
+        } Session;
+        QVERIFY(!Session.image_.isNull());
+        auto& Theme = fm::style::ThemeManager::instance();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto Original = Colors->Current();
+        const hc::theme::AreaFonts Defaults({});
+        const auto SetTheme = [&](bool Dark) {
+            auto Scheme = Colors->ForMode(Dark);
+            Scheme.Dialog_Font = Defaults.screen_;
+            Scheme.Menu_Font = Defaults.menu_;
+            emit Colors->sigColorSchemeChanged(Scheme);
+            Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+            QTest::qWait(75);
+        };
+        auto* Left = panels_.front();
+        auto* Right = panels_.back();
+        if (Left->mapToGlobal(QPoint()).x() > Right->mapToGlobal(QPoint()).x()) std::swap(Left, Right);
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Geometry = main_->saveGeometry();
+        const auto Restore = qScopeGuard([&] {
+            Left->CloseQuickView(Left->CurrentTabIndex());
+            emit Colors->sigColorSchemeChanged(Original);
+            main_->RestoreWorkspace(Workspace);
+            main_->restoreGeometry(Geometry);
+        });
+        QDir Root(Dir.path());
+        QVERIFY(Root.mkpath("Projects/HyperCommander/설계 문서"));
+        QVERIFY(Root.mkpath("공유/영상/원본"));
+        const QString Name = "산의 하루.mkv";
+        // Sparse files reproduce the list metadata without writing several GiB of media.
+        struct Sample { QString name_; qint64 size_; QString time_; };
+        const Sample Samples[] = {
+            {Name, 1524713390, "2026-12-19T14:20:11"}, {"호수의 아침.mkv", 963012198, "2026-12-19T14:26:48"},
+            {"노을 산책.mp4", 633455247, "2026-12-20T09:02:30"}, {"능선의 밤.webm", 396277023, "2026-12-20T09:15:07"},
+            {"산의 하루.ja.smi", 21914, "2026-12-19T15:02:09"}, {"촬영 노트.md", 6328, "2026-12-18T18:40:55"},
+            {"포스터.jpg", 2170552, "2026-12-20T11:31:16"}};
+        for (const auto& File : Samples) {
+            QFile F(Root.filePath("공유/영상/" + File.name_));
+            QVERIFY(F.open(QIODevice::WriteOnly));
+            DWORD Count = 0;
+            QVERIFY(DeviceIoControl(reinterpret_cast<HANDLE>(_get_osfhandle(F.handle())), FSCTL_SET_SPARSE,
+                nullptr, 0, nullptr, 0, &Count, nullptr));
+            QVERIFY(F.resize(File.size_));
+            const auto Time = QDateTime::fromString(File.time_, Qt::ISODate);
+            QVERIFY(F.setFileTime(Time, QFileDevice::FileModificationTime));
+            QVERIFY(F.setFileTime(Time, QFileDevice::FileBirthTime));
+        }
+        const QDir Documents(Root.filePath("Projects/HyperCommander/설계 문서"));
+        for (int I = 0; I < 4; ++I) QVERIFY(Documents.mkdir(QString::number(I)));
+        for (int I = 0; I < 14; ++I) {
+            QFile F(Documents.filePath(QString::number(I) + ".txt"));
+            QVERIFY(F.open(QIODevice::WriteOnly));
+            QVERIFY(F.resize(I == 0 ? 15666 : 15714));
+        }
+        SetTheme(false);
+        main_->showNormal();
+        QApplication::setActiveWindow(main_);
+        main_->resize(1440, 900);
+        Left->ChangeCurrentPath(QDir::toNativeSeparators(Root.filePath("Projects/HyperCommander/설계 문서")), {});
+        Right->ChangeCurrentPath(QDir::toNativeSeparators(Root.filePath("공유/영상")), {});
+        QTRY_VERIFY(!model(Left)->IsLoading() && !model(Right)->IsLoading() && model(Right)->rowCount() >= 8 && model(Left)->rowCount() >= 18);
+        auto* Grid = qobject_cast<CGridView*>(Right->GetFocusView(Right->CurrentTabIndex()));
+        auto* Files = static_cast<CFSModel*>(model(Right));
+        QVERIFY(Grid && Files);
+        QString FocusKey;
+        for (int Row = 0; Row < Files->rowCount(); ++Row) {
+            const auto Item = Files->GetFileInfo(Files->index(Row, 0));
+            if (Item && Item->Name_ == Name && Item->storageEntry_) {
+                FocusKey = hc::workspace::SelectionKey(*Item->storageEntry_);
+                break;
+            }
+        }
+        QVERIFY(!FocusKey.isEmpty());
+        Right->RevealFile(Root.filePath("공유/영상/" + Name));
+        Right->sig_NotifyPanelActivated();
+        Left->OpenQuickView(Left->CurrentTabIndex(), {});
+        auto* Quick = qobject_cast<CQuickView*>(Left->GetFocusView(Left->CurrentTabIndex()));
+        QVERIFY(Quick);
+        auto* Player = Quick->SetVideo(&Session, Name, 1524713390, false);
+        Player->findChild<VideoSurface*>()->installEventFilter(&Session);
+        auto* Bar = Quick->findChild<QWidget*>("hc.videoToolbar");
+        auto* Title = Quick->findChild<QLabel*>("hc.quickVideoTitle");
+        QVERIFY(Bar && Title);
+        const auto Buttons = Bar->findChildren<QToolButton*>();
+        QCOMPARE(Buttons.size(), 3);
+        QCOMPARE(Buttons[1]->text(), Translation.isEmpty() ? QString("선택 따라가기") : QString("Follow selection"));
+        auto* Audio = Player->findChild<QAbstractButton*>("video.audio");
+        QVERIFY(Audio);
+        QFile Metrics(QDir(Out).filePath("measurements.txt"));
+        QVERIFY(Metrics.open(QIODevice::WriteOnly | QIODevice::Text));
+        QTextStream Log(&Metrics);
+        const auto Shot = [&](QString Id, bool Full, QMenu* Menu = nullptr) {
+            QCoreApplication::processEvents();
+            // The offscreen platform can activate the separate overlay when it reappears.
+            if (QGuiApplication::platformName() == "offscreen" && !main_->isActiveWindow())
+                QApplication::setActiveWindow(main_);
+            QWidget* Window = Full ? static_cast<QWidget*>(main_) : static_cast<QWidget*>(Quick);
+            const auto& Colors = fm::style::themeColorsFor(Bar);
+            QImage Image(Window->size() * Window->devicePixelRatioF(), QImage::Format_ARGB32_Premultiplied);
+            Image.setDevicePixelRatio(Window->devicePixelRatioF());
+            Image.fill(Colors[Token::Line]);
+            auto* Trigger = Player->findChild<QAbstractButton*>("video.subtitle");
+            QVERIFY(Trigger);
+            if (Menu) Trigger->setChecked(true);
+            QPainter Painter(&Image);
+            Window->render(&Painter);
+            if (!Menu) {
+                for (auto* Layer : Player->findChildren<QWidget*>("video.overlay"))
+                    if (Layer->isVisible())
+                        Painter.drawPixmap(Layer->mapToGlobal(QPoint()) - Window->mapToGlobal(QPoint()), Layer->grab());
+            }
+            if (Menu) {
+                Menu->ensurePolished();
+                Menu->resize(Menu->sizeHint());
+                const auto At = VideoMenuOrigin(Menu, Trigger, false) - Window->mapToGlobal(QPoint());
+                Log << "subtitle " << At.x() << "," << At.y() << "\n";
+                Menu->render(&Painter, At - QPoint(Menu->contentsMargins().left(), Menu->contentsMargins().top()));
+                Trigger->setChecked(false);
+            }
+            Painter.end();
+            QVERIFY(Image.save(QDir(Out).filePath(Id + ".png")));
+            const auto Design = QFileInfo(qEnvironmentVariable("HC_VIDEO_UI_SCENE")).dir().filePath(Id + ".png");
+            if (QFileInfo::exists(Design)) {
+                const QImage Reference(Design);
+                QCOMPARE(Reference.size(), Window->size());
+                QImage Pair(Image.width() * 2, Image.height(), QImage::Format_RGB32);
+                QPainter Compare(&Pair);
+                Compare.drawImage(QRect(QPoint(), Image.size()), Reference);
+                Compare.drawImage(QRect(QPoint(Image.width(), 0), Image.size()), Image);
+                Compare.end();
+                QVERIFY(Pair.save(QDir(Out).filePath(Id + "-comparison.png")));
+            }
+            Log << "dialog " << QFontInfo(Player->font()).family() << " " << QFontInfo(Player->font()).pixelSize() << "px\n";
+            Log << Id << " " << Window->width() << "x" << Window->height() << " " << Window->devicePixelRatioF() << "\n";
+            for (QWidget* W : QList<QWidget*>{Bar, Buttons[0], Buttons[1], Title, Buttons[2], Player}) {
+                const auto Pos = W->mapTo(Window, QPoint());
+                Log << W->objectName() << " " << Pos.x() << "," << Pos.y() << " " << W->width() << "x" << W->height() << " " << W->fontInfo().pixelSize() << "px\n";
+            }
+            Log << Title->text() << " " << Colors[Token::Win].name() << " " << Colors[Token::Line].name() << " " << Colors[Token::AccentSoft].name() << Qt::endl;
+            if (Full) {
+                QVERIFY(main_->isActiveWindow());
+                QVERIFY(Right->property("hc.activePanel").toBool());
+                QVERIFY(!Left->property("hc.activePanel").toBool());
+                QCOMPARE(Grid->CaptureFocus(), FocusKey);
+                const QFontInfo MenuFont(QApplication::font("QMenu"));
+                Log << "active right " << Name << " menu " << MenuFont.family() << " " << MenuFont.pixelSize() << "px\n";
+                QCOMPARE(MenuFont.family(), QFontInfo(Defaults.menu_).family());
+                QCOMPARE(Player->fontInfo().pixelSize(), 15);
+                QCOMPARE(Player->fontInfo().family(), QFontInfo(Defaults.screen_).family());
+                if (!Audio->isVisible()) {
+                    QLabel* Help = nullptr;
+                    for (auto* Label : Player->findChildren<QLabel*>())
+                        if (Label->isVisible() && Label->text() == VideoPlayerWidget::tr("다른 파일을 골라도 PIP 창은 계속 재생됩니다."))
+                            Help = Label;
+                    QVERIFY(Help);
+                    QCOMPARE(Help->palette().color(QPalette::WindowText), Colors[Token::Fg2]);
+                    Log << "away text " << Colors[Token::Fg2].name() << "\n";
+                } else {
+                    const int Available = Audio->width() - qMax(16, Audio->height() / 2) - 6 - 16;
+                    Log << Audio->text() << " " << Audio->fontMetrics().horizontalAdvance(Audio->text()) << "/" << Available << "px" << Qt::endl;
+                    QCOMPARE(Audio->text(), Translation.isEmpty() ? QString("한국어 5.1") : QString("Korean 5.1"));
+                    QCOMPARE(Audio->fontMetrics().elidedText(Audio->text(), Qt::ElideRight, Available), Audio->text());
+                }
+                for (auto* Button : Buttons) {
+                    const auto Padding = Button->width() - 33 - Button->fontMetrics().horizontalAdvance(Button->text());
+                    Log << Button->text() << " padding " << Padding << "px\n";
+                    QVERIFY(Padding >= 9);
+                }
+                if (Translation.isEmpty()) {
+                    QCOMPARE(Buttons[0]->width(), 106);
+                    QCOMPARE(Buttons[1]->width(), 118);
+                    QCOMPARE(Buttons[2]->width(), 122);
+                }
+                // QuickBoth (12b96568) replaces the drive and path rows (32 + 40)
+                // and the 24 px folder status row with a file tab. The video bar
+                // itself keeps its design height, controls and text metrics.
+                auto* Tabs = Left->findChild<fm::ui::PanelTabStrip*>("hc.panelTabs");
+                QVERIFY(Tabs && Tabs->isVisible());
+                QCOMPARE(Tabs->tabBar()->tabText(Left->CurrentTabIndex()), Name);
+                auto* FullButton = Left->findChild<QWidget*>("hc.solo.fullscreen");
+                QVERIFY(FullButton && FullButton->isVisible());
+                for (const auto* Id : {"frmHDR", "hc.panelPathRow", "hc.panelStatus"}) {
+                    const auto* Row = Left->findChild<QWidget*>(Id);
+                    QVERIFY2(Row && !Row->isVisible(), Id);
+                }
+                QCOMPARE(QRect(Bar->mapTo(Window, QPoint()), Bar->size()), QRect(8, 113, 706, 32));
+                QCOMPARE(QRect(Player->mapTo(Window, QPoint()), Player->size()), QRect(8, 145, 706, 642));
+            }
+            QCOMPARE(Bar->geometry(), QRect(1, 1, Quick->width() - 2, 32));
+            QCOMPARE(Player->geometry(), QRect(1, 33, Quick->width() - 2, Quick->height() - 34));
+            QCOMPARE(Title->fontInfo().pixelSize(), 12);
+            QCOMPARE(Title->text(), Quick->width() <= 500 ? Name : Name + " · 1.42 GiB");
+            QCOMPARE(Buttons[0]->pos(), QPoint(8, 4));
+            QCOMPARE(Buttons[1]->x(), Buttons[0]->geometry().right() + 9);
+            QCOMPARE(Buttons[2]->geometry().right(), Bar->width() - 9);
+            const auto Pixels = Bar->grab().toImage();
+            QCOMPARE(Pixels.pixelColor(0, 0), Colors[Token::Win]);
+            const auto Inside = (Buttons[1]->pos() + QPoint(4, 12)) * Pixels.devicePixelRatio();
+            QCOMPARE(Pixels.pixelColor(Inside), Colors[Token::AccentSoft]);
+            QCOMPARE(Pixels.pixelColor(0, Pixels.height() - 1), Colors[Token::Line]);
+            // Check the rendered close glyph, including the four partially covered endpoints.
+            const auto Dpr = Pixels.devicePixelRatio();
+            const int Side = qRound(8 * Dpr);
+            const auto Origin = (Buttons[2]->pos() + QPoint(Buttons[2]->width() == 24 ? 8 : 13, 8)) * Dpr;
+            const auto Cross = Pixels.copy(QRect(Origin, QSize(Side, Side)));
+            QCOMPARE(Cross, Cross.flipped(Qt::Horizontal));
+            QCOMPARE(Cross, Cross.flipped(Qt::Vertical));
+            for (int I = 1; I < Side - 1; ++I) {
+                const auto Ink = Cross.pixelColor(I, I);
+                QVERIFY(qAbs(Ink.red() - Colors[Token::Fg].red()) < 12);
+                if (Dpr == 1 && I < 3)
+                    QCOMPARE(Cross.pixelColor(I + 1, I), Colors[Token::Win]);
+            }
+            if (Dpr == 1)
+                QVERIFY(qAbs(Cross.pixelColor(0, 0).red() - (Colors[Token::Fg].red() + Colors[Token::Win].red()) / 2) <= 2);
+        };
+        Session.Show(false);
+        Grid->EnsureKeyboardFocusOnView();
+        QTest::qWait(150);
+        QCOMPARE(main_->size(), QSize(1440, 900));
+        QVERIFY(Audio->isVisible());
+        Shot("Main", true);
+        // Keep the same widgets alive. Reopening the video would mask stale palette overrides.
+        Player->SetAway(true);
+        QTest::qWait(75);
+        Shot("AwayInitial", true);
+        const auto Initial = Quick->grab().toImage();
+        SetTheme(true);
+        Shot("AwayDark", true);
+        SetTheme(false);
+        Shot("AwayRestored", true);
+        QCOMPARE(Quick->grab().toImage(), Initial);
+        Log << "quick away light-dark-light identical\n";
+        Player->SetAway(false);
+        SetTheme(true);
+        QVERIFY(Audio->isVisible());
+        Shot("QuickDark", true);
+        if (!Translation.isEmpty()) return;
+        for (bool Dark : {false, true}) {
+            const QString Suffix = Dark ? "-dark" : "";
+            SetTheme(Dark);
+            Quick->SetVideo(&Session, Name, 1524713390, false);
+            Right->GetFocusView(Right->CurrentTabIndex())->EnsureKeyboardFocusOnView();
+            Quick->setFixedSize(400, 612);
+            Session.Show(true);
+            QTest::qWait(60);
+            Shot("QuickNarrow" + Suffix, false);
+            QCOMPARE(Buttons[1]->geometry(), QRect(40, 4, 24, 24));
+            Quick->setFixedSize(712, 612);
+            Session.Show(false);
+            Player->SetAway(true);
+            QTest::qWait(60);
+            Shot("QuickAway" + Suffix, false);
+            QCOMPARE(Buttons[1]->geometry(), QRect(122, 4, 118, 24));
+            Player->SetAway(false);
+            Player->setFocus();
+            emit Player->FocusEntered();
+            QScopedPointer<QMenu> Menu(Player->CreateMenu(VideoPlayerWidget::Menu::Subtitle, nullptr));
+            QVERIFY(Menu);
+            Shot("QuickSubtitle" + Suffix, false, Menu.data());
+            QCOMPARE(Buttons[1]->geometry(), QRect(149, 4, 118, 24));
+            const auto SaveBar = [&](QString State) {
+                QVERIFY(Bar->grab().save(QDir(Out).filePath("Toolbar-" + State + Suffix + ".png")));
+            };
+            Buttons[0]->setAttribute(Qt::WA_UnderMouse, true);
+            SaveBar("hover");
+            Buttons[0]->setDown(true);
+            SaveBar("pressed");
+            Buttons[0]->setDown(false);
+            Buttons[0]->setAttribute(Qt::WA_UnderMouse, false);
+            Buttons[0]->setEnabled(false);
+            SaveBar("disabled");
+            Buttons[0]->setEnabled(true);
+        }
+    }
+
+    void videoQuickPreviewUi_data()
+    {
+        QTest::addColumn<QString>("Scenario");
+        for (const char* Name : {"still", "mutedPlay", "play", "focus", "order", "handoff", "pip", "minimize",
+                                 "selection", "formats", "media", "rename", "pipRename", "archive", "audio",
+                                 "closedPlay", "failedProbe", "releasePending", "releaseFailed", "pipFailed",
+                                 "staleCancel", "externalTracks", "viewerRow", "subtitleMerge", "receiverThread",
+                                 "tray", "trayFull", "trayPip", "minimizePlaying", "renameRefresh",
+                                 "mutationClosing", "mutationBind", "mutationRetry", "partialRemoved", "partialMissing",
+                                 "partialKept", "resumeClosed", "resumeOther", "resumeReplaced", "pipSelected", "pipRejected",
+                                 "soloVideo", "soloSwap", "soloPip", "soloHidden",
+                                 "pipAdopt", "pipAdoptRelease", "pipAdoptTemp", "pipHidden", "pipHiddenSolo", "hiddenProbe",
+                                 "multiTs", "multiVob", "multiTransport", "archiveText", "fullBoth", "fullCustomBoth", "fullCustom",
+                                 "pendingReturn", "pendingClose", "pendingRelease"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+
+    void videoQuickPreviewUi()
+    {
+        using namespace hc::video;
+        QFETCH(QString, Scenario);
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        QVERIFY(Bridge);
+        auto* Control = Bridge->findChild<QuickVideo*>();
+        QVERIFY(Control);
+        auto* Client = Control->findChild<VideoClient*>();
+        QVERIFY(Client);
+        auto& Settings = hc::settings::AppSettings();
+        const auto Saved = Settings.Object();
+        const auto Workspace = main_->CaptureWorkspace();
+        const auto Previous = qgetenv("HC_VIDEO_PATTERN_TEST");
+        qputenv("HC_VIDEO_PATTERN_TEST", "1");
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        auto* Source = panels_.front();
+        auto* Target = panels_.back();
+        if (Scenario == "still" && Source->mapToGlobal(QPoint()).x() < Target->mapToGlobal(QPoint()).x())
+            std::swap(Source, Target);
+        QPointer<CQuickView> Quick;
+        const auto Restore = qScopeGuard([&] {
+            Bridge->Audio()->Stop();
+            if (auto* Convert = main_->findChild<QDialog*>("hc.media.convert")) Convert->reject();
+            if (Client->OwnsPip()) {
+                auto* Taken = Client->TakePip(Place::Panel);
+                Taken->Close();
+                Taken->deleteLater();
+            }
+            if (Quick) emit Quick->CloseRequested();
+            QTest::qWaitFor([&] { return !Quick && !Client->OwnsPip(); }, 3000);
+            Settings.Replace(Saved);
+            Bridge->ReloadVideoSettings();
+            if (Previous.isNull()) qunsetenv("HC_VIDEO_PATTERN_TEST"); else qputenv("HC_VIDEO_PATTERN_TEST", Previous);
+            main_->showNormal();
+            main_->RestoreWorkspace(Workspace);
+        });
+        auto General = Settings.Read(hc::settings::Section::General).toObject();
+        auto Video = hc::defaults::VideoPlayer();
+        Video["quickAction"] = Scenario == "play" || Scenario == "mutedPlay" ? Scenario : QString("still");
+        Video["posterPercent"] = 20;
+        Video["pipOnMinimize"] = Scenario == "minimize";
+        Video["materializeLimitMiB"] = 16;
+        Video["atEnd"] = Scenario == "order" ? "next" : "stop";
+        General["videoPlayer"] = Video;
+        QVERIFY(Settings.Put(hc::settings::Section::General, General));
+        Bridge->ReloadVideoSettings();
+        const auto Put = [&](const QString& Name, const QByteArray& Bytes) {
+            QFile F(Dir.filePath(Name));
+            return F.open(QIODevice::WriteOnly) && F.write(Bytes) == Bytes.size();
+        };
+        QVERIFY(Put("01.mp4", "one"));
+        QVERIFY(Put("02.ts", "const a = 1;"));
+        QVERIFY(Put("03.mkv", "three"));
+        QVERIFY(Put("04.vob", QByteArray::fromHex("000001ba00")));
+        QByteArray Transport(512, '\0');
+        Transport[0] = Transport[188] = Transport[376] = 0x47;
+        QVERIFY(Put("05.ts", Transport));
+        QVERIFY(Put("06.vob", "not a video"));
+        QVERIFY(Put("07.wav", AudioWave(6000)));
+        QVERIFY(QDir(Dir.path()).mkdir("folder"));
+        if (Scenario == "renameRefresh") {
+            // Keep the file identity unchanged when modelling a rename notification.
+            QVERIFY(QFile::remove(Dir.filePath("03.mkv")));
+            const auto Link = QDir::toNativeSeparators(Dir.filePath("03.mkv")).toStdWString();
+            const auto Original = QDir::toNativeSeparators(Dir.filePath("01.mp4")).toStdWString();
+            QVERIFY(CreateHardLinkW(Link.c_str(), Original.c_str(), nullptr));
+        }
+        if (Scenario == "resumeReplaced") QVERIFY(Put("03.mkv", "two"));
+        if (Scenario.startsWith("mutation")) {
+            using namespace hc::storage;
+            using namespace hc::operations;
+            auto Reader = MakeNativeReadProvider(LocatorKind::Local);
+            auto Writer = MakeNativeWritableStorage(LocatorKind::Local, Reader);
+            auto Item = Reader->Resolve({LocatorKind::Local, Dir.filePath("01.mp4").toStdString()}, {}).get();
+            QVERIFY(Item.HasValue());
+            FileOperationRequest Request;
+            Request.operation_ = hc::operations::FileOperation::Move;
+            Request.sources_ = {{Item.Value(), Reader, Writer}};
+            Request.destination_ = {LocatorKind::Local, Dir.filePath("folder").toStdString()};
+            Request.destinationWriter_ = Writer;
+            QWidget Window;
+            Window.setAttribute(Qt::WA_QuitOnClose, false);
+            FileJobUi Jobs(&Window, std::make_shared<hc::commands::EventHub>());
+            QStringList Reserved, Bound;
+            const bool Closing = Scenario == "mutationClosing";
+            Jobs.SetBeforeMutation([&](const QStringList& Paths) {
+                Reserved.append(Paths);
+                if (Closing) Window.close();
+                return [&](const std::string& Id) { Bound.append(QString::fromStdString(Id)); };
+            });
+            if (Closing) {
+                auto Other = Request;
+                Other.operation_ = hc::operations::FileOperation::Copy;
+                auto Waiting = Jobs.Submit(Other, {}, true, true, false, false);
+                QVERIFY(Waiting.HasValue());
+                hc::remote::panel::PeerWork Work;
+                Work.op_ = "addArchive";
+                Work.pc_ = "missing";
+                Work.sources_.push_back(Item.Value());
+                Work.remove_.emplace();
+                auto Submitted = Jobs.Submit(std::move(Work), false);
+                QVERIFY(!Submitted.HasValue());
+                QCOMPARE(Bound, QStringList{QString{}});
+                QCOMPARE(Submitted.Failure().code_, std::string("window-closing"));
+            } else if (Scenario == "mutationBind") {
+                auto* List = Window.findChild<QComboBox*>("hc.jobs.selection");
+                QVERIFY(List);
+                bool BoundBeforeUi = false;
+                connect(List->model(), &QAbstractItemModel::rowsAboutToBeInserted, &Window, [&] {
+                    BoundBeforeUi = Bound.size() == 1 && Jobs.IsUiPending(Bound.front().toStdString());
+                });
+                auto Submitted = Jobs.Submit(Request, {}, false, true, false, false);
+                QVERIFY(Submitted.HasValue());
+                QTRY_VERIFY(!Jobs.IsUiPending(Submitted.Value().id_));
+                QCOMPARE(Bound, QStringList{QString::fromStdString(Submitted.Value().id_)});
+                QVERIFY(BoundBeforeUi);
+            } else {
+                // Supply a deterministic failed item without depending on OS lock prompts.
+                struct FailedMove final : IJobTask {
+                    EntrySnapshot entry_;
+                    JobStep Advance(JobStepContext) override {
+                        JobStep Step{JobState::Failed};
+                        Step.error_ = hc::storage::Error{ErrorCategory::Unavailable, "retry-move"};
+                        Step.item_ = ItemOutcome{Serialize(entry_.locator_), ItemOutcome::Status::Failed, Step.error_, false, false, entry_};
+                        return Step;
+                    }
+                    std::vector<hc::storage::Error> Finalize(JobState) override { return {}; }
+                };
+                auto Task = std::make_unique<FailedMove>();
+                Task->entry_ = Item.Value();
+                PreparedJob Work;
+                Work.task_ = std::move(Task);
+                Work.request_.metadata_.kind_ = JobKind::Move;
+                auto Failed = Jobs.Submit(std::move(Work), "01.mp4", {}, {}, true, false);
+                QVERIFY(Failed.HasValue());
+                const auto Id = Failed.Value().id_;
+                Jobs.ReportElsewhere(Id);
+                Jobs.retryRequests_[Id] = Request;
+                Jobs.retryContexts_[Id] = {};
+                QTRY_VERIFY(Jobs.canRetry(Id));
+                Jobs.retryJob(Id);
+                QTRY_VERIFY(!Jobs.Scheduler().Snapshot(Id).Value().retriedAs_.empty());
+                const auto Retry = Jobs.Scheduler().Snapshot(Id).Value().retriedAs_;
+                QTRY_VERIFY(!Jobs.IsUiPending(Retry));
+                QCOMPARE(Bound, QStringList{QString::fromStdString(Retry)});
+                QVERIFY(QFileInfo::exists(Dir.filePath("folder/01.mp4")));
+            }
+            QCOMPARE(Reserved.size(), 1);
+            QCOMPARE(QDir::fromNativeSeparators(Reserved.front()), Dir.filePath("01.mp4"));
+            return;
+        }
+        if (Scenario == "archive" || Scenario == "archiveText") {
+            QVERIFY(Put("large.ts", QByteArray(17 * 1024 * 1024, 'a')));
+            QVERIFY(Put("large.mp4", QByteArray(17 * 1024 * 1024, '\0')));
+            auto Backend = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions());
+            hc::plugins::ArchiveUpdate Create{Dir.filePath("movie.zip").toStdString(), Dir.path().toStdString(), {"01.mp4", "large.mp4", "large.ts"}};
+            Create.creation_ = hc::plugins::ArchiveCreationOptions{1, false};
+            QVERIFY(Backend->Update(std::move(Create), {}).HasValue());
+        }
+        Source->SetSearch({});
+        Source->ChangeCurrentPath(QDir::toNativeSeparators(Dir.path()), {});
+        Source->sig_NotifyPanelActivated();
+        auto* Model = static_cast<CFSModel*>(model(Source));
+        auto* Grid = qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex()));
+        QVERIFY(Model && Grid);
+        const auto Find = [&](const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) {
+                const auto Index = Model->index(Row, 0);
+                if (Model->GetName(Index) == Name) return Index;
+            }
+            return QModelIndex{};
+        };
+        const auto Key = [&](const QString& Name) {
+            const auto Index = Find(Name);
+            const auto Item = Index.isValid() ? Model->GetFileInfo(Index) : nullptr;
+            return Item && Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : QString{};
+        };
+        QTRY_VERIFY(!Model->IsLoading() && Find("01.mp4").isValid());
+        if (Scenario == "archive" || Scenario == "archiveText") {
+            Model->ChangeDirectory(Find("movie.zip"));
+            QTRY_VERIFY(!Model->IsLoading() && Find("01.mp4").isValid() && !Find("movie.zip").isValid());
+        }
+        const auto Focus = [&](const QString& Name) { Grid->RestoreSelection({}, Key(Name)); };
+        const auto Session = [&]() -> IVideoSession* {
+            for (auto* S : Client->findChildren<IVideoSession*>())
+                if (S->Snapshot().state_ != State::Idle && S->Snapshot().place_ != Place::Pip) return S;
+            return nullptr;
+        };
+        const auto Ready = [&](State Expected) { return Session() && Session()->Snapshot().state_ == Expected; };
+        const auto Title = [&] {
+            const auto* Label = Quick ? Quick->findChild<QLabel*>("hc.quickVideoTitle") : nullptr;
+            return Label ? Label->toolTip() : QString{};
+        };
+        main_->activateWindow();
+        QApplication::setActiveWindow(main_);
+        Focus("01.mp4");
+        Grid->EnsureKeyboardFocusOnView();
+        if (Scenario == "still" && !Client->HostConnected()) {
+            auto Register = Control->Release({Dir.path()});
+            Register("nohost");
+            Control->Finished("nohost", true);
+            QVERIFY(!Client->HostConnected());
+        }
+        if (Scenario == "receiverThread") {
+            using Receiver = hc::settings::OpenReceiver;
+            auto Worker = std::make_shared<std::atomic<bool>>(false);
+            bool Delivered = false;
+            Receiver Server(nullptr, [] { return 0; }, [&](const auto&) { Delivered = true; },
+                [Worker](const QString& Path) {
+                    Worker->store(QThread::currentThread() != qApp->thread());
+                    return QFileInfo(Path).isFile();
+                });
+            hc::settings::OpenRequest Request;
+            Request.mediaFile_ = Dir.filePath("01.mp4");
+            QByteArray Reply;
+            Server.AcceptAsync(Request, [&](QByteArray Result) { Reply = Result; });
+            QVERIFY(Reply.isEmpty());
+            QTRY_VERIFY(Delivered);
+            QCOMPARE(Reply, "OK\n");
+            QVERIFY(Worker->load());
+            hc::settings::OpenRequest Missing;
+            Missing.mediaFile_ = Dir.filePath("missing.mp4");
+            Reply.clear();
+            Delivered = false;
+            Server.AcceptAsync(Missing, [&](QByteArray Result) { Reply = Result; });
+            QTRY_COMPARE(Reply, "ERROR\n");
+            QVERIFY(!Delivered);
+            return;
+        }
+        if (Scenario == "closedPlay") {
+            QTRY_VERIFY(QApplication::activeWindow() == main_ && QApplication::focusWidget()
+                && Source->isAncestorOf(QApplication::focusWidget()));
+            QTRY_VERIFY(Source->property("hc.activePanel").toBool());
+            Focus("folder");
+            // Keep the disabled state of a non-media row without letting the
+            // periodic action refresh run between the cursor move and shortcut.
+            Bridge->Action("hc.audio.playPause")->setEnabled(false);
+            Focus("01.mp4");
+            QCOMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+            QVERIFY(Bridge->ExecuteCommand("hc.audio.playPause"));
+            QTRY_VERIFY(Quick = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex())));
+            QTRY_VERIFY_WITH_TIMEOUT(Title().contains("01.mp4") && Ready(State::Playing), 15000);
+            return;
+        }
+        using SoloHarness = hc::tests::SoloHarness;
+        auto* Solo = main_->Solo();
+        const bool NativeKeys = QGuiApplication::platformName() == "windows";
+        const auto Scheme = fm::style::ThemeManager::instance().scheme();
+        auto* Colors = TyStColorSchemeMgr::GetInstance();
+        const auto OriginalColors = Colors->Current();
+        const auto Reset = qScopeGuard([&] {
+            if (!Scenario.startsWith("solo")) return;
+            if (Control->player_ && Control->player_->Fullscreen()) Control->player_->ToggleFullscreen();
+            if (Solo) Solo->ShowBoth();
+            if (qEnvironmentVariableIsSet("HC_VIDEO_SOLO_SHOTS")) {
+                emit Colors->sigColorSchemeChanged(OriginalColors);
+                fm::style::ThemeManager::instance().setScheme(Scheme);
+            }
+        });
+        const auto Capture = [&](QWidget* Window, const QString& Name) {
+            const auto Out = qEnvironmentVariable("HC_VIDEO_SOLO_SHOTS");
+            if (Out.isEmpty()) return true;
+            if (!QDir().mkpath(Out)) return false;
+            using Style = fm::style::ThemeManager::Scheme;
+            for (const auto Mode : {Style::Light, Style::Dark}) {
+                emit Colors->sigColorSchemeChanged(Colors->ForMode(Mode == Style::Dark));
+                fm::style::ThemeManager::instance().setScheme(Mode);
+                QTest::mouseMove(Window, Window->rect().center());
+                QTest::qWait(300);
+                const auto Prefix = Mode == Style::Light ? QString("Light-") : QString("Dark-");
+                // Capture the compositor's video and overlay surfaces too.
+                const auto Area = QRect(Window->mapToGlobal(QPoint()), Window->size())
+                    .translated(-Window->screen()->geometry().topLeft());
+                const auto Shot = NativeKeys ? Window->screen()->grabWindow(0, Area.x(), Area.y(), Area.width(), Area.height())
+                                             : QPixmap{};
+                if (!(Shot.isNull() ? Window->grab() : Shot).save(QDir(Out).filePath(Prefix + Name + ".png"))) return false;
+            }
+            return true;
+        };
+        if (Scenario == "soloVideo") {
+            QVERIFY(Solo && !Solo->Active());
+            if (NativeKeys) SoloHarness::Key(Qt::Key_F11);
+            else Solo->PressKey(false);
+            QTRY_VERIFY(Solo->Active() && Solo->Current().shape_ == CSoloMode::Shape::List);
+            QVERIFY(Capture(main_, "List"));
+            QTRY_VERIFY(Bridge->Action("hc.viewer.quick")->isEnabled());
+            if (NativeKeys) SoloHarness::Key(Qt::Key_Q, Qt::ControlModifier);
+            else QVERIFY(Bridge->ExecuteCommand("hc.viewer.quick"));
+        } else Bridge->Dispatch("hc.viewer.quick", {}, "test", Find("01.mp4"));
+        QTRY_VERIFY(Quick = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex())));
+        QTRY_VERIFY_WITH_TIMEOUT(Quick->HasVideo() && Session(), 15000);
+        auto* Player = Quick->findChild<VideoPlayerWidget*>("hc.quickVideo");
+        QVERIFY(Player);
+        QVERIFY(!Quick->IsPinned());
+        QVERIFY((Scenario == "soloVideo" ? Quick->Title() : Title()).contains("01.mp4"));
+        if (Scenario == "play" || Scenario == "mutedPlay") {
+            QTRY_VERIFY_WITH_TIMEOUT(Ready(State::Playing), 15000);
+            QCOMPARE(Session()->Snapshot().muted_, Scenario == "mutedPlay");
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(Ready(State::Ready), 15000);
+        QCOMPARE(Session()->Snapshot().positionMs_, 100800);
+        if (Scenario == "still") {
+            QVERIFY(Source->property("hc.activePanel").toBool());
+            QVERIFY(!Target->property("hc.activePanel").toBool());
+            QCOMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+            return;
+        }
+        if (Scenario.startsWith("pending")) {
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            QSignalBlocker Delay(Client);
+            emit Player->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip() && Player->IsAway());
+            const auto Id = Client->PipId();
+            emit Player->ClosePipRequested();
+            emit Player->ReturnRequested();
+            if (Scenario == "pendingClose") emit Player->ClosePipRequested();
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+            QVERIFY(Player->IsAway());
+            Delay.unblock();
+            if (Scenario == "pendingRelease") {
+                Client->ReleaseIfTarget({Control->pip_.path_}, 80);
+                QTRY_VERIFY(Client->PipId().isEmpty());
+            }
+            emit Client->PipChanged(Id);
+            QTRY_VERIFY(!Client->OwnsPip() && !Control->sending_ && Control->pipId_.isEmpty());
+            if (Scenario == "pendingRelease") QVERIFY(!Quick->HasVideo());
+            else QTRY_VERIFY(Ready(Scenario == "pendingClose" ? State::Paused : State::Playing));
+            return;
+        }
+        if (Scenario.startsWith("pipAdopt")) {
+            QVERIFY(Put("folder/01.mp4", "one") && Put("folder/02.mp4", "two"));
+            OpenRequest Media;
+            Media.displayName_ = "01.mp4";
+            Media.path_ = Media.itemKey_ = QDir::toNativeSeparators(Dir.filePath("folder/01.mp4"));
+            Media.start_ = Start::Play;
+            Media.purpose_ = Purpose::Viewer;
+            Media.temporary_ = Scenario == "pipAdoptTemp";
+            Media.resume_ = !Media.temporary_;
+            if (Media.temporary_) Media.itemKey_ = "archive/member-1";
+            {
+                VideoClient Child(hc::settings::Paths().directory_);
+                Child.SetRole(ClientRole::Child);
+                auto* From = Child.CreateSession();
+                From->Open(Media);
+                QTRY_COMPARE(From->Snapshot().state_, State::Playing);
+                Child.SendToPip(From);
+                QTRY_VERIFY(Child.OwnsPip() && !Client->PipId().isEmpty());
+                QVERIFY(!Client->OwnsPip());
+            }
+            QTRY_VERIFY(Client->OwnsPip());
+            QCOMPARE(Control->pipId_, Client->PipId());
+            QCOMPARE(Control->pip_.path_, Media.path_);
+            if (Scenario == "pipAdoptTemp") {
+                QTRY_VERIFY(!Bridge->Action("hc.audio.next")->isEnabled());
+                QVERIFY(!Bridge->Action("hc.audio.prev")->isEnabled());
+                emit Client->PipReturnRequested(Control->pip_);
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+                for (const auto* Id : {"video.previous", "video.next"}) {
+                    const auto* Button = Control->player_->findChild<QWidget*>(Id);
+                    QVERIFY(Button && !Button->isEnabled());
+                }
+                return;
+            }
+            if (Scenario == "pipAdoptRelease") {
+                auto Register = Control->Release({Media.path_});
+                Register("adopted");
+                QTRY_VERIFY(!Client->OwnsPip());
+                Control->Finished("adopted", true);
+                QVERIFY(Control->pipId_.isEmpty());
+                return;
+            }
+            const auto Start = Client->PipId();
+            Client->StepLast(1);
+            QTRY_VERIFY(Client->OwnsPip() && Client->PipId() != Start);
+            QCOMPARE(Control->pip_.displayName_, "02.mp4");
+            Client->StepLast(-1);
+            QTRY_COMPARE(QDir::toNativeSeparators(Control->pip_.path_), Media.path_);
+            QVERIFY(Bridge->ExecuteCommand("hc.audio.next"));
+            QTRY_COMPARE(Control->pip_.displayName_, "02.mp4");
+            QCOMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+            emit Client->PipReturnRequested(Control->pip_);
+            QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing) && Title().contains("02.mp4"));
+            emit Control->player_->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip());
+            auto* Closed = Client->TakePip(Place::Panel, Client->PipId());
+            Closed->Close();
+            Closed->deleteLater();
+            QTRY_VERIFY(!Client->OwnsPip() && Control->pipId_.isEmpty());
+            return;
+        }
+        if (Scenario.startsWith("pipHidden") || Scenario == "hiddenProbe") {
+            const bool Pip = Scenario != "hiddenProbe";
+            const bool Audio = !Pip && Bridge->Audio()->IsAvailable();
+            if (Audio) {
+                Bridge->Audio()->SetMuted(true);
+                QVERIFY(Bridge->StartAudioPreview(Source, Find("07.wav")));
+                QTRY_COMPARE(Bridge->Audio()->State(), hc::audio::SessionState::Playing);
+            }
+            const auto OriginalTab = Target->CurrentTabIndex();
+            const auto Show = qScopeGuard([&] {
+                Solo->ShowBoth();
+                Target->ShowTab(OriginalTab);
+            });
+            if (Pip) {
+                Session()->Play();
+                QTRY_VERIFY(Ready(State::Playing));
+                emit Player->PipRequested();
+                QTRY_VERIFY(Client->OwnsPip());
+            } else {
+                Focus("05.ts");
+                const auto Entry = *Model->GetFileInfo(Find("05.ts"))->storageEntry_;
+                Control->playPending_ = QString::fromStdString(Entry.locator_.root_);
+                QVERIFY(Control->Preview(std::make_shared<hc::storage::ProviderContentSource>(Model->ProviderFor(Entry), Entry), {}));
+            }
+            Target->AddTab();
+            QVERIFY(!Quick->isVisible());
+            if (Pip) {
+                if (Scenario == "pipHiddenSolo") Solo->ShowOnly(Solo->Current().main_);
+                emit Client->PipReturnRequested(Control->pip_);
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+                QCOMPARE(Target->CurrentTabIndex(), OriginalTab);
+                QVERIFY(Quick->isVisible());
+            } else {
+                QTRY_VERIFY(Title().contains("05.ts") && Session() && Session()->Snapshot().state_ != State::Opening);
+                QCOMPARE(Session()->Snapshot().state_, State::Ready);
+                if (Audio) QCOMPARE(Bridge->Audio()->State(), hc::audio::SessionState::Playing);
+                Target->ShowTab(OriginalTab);
+                QTest::qWait(300);
+                QVERIFY(Ready(State::Ready));
+            }
+            return;
+        }
+        if (Scenario.startsWith("multi") || Scenario == "archiveText") {
+            const QString Name = Scenario == "archiveText" ? "large.ts" : Scenario == "multiTs" ? "02.ts"
+                : Scenario == "multiVob" ? "06.vob" : "05.ts";
+            const auto Match = Find(Name);
+            QVERIFY(Match.isValid());
+            const auto Entry = *Model->GetFileInfo(Match)->storageEntry_;
+            if (Scenario != "archiveText") {
+                Grid->RestoreSelection({Key("01.mp4"), Key(Name)}, Key(Name));
+                QVERIFY(Grid->SelectedSourceIndexes().size() > 1);
+            } else Focus(Name);
+            QVERIFY(Control->Preview(std::make_shared<hc::storage::ProviderContentSource>(Model->ProviderFor(Entry), Entry), {}));
+            if (Scenario == "multiTransport") {
+                auto* Info = Quick->findChild<QLabel*>("hc.quickInformation");
+                QVERIFY(Info);
+                QTRY_VERIFY(Info->isVisible() && Info->text().contains("한 개"));
+            } else {
+                QTRY_VERIFY_WITH_TIMEOUT(Quick->findChild<QtViewerSurface*>()
+                    && Quick->findChild<QtViewerSurface*>()->isVisible(), 5000);
+                QVERIFY(!Quick->HasVideo());
+            }
+            return;
+        }
+        if (Scenario.startsWith("full")) {
+            const bool Custom = Scenario != "fullBoth";
+            const bool Both = Scenario != "fullCustom";
+            auto* Manager = TyStCommandMgr::GetInstance();
+            const auto KeysBefore = Settings.Read(hc::settings::Section::Shortcuts);
+            const auto CustomKey = Qt::SHIFT | Qt::Key_F8;
+            const auto RestoreKeys = qScopeGuard([&] {
+                if (Control->player_ && Control->player_->Fullscreen()) Control->player_->ToggleFullscreen();
+                Solo->ShowBoth();
+                if (Custom) { Settings.Put(hc::settings::Section::Shortcuts, KeysBefore); Manager->Refresh(); }
+            });
+            if (Custom) {
+                Manager->SetShortcutWithCMD(CustomKey, Both ? "hc.panel.toggleSolo" : "hc.viewer.fullscreen");
+                Manager->Refresh();
+                QCOMPARE(hc::ui::CommandId(Manager->Retrieve().value(CustomKey)),
+                    Both ? QString("hc.panel.toggleSolo") : QString("hc.viewer.fullscreen"));
+            }
+            Solo->PressKey(true);
+            QTRY_VERIFY(Solo->Active());
+            Player->ToggleFullscreen();
+            auto* Full = Player->findChild<VideoPlayerWidget*>();
+            QVERIFY(Full && Full->isVisible());
+            if (Custom) QTest::keyClick(Full, Qt::Key_F8, Qt::ShiftModifier);
+            else QTest::keyClick(Full, Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier);
+            QTRY_VERIFY(!Player->Fullscreen());
+            QCOMPARE(Solo->Active(), !Both);
+            return;
+        }
+        if (Scenario.startsWith("solo")) {
+            QVERIFY(Solo && Solo->Fullscreen().CanToggle());
+            auto* Shared = Quick->findChild<QWidget*>("hc.previewToolBar");
+            auto* VideoBar = Quick->findChild<QWidget*>("hc.videoToolbar");
+            QVERIFY(Shared && VideoBar);
+            const auto FullWindow = [&]() -> VideoPlayerWidget* {
+                for (auto* View : Player->findChildren<VideoPlayerWidget*>())
+                    if (View->isWindow() && View->isVisible()) return View;
+                return nullptr;
+            };
+            if (Scenario == "soloVideo") {
+                QTRY_VERIFY(Solo->Current().shape_ == CSoloMode::Shape::Preview);
+                QCOMPARE(Target->width(), main_->findChild<CPanelSplitter*>("splitter")->width());
+                QVERIFY(Shared->isVisible() && !VideoBar->isVisible());
+                auto* Position = Shared->findChild<QLabel*>("hc.preview.position");
+                auto* Next = Shared->findChild<QWidget*>("hc.preview.next");
+                auto* PreviousButton = Shared->findChild<QWidget*>("hc.preview.previous");
+                QVERIFY(Position && Next && PreviousButton && Next->isVisible() && PreviousButton->isVisible());
+                const auto At = Grid->CursorPosition();
+                QTRY_COMPARE(Position->text(), QString("%1 / %2").arg(At.current_).arg(At.total_));
+                QVERIFY(Capture(main_, "Preview"));
+                if (NativeKeys) SoloHarness::Key(Qt::Key_F11);
+                else Solo->PressKey(false);
+                QTRY_VERIFY(Player->Fullscreen() && FullWindow());
+                QVERIFY(!Solo->Fullscreen().Active() && Solo->Active());
+                QVERIFY(Capture(FullWindow(), "Full"));
+                QTest::keyClick(FullWindow(), Qt::Key_Escape);
+                QTRY_VERIFY(!Player->Fullscreen() && Solo->Active());
+                Quick->EnsureKeyboardFocusOnView();
+                QVERIFY(Quick->DocumentKeys().isEmpty());
+                Session()->Play();
+                QTRY_VERIFY(Ready(State::Playing));
+                QVERIFY(Capture(main_, "Video"));
+                QTest::keyClick(Player, Qt::Key_F11);
+                QTRY_VERIFY(Player->Fullscreen() && FullWindow());
+                QTest::keyClick(FullWindow(), Qt::Key_F8, Qt::ControlModifier | Qt::AltModifier);
+                QTRY_VERIFY(!Player->Fullscreen() && Solo->Active());
+                QTest::keyClick(Player, Qt::Key_Return, Qt::AltModifier);
+                QTRY_VERIFY(Player->Fullscreen());
+                QVERIFY(Bridge->ExecuteCommand("hc.viewer.fullscreen"));
+                QTRY_VERIFY(!Player->Fullscreen());
+                auto* Button = Target->findChild<QWidget*>("hc.solo.fullscreen");
+                QVERIFY(Button && Button->isVisible());
+                QTest::mouseClick(Button, Qt::LeftButton);
+                QTRY_VERIFY(Player->Fullscreen());
+                QVERIFY(Bridge->ExecuteCommand("hc.viewer.fullscreen"));
+                QTRY_VERIFY(!Player->Fullscreen());
+                auto* Surface = Player->findChild<VideoSurface*>();
+                QVERIFY(Surface);
+                QTest::mouseDClick(Surface, Qt::LeftButton);
+                QTRY_VERIFY(Player->Fullscreen() && FullWindow());
+                QTest::keyClick(FullWindow(), Qt::Key_Escape);
+                QTRY_VERIFY(!Player->Fullscreen() && Solo->Active());
+                QVERIFY(Capture(main_, "Returned"));
+                auto* Status = main_->findChild<QLabel*>("hc.soloState");
+                QVERIFY(Status && Status->text().contains("F11"));
+                emit Player->PipRequested();
+                QTRY_VERIFY(Client->OwnsPip());
+                QVERIFY(!Status->text().contains("F11"));
+                QCOMPARE(Status->text(), Solo->StatusText());
+                QVERIFY(Capture(main_, "Away"));
+                if (NativeKeys) SoloHarness::Key(Qt::Key_F11);
+                else Solo->PressKey(false);
+                QCoreApplication::processEvents();
+                QVERIFY(Solo->Active() && !Player->Fullscreen() && !Solo->Fullscreen().Active());
+                emit Client->PipReturnRequested(Control->pip_);
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+                QVERIFY(Status->text().contains("F11"));
+                QCOMPARE(Status->text(), Solo->StatusText());
+                QTest::mouseClick(Next, Qt::LeftButton);
+                QTRY_VERIFY(Grid->CaptureFocus() != Key("01.mp4"));
+                QTRY_COMPARE(Position->text(), QString("%1 / %2").arg(At.current_ + 1).arg(At.total_));
+                QTest::mouseClick(PreviousButton, Qt::LeftButton);
+                QTRY_COMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+                return;
+            }
+            QVERIFY(VideoBar->isVisible() && !Shared->isVisible());
+            auto* Original = Session();
+            Original->SetVolume(43);
+            Original->Play();
+            QTRY_VERIFY(Ready(State::Playing) && Original->Snapshot().volume_ == 43);
+            if (Scenario == "soloHidden") {
+                Target->hide();
+                const auto Show = qScopeGuard([&] { Target->show(); });
+                QTRY_VERIFY(Ready(State::Paused));
+                return;
+            }
+            const auto Sequence = Original->Snapshot().playSequence_;
+            const auto Muted = Original->Snapshot().muted_;
+            const auto Surface = Original->CurrentSurface();
+            const auto Same = [&] {
+                return Control->session_ == Original && Ready(State::Playing)
+                    && Original->Snapshot().playSequence_ == Sequence && Original->Snapshot().volume_ == 43
+                    && Original->Snapshot().muted_ == Muted && Original->CurrentSurface() == Surface;
+            };
+            Solo->PressKey(false);
+            QTRY_VERIFY(Solo->Active() && Shared->isVisible() && !VideoBar->isVisible());
+            Solo->ShowBoth();
+            QTRY_VERIFY(!Solo->Active() && !Shared->isVisible() && VideoBar->isVisible());
+            QVERIFY(Same());
+            auto* Splitter = main_->findChild<CPanelSplitter*>("splitter");
+            QVERIFY(Splitter);
+            const auto Before = Splitter->indexOf(Source);
+            const auto RestoreSides = qScopeGuard([&] {
+                if (Splitter->indexOf(Source) != Before) main_->SwapPanels();
+            });
+            if (Scenario == "soloPip") {
+                emit Player->PipRequested();
+                QVERIFY(!Solo->Fullscreen().CanToggle() && !Bridge->Action("hc.viewer.fullscreen")->isEnabled());
+                QTRY_VERIFY(Client->OwnsPip());
+                const auto KeyBefore = Client->PipId();
+                QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
+                QTRY_VERIFY(Splitter->indexOf(Source) != Before);
+                QCOMPARE(Client->PipId(), KeyBefore);
+                QVERIFY(Client->OwnsPip() && !Player->Fullscreen());
+                emit Client->PipReturnRequested(Control->pip_);
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+                QVERIFY(Solo->Fullscreen().CanToggle() && Bridge->Action("hc.viewer.fullscreen")->isEnabled());
+                return;
+            }
+            Quick->EnsureKeyboardFocusOnView();
+            if (NativeKeys) SoloHarness::Key(Qt::Key_F8, Qt::ControlModifier | Qt::AltModifier);
+            else QVERIFY(Bridge->ExecuteCommand("hc.viewer.fullscreen"));
+            QTRY_VERIFY(Player->Fullscreen() && FullWindow());
+            QVERIFY(!Solo->Fullscreen().Active() && !Solo->Active());
+            QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
+            QTRY_VERIFY(Splitter->indexOf(Source) != Before);
+            QVERIFY(Player->Fullscreen() && Same());
+            QTest::keyClick(FullWindow(), Qt::Key_Escape);
+            QTRY_VERIFY(!Player->Fullscreen() && Same());
+            QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
+            QTRY_COMPARE(Splitter->indexOf(Source), Before);
+            QVERIFY(Same());
+            return;
+        }
+        if (Scenario.startsWith("tray") || Scenario == "minimizePlaying") {
+            QVERIFY(main_->isVisible());
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            if (Scenario == "minimizePlaying") {
+                main_->showMinimized();
+                QTest::qWait(200);
+                QVERIFY(Ready(State::Playing));
+                QVERIFY(!Client->OwnsPip());
+                return;
+            }
+            QTemporaryDir Config;
+            QVERIFY(Config.isValid());
+            hc::settings::Repository Repository(Config.path());
+            auto Jobs = std::make_shared<hc::operations::FileJobService>(hc::operations::FileJobService::Events(),
+                Config.filePath("jobs"), false, false, 2);
+            hc::rules::BackgroundController Controller(Repository, Jobs, qApp);
+            const bool Quit = qApp->quitOnLastWindowClosed();
+            Controller.open_ = [&] { Controller.Window(true); main_->show(); };
+            const auto Reopen = qScopeGuard([&] {
+                Controller.open_();
+                qApp->setQuitOnLastWindowClosed(Quit);
+            });
+            if (Scenario == "trayFull") {
+                Player->ToggleFullscreen();
+                QTRY_VERIFY(Player->Fullscreen());
+            }
+            if (Scenario == "trayPip") {
+                emit Player->PipRequested();
+                QTRY_VERIFY(Client->OwnsPip());
+            }
+            if (QSystemTrayIcon::isSystemTrayAvailable()) {
+                QVERIFY(!main_->close());
+                // A deferred close must finish before the test destroys its tray controller.
+                if (!Controller.Headless())
+                    qInfo() << "deferred tray close: viewer, jobs, visible"
+                        << main_->property("hc.viewer.closePending").toBool()
+                        << Bridge->FileJobs()->blocksClosing() << main_->isVisible();
+                QTRY_VERIFY(Controller.Headless());
+            } else {
+                // The offscreen plugin has no notification area.
+                Bridge->HideVideoToTray();
+                main_->hide();
+            }
+            QVERIFY(!main_->isVisible());
+            QVERIFY(!Player->Fullscreen());
+            if (Scenario == "trayPip") {
+                const auto First = Client->PipId();
+                QVERIFY(!First.isEmpty());
+                Client->StepLast(1);
+                QTRY_VERIFY(Client->OwnsPip() && Client->PipId() != First);
+                QTRY_COMPARE(Grid->CaptureFocus(), Key("03.mkv"));
+                OpenRequest Back;
+                Back.displayName_ = "03.mkv";
+                Back.path_ = Back.itemKey_ = QDir::toNativeSeparators(Dir.filePath(Back.displayName_));
+                emit Client->PipReturnRequested(Back);
+                QVERIFY(main_->isVisible());
+                QVERIFY(!Controller.Headless());
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing) && Title().contains(Back.displayName_));
+            } else {
+                QTRY_VERIFY(Ready(State::Paused));
+                const auto Position = Session()->Snapshot().positionMs_;
+                Controller.open_();
+                QTest::qWait(250);
+                QVERIFY(Ready(State::Paused));
+                QCOMPARE(Session()->Snapshot().positionMs_, Position);
+            }
+            return;
+        }
+        if (Scenario == "releasePending" || Scenario == "staleCancel") {
+            const auto Preview = [&](const QString& Name) {
+                const auto& Entry = *Model->GetFileInfo(Find(Name))->storageEntry_;
+                return Control->Preview(std::make_shared<hc::storage::ProviderContentSource>(Model->ProviderFor(Entry), Entry), {});
+            };
+            if (Scenario == "staleCancel") emit Player->OpenCancelled();
+            QVERIFY(Preview("05.ts"));
+            auto* Cancel = Quick->findChild<QPushButton*>("hc.cancelVideo");
+            QVERIFY(Cancel);
+            if (Scenario == "staleCancel") {
+                Cancel->click();
+                Focus("03.mkv");
+                QVERIFY(Preview("03.mkv"));
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+                QVERIFY(Quick->HasVideo());
+                QTRY_VERIFY(Title().contains("03.mkv") && Ready(State::Ready));
+            } else {
+                auto Register = Control->Release({Dir.path()});
+                Register("pending");
+                QVERIFY(Preview("05.ts"));
+                QTest::qWait(250);
+                QVERIFY(!Quick->HasVideo());
+                Control->Finished("pending", false);
+                QTRY_VERIFY(Ready(State::Ready));
+            }
+            return;
+        }
+        if (Scenario.startsWith("partial")) {
+            using namespace hc::operations;
+            const auto Entry = *Model->GetFileInfo(Find("01.mp4"))->storageEntry_;
+            const bool Removed = Scenario != "partialKept";
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            auto Register = Control->Release({Dir.filePath("01.mp4"), Dir.filePath("03.mkv")});
+            Register("partial");
+            JobResult Result;
+            Result.snapshot_.id_ = "partial";
+            Result.snapshot_.state_ = JobState::Failed;
+            Result.snapshot_.metadata_.kind_ = JobKind::Move;
+            Result.snapshot_.failedItems_ = 1;
+            if (Scenario == "partialMissing")
+                QVERIFY(QFile::remove(Dir.filePath("01.mp4")));
+            else
+                Result.items_.push_back({Serialize(Entry.locator_), Removed ? ItemOutcome::Status::Completed
+                    : ItemOutcome::Status::Skipped, {}, Removed, Removed, Entry});
+            Result.items_.push_back({"03.mkv", ItemOutcome::Status::Failed});
+            Bridge->FileJobs()->onFinished_(Result);
+            QTRY_VERIFY(!Control->blocked(Dir.filePath("01.mp4")));
+            if (Removed)
+                QVERIFY(!Control->session_ || !Title().contains("01.mp4"));
+            else {
+                QTRY_VERIFY(Ready(State::Ready));
+                QCOMPARE(Session()->Snapshot().positionMs_, 88000);
+            }
+            return;
+        }
+        if (Scenario.startsWith("resume")) {
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            auto Register = Control->Release({Dir.filePath("01.mp4")});
+            Register("saved");
+            const bool Different = Scenario == "resumeOther";
+            Control->Rename("saved", Dir.filePath("01.mp4"), Dir.filePath(Different ? "renamed.mp4" : "03.mkv"));
+            Control->Finished("saved", true);
+            QVERIFY(Control->resume_);
+            if (Scenario == "resumeClosed") {
+                emit Quick->CloseRequested();
+                QTRY_VERIFY(!Quick);
+            } else {
+                Focus("03.mkv");
+                Bridge->Dispatch("hc.viewer.preview", {}, "preview", Find("03.mkv"));
+                QTRY_VERIFY(Title().contains("03.mkv") && Ready(State::Ready));
+                QCOMPARE(Session()->Snapshot().positionMs_, 100800);
+            }
+            QVERIFY(!Control->resume_);
+            return;
+        }
+        if (Scenario == "pipSelected") {
+            emit Player->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip());
+            auto* Other = Client->CreateSession();
+            const auto CloseOther = qScopeGuard([&] { Other->Close(); Other->deleteLater(); });
+            OpenRequest Media;
+            Media.path_ = Media.itemKey_ = QDir::toNativeSeparators(Dir.filePath("03.mkv"));
+            Media.displayName_ = "03.mkv";
+            Media.start_ = Start::Play;
+            Other->Open(Media);
+            QTRY_COMPARE(Other->Snapshot().state_, State::Playing);
+            QTRY_VERIFY(!Client->LastPlayedId().isEmpty() && Client->PipId() != Client->LastPlayedId());
+            QVERIFY(Control->PlaySelection(*Model->GetFileInfo(Find("01.mp4"))->storageEntry_));
+            QTRY_COMPARE(Client->LastPlayedId(), Client->PipId());
+            return;
+        }
+        if (Scenario == "pipRejected") {
+            emit Player->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip() && !Control->sending_);
+            const auto Expected = Client->PipId();
+            auto Next = Control->pip_;
+            Next.path_ = Next.itemKey_ = QDir::toNativeSeparators(Dir.filePath("03.mkv"));
+            Next.displayName_ = "03.mkv";
+            QSignalSpy Rejected(Client, &VideoClient::PipReplaceRejected);
+            Client->ReleaseIfTarget({Control->pip_.path_}, 12345);
+            Control->replacePip(Expected, Next, {}, {}, -1);
+            QVERIFY(Control->sending_);
+            QTRY_COMPARE(Rejected.size(), 1);
+            QCOMPARE(Rejected.front().front().toString(), Expected);
+            QVERIFY(!Control->sending_ && !Control->replacing_);
+            QVERIFY(!Client->OwnsPip());
+            QVERIFY(!Control->session_);
+            return;
+        }
+        if (Scenario == "renameRefresh") {
+            // Model the directory watcher publishing the destination before the job completion arrives.
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            auto Register = Control->Release({Dir.filePath("01.mp4")});
+            Register("observed");
+            Control->Rename("observed", Dir.filePath("01.mp4"), Dir.filePath("03.mkv"));
+            Focus("03.mkv");
+            Bridge->Dispatch("hc.viewer.preview", {}, "preview", Find("03.mkv"));
+            QVERIFY(!Quick->HasVideo());
+            Control->Finished("observed", true);
+            // A second notification while opening must not replace the restored seek with the poster.
+            Bridge->Dispatch("hc.viewer.preview", {}, "preview", Find("03.mkv"));
+            Bridge->Dispatch("hc.viewer.preview", {}, "preview", Find("03.mkv"));
+            QTRY_VERIFY(Title().contains("03.mkv") && Ready(State::Ready));
+            QCOMPARE(Session()->Snapshot().positionMs_, 88000);
+            return;
+        }
+        if (Scenario == "releaseFailed" || Scenario == "pipFailed") {
+            const bool Pip = Scenario == "pipFailed";
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            if (Pip) {
+                emit Player->PipRequested();
+                QTRY_VERIFY(Client->OwnsPip());
+            }
+            auto Register = Control->Release({Dir.filePath("01.mp4")});
+            Register("cancelled");
+            Control->Rename("cancelled", Dir.filePath("01.mp4"), Dir.filePath("other.mp4"));
+            Control->Finished("cancelled", false);
+            if (Pip) {
+                QTRY_VERIFY(Client->OwnsPip());
+                auto* Restored = Client->TakePip(Place::Panel, Client->PipId());
+                QTRY_COMPARE(Restored->Snapshot().positionMs_, 88000);
+                Restored->Close();
+                Restored->deleteLater();
+            } else {
+                QTRY_VERIFY(Ready(State::Ready) && Title().contains("01.mp4"));
+                QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            }
+            return;
+        }
+        if (Scenario == "viewerRow") {
+            QVERIFY(Control->viewerRow().isValid());
+            const auto SavedRequest = Control->current_;
+            Control->current_.path_ = Control->current_.itemKey_ = Dir.filePath("adopted.mp4");
+            QVERIFY(!Control->viewerRow().isValid());
+            Control->current_ = SavedRequest;
+            return;
+        }
+        if (Scenario == "externalTracks") {
+            struct Tracks final : IVideoSession {
+                void Submit(const hc::video::Command&) override {}
+                void Load(const QDir& Folder) {
+                    MediaInfo Info;
+                    Info.subtitles_ = {{71, "en", "SRT", {}, Folder.filePath("first.srt"), false, false, false, hc::video::Source::Manual},
+                                       {81, "ko", "ASS", {}, Folder.filePath("second.ass"), false, false, false, hc::video::Source::Sidecar}};
+                    publishInfo(Info);
+                    PlaybackSnapshot StateNow;
+                    StateNow.state_ = State::Paused;
+                    StateNow.audio_ = -1;
+                    StateNow.subtitle_ = 71;
+                    StateNow.secondary_ = 81;
+                    publishSnapshot(StateNow);
+                }
+            } Mock;
+            Mock.Load(QDir(Dir.path()));
+            QScopedValueRollback<QPointer<IVideoSession>> Swap(Control->session_, QPointer<IVideoSession>(&Mock));
+            const auto Handoff = Control->Handoff(Source, *Model->GetFileInfo(Find("01.mp4"))->storageEntry_);
+            QCOMPARE(Handoff["subtitle"].toObject()["path"].toString(), Dir.filePath("first.srt"));
+            QCOMPARE(Handoff["secondary"].toObject()["path"].toString(), Dir.filePath("second.ass"));
+            QCOMPARE(Handoff["secondary"].toObject()["source"].toInt(), int(hc::video::Source::Sidecar));
+            PlaybackSnapshot S;
+            QVERIFY(FromJson(Handoff["snapshot"].toObject(), S));
+            QCOMPARE(S.audio_, -1);
+            return;
+        }
+        if (Scenario == "subtitleMerge") {
+            hc::settings::Repository Other(hc::settings::Paths().directory_);
+            auto Style = Video["subtitle"].toObject();
+            Style["font"] = "Arial";
+            Style["size"] = 125;
+            Style["bottom"] = 12;
+            Style["encoding"] = "UTF-8";
+            Video["subtitle"] = Style;
+            General["videoPlayer"] = Video;
+            QVERIFY(Other.Put(hc::settings::Section::General, General));
+            emit Player->SubtitleChanged({{"color", "#ffff00"}});
+            QVERIFY(Other.Reload());
+            Style["color"] = "#ffff00";
+            QCOMPARE(Other.Read(hc::settings::Section::General).toObject()["videoPlayer"].toObject()["subtitle"].toObject(), Style);
+            return;
+        }
+        if (Scenario == "failedProbe") {
+            Session()->Play();
+            QTRY_VERIFY(Control->UseVideo() && Ready(State::Playing));
+            const auto& Entry = *Model->GetFileInfo(Find("02.ts"))->storageEntry_;
+            QVERIFY(Control->PlaySelection(Entry));
+            QTRY_VERIFY(Ready(State::Paused));
+            return;
+        }
+        if (Scenario == "focus") {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+            QTRY_VERIFY(Player->hasFocus());
+            QVERIFY(Target->property("hc.activePanel").toBool());
+            QVERIFY(!Quick->IsPinned());
+            QTest::keyClick(Player, Qt::Key_Space);
+            QTRY_VERIFY(Ready(State::Playing));
+            QTest::keyClick(Player, Qt::Key_Tab);
+            QTRY_VERIFY(Source->property("hc.activePanel").toBool());
+            QVERIFY(Ready(State::Playing));
+            auto* Surface = Player->findChild<VideoSurface*>();
+            QVERIFY(Surface);
+            QTest::mouseClick(Surface, Qt::LeftButton);
+            QTRY_VERIFY(Player->hasFocus());
+            QTest::keyClick(Player, Qt::Key_F12, Qt::ControlModifier | Qt::AltModifier);
+            QTRY_VERIFY(Source->property("hc.activePanel").toBool());
+            Quick->EnsureKeyboardFocusOnView();
+            QTest::keyClick(Player, Qt::Key_F10, Qt::ShiftModifier);
+            QTRY_VERIFY(QApplication::activePopupWidget());
+            QTest::keyClick(QApplication::activePopupWidget(), Qt::Key_Escape);
+            QTRY_VERIFY(Player->hasFocus());
+            emit Quick->ReturnFocusRequested();
+            Focus("03.mkv");
+            QTRY_VERIFY(Title().contains("03.mkv"));
+        } else if (Scenario == "selection") {
+            Grid->RestoreSelection({Key("01.mp4"), Key("03.mkv")}, Key("01.mp4"));
+            QTRY_VERIFY(!Quick->HasVideo());
+            Focus("01.mp4");
+            QTRY_VERIFY(Quick->HasVideo());
+            for (int I = 0; I < 8; ++I) { Focus("05.ts"); Focus("03.mkv"); }
+            QTRY_VERIFY(Title().contains("03.mkv") && Ready(State::Ready));
+            Focus("folder");
+            QTRY_VERIFY(!Quick->HasVideo() && !Session());
+        } else if (Scenario == "formats") {
+            for (const auto& Name : {"02.ts", "04.vob", "06.vob", "05.ts"}) {
+                Focus(Name);
+                if (Name[1] == '2' || Name[1] == '6') {
+                    QTRY_VERIFY(!Quick->HasVideo());
+                    QTest::qWait(350);
+                    QVERIFY(!Quick->HasVideo());
+                } else QTRY_VERIFY(Title().contains(Name) && Ready(State::Ready));
+            }
+        } else if (Scenario == "order") {
+            QTest::keyClick(Player, Qt::Key_PageDown);
+            QTRY_COMPARE(Grid->CaptureFocus(), Key("03.mkv"));
+            QTRY_VERIFY(Ready(State::Playing));
+            Bridge->Action("hc.audio.prev")->trigger();
+            QTRY_COMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+            QTRY_VERIFY(Ready(State::Playing));
+            Session()->SeekTo(503990);
+            QTRY_COMPARE(Grid->CaptureFocus(), Key("03.mkv"));
+        } else if (Scenario == "handoff") {
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            const auto Data = Control->Handoff(Source, *Model->GetFileInfo(Find("01.mp4"))->storageEntry_);
+            PlaybackSnapshot S;
+            QVERIFY(FromJson(Data["snapshot"].toObject(), S));
+            QCOMPARE(S.state_, State::Playing);
+            QVERIFY(S.positionMs_ >= 100800);
+            QVERIFY(Data["order"].toArray().contains("03.mkv"));
+            QTRY_VERIFY(Ready(State::Paused));
+            QVERIFY(!Control->Handoff(Source, *Model->GetFileInfo(Find("03.mkv"))->storageEntry_).contains("snapshot"));
+        } else if (Scenario == "pip" || Scenario == "minimize") {
+            Quick->EnsureKeyboardFocusOnView();
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            if (Scenario == "pip") QTest::keyClick(Player, Qt::Key_P);
+            else main_->showMinimized();
+            QTRY_VERIFY(Client->OwnsPip());
+            const auto Id = Client->PipId();
+            if (Scenario == "pip") {
+                QTRY_VERIFY(Source->property("hc.activePanel").toBool());
+                Focus("03.mkv");
+                QTRY_VERIFY(Title().contains("03.mkv") && Ready(State::Ready));
+                QCOMPARE(Client->PipId(), Id);
+                Client->StepLast(1);
+                QTRY_VERIFY(Title().contains("03.mkv") && !Session());
+            }
+            emit Quick->CloseRequested();
+            QTRY_VERIFY(!Quick);
+            QVERIFY(Client->OwnsPip());
+            OpenRequest Back;
+            Back.displayName_ = Scenario == "pip" ? "03.mkv" : "01.mp4";
+            Back.path_ = Back.itemKey_ = QDir::toNativeSeparators(Dir.filePath(Back.displayName_));
+            emit Client->PipReturnRequested(Back);
+            QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+            Quick = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
+            QVERIFY(Quick && Title().contains(Back.displayName_));
+            QTRY_VERIFY(!main_->isMinimized());
+        } else if (Scenario == "media") {
+            emit Player->ConvertRequested();
+            QTRY_VERIFY(main_->findChild<QDialog*>("hc.media.convert"));
+            auto* Dialog = main_->findChild<QDialog*>("hc.media.convert");
+            QVERIFY(Dialog->findChild<QWidget*>("hc.media.inputs"));
+            Dialog->reject();
+            auto Register = Control->Release({Dir.path()});
+            Register("media");
+            QTRY_VERIFY(!Session());
+            Control->Finished("media", true);
+        } else if (Scenario == "pipRename") {
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            emit Player->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip());
+            const auto Before = Client->PipId();
+            Bridge->Dispatch("hc.file.rename", {{"destination", Dir.filePath("renamed.mp4")}}, "test", Find("01.mp4"));
+            QTRY_VERIFY_WITH_TIMEOUT(Client->OwnsPip() && Client->PipId() != Before, 15000);
+            auto* Restored = Client->TakePip(Place::Panel);
+            QTRY_COMPARE(Restored->Snapshot().positionMs_, 88000);
+            Restored->Close();
+            Restored->deleteLater();
+        } else if (Scenario == "rename") {
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            Bridge->Dispatch("hc.file.rename", {{"destination", Dir.filePath("renamed.mp4")}}, "test", Find("01.mp4"));
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Dir.filePath("renamed.mp4")), 10000);
+            QTRY_VERIFY_WITH_TIMEOUT(Title().contains("renamed.mp4") && Ready(State::Ready), 15000);
+            QCOMPARE(Session()->Snapshot().positionMs_, 88000);
+        } else if (Scenario == "archive") {
+            Focus("large.mp4");
+            QTRY_VERIFY(!Quick->HasVideo());
+            QTRY_VERIFY(Quick->findChild<QLabel*>("hc.quickInformation")->text().contains("16 MiB"));
+        } else if (Scenario == "audio") {
+            Bridge->Action("hc.audio.playPause")->trigger();
+            QTRY_VERIFY(Ready(State::Playing) && Control->UseVideo());
+            Bridge->Action("hc.audio.playPause")->trigger();
+            QTRY_VERIFY(Ready(State::Paused));
+            const auto Pos = Session()->Snapshot().positionMs_;
+            Bridge->Action("hc.audio.seekForward")->trigger();
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, Pos + 5000);
+            Bridge->Action("hc.audio.stop")->trigger();
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 0);
+            if (!Bridge->Audio()->IsAvailable()) QSKIP("No audio backend");
+            Bridge->Audio()->SetMuted(true);
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            QVERIFY(Bridge->StartAudioPreview(Source, Find("07.wav")));
+            QTRY_VERIFY(Ready(State::Paused) && !Control->UseVideo());
+            Session()->Play();
+            QTRY_VERIFY(Bridge->Audio()->State() == hc::audio::SessionState::Paused && Control->UseVideo());
+        }
     }
 
     void pendingTabTitlesUi()
@@ -7537,8 +8937,8 @@ private slots:
                 QCOMPARE(Nav->currentItem(), Before);
             } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
         }
-        QCOMPARE(Groups, 7); QCOMPARE(Pages, 21);
-        // 작은 화면에서는 머리글까지 포함한 27행을 스크롤하여 탐색한다.
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 22);
+        // 작은 화면에서는 머리글까지 포함한 29행을 스크롤하여 탐색한다.
         if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
             QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
         Nav->scrollToBottom();
@@ -8136,7 +9536,7 @@ private slots:
         auto Fixture = FileColorRules::Empty(); Fixture["groups"] = QJsonArray{MakeGroup("one", "실행파일", "#D00000"), MakeGroup("two", "도구", "#008577"), MakeGroup("three", "기타 실행파일", "#0055CC")};
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(80); Dialog.LoadSettings();
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
-        QCOMPARE(Categories->count(), 20 + 7);
+        QCOMPARE(Categories->count(), 22 + 7);
         for (int Row = 0; Row < Categories->count(); ++Row) {
             QVERIFY(!Categories->item(Row)->text().contains("기존 파일집합"));
             if (!Categories->item(Row)->data(Qt::UserRole).isValid()) continue;
@@ -9340,6 +10740,8 @@ private slots:
             const auto Base = *R::ParsePath(Photos), Top = *Child(Base, Folder.toUtf8()), Low = *Child(Top, tr("안").toUtf8());
             QVERIFY(Put(*Child(Base, Name.toUtf8()), Body) && Writer.MakeDirectory(Top, {}).HasValue() && Writer.MakeDirectory(Low, {}).HasValue()
                 && Put(*Child(Top, "b.txt"), "b") && Put(*Child(Low, tr("깊은 곳.txt").toUtf8()), "deep"));
+            // The previous data row can leave the destination active. Refresh the source we just populated.
+            emit Panel->sig_NotifyPanelActivated();
             QVERIFY(Bridge->ExecuteCommand("hc.navigate.refresh"));
             QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, Photos) && User::Names(Panel).contains(Name) && User::Names(Panel).contains(Folder), 15000);
         } else QVERIFY(User::Go(Panel, Action == "self" || Inner ? Container : Action == "many" ? Native("local/많음") : Mine ? Native("local")
@@ -9452,6 +10854,21 @@ private slots:
             QCOMPARE(packed(Target), Before);
             return;
         }
+        // Observe the real playback release and its job binding across local and peer routes.
+        auto* FileJobs = Bridge->FileJobs();
+        const auto BeforeMutation = FileJobs->beforeMutation_;
+        QVERIFY(BeforeMutation);
+        const auto ContainerPath = QString::fromStdString(User::Model(Other)->WorkspaceLocation().root_);
+        QVERIFY(!ContainerPath.isEmpty());
+        std::set<std::string> Bound;
+        const auto RestoreHook = qScopeGuard([&] { FileJobs->SetBeforeMutation(BeforeMutation); });
+        FileJobs->SetBeforeMutation([&](const QStringList& Paths) {
+            auto Bind = BeforeMutation(Paths);
+            return [&, Bind, Reserved = Paths.contains(ContainerPath)](const std::string& Id) {
+                if (Reserved && !Id.empty()) Bound.insert(Id);
+                if (Bind) Bind(Id);
+            };
+        });
         // The parent row of the first level is the folder that holds the archive.
         if (!Inner) QCOMPARE(View->FileDropDirectory(User::Row(Other, ".."), false), Here ? A.At("here") : R::Path(*R::PcPath(Container)));
         if (Action == "skip") Me.choice_ = InteractionChoice::Skip;
@@ -9506,6 +10923,7 @@ private slots:
             const auto State = Me.Ended(Job, 90000);
             QVERIFY2(State.state_ == JobState::Completed && !State.failedItems_, State.error_ ? State.error_->code_.c_str() : hc::operations::StateName(State.state_));
             QCOMPARE(State.external_, !Here);
+            QVERIFY2(Bound.contains(Job), "Archive mutation was not registered with playback before submission");
             QCOMPARE(State.skippedItems_, Action == "skip" ? 1u : 0u);
         }
         QTest::qWait(300);
@@ -12779,6 +14197,92 @@ private slots:
         QCOMPARE(Extra.Value().completion_.get().snapshot_.state_, JobState::Completed); QCOMPARE(ExtraEntered->load(), 1);
         ManagerLimit->setValue(hc::product::jobConcurrencyMin); QCOMPARE(Jobs.Scheduler().ConcurrencyLimit(), size_t(hc::product::jobConcurrencyMin));
     }
+    void deferredExitUi_data()
+    {
+        QTest::addColumn<QString>("Action");
+        for (const auto Name : {"exit", "x", "reject", "tray"})
+            QTest::newRow(Name) << QString::fromLatin1(Name);
+    }
+    void deferredExitUi()
+    {
+        using namespace hc::storage;
+        QFETCH(QString, Action);
+        if (Action != "exit" && !QSystemTrayIcon::isSystemTrayAvailable())
+            QSKIP("Requires the Windows notification area");
+
+        struct GatedSource final : IContentSource {
+            std::shared_ptr<IContentSource> inner_;
+            std::atomic<bool> entered_{false}, release_{false};
+            EntrySnapshot Describe() const override { return inner_->Describe(); }
+            Task<std::shared_ptr<IReadStream>> OpenRead(OperationContext Context) override { return inner_->OpenRead(Context); }
+            Task<Unit> Verify(OperationContext Context) override {
+                entered_ = true;
+                const auto End = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+                while (!release_ && std::chrono::steady_clock::now() < End)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                return inner_->Verify(Context);
+            }
+        };
+        struct RejectClose final : QObject {
+            bool eventFilter(QObject*, QEvent* Event) override {
+                if (Event->type() != QEvent::Close) return false;
+                Event->ignore();
+                return true;
+            }
+        } Reject;
+
+        QTemporaryDir Config;
+        QVERIFY(Config.isValid());
+        hc::settings::Repository Repository(Config.path());
+        auto Jobs = std::make_shared<hc::operations::FileJobService>(hc::operations::FileJobService::Events(), Config.filePath("jobs"), false, false, 2);
+        hc::rules::BackgroundController Controller(Repository, Jobs, qApp);
+        const bool Quit = qApp->quitOnLastWindowClosed();
+        auto Source = std::make_shared<GatedSource>();
+        auto Restore = qScopeGuard([&] {
+            Source->release_ = true;
+            main_->removeEventFilter(&Reject);
+            Controller.Window(true);
+            main_->show();
+            qApp->setQuitOnLastWindowClosed(Quit);
+        });
+        Controller.close_ = [&] { return main_->RequestExit(); };
+        QSystemTrayIcon* Tray = nullptr;
+        if (Action == "tray") {
+            QVERIFY(!main_->close());
+            QTRY_VERIFY(!main_->isVisible() && Controller.Headless());
+            Tray = Controller.findChild<QSystemTrayIcon*>();
+            QVERIFY(Tray && Tray->isVisible() && Tray->contextMenu());
+        }
+
+        auto* Host = dynamic_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        QVERIFY(Host);
+        auto Provider = std::make_shared<hc::storage::test::MemoryProvider>();
+        const auto Id = Provider->Add(Provider->Root(), "pending.txt", std::vector<std::byte>(12));
+        Source->inner_ = std::make_shared<ProviderContentSource>(Provider, Provider->Stat(Id, {}).get().Value());
+        QScopedPointer<QtViewerSurface> Surface(Host->CreateSurface(main_));
+        Surface->Open(Source);
+        QTRY_VERIFY_WITH_TIMEOUT(Source->entered_.load(), 5000);
+        if (Tray) Tray->contextMenu()->actions().last()->trigger();
+        else if (Action == "x") QVERIFY(!main_->close());
+        else QVERIFY(!main_->RequestExit());
+        QVERIFY(main_->property("hc.viewer.closePending").toBool());
+        QCOMPARE(main_->isVisible(), !Tray);
+        if (Action == "reject") main_->installEventFilter(&Reject);
+        Source->release_ = true;
+        QTRY_VERIFY_WITH_TIMEOUT(!main_->property("hc.viewer.closePending").toBool(), 5000);
+        QVERIFY(Host->IsIdle());
+        if (Action == "reject") {
+            QVERIFY(main_->isVisible());
+            main_->removeEventFilter(&Reject);
+            QVERIFY(!main_->close());
+        }
+        QVERIFY(!main_->isVisible());
+        const bool Exited = Action == "exit" || Action == "tray";
+        QCOMPARE(qApp->quitOnLastWindowClosed(), Exited);
+        Tray = Controller.findChild<QSystemTrayIcon*>();
+        QCOMPARE(bool(Tray && Tray->isVisible()), !Exited);
+    }
+
     void closeToTrayUi()
     {
         QTemporaryDir Config;
@@ -32059,6 +33563,7 @@ private slots:
 
     void settingsPagesCaptureUi()
     {
+        const hc::tests::VideoCaptureFonts Fonts(qEnvironmentVariableIsSet("HC_VIDEO_SETTINGS_CAPTURE"));
         // Captures every options page in both schemes at the default dialog size
         // and reports how far each page scrolls; input for the style review.
         const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR"); if (Out.isEmpty()) QSKIP("HC_UI_ARTIFACT_DIR not set");
@@ -32067,6 +33572,7 @@ private slots:
         QMainOpts Dialog(main_); Dialog.show(); QTest::qWait(50); Dialog.LoadSettings();
         auto* Categories = Dialog.findChild<QListWidget*>("lstOptCate"); QVERIFY(Categories);
         auto* Stack = Dialog.findChild<QStackedWidget*>("stkOpts"); QVERIFY(Stack);
+        if (qEnvironmentVariableIsSet("HC_VIDEO_SETTINGS_CAPTURE")) return CaptureVideoSettings(Dialog, Categories, Stack, Colors, Out);
         for (const bool Dark : {false, true}) {
             emit Colors->sigColorSchemeChanged(Colors->ForMode(Dark)); QTest::qWait(80);
             for (int Row = 0; Row < Categories->count(); ++Row) {

@@ -14,6 +14,7 @@
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/storageProviders.hpp"
 #include "UniqueLibs/viewerVerification.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 
 /// 공용 라이브러리
 #include "commonLibs/storage/materializedContent.hpp"
@@ -114,7 +115,7 @@ namespace hc::search
     void PreviewController::init()
     {
         if (host_) return;
-        settings_ = std::make_unique<settings::Repository>(config_);
+        if (!settings_) settings_ = std::make_unique<settings::Repository>(config_);
         host_ = new QtViewerHost(window_,[] {
             const auto Base = QDir::tempPath()+"/hc-viewer-content";
             QDir().mkpath(Base);
@@ -274,7 +275,11 @@ namespace hc::search
         const auto Limit = quint64(std::max(0,limit_))*1024*1024;
         const bool Folder = row_.attributes_ & FILE_ATTRIBUTE_DIRECTORY;
         // 다른 PC의 파일은 보이는 부분만 받으므로 크기로 막지 않는다. 원본이 필요한 형식은 뷰어가 먼저 묻는다.
-        const bool Large = !Peer && row_.size_ > Limit;
+        if (!settings_) settings_ = std::make_unique<settings::Repository>(config_);
+        const auto Extensions = video::VideoExtensions(settings_->Read(settings::Section::General).toObject()["videoPlayer"].toObject());
+        const auto Suffix = QFileInfo(Path).suffix().toLower();
+        const bool Candidate = Extensions.contains(Suffix);
+        const bool Large = !Peer && !Candidate && row_.size_ > Limit;
         auto* Watch = new QFutureWatcher<Resolved>(this);
         connect(Watch,&QFutureWatcherBase::finished,this,[this,Watch,Path,Folder,Large,G = generation_] {
             Watch->deleteLater();
@@ -306,9 +311,18 @@ namespace hc::search
             emit openedPath(row_.path_);
             surface_->OpenPreview(Result.source_,std::move(Choices),QtViewerSurface::PreviewMode::Compact);
         });
-        Watch->setFuture(QtConcurrent::run([Path,Folder,Large,Limit,Peer,Read = peer_,Stop = stop_.get_token()] {
+        Watch->setFuture(QtConcurrent::run([Path,Folder,Large,Limit,Peer,Extensions,Candidate,Suffix,Read = peer_,Stop = stop_.get_token()] {
             if (Peer) return Resolved{Folder || !Read ? nullptr : Read(Path,Stop)};
             if (Folder || Large || Path.isEmpty()) return Resolved{{},QFileInfo(Path).birthTime()};
+            if (Candidate) {
+                QByteArray Header;
+                if (Suffix == "ts" || Suffix == "vob") {
+                    QFile File(Path);
+                    if (File.open(QIODevice::ReadOnly)) Header = File.read(512);
+                }
+                if (video::IsVideoDocument(Suffix, Header, Extensions))
+                    return resolveFile(Path, (std::numeric_limits<quint64>::max)());
+            }
             return resolveFile(Path,Limit);
         }));
     }

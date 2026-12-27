@@ -335,6 +335,7 @@ if(BUILD_TESTING AND NOT HC_PRODUCT_SIGNING AND DEFINED ENV{HC_TAG_XMP_FIXTURE_D
         HC_TAG_XMP_TEST_PATH="${HC_TAG_XMP_TEST_PATH}")
 endif()
 add_subdirectory(HyperCommander)
+include(cmake/VideoPlayer.cmake)
 target_link_libraries(HyperCommander PRIVATE hc_tag_engines)
 target_link_libraries(HyperCommanderAdmin PRIVATE hc_registry_core)
 foreach(HC_UPDATE_ENTRY IN ITEMS HyperCommander HyperCommanderAdmin HyperEditor)

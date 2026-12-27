@@ -17,6 +17,7 @@
 #include <fmfilelist/RecordPreview.h>
 #include "thumbnailSettingsPage.hpp"
 #include "audioSettingsPage.hpp"
+#include "UniqueLibs/video/ui/videoSettingsPage.hpp"
 #include "processServiceSettingsPage.hpp"
 #include "Components/cmpSystemView.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
@@ -52,6 +53,7 @@
 #include "commonLibs/columns/valueCache.hpp"
 #include <fmwidgets/DialogHeader.h>
 #include <fmwidgets/WindowChrome.h>
+#include <fmwidgets/SettingsWidgets.h>
 #include <fmstyle/StyleProps.h>
 
 #include "Components/cmpView.hpp"
@@ -192,6 +194,7 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     // Use the same Watercolor chrome as the main window. The legacy .ui frame
     // had no themed painting and a fixed-size literal X close button.
     ui.frmTitleBar->hide();
+    setWindowTitle(tr("환경 설정"));
     ui.verticalLayout->setContentsMargins(0, 0, 0, 0);
     auto* Chrome = new fm::ui::WindowChrome(this, this, {false, true});
     Chrome->setObjectName("hc.settings.windowChrome");
@@ -508,6 +511,7 @@ void QMainOpts::LoadSettings()
     loadDisplayAppearance(StColorSchemeMgr->Current());
     thumbnailSettings_->Load(General.value("thumbnails").toObject());
     processServiceSettings_->Load(General.value("processService").toObject());
+    videoSettings_->Load(General.value("videoPlayer").toObject());
     audioSettings_->Load(General.value("audioPreview").toObject(),
         hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject().value("audioOpenInternally").toBool(hc::defaults::DefaultValue("options/audioOpenInternally").toBool()));
     const auto Appearance = hc::settings::AppSettings().Read(hc::settings::Section::Appearance).toObject();
@@ -812,6 +816,7 @@ bool QMainOpts::SaveSettings()
     fontSettings_->StoreGeneral(General);
     General["thumbnails"] = thumbnailSettings_->Save();
     General["audioPreview"] = audioSettings_->Save(General.value("audioPreview").toObject());
+    General["videoPlayer"] = videoSettings_->Save(General.value("videoPlayer").toObject());
     General["processService"] = processServiceSettings_->Save(General.value("processService").toObject());
     auto Tags = General["tags"].toObject();
     if (Tags["version"].toInt() == 1) {
@@ -844,7 +849,10 @@ bool QMainOpts::SaveSettings()
         return false;
     }
     // 미리 듣기 세션은 대상 확장자·꺼내기 상한을 캐시하므로 저장 직후 다시 읽힌다.
-    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Audio()) Bridge->Audio()->ReloadSettings();
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Audio()) {
+        Bridge->Audio()->ReloadSettings();
+        Bridge->ReloadVideoSettings();
+    }
     if (auto* Main = parentWidget() ? parentWidget()->window() : nullptr)
         if (auto* Solo = Main->findChild<CSoloMode*>("hc.soloMode")) Solo->ReloadSettings();
     if (passwordSettings_ && !passwordSettings_->Apply()) {
@@ -1934,6 +1942,13 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     menuSettings_ = new hc::ui::MenuBarSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(menuSettings_);
     audioSettings_ = new hc::ui::AudioSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(audioSettings_);
     audioSettings_->SetChanged([this] { ui.btnApply->setEnabled(true); });
+    auto* VideoScroll = new QScrollArea(ui.stkOpts);
+    VideoScroll->setWidgetResizable(true);
+    VideoScroll->setFrameShape(QFrame::NoFrame);
+    videoSettings_ = new hc::video::VideoSettingsPage(VideoScroll);
+    videoSettings_->SetChanged([this] { ui.btnApply->setEnabled(true); });
+    VideoScroll->setWidget(videoSettings_);
+    ui.stkOpts->addWidget(VideoScroll);
     processServiceSettings_ = new hc::ui::ProcessServiceSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(processServiceSettings_);
     processServiceSettings_->SetChanged([this] { ui.btnApply->setEnabled(true); });
     auto* IndexPage = new QWidget(ui.stkOpts);
@@ -1992,7 +2007,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
         {tr("도구"), nullptr}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
-        {tr("오디오 도구"), audioSettings_}, {tr("프로세스 · 서비스"), processServiceSettings_},
+        {tr("오디오 도구"), audioSettings_}, {tr("동영상"), VideoScroll}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
         {tr("확장 · 고급"), nullptr},
@@ -2006,10 +2021,11 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
             Item->setData(Qt::UserRole, Page);
             // The page for tags got the page for comics later: "new" the first time, "changed" for those who know it.
             const bool KnownTags = committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains("tags-1");
-            const QString Key = Widget == AcceptPage ? "peer-1" : Widget == connections_ ? "connections-1" : Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
+            const QString Key = Widget == AcceptPage ? "peer-1" : Widget == connections_ ? "connections-1" : Widget == VideoScroll ? "video-1"
+                : Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
                 : Widget == ui.pgCustomColumns ? "columns-tags-1" : "";
             if (!Key.isEmpty() && !committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains(Key)) {
-                const auto Badge = (Key == "peer-1" || Key == "tags-1" || Key == "connections-1") ? tr("새") : tr("바뀜");
+                const auto Badge = (Key == "peer-1" || Key == "tags-1" || Key == "connections-1" || Key == "video-1") ? tr("새") : tr("바뀜");
                 Item->setData(hc::ui::SettingsSearch::NoticeRole, Badge);
                 Item->setData(D::Count, Badge);
                 connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, Item, Page, Key](int Index) {
@@ -2042,6 +2058,15 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         // 순서와 상관없다. Tab 순서는 보이는 순서(취소 → 적용 → 확인)를 따른다.
         for (auto* Button : {ui.btnCancel, ui.btnApply, ui.btnOK}) { ui.horizontalLayout->removeWidget(Button); ui.horizontalLayout->addWidget(Button); }
         setTabOrder(ui.btnCancel, ui.btnApply); setTabOrder(ui.btnApply, ui.btnOK);
+        const auto SizeButtons = [this] {
+            const auto Fit = [](QPushButton* Button, int Width) {
+                const int Label = Button->fontMetrics().size(Qt::TextShowMnemonic, Button->text()).width();
+                Button->setFixedWidth(qMax(Width, Label + 24));
+            };
+            Fit(ui.btnCancel, 82); Fit(ui.btnApply, 83); Fit(ui.btnOK, 85);
+        };
+        SizeButtons();
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, SizeButtons);
     }
     ui.frmFooter->setFrameShape(QFrame::StyledPanel); fm::style::setFooter(ui.frmFooter);
     fm::style::setButtonRole(ui.btnOK, fm::style::ButtonRole::Primary);
@@ -2053,7 +2078,14 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         // 탐색 열이 창 왼쪽 끝 · 바닥 단추 줄까지 닿고, 페이지는 위아래 24 · 좌우 32 안쪽에서 시작한다
         // (페이지 레이아웃의 기본 여백 9 에 스택 여백 15 · 23 을 더한다).
         // 스택(QFrame)은 틀 두께로 내용 여백을 다시 쓰므로 여백은 감싸는 칸에 둔다.
+        // 공통 활성 창 테두리는 맨 위에 그려진다. 그 두께로 내용까지 밀지 않는다.
+        setContentsMargins(0, 0, 0, 0);
+        ui.verticalLayout->setSpacing(0);
         ui.horizontalLayout_2->setContentsMargins(0, 0, 0, 0); ui.horizontalLayout_2->setSpacing(0);
+        // 동영상 쪽도 바깥쪽 23 · 15를 포함해 여백 32 · 24를 맞춘다.
+        // 머리와 두 열 사이는 레이아웃에서 확보해 별도의 간격 항목이 끼어들지 않게 한다.
+        videoSettings_->layout()->setContentsMargins(9, 9, 9, 9);
+        videoSettings_->layout()->setSpacing(24);
         auto* PageArea = new QWidget(ui.frmContent); PageArea->setObjectName("hc.settings.pageArea");
         auto* PageAreaLayout = new QVBoxLayout(PageArea); PageAreaLayout->setContentsMargins(23, 15, 23, 15); PageAreaLayout->setSpacing(0);
         delete ui.horizontalLayout_2->replaceWidget(ui.stkOpts, PageArea);
@@ -2066,8 +2098,20 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     // Constraining only the list lets its parent consume unused horizontal space.
     delete ui.horizontalLayout_2->replaceWidget(ui.lstOptCate, Sidebar);
     ui.horizontalLayout_2->setStretch(0, 0); ui.horizontalLayout_2->setStretch(1, 1);
-    auto* Search = new QLineEdit(Sidebar); Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true); Search->setPlaceholderText(tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기"));
+    auto* Search = Paper ? new fm::ui::SearchField(Sidebar) : new QLineEdit(Sidebar);
+    Search->setObjectName("hc.settings.search"); Search->setClearButtonEnabled(true);
+    Search->setPlaceholderText(Paper ? tr("설정 찾기") : tr("설정 찾기 · Ctrl+F")); Search->setAccessibleName(tr("설정 찾기"));
     if (Paper) {
+        auto* Hint = new QLabel(tr("Ctrl+F"), Search);
+        Hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto* HintLayout = new QHBoxLayout(Search);
+        HintLayout->setContentsMargins(0, 0, 16, 0);
+        HintLayout->addWidget(Hint, 0, Qt::AlignRight | Qt::AlignVCenter);
+        connect(Search, &QLineEdit::textChanged, Hint, [Hint](const QString& Text) { Hint->setVisible(Text.isEmpty()); });
+        StyleSettingsHelp(Hint);
+        Search->setFont(QApplication::font());
+        connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, Search,
+            [Search] { Search->setFont(QApplication::font()); });
         auto* SearchRow = new QHBoxLayout; SearchRow->setContentsMargins(16, 16, 16, 8); SearchRow->addWidget(Search);
         SidebarLayout->addLayout(SearchRow);
     } else SidebarLayout->addWidget(Search);

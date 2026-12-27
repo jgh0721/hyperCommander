@@ -13,7 +13,7 @@ namespace hc::document
         // Legacy: a mode menu generated from these toolbar actions (views without menu_).
         QList<QAction*> menuActions_;
         // The view-owned mode menu (title from menuTitle_, which carries the mnemonic).
-        QPointer<QMenu> menu_;
+        QPointer<QMenu> menu_, tracksMenu_;
         // View items placed inside the workspace Edit menu (before "파일에서 찾기") and at the top of the View menu.
         QList<QAction*> editActions_, viewActions_;
         bool mainMenuRecommended_ = true, mainToolbarRecommended_ = true;

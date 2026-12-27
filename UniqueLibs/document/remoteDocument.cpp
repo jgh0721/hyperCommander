@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "remoteDocument.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 #include "peerPatch.hpp"
 #include "remoteSource.hpp"
 
@@ -317,8 +318,18 @@ namespace hc::document
         const auto Suffix = QFileInfo(display_).suffix().toLower();
         const auto Ext = Suffix.toStdString();
         const bool Package = IsWebDocumentFormat(Suffix) || Suffix == "epub";
-        const bool Binary = Package || Suffix == "pdf" || std::ranges::find(ImageDocumentExtensions, Ext) != ImageDocumentExtensions.end();
-        if (server_.peer_ && Binary && !Package) {
+        const auto Extensions = video::VideoExtensions(videoSettings_);
+        QByteArray Header;
+        if (Extensions.contains(Suffix) && (Suffix == "ts" || Suffix == "vob")) {
+            auto Probe = ranges_->Read(0, int(qMin<qint64>(512, Size)), Context);
+            if (!Probe.HasValue()) return Probe.Failure();
+            Header = Probe.Value();
+        }
+        const bool Video = video::IsVideoDocument(Suffix, Header, Extensions);
+        if (Video && Size > qint64(qBound(16, videoSettings_["materializeLimitMiB"].toInt(1024), 8192)) * 1024 * 1024)
+            return Error{ErrorCategory::BudgetExceeded, "document-video-limit"};
+        const bool Binary = Video || Package || Suffix == "pdf" || std::ranges::find(ImageDocumentExtensions, Ext) != ImageDocumentExtensions.end();
+        if (server_.peer_ && Binary && !Package && !Video) {
             auto Page = Sheet(Suffix == "pdf", 0, Context);
             if (!Page.HasValue()) return Page.Failure();
             TextInput Output;
@@ -368,12 +379,12 @@ namespace hc::document
             if (!Copy.HasValue()) return Copy.Failure();
             if (!Temporary->flush()) return Error{ErrorCategory::Unavailable, "document-scratch-space"};
             Temporary->close();
-            auto Read = ReadDocumentFile(Temporary->fileName(), Context, Viewer, {}, {}, {}, {}, false, Encoding, Large);
+            auto Read = ReadDocumentFile(Temporary->fileName(), Context, Viewer, {}, {}, {}, {{"videoSettings", videoSettings_}}, false, Encoding, Large);
             if (!Read.HasValue()) return Read.Failure();
             local_ = std::move(Temporary);
             if (auto Failure = Capture(Read.Value())) return *Failure;
             Read.Value().source_ = entry_;
-            if (!Package) Read.Value().path_ = path_;
+            if (!Package && !Video) Read.Value().path_ = path_;
             return Read;
         }
         TextInput Input;

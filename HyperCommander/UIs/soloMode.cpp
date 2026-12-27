@@ -190,6 +190,7 @@ void CSoloMode::syncTabBars()
             Look.fullscreen_ = true;
             Look.fullscreenKey_ = KeyText( "hc.viewer.fullscreen" );
         }
+        if( Quick && Quick->HasVideo() && !Quick->CanFullscreen() ) Look.fullscreen_ = false;
         Bar->SetLook( Look );
     }
 }
@@ -395,10 +396,19 @@ void CSoloMode::PressKey( bool Modified )
     // 미리 보기를 보고 있을 때만 전체 화면이다. 양쪽 보기의 목록에서는 목록을 넓힌다.
     const auto* View = fullscreen_->Preview();
     const bool  Watching = View && ( View->HasKeyboard() || plan_.shape_ == Shape::Preview );
+    if( Watching && View->HasVideo() ) { ToggleFullscreen(); return; }
     if( !Watching || !fullscreen_->Enter() ) Toggle();
 }
 
-void CSoloMode::ToggleFullscreen() { fullscreen_->Toggle(); }
+void CSoloMode::ToggleFullscreen()
+{
+    if( auto* View = fullscreen_->Preview(); View && View->HasVideo() )
+    {
+        View->ToggleVideoFullscreen();
+        return;
+    }
+    fullscreen_->Toggle();
+}
 
 QString CSoloMode::PreviewTitle() const
 {
@@ -411,6 +421,7 @@ void CSoloMode::bindPreview( CQuickView* View )
 {
     // 단추가 겹치지 않게, 미리 보기 안에서 온 요청은 언제나 미리 보기를 보고 있는 것으로 친다.
     connect( View, &CQuickView::SoloKeyPressed, this, &CSoloMode::PressKey );
+    connect( View, &CQuickView::ShowBothRequested, this, &CSoloMode::ShowBoth );
     connect( View, &CQuickView::FullscreenKeyPressed, this, &CSoloMode::ToggleFullscreen );
     connect( View, &CQuickView::FullscreenRequested, this, [this]( bool Enter ) {
         if( !Enter || fullscreen_->Active() ) fullscreen_->Leave();
@@ -529,6 +540,7 @@ QString CSoloMode::StatusText() const
     if( const auto Key = KeyText( "hc.viewer.returnFocus" ); current_ == plan_.side_ && !Key.isEmpty() ) Result += tr( " · %1 파일 패널로" ).arg( Key );
     if( const auto Key = KeyText( "hc.panel.switch" ); current_ != plan_.side_ && !Key.isEmpty() )
         if( const auto* View = fullscreen_->Preview(); View && !View->EnterHint().isEmpty() ) Result += QStringLiteral( " · " ) + View->EnterHint().arg( Key );
+    if( const auto* View = fullscreen_->Preview(); View && View->HasVideo() && !View->CanFullscreen() ) return Result;
     if( const auto Key = PreviewFullscreenKey(); !Key.isEmpty() ) Result += tr( " · %1 전체 화면" ).arg( Key );
     return Result;
 }

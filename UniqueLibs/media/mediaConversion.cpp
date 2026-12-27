@@ -8,6 +8,7 @@
 
 /// 플랫폼/프레임워크 헤더파일
 #include <Windows.h>
+#include <libavfilter/version_major.h>
 
 namespace hc::media
 {
@@ -18,8 +19,15 @@ bool LoadRuntime(QString &Error)
         for (const auto *Name : {HC_AV_RUNTIME_DLLS})
         {
             const auto Path = QDir::toNativeSeparators(Directory.filePath(QString::fromLatin1(Name))).toStdWString();
-            if (!LoadLibraryExW(Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
+            const auto Module = LoadLibraryExW(Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+            if (!Module)
                 return QObject::tr("FFmpeg 구성 요소 %1을 열 수 없습니다 (Windows %2).").arg(Name).arg(GetLastError());
+            // 지연 로드된 필터 함수를 처음 호출하기 전에 호환되지 않는 DLL을 걸러 낸다.
+            if (QLatin1StringView(Name).startsWith(QLatin1StringView("avfilter-"))) {
+                const auto Version = reinterpret_cast<unsigned (*)()>(GetProcAddress(Module, "avfilter_version"));
+                if (!Version || (Version() >> 16) != LIBAVFILTER_VERSION_MAJOR)
+                    return QObject::tr("FFmpeg 구성 요소 %1의 버전이 맞지 않습니다.").arg(Name);
+            }
         }
         return QString{};
     }();

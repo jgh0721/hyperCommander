@@ -120,14 +120,14 @@ endif()
 # v2026.10.18.3 owns Libs/, so they cannot raise minimumFromVersion. The app preloads them.
 if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     include("${CMAKE_CURRENT_LIST_DIR}/ProductLayout.cmake")
-    file(GLOB HC_FFMPEG_DLLS "${HC_QT_BIN}/avcodec-*.dll" "${HC_QT_BIN}/avformat-*.dll" "${HC_QT_BIN}/avutil-*.dll"
+    file(GLOB HC_FFMPEG_DLLS "${HC_QT_BIN}/avfilter-*.dll" "${HC_QT_BIN}/avcodec-*.dll" "${HC_QT_BIN}/avformat-*.dll" "${HC_QT_BIN}/avutil-*.dll"
         "${HC_QT_BIN}/swresample-*.dll" "${HC_QT_BIN}/swscale-*.dll")
     file(MAKE_DIRECTORY "${HC_OUTPUT}/${HC_LAYOUT_FfmpegLibraries}")
     # Retire superseded ABI versions in an incremental build directory.
     file(GLOB HC_STAGED_FFMPEG "${HC_OUTPUT}/${HC_LAYOUT_FfmpegLibraries}/*.dll")
     foreach(HC_STAGED_DLL IN LISTS HC_STAGED_FFMPEG)
         get_filename_component(HC_STAGED_NAME "${HC_STAGED_DLL}" NAME)
-        if(HC_STAGED_NAME MATCHES "^(avcodec|avformat|avutil|swresample|swscale)-[0-9]+[.]dll$"
+        if(HC_STAGED_NAME MATCHES "^(avfilter|avcodec|avformat|avutil|swresample|swscale)-[0-9]+[.]dll$"
             AND NOT EXISTS "${HC_QT_BIN}/${HC_STAGED_NAME}")
             file(REMOVE "${HC_STAGED_DLL}")
         endif()
@@ -143,6 +143,16 @@ if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     get_filename_component(HC_QT_ROOT "${HC_QT_BIN}" DIRECTORY)
     file(READ "${HC_QT_ROOT}/src/ffmpeg/qt-ffmpeg-build.json" HC_FFMPEG_BUILD)
     string(JSON HC_FFMPEG_VERSION GET "${HC_FFMPEG_BUILD}" Version)
+    # Include the unmodified notices for every port linked by this specific FFmpeg kit.
+    string(JSON HC_PORT_COUNT LENGTH "${HC_FFMPEG_BUILD}" LinkedPorts)
+    math(EXPR HC_LAST_PORT "${HC_PORT_COUNT} - 1")
+    foreach(HC_PORT_INDEX RANGE ${HC_LAST_PORT})
+        string(JSON HC_PORT GET "${HC_FFMPEG_BUILD}" LinkedPorts ${HC_PORT_INDEX})
+        file(SIZE "${HC_QT_ROOT}/src/ffmpeg/licenses/${HC_PORT}.txt" HC_NOTICE_SIZE)
+        if(NOT HC_NOTICE_SIZE)
+            message(FATAL_ERROR "Missing FFmpeg notice: ${HC_PORT}")
+        endif()
+    endforeach()
     file(COPY "${HC_QT_ROOT}/src/ffmpeg/" DESTINATION "${HC_FFMPEG_LICENSES}")
     foreach(HC_COMPONENT IN ITEMS libjpeg-turbo zlib-ng wuffs openssl)
         file(COPY "${HC_QT_ROOT}/src/${HC_COMPONENT}/LICENSE.txt" DESTINATION "${HC_OUTPUT}/Licenses/${HC_COMPONENT}")
@@ -158,12 +168,15 @@ if(HC_WITH_PLUGINS AND EXISTS "${HC_PLUGIN_ROOT}/multimedia")
     list(TRANSFORM HC_FFMPEG_DLLS REPLACE "^.*/" "")
     list(JOIN HC_FFMPEG_DLLS ", " HC_FFMPEG_NAMES)
     file(WRITE "${HC_FFMPEG_LICENSES}/README.txt"
-        "FFmpeg libraries used by the Qt Multimedia FFmpeg backend for audio preview.\r\n"
-        "Files: ${HC_LAYOUT_FfmpegLibraries}/{${HC_FFMPEG_NAMES}}\r\n"
-        "Build: FFmpeg ${HC_FFMPEG_VERSION} shared libraries of the Qt 6.12 kit, LGPL 2.1 or later (configured without --enable-gpl and --enable-nonfree).\r\n"
-        "License: GNU Lesser General Public License version 2.1 or later. The full text is in LICENSE.html.\r\n"
-        "Source: https://ffmpeg.org/releases/ (the release matching the DLL major versions above).\r\n"
-        "The libraries are dynamically linked and may be replaced by a compatible build of the same major version.\r\n")
+        "FFmpeg libraries used for video playback, audio preview and media conversion.\n"
+        "Files: ${HC_LAYOUT_FfmpegLibraries}/{${HC_FFMPEG_NAMES}}\n"
+        "Build: FFmpeg ${HC_FFMPEG_VERSION} shared libraries of the Qt 6.12 kit, LGPL 2.1 or later (configured without --enable-gpl and --enable-nonfree).\n"
+        "License: GNU Lesser General Public License version 2.1 or later. The full text is in LICENSE.html.\n"
+        "Video filters use libass, FreeType, HarfBuzz, FriBidi, Brotli, bzip2, libpng, zlib and oneVPL.\n"
+        "See licenses/ for original component notices.\n"
+        "Build configuration and complete linked port list: qt-ffmpeg-build.json.\n"
+        "Source: https://ffmpeg.org/releases/ffmpeg-${HC_FFMPEG_VERSION}.tar.xz\n"
+        "The libraries are dynamically linked and may be replaced by a compatible build of the same major version.\n")
 endif()
 # windeployqt always writes WebEngine data under --dir; the embedded qt.conf reads Data=Libs.
 if(IS_DIRECTORY "${HC_OUTPUT}/resources")

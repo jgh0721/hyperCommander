@@ -147,6 +147,7 @@ target_compile_options(hc_sqlite_core PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:
 add_subdirectory("${PROJECT_SOURCE_DIR}/tools/markdown" "${CMAKE_BINARY_DIR}/markdown")
 add_subdirectory("${PROJECT_SOURCE_DIR}/tools/rst" "${CMAKE_BINARY_DIR}/rst-preview")
 qt_add_library(hc_document_widgets STATIC
+    ../UniqueLibs/document/videoDocument.cpp ../UniqueLibs/document/videoDocument.hpp
     ../UniqueLibs/ProductDefaults_Edit.hpp
     ../UniqueLibs/document/markdownDocumentView.cpp ../UniqueLibs/document/markdownDocumentView.hpp
     ../UniqueLibs/document/markdownProcessView.cpp ../UniqueLibs/document/markdownProcessView.hpp
@@ -259,6 +260,9 @@ target_link_libraries(hc_document_widgets PUBLIC Fm::dock)
 target_link_libraries(hc_document_widgets PUBLIC hc_document_explorer_core)
 # SQLite 데이터베이스 작업 창(설계 261113).
 target_link_libraries(hc_document_widgets PUBLIC hc_sqlite_core)
+# 재생기 내부의 contract/ 및 ui/ 경로는 연결 코드에서만 필요하다.
+set_property(SOURCE ../UniqueLibs/document/videoDocument.cpp APPEND PROPERTY INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/UniqueLibs/video")
+target_link_libraries(hc_document_widgets PRIVATE "$<LINK_ONLY:hc_video_ui>" "$<LINK_ONLY:hc_video_service>")
 target_compile_options(hc_document_widgets PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 set_property(SOURCE ../UniqueLibs/document/documentWorkspaceWidget.cpp APPEND PROPERTY COMPILE_OPTIONS
     $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/bigobj>)

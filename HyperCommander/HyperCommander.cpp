@@ -1,4 +1,5 @@
 ﻿#include "stdafx.h"
+#include "UniqueLibs/video/service/videoHost.hpp"
 #include "UniqueLibs/remote/peer/host/model.hpp"
 #include "commonLibs/remote/client/client.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
@@ -16,6 +17,8 @@
 #include "UniqueLibs/bundledFonts.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include <QStandardPaths>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include "HyperCommander.hpp"
 #include "UniqueLibs/startupTrace.hpp"
 #include "UIs/Components/cmpView.hpp"
@@ -41,6 +44,7 @@
 #include "Modules/mdlFileSystem.hpp"
 
 #include <QtnCommonStyle.h>
+#include <utility>
 
 namespace {
 void ApplyFonts(const TyColorScheme& Scheme)
@@ -263,7 +267,10 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
         background_=new hc::rules::BackgroundController(Settings,Jobs,this,hc::remote::peer::Current());
         connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
         auto* Updates=hc::update::UpdateController::Attach(nullptr,[]{return !hc::settings::AppSettings().Editing();});
-        Updates->stopBroker_ = [Directory = Config.directory_] { return hc::remote::StopBrokerForUpdate(Directory); };
+        Updates->stopBroker_ = [Directory = Config.directory_] {
+            const bool VideoStopped = hc::video::StopVideoHostForUpdate(Directory);
+            return hc::remote::StopBrokerForUpdate(Directory) && VideoStopped;
+        };
         Updates->preparePeers_ = hc::remote::peer::PrepareUpdate;
         Updates->suspendAutomation_=[this](bool Stop){
             if (Stop) background_->PrepareUpdate();
@@ -275,7 +282,17 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
             [this] { return mainUI ? mainUI->ActiveTabCount() : 0; },
             [this](const hc::settings::OpenRequest& Request) {
                 showMain();
-                if (!Request.page_.isEmpty()) mainUI->ShowSearchSettings(Request.page_);
+                if (!Request.mediaFile_.isEmpty()) {
+                    // 대기 중에 파일이 없어졌으면 빈 변환 창을 열지 않는다.
+                    auto* Watch = new QFutureWatcher<bool>(mainUI);
+                    connect(Watch, &QFutureWatcher<bool>::finished, mainUI, [this, Watch, Path = Request.mediaFile_] {
+                        Watch->deleteLater();
+                        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+                        if (Bridge && Watch->result()) Bridge->OpenMediaDialogForFile(Path);
+                        else if (mainUI) mainUI->statusBar()->showMessage(tr("미디어 변환 창을 열지 못했습니다."), 5000);
+                    });
+                    Watch->setFuture(QtConcurrent::run([Path = Request.mediaFile_] { return QFileInfo(Path).isFile(); }));
+                } else if (!Request.page_.isEmpty()) mainUI->ShowSearchSettings(Request.page_);
                 else if (!Request.folder_.isEmpty()) mainUI->OpenStartupPaths(Request.Paths());
             });
         if (!openReceiver_->Start(hc::settings::OpenScope(applicationDirPath(), Config.directory_)))
@@ -301,7 +318,12 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
 
 ///////////////////////////////////////////////////////////////////////////////
 
-HyperCommanderApp::~HyperCommanderApp() = default;
+HyperCommanderApp::~HyperCommanderApp()
+{
+    // The tray menu can still hold focus after Exit. Destroy it while
+    // QApplication can deliver focus events, before QObject deletes children.
+    delete std::exchange(background_, nullptr);
+}
 
 void HyperCommanderApp::showMain()
 {

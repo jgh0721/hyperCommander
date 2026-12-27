@@ -58,7 +58,7 @@ bool CPreviewFullscreen::CanToggle() const
 bool CPreviewFullscreen::Enter()
 {
     auto* View = Preview();
-    if( active_ || !View || !View->CanFullscreen() || !window_->isVisible() ) return false;
+    if( active_ || !View || View->HasVideo() || !View->CanFullscreen() || !window_->isVisible() ) return false;
     view_ = View;
     inside_ = View->HasKeyboard();
     path_ = View->DocumentPath();

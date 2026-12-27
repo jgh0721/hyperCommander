@@ -1007,6 +1007,51 @@ private slots:
         Button->click(); QCOMPARE(Executions, 3);
         QLineEdit Input; QTest::keyClicks(&Input, "copy"); QCOMPARE(Input.text(), "copy"); QCOMPARE(Executions, 3);
     }
+    void videoShortcutsStayLocal()
+    {
+        constexpr auto Scope = InputScope::VideoView;
+        QCOMPARE(ScopeFromKey("videoView"), Scope);
+        const auto Defaults = DefaultScopeShortcuts(Scope);
+        QCOMPARE(Defaults.size(), 30);
+        QCOMPARE(CommandId(Defaults.value(Qt::Key_F11)), QString("hc.video.fullscreen"));
+        QVERIFY(IsProtectedScopeKey(Qt::Key_F11, InputScope::TagView));
+        for (const auto Key : {Qt::CTRL | Qt::ALT | Qt::Key_F8, Qt::CTRL | Qt::ALT | Qt::Key_F9}) {
+            QVERIFY(!Defaults.contains(Key));
+            QVERIFY(IsProtectedScopeKey(Key, Scope));
+        }
+        for (const auto& Item : hc::video::ShortcutDefaults) {
+            QCOMPARE(HomeScope(Item.id_), Scope);
+            QVERIFY(!ScopeAccepts(InputScope::Global, Item.id_));
+            QVERIFY(ScopeAccepts(Scope, Item.id_));
+            QVERIFY(!IsProtectedScopeKey(Item.key_, Scope));
+            QCOMPARE(CommandId(Defaults.value(Item.key_)), QString::fromLatin1(Item.id_));
+            QVERIFY(!FindCommand(Item.id_).Desc.isEmpty());
+            const auto Text = QKeySequence(Item.key_).toString(QKeySequence::PortableText);
+            QCOMPARE(QKeySequence::fromString(Text, QKeySequence::PortableText)[0], Item.key_);
+        }
+        const QJsonObject Overrides{{"videoView", QJsonObject{{"Space", QJsonValue::Null}, {"Ctrl+K", "hc.video.playPause"},
+            {"Tab", "hc.video.pip"}, {"Ctrl+Q", "hc.video.pip"}, {"Ctrl+C", "hc.file.copy"}}},
+            {"Ctrl+K", "hc.video.playPause"}, {"tagView", QJsonObject{{"Ctrl+K", "hc.video.playPause"}}}};
+        QVERIFY(IsProtectedScopeKey(Qt::CTRL | Qt::ALT | Qt::Key_Up, Scope));
+        QVERIFY(IsProtectedScopeKey(Qt::SHIFT | Qt::Key_Tab, Scope));
+        const auto Mapped = VideoPlayerKeys(QJsonObject{{"videoView", QJsonObject{
+            {"Ctrl+K", "hc.video.playPause"}, {"P", QJsonValue::Null}}}});
+        QCOMPARE(Mapped.size(), Defaults.size());
+        QCOMPARE(Mapped["hc.video.playPause"], QKeySequence(Qt::CTRL | Qt::Key_K));
+        QVERIFY(Mapped["hc.video.pip"].isEmpty());
+        const auto Values = EffectiveScopeShortcuts(Overrides, Scope);
+        QVERIFY(!Values.contains(Qt::Key_Space));
+        QVERIFY(!Values.contains(Qt::Key_Tab));
+        QVERIFY(!Values.contains(Qt::CTRL | Qt::Key_Q));
+        QCOMPARE(CommandId(Values.value(Qt::CTRL | Qt::Key_K)), QString("hc.video.playPause"));
+        QCOMPARE(CommandId(Values.value(Qt::CTRL | Qt::Key_C)), QString("hc.video.copy"));
+        QVERIFY(!EffectiveScopeShortcuts(Overrides, InputScope::TagView).contains(Qt::CTRL | Qt::Key_K));
+        const auto Global = EffectiveShortcuts({}, Overrides);
+        QCOMPARE(Global, DefaultShortcuts({}));
+        QCOMPARE(CommandId(Global.value(Qt::CTRL | Qt::ALT | Qt::Key_Up)), QString("hc.audio.playPause"));
+        QKeyEvent Earlier(QEvent::KeyPress, Qt::Key_Less, Qt::ShiftModifier);
+        QCOMPARE(ScopeShortcut(Earlier, Overrides, Scope), QString("hc.video.subtitleEarlier"));
+    }
     void processServiceScopes()
     {
         // 보기 범위 명령은 전역 키 맵에 들어가지 않는다. hc.process.run만 전역에서도 쓸 수 있다.

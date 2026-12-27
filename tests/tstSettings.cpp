@@ -4,6 +4,7 @@
 #include "UniqueLibs/ProductContants.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
 #include "UniqueLibs/quickFindSettings.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 #include "UniqueLibs/directoryRefreshSettings.hpp"
 #include "UniqueLibs/soloSettings.hpp"
 #include <QtTest>
@@ -111,6 +112,65 @@ private slots:
         QVERIFY(Options["fileColorRules"].toObject()["groups"].toArray().isEmpty());
         QCOMPARE(Bytes(Path), Before);
     }
+    void videoDefaultsAndRepair()
+    {
+        QTemporaryDir Temp;
+        const auto Path = ProfileConfig::FileName(Temp.path());
+        const auto Defaults = hc::defaults::VideoPlayer();
+        const auto Read = [](Repository& Settings) {
+            return Settings.Read(Section::General).toObject()["videoPlayer"].toObject();
+        };
+        QJsonObject Original{{"schemaVersion", hc::defaults::Settings(true).value("schemaVersion")}, {"general", QJsonObject{}}};
+        QVERIFY(Write(Path, QJsonDocument(Original).toJson()));
+        Repository Legacy(Temp.path());
+        QCOMPARE(Read(Legacy), Defaults);
+        QCOMPARE(Defaults["quickAction"].toString(), QString("still"));
+        QCOMPARE(Defaults["posterPercent"].toInt(), 10);
+        QCOMPARE(Defaults["pipOnExit"].toString(), QString("close"));
+        QCOMPARE(Defaults["audioDevice"], QJsonValue(QStringLiteral("")));
+        const QJsonObject Partial{{"volume", 201}, {"muted", true}, {"resume", 1}, {"posterPercent", 1.5},
+            {"stepSeconds", 0}, {"quickAction", "play"}, {"atEnd", "unsupported"}, {"pipCorner", "center"},
+            {"materializeLimitMiB", 8193}, {"audioDevice", QString(1025, QChar('x'))}, {"extensions", "mkv"}, {"custom", "keep"},
+            {"subtitle", QJsonObject{{"size", 201}, {"bottom", -1}, {"outline", 5}, {"color", "invalid"}, {"bold", false}}}};
+        Original["general"] = QJsonObject{{"videoPlayer", Partial}};
+        QVERIFY(Write(Path, QJsonDocument(Original).toJson()));
+        Repository Settings(Temp.path());
+        auto Expected = Defaults;
+        Expected["quickAction"] = "play"; Expected["muted"] = true; Expected["extensions"] = "mkv"; Expected["custom"] = "keep";
+        auto Subtitle = Defaults["subtitle"].toObject(); Subtitle["bold"] = false; Expected["subtitle"] = Subtitle;
+        QCOMPARE(Read(Settings), Expected);
+        QVERIFY(Settings.Issues().contains("general.videoPlayer.subtitle.size"));
+        auto General = Settings.Read(Section::General).toObject();
+        Expected["audioDevice"] = QString(1024, QChar('x'));
+        Expected["volume"] = 200; Expected["pipOnExit"] = "keep"; Expected["extensions"] = "";
+        General["videoPlayer"] = Expected;
+        QVERIFY2(Settings.Put(Section::General, General), qPrintable(Settings.Error()));
+        Repository Reload(Temp.path());
+        QCOMPARE(Read(Reload), Expected);
+    }
+    void videoExtensionAndContent()
+    {
+        using hc::video::IsVideoDocument;
+        const auto Extensions = hc::video::VideoExtensions({});
+        QCOMPARE(Extensions.size(), 20);
+        QVERIFY(IsVideoDocument("MKV", {}, Extensions));
+        QVERIFY(!IsVideoDocument("ts", "const sample = 1", Extensions));
+        QVERIFY(!IsVideoDocument("ts", "<?xml version='1.0'?><TS>", Extensions));
+        QVERIFY(!IsVideoDocument("vob", "not a movie", Extensions));
+        QVERIFY(IsVideoDocument("VOB", QByteArray::fromHex("000001ba44"), Extensions));
+        for (const int Stride : {188, 192}) {
+            QByteArray Prefix(512, char(0));
+            const int Offset = Stride - 188;
+            Prefix[Offset] = Prefix[Offset + Stride] = Prefix[Offset + 2 * Stride] = 0x47;
+            QVERIFY(IsVideoDocument("ts", Prefix, Extensions));
+            QVERIFY(!IsVideoDocument("ts", Prefix.left(Offset + 2 * Stride), Extensions));
+        }
+        const auto Custom = hc::video::VideoExtensions(QJsonObject{{"extensions", "*.Mkv .mkv;foo,*"}});
+        QCOMPARE(Custom, (QStringList{"mkv", "foo"}));
+        QVERIFY(!IsVideoDocument("mp4", {}, Custom));
+        QVERIFY(IsVideoDocument("foo", {}, Custom));
+    }
+
     void normalizationSettings()
     {
         QTemporaryDir Temp;

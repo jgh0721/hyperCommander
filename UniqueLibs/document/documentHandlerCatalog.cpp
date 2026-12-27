@@ -1,5 +1,6 @@
 ﻿#include "documentOpenController.hpp"
 #include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/video/videoFormats.hpp"
 #include "pluginHost/manifestFile.hpp"
 #include "UniqueLibs/builtinPluginCatalog.hpp"
 #include "UniqueLibs/qtViewerChoices.hpp"
@@ -68,7 +69,16 @@ DocumentHandlerCatalog BuildDocumentHandlerCatalog(hc::settings::Repository& Set
         }
         if (Result.registry_.Register(Descriptor)) Result.targets_.emplace(Descriptor.stableId_, std::move(Target));
     };
-    std::vector<std::string> Formats; for (const auto Ext : DocumentExtensions) Formats.emplace_back(Ext);
+    // ts는 영상 목록에서 빼도 TypeScript와 Qt 번역 문서로 열 수 있어야 한다.
+    std::vector<std::string> Formats;
+    for (const auto Ext : DocumentExtensions)
+        if (Ext == "ts" || std::ranges::find(VideoDocumentExtensions, Ext) == VideoDocumentExtensions.end())
+            Formats.emplace_back(Ext);
+    const auto Video = Settings.Read(hc::settings::Section::General).toObject().value("videoPlayer").toObject();
+    for (const auto& Suffix : hc::video::VideoExtensions(Video)) {
+        const auto Ext = Suffix.toStdString();
+        if (std::ranges::find(Formats, Ext) == Formats.end()) Formats.push_back(Ext);
+    }
     DocumentHandlerTarget Viewer;
     Viewer.descriptor_ = {"builtin.hyperviewer", "HyperViewer", HandlerKind::Plugin, FileDelivery::Workspace, Formats, true, false, true, false, 16};
     Viewer.descriptor_.maxFiles_=std::numeric_limits<std::size_t>::max();
@@ -148,6 +158,7 @@ std::shared_ptr<const DocumentHandlerCatalog> SharedHandlerCatalog(hc::settings:
     static QByteArray Key;
     static QMap<QString, QPair<qint64, qint64>> Files;
     const auto Current = Settings.FileName().toUtf8() + '\0' + QJsonDocument(QJsonObject{
+        {"videoExtensions", Settings.Read(hc::settings::Section::General).toObject().value("videoPlayer").toObject().value("extensions")},
         {"editors", Settings.Read(hc::settings::Section::Editors)}, {"plugins", Settings.Read(hc::settings::Section::Plugins)}}).toJson(QJsonDocument::Compact);
     const auto Stamp = [](const QString& Path) { const QFileInfo File(Path); return qMakePair(File.size(), File.lastModified().toMSecsSinceEpoch()); };
     bool Changed = !Catalog || Key != Current;

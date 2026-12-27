@@ -21,10 +21,12 @@ namespace hc::remote
         }
         explicit operator bool() const { return value_ && value_ != INVALID_HANDLE_VALUE; }
     };
+    enum class PipeEndpoint { Remote, Video };
     struct Scope
     {
         QString root_, config_, name_, role_;
-        static std::optional<Scope> Current(const QString &Config);
+        PipeEndpoint endpoint_ = PipeEndpoint::Remote;
+        static std::optional<Scope> Current(const QString &Config, PipeEndpoint Target = PipeEndpoint::Remote);
         QString Pipe() const;
         QString Gate() const;
         bool Ready() const;

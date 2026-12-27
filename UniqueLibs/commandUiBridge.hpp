@@ -20,6 +20,7 @@ class CGridView;
 class FileJobUi;
 class QtViewerHost;
 class CQuickView;
+class QuickVideo;
 class CSoloMode;
 class QAction;
 class QJsonArray;
@@ -47,6 +48,7 @@ class CommandUiBridge : public QObject
 public:
     explicit CommandUiBridge(QWidget* Main);
     ~CommandUiBridge() override;
+    void OpenMediaDialogForFile(const QString& Path) { showMediaDialog({}, {Path}); }
     hc::storage::Task<hc::commands::CommandOutcome> Dispatch(const QString& Id, const QVariantMap& Parameters,
         const QString& Source, const QModelIndex& Index = {});
     hc::storage::Task<hc::commands::CommandOutcome> DispatchInvocation(hc::commands::CommandInvocation Invocation);
@@ -101,6 +103,9 @@ public:
     // 대상이 아니면 false(호출자는 기존처럼 연결 프로그램을 연다).
     bool StartAudioPreview(CmpPanel* Panel, const QModelIndex& Index);
     void LocateAudio();
+    void ReloadVideoSettings();
+    void MinimizeVideo();
+    void HideVideoToTray();
     // 파일 목록의 Esc 로 미리 듣기를 끝낸다(재생·일시정지·오류 표시 모두). 끝낼 것이 없으면 false.
     bool CancelAudioPreview();
     bool HasAudioPreview() const;
@@ -170,7 +175,7 @@ private:
     void playPauseAudio();
     QModelIndex commandIndex() const;
     void openDataPlugin(bool Metadata, bool Dopus = false);
-    void showMediaDialog(const hc::storage::CommandContext& Context, const QStringList& Paths);
+    void showMediaDialog(const hc::storage::CommandContext& Context, const QStringList& Paths, std::shared_ptr<void> Lease = {});
     void openIso(bool Inspect);
     void openArchive(std::string InitialFormat = {});
     void extractArchive();
@@ -199,6 +204,9 @@ private:
     void syncHiddenProgress();
     std::function<void()> captureSelectionRemoval(const hc::storage::CommandContext& Context) const;
     void rememberJobSelection(const std::string& Id, const hc::storage::CommandContext& Context);
+    friend class QuickVideo;
+    QuickVideo* video_ = nullptr;
+    bool openQuick(CmpPanel* SourcePanel);
     void closeQuick();
     void returnQuickFocus();
     QPointer<QWidget> main_;

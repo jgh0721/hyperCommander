@@ -988,19 +988,34 @@ void FileJobUi::transferSettings(FileOperationRequest& Request, OperationContext
     ApplyWriteSettings(Context);
 }
 
+FileJobUi::MutationSubmitted FileJobUi::reserveMutation(const FileOperationRequest& Request)
+{
+    using hc::operations::FileOperation;
+    if (!beforeMutation_) return {};
+    QStringList Paths;
+    if (Request.operation_ == FileOperation::Move || Request.operation_ == FileOperation::Delete || Request.operation_ == FileOperation::Rename) {
+        for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.entry_.locator_.root_));
+        // Large selections refer to the parent instead of enumerating every selected item.
+        if (Request.selection_) Paths.append(QString::fromStdString(Request.selectionRoot_.root_));
+    }
+    // Adding a member rewrites its container, even on a copy. The copied source stays readable.
+    if (Request.destination_.kind_ == LocatorKind::Archive && (Request.operation_ == FileOperation::Copy || Request.operation_ == FileOperation::Move))
+        Paths.append(QString::fromStdString(Request.destination_.root_));
+    if (Paths.isEmpty()) return {};
+    Paths.removeDuplicates();
+    return beforeMutation_(Paths);
+}
+
 Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
 {
     if (Request.operation_ != hc::operations::FileOperation::Delete && Request.operation_ != hc::operations::FileOperation::Rename
         && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
         && hc::recycle::Locate(QDir::toNativeSeparators(QString::fromStdString(Request.destination_.root_))).kind_ != hc::recycle::Place::Kind::None)
         return Error{ErrorCategory::Unsupported, "recycle-destination"};
-    if (beforeMutation_ && (Request.operation_ == hc::operations::FileOperation::Move || Request.operation_ == hc::operations::FileOperation::Delete || Request.operation_ == hc::operations::FileOperation::Rename)) {
-        QStringList Paths;
-        for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.entry_.locator_.root_));
-        // 큰 선택은 목록 대신 선택 기준 폴더만 들고 온다. 그 아래의 재생 파일도 놓는다.
-        if (Request.selection_) Paths.append(QString::fromStdString(Request.selectionRoot_.root_));
-        beforeMutation_(Paths);
-    }
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    auto Bind = reserveMutation(Request);
+    const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     if (Request.operation_ == hc::operations::FileOperation::Delete) Context.fileDeleteWorkers_ = 0;
     transferSettings(Request, Context);
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
@@ -1008,7 +1023,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if (auto Work = hc::remote::panel::PeerWork::Of(Request)) {
         Work->deferred_ = Deferred;
         Work->foreground_ = !Deferred && !Background;
-        return Submit(std::move(*Work), ShowForeground);
+        return submitPeer(std::move(*Work), ShowForeground, std::exchange(Bind, {}));
     }
     auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
@@ -1054,7 +1069,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
             : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
         if (Request.presentation_) Prepared.Value().request_.metadata_.kind_ = *Request.presentation_;
     }
-    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground);
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground, &Bind);
     if (Submitted.HasValue()) {
         if (CompanionCount) companionCounts_[Submitted.Value().id_] = CompanionCount;
         if (!CompanionCount && !Request.selection_ && !Request.sources_.empty() && (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
@@ -1083,12 +1098,24 @@ Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, FileOperat
 
 Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowForeground)
 {
+    return submitPeer(std::move(Work), ShowForeground, {});
+}
+
+Result<JobHandle> FileJobUi::submitPeer(hc::remote::panel::PeerWork Work, bool ShowForeground, MutationSubmitted Bind)
+{
+    const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
-    if (beforeMutation_ && Work.remove_) {
+    const bool Adding = Work.op_ == "addArchive" && Work.destination_;
+    if (!Bind && beforeMutation_ && (Work.remove_ || Adding)) {
         QStringList Paths;
-        for (const auto& Source : Work.sources_) Paths.append(QString::fromStdString(Source.locator_.root_));
-        if (Work.selection_) Paths.append(QString::fromStdString(Work.remove_->selectionRoot_.root_));
-        beforeMutation_(Paths);
+        if (Work.Moves()) {
+            for (const auto& Source : Work.sources_) Paths.append(QString::fromStdString(Source.locator_.root_));
+            if (Work.selection_ && Work.remove_) Paths.append(QString::fromStdString(Work.remove_->selectionRoot_.root_));
+        }
+        if (Adding) Paths.append(QString::fromStdString(Work.destination_->root_));
+        Paths.removeDuplicates();
+        Bind = beforeMutation_(Paths);
+        if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     }
     using hc::operations::FileOperation;
     static const QHash<QString, std::pair<JobKind, FileOperation>> Kinds{
@@ -1123,7 +1150,7 @@ Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowF
     Work.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), {}, {}};
     Work.metadata_.kind_ = Kind;
     Work.metadata_.requestedBy_ = ("hc://" + Work.pc_).toStdString();
-    auto Submitted = track(peers_->Submit(std::move(Work)), Operation, Label, ShowForeground);
+    auto Submitted = track(peers_->Submit(std::move(Work)), Operation, Label, ShowForeground, &Bind);
     if (Submitted.HasValue()) {
         const auto Id = Submitted.Value().id_;
         jobs_->setItemText(jobs_->findData(QString::fromStdString(Id)), PeerJobName(Kind, QString::fromStdString(Label)));
@@ -1153,17 +1180,30 @@ Result<JobHandle> FileJobUi::Submit(ArchiveOperationRequest Request, OperationCo
         : Operation == hc::operations::FileOperation::Move ? JobKind::ArchiveMove
         : Operation == hc::operations::FileOperation::Delete ? JobKind::ArchiveDelete
         : Operation == hc::operations::FileOperation::Rename ? JobKind::ArchiveRename : JobKind::ArchiveMakeDirectory;
-    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground);
+    MutationSubmitted Bind;
+    const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
+    if (beforeMutation_) {
+        Bind = beforeMutation_({QString::fromStdString(Request.archive_.root_)});
+        if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    }
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground, &Bind);
     if (Submitted.HasValue()) { endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
     return Submitted;
 }
 
 Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationContext Context, bool Deferred, bool Background)
 {
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
+    MutationSubmitted Bind;
+    const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
     if (beforeMutation_) {
         QStringList Paths;
         for (const auto& Source : Request.sources_) Paths.append(QString::fromStdString(Source.locator_.root_));
-        beforeMutation_(Paths);
+        if (Request.sources_.empty()) Paths.append(QString::fromStdString(Request.selectionRoot_.root_));
+        if (Request.destinationArchive_) Paths.append(QString::fromStdString(Request.destinationArchive_->root_.root_));
+        Paths.removeDuplicates();
+        Bind = beforeMutation_(Paths);
+        if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
     }
     Context.providerInteractions_ = true;
     ApplyWriteSettings(Context);
@@ -1176,7 +1216,7 @@ Result<JobHandle> FileJobUi::Submit(MoveOperationRequest Request, OperationConte
     Prepared.Value().request_.foreground_ = !Deferred && !Background;
     Prepared.Value().request_.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), "conflict=" + std::to_string(static_cast<int>(Request.conflict_)), {}};
     Prepared.Value().request_.metadata_.kind_ = JobKind::Move;
-    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), hc::operations::FileOperation::Move, Label);
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), hc::operations::FileOperation::Move, Label, true, &Bind);
     if (Submitted.HasValue()) { endpoints_[Submitted.Value().id_] = Source + (Destination.isEmpty() ? QString{} : QStringLiteral(" → ") + Destination); updateSelection(); }
     return Submitted;
 }
@@ -1204,7 +1244,8 @@ Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, Prepa
     return Submitted;
 }
 
-Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground)
+Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::FileOperation Operation,
+    const std::string& Label, bool ShowForeground, MutationSubmitted* Bind)
 {
     const auto OperationLabel = Operation == hc::operations::FileOperation::Copy ? tr("복사")
         : Operation == hc::operations::FileOperation::Move ? tr("이동") : Operation == hc::operations::FileOperation::Delete ? tr("삭제")
@@ -1212,6 +1253,8 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     if (!Submitted.HasValue()) return Submitted.Failure();
     const auto& Handle = Submitted.Value();
     pending_.emplace(Handle.id_, Handle);
+    // Register before any UI signal or queue warning can pump job completions.
+    if (Bind && *Bind) std::exchange(*Bind, {})(Handle.id_);
     hc::columns::FormatOptions SizeFormat; SizeFormat.size_=hc::columns::SizeFormat::Adaptive; SizeFormat.precision_=1;
     for (auto* Panel:main_->findChildren<CmpPanel*>()) if (Panel->property("hc.activePanel").toBool())
         if (auto* Grid=qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())))
@@ -1609,12 +1652,16 @@ void FileJobUi::retryJob(const std::string& Id)
         if (!Candidate.HasValue()) { hc::ui::MessageDialog::warning(manager_, tr("재시도 검증 실패"), hc::ui::ErrorText(Candidate.Failure())); updateSelection(); return; }
         if (closing_) return;
         const auto Parent = scheduler_.Snapshot(Id); if (!Parent.HasValue() || !canRetry(Id)) { updateSelection(); return; }
-        const auto Request = Candidate.Value(); auto Prepared = PrepareFileOperation(Request, Context);
+        const auto Request = Candidate.Value();
+        auto Bind = reserveMutation(Request);
+        const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
+        if (closing_ || !canRetry(Id)) return;
+        auto Prepared = PrepareFileOperation(Request, Context);
         if (!Prepared.HasValue()) { hc::ui::MessageDialog::warning(manager_, tr("재시도 접수 실패"), hc::ui::ErrorText(Prepared.Failure())); updateSelection(); return; }
         Prepared.Value().request_.metadata_ = Parent.Value().metadata_;
         Prepared.Value().request_.metadata_.retryOf_ = Id; Prepared.Value().request_.metadata_.options_ = tr("충돌: 다시 확인 · 재시도: 저장 전 실패한 항목만").toStdString();
         Prepared.Value().request_.foreground_ = true;
-        auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Request.operation_, Request.sources_.front().entry_.name_);
+        auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Request.operation_, Request.sources_.front().entry_.name_, true, &Bind);
         if (!Submitted.HasValue()) { hc::ui::MessageDialog::warning(manager_, tr("재시도 접수 실패"), hc::ui::ErrorText(Submitted.Failure())); updateSelection(); return; }
         const auto NewId = Submitted.Value().id_; retryRequests_[NewId] = Request; retryContexts_[NewId] = Context; endpoints_[NewId] = endpoints_[Id];
         if (onResubmitted_) onResubmitted_(NewId, Request);

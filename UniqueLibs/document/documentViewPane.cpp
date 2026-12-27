@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentViewPane.hpp"
+#include "videoDocument.hpp"
 #include "remoteViewport.hpp"
 #include "peerCanvas.hpp"
 #include <fmstyle/Glyphs.h>
@@ -238,6 +239,7 @@ namespace hc::document
         if(imageRow_){delete imageRow_;imageRow_=nullptr;}
         if(toolbar_) {delete toolbar_;toolbar_=nullptr;}
         if(hwp_){delete hwp_;hwp_=nullptr;}
+        if(video_){delete video_;video_=nullptr;}
         if(sqlite_){delete sqlite_;sqlite_=nullptr;}
         if(epub_){delete epub_;epub_=nullptr;}
         if(epubFailure_){delete epubFailure_;epubFailure_=nullptr;}
@@ -330,6 +332,15 @@ namespace hc::document
             });
             connect(hwp_,&HwpOpenWindow::Closed,this,&DocumentViewPane::ViewStateChanged);
             QTimer::singleShot(0,hwp_,&HwpOpenWindow::Open);
+            return true;
+        }
+        if (IsVideo()) {
+            readOnly_ = true;
+            video_ = new VideoDocument(Input.path_, Input.video_, this);
+            layout()->addWidget(video_);
+            contribution_ = video_->Contribution();
+            connect(video_, &VideoDocument::Changed, this, &DocumentViewPane::ViewStateChanged);
+            video_->show();
             return true;
         }
         if(IsSqlite()) {
@@ -709,13 +720,14 @@ namespace hc::document
             }
         }
     }
-    QToolBar* DocumentViewPane::PrimaryToolbar() const { return toolbar_ ? toolbar_ : findChild<QToolBar*>("epubEditToolbar"); }
+    QToolBar* DocumentViewPane::PrimaryToolbar() const { if (video_) return video_->Toolbar(); return toolbar_ ? toolbar_ : findChild<QToolBar*>("epubEditToolbar"); }
     bool DocumentViewPane::MarkdownSourceVisible()const{return markdown_ && markdown_->SourceVisible();}
     bool DocumentViewPane::PreviewSourceVisible()const{return markdown_?markdown_->SourceVisible():rst_ && rst_->SourceVisible();}
     QList<DocumentToolPanelItem> DocumentViewPane::TakeToolPanels()
     {
         // 화면마다 한 번만 넘긴다(두 번째부터는 빈 목록). 보여 달라는 요청은 이 칸의 신호로 모은다.
         QList<DocumentToolPanelItem> Items;
+        if (video_) if (auto* Outline = video_->TakeOutline()) Items.append(DocumentToolPanelItem{"outline", Outline, {}, video_->OutlineToggle()});
         const auto Forward=[this](auto* Source){connect(Source,&std::remove_pointer_t<decltype(Source)>::ToolPanelRequested,this,&DocumentViewPane::ToolPanelRequested,Qt::UniqueConnection);};
         if(markdown_){const auto Taken=markdown_->TakeToolPanels();if(!Taken.isEmpty()){Forward(markdown_);Items<<Taken;}}
         if(rst_){const auto Taken=rst_->TakeToolPanels();if(!Taken.isEmpty()){Forward(rst_);Items<<Taken;}}
@@ -741,6 +753,7 @@ namespace hc::document
     }
     DocumentViewKind DocumentViewPane::Kind() const
     {
+        if (IsVideo()) return DocumentViewKind::Video;
         if (IsSqlite()) return DocumentViewKind::Sqlite;
         if (UsesDocumentWebHelper()) return DocumentViewKind::Hwp;
         if (IsEpub()) return IsEpubEditing() ? DocumentViewKind::EpubEdit : DocumentViewKind::EpubRead;
@@ -755,6 +768,7 @@ namespace hc::document
         return DocumentViewKind::Text;
     }
     bool DocumentViewPane::CanRunViewCommand(const QString& Id)const {
+        if (video_) return Id.startsWith("hc.video.");
         if (canvas_) return canvas_->CanRun(Id);
         if(Id=="text.goToLine")return text_ && text_->findChild<QAction*>("text.goToLine");
         // pdf.zoom* and image.zoom* are the keyboard commands of the shared view zoom.
@@ -801,6 +815,7 @@ namespace hc::document
         return true;
     }
     bool DocumentViewPane::RunViewCommand(const QString& Id) {
+        if (video_) return video_->Execute(Id);
         if (canvas_) return canvas_->Run(Id);
         if(!CanRunViewCommand(Id))return false;
         // A manual step ends the slideshow; its own timer steps with slideshowStep_ set.
@@ -949,7 +964,8 @@ namespace hc::document
     {
         hc::startup::Span InputTrace("input.text.serialize");
         SessionSerialization Result;
-        if(epub_)Result.bytes_="epub:"+(epubEditor_?epubEditor_->SessionIdentity():epubSourceHash_).toHex();
+        if(video_)Result.bytes_="video";
+        else if(epub_)Result.bytes_="epub:"+(epubEditor_?epubEditor_->SessionIdentity():epubSourceHash_).toHex();
         else if(pdf_) {
             Result.bytes_ = pdf_->CleanSessionIdentity();
             if (Result.bytes_.isEmpty()) Result.bytes_ = serializeContent(&Result.error_);
@@ -1164,7 +1180,7 @@ namespace hc::document
         }
         return (reading_&&!reading_->isHidden()&&reading_->IsBusy())||(image_&&image_->IsRendering())||(pdf_&&pdf_->IsRendering());
     }
-    bool DocumentViewPane::RequestClose(){if(sqlite_)return sqlite_->RequestClose();if(epub_){epubClosing_=true;epub_->RequestClose();const bool PreviewClosed=!epubEditor_ || epubEditor_->RequestPreviewClose();return epub_->ViewState()["retired"].toBool() && PreviewClosed && (!epubEditor_ || !epubEditor_->Snapshot()["recoveryBusy"].toBool());}if(!hwp_)return true;hwp_->RequestClose();return hwp_->IsClosed();}
+    bool DocumentViewPane::RequestClose(){if(video_)video_->Cancel();if(sqlite_)return sqlite_->RequestClose();if(epub_){epubClosing_=true;epub_->RequestClose();const bool PreviewClosed=!epubEditor_ || epubEditor_->RequestPreviewClose();return epub_->ViewState()["retired"].toBool() && PreviewClosed && (!epubEditor_ || !epubEditor_->Snapshot()["recoveryBusy"].toBool());}if(!hwp_)return true;hwp_->RequestClose();return hwp_->IsClosed();}
     bool DocumentViewPane::IsEditing() const {return image_&&image_->IsEditing();}
     bool DocumentViewPane::IsEpubEditing() const {return epubEditor_&&epubEditor_->IsSourceVisible();}
     bool DocumentViewPane::CanUndo() const {if(epubEditor_)return IsEpubEditing()&&epubEditor_->CanUndo();return text_?static_cast<ScintillaQtDirectBackend*>(text_->Backend())->Send(SCI_CANUNDO):image_&&image_->CanUndo();}
@@ -1197,7 +1213,7 @@ namespace hc::document
         if (canvas_) { canvas_->Widget()->setFocus(); return; }
         if(markdown_){markdown_->Focus();return;}
         if(rst_){rst_->Focus();return;}
-        if(IsEpubEditing())epubEditor_->SourceInput()->isVisible()?epubEditor_->SourceInput()->setFocus():epubEditor_->setFocus();else if(epub_)currentEpub()->FocusInput();else if(hwp_)hwp_->setFocus(Qt::OtherFocusReason);else if(sqlite_)sqlite_->FocusInput();else if(reading_&&!reading_->isHidden())reading_->setFocus();else if(text_)text_->Backend()->widget()->setFocus();else if(image_){image_->show();image_->setFocus(Qt::OtherFocusReason);}else if(view_)view_->setFocus();
+        if(IsEpubEditing())epubEditor_->SourceInput()->isVisible()?epubEditor_->SourceInput()->setFocus():epubEditor_->setFocus();else if(epub_)currentEpub()->FocusInput();else if(hwp_)hwp_->setFocus(Qt::OtherFocusReason);else if(video_)video_->setFocus();else if(sqlite_)sqlite_->FocusInput();else if(reading_&&!reading_->isHidden())reading_->setFocus();else if(text_)text_->Backend()->widget()->setFocus();else if(image_){image_->show();image_->setFocus(Qt::OtherFocusReason);}else if(view_)view_->setFocus();
     }
     bool DocumentViewPane::previewKeepsPanelKeyboard() const
     {
@@ -1223,7 +1239,7 @@ namespace hc::document
         SetFocus(Native);
         return GetFocus()==Native;
     }
-    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || (text_ && property("hc.compactPreview").toBool()) || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
+    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || video_ || (text_ && property("hc.compactPreview").toBool()) || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
     void DocumentViewPane::SetClipboardBroker(bool Enabled)
     {
         sqliteBroker_=Enabled;if(sqlite_)sqlite_->SetClipboardBrokered(Enabled);
@@ -1310,6 +1326,7 @@ namespace hc::document
     }
     QList<DocumentStatusField> DocumentViewPane::StatusFields() const
     {
+        if(video_)return video_->StatusFields();
         if(markdown_&&!markdown_->SourceVisible())return markdown_->StatusFields();
         if(rst_&&!rst_->SourceVisible())return rst_->StatusFields();
         QList<DocumentStatusField> Fields;
@@ -1515,6 +1532,10 @@ namespace hc::document
             State["ready"]=CanEditEpub() || (currentEpub()->IsLoaded()&&Epub["status"]=="ready"&&!epubClosing_&&Epub["attached"].toBool());
             State["error"]=!CanEditEpub() && Epub["status"]=="error"?Epub["message"].toString():QString();
         }
+        if (video_) {
+            const auto Details = video_->State();
+            for (auto It = Details.begin(); It != Details.end(); ++It) State[It.key()] = It.value();
+        }
         if(sqlite_){State["readOnly"]=sqlite_->IsReadOnly();State["closed"]=false;State["error"]=sqlite_->Error();State["ready"]=sqlite_->IsReady();State["locked"]=sqlite_->IsLocked();}
         if(hwp_){
             State["readOnly"]=true;State["closed"]=hwp_->IsClosed();State["error"]=hwp_->Error();
@@ -1541,6 +1562,7 @@ namespace hc::document
                 ? QJsonObject{{"accepted",true}} : Error("epub-settings-not-ready");
             return Error("epub-read-only");
         }
+        if (video_) return video_->Execute(Action) ? QJsonObject{{"accepted",true}} : Error("document-view-command-unsupported");
         if(sqlite_)return Error("document-view-command-unsupported");
         if(hwp_){
             if (Action == "office.step" && IsOfficeDocumentFormat(viewId_) && property("hc.compactPreview").toBool()) {
@@ -1668,7 +1690,7 @@ void DocumentViewPane::SelectSearchRange(qint64 Start, qint64 Length) {
     const auto Begin = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, 0, Start), End = Backend->Send(SCI_POSITIONRELATIVECODEUNITS, Begin, Length);
     Backend->Send(SCI_SETSEL, Begin, End); Backend->Send(SCI_SCROLLCARET); text_->setFocus();
 }
-QWidget* DocumentViewPane::InputWidget() const {if(canvas_)return canvas_->Widget();if(sqlite_)return sqlite_->InputWidget();if(markdown_)return markdown_->InputWidget();if(rst_)return rst_->InputWidget();return IsEpubEditing()?static_cast<QWidget*>(epubEditor_):epub_?static_cast<QWidget*>(currentEpub()):hwp_?static_cast<QWidget*>(hwp_):reading_&&!reading_->isHidden()?static_cast<QWidget*>(reading_):text_?text_->Backend()->widget():view_;}
+QWidget* DocumentViewPane::InputWidget() const {if(video_)return video_;if(canvas_)return canvas_->Widget();if(sqlite_)return sqlite_->InputWidget();if(markdown_)return markdown_->InputWidget();if(rst_)return rst_->InputWidget();return IsEpubEditing()?static_cast<QWidget*>(epubEditor_):epub_?static_cast<QWidget*>(currentEpub()):hwp_?static_cast<QWidget*>(hwp_):reading_&&!reading_->isHidden()?static_cast<QWidget*>(reading_):text_?text_->Backend()->widget():view_;}
 QJsonObject DocumentViewPane::CaptureSelection() const
 {
     if (sqlite_) return {{"mime", "text/plain"}, {"text", sqlite_->SelectionText()}};
@@ -1729,7 +1751,7 @@ void DocumentViewPane::ApplyClipboard(const QString& Mode, const QString& Text, 
 }
 }
 
-namespace hc::document {void DocumentViewPane::Cancel(){if(canvas_)canvas_->Cancel();ShowLoadingPreview({});if(epub_){epubClosing_=true;epub_->RequestClose();if(epubEditor_)epubEditor_->RequestPreviewClose();}if(hwp_&&hwp_->Document())hwp_->Document()->Cancel();if(sqlite_)sqlite_->Cancel();if(image_)image_->CancelWork();if(reading_)reading_->Cancel();if(animation_)animation_->Clear();}}
+namespace hc::document {void DocumentViewPane::Cancel(){if(canvas_)canvas_->Cancel();ShowLoadingPreview({});if(epub_){epubClosing_=true;epub_->RequestClose();if(epubEditor_)epubEditor_->RequestPreviewClose();}if(hwp_&&hwp_->Document())hwp_->Document()->Cancel();if(video_)video_->Cancel();if(sqlite_)sqlite_->Cancel();if(image_)image_->CancelWork();if(reading_)reading_->Cancel();if(animation_)animation_->Clear();}}
 
 namespace hc::document {
 DocumentViewPane::~DocumentViewPane(){

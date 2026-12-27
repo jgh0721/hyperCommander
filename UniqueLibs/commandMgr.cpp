@@ -75,6 +75,10 @@ void CCommandMgr::SetShortcutInScope(QKeyCombination Key, const QString& CMD, hc
     if (GetDefaultCMD(CMD).Name.isEmpty() || !hc::ui::ScopeAccepts(Scope, CMD) || hc::ui::IsProtectedScopeKey(Key, Scope)) return;
     auto Overrides = hc::settings::AppSettings().Read(hc::settings::Section::Shortcuts).toObject();
     auto Scoped = Overrides[hc::ui::ScopeKey(Scope)].toObject();
+    if (Scope == hc::ui::InputScope::VideoView) {
+        for (const auto& Old : hc::ui::CommandKeys(RetrieveForScope(Scope), CMD))
+            Scoped[Old.toString(QKeySequence::PortableText)] = QJsonValue::Null;
+    }
     Scoped[QKeySequence(Key).toString(QKeySequence::PortableText)] = hc::ui::CommandId(CMD);
     Overrides[hc::ui::ScopeKey(Scope)] = Scoped;
     hc::settings::AppSettings().Put(hc::settings::Section::Shortcuts, Overrides);

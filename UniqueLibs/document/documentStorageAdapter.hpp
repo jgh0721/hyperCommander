@@ -28,6 +28,7 @@ namespace hc::document
     struct TextInput
     {
         QString path_, text_;
+        QJsonObject video_;
         QByteArray hash_, bytes_, utf8_;
         std::optional<TextSnapshot> textSnapshot_;
         qsizetype utf16Count_ = -1;

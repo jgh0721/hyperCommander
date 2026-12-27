@@ -11,6 +11,7 @@ namespace hc::ui {
 class CombinedKeyDelegate final : public QStyledItemDelegate {
 public:
     static constexpr int DefaultRole = Qt::UserRole + 2;
+    static constexpr int VideoRole = Qt::UserRole + 3;
     using QStyledItemDelegate::QStyledItemDelegate;
     void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override {
         QStyleOptionViewItem Background(Option); initStyleOption(&Background, Index); Background.text.clear();
@@ -20,7 +21,16 @@ public:
         int X = Option.rect.left() + 5;
         Painter->save(); Painter->setClipRect(Option.rect);
         for (const bool Dim : {false, true}) {
-            for (const auto& Key : Index.data(Dim ? DefaultRole : Qt::DisplayRole).toString().split(", ", Qt::SkipEmptyParts)) {
+            for (auto Key : Index.data(Dim ? DefaultRole : Qt::DisplayRole).toString().split(", ", Qt::SkipEmptyParts)) {
+                // 저장 및 충돌 검사는 원래 QKeySequence 문자열을 유지한다.
+                if (Index.data(VideoRole).toBool()) {
+                    const auto Name = Key.section('+', -1);
+                    static const QMap<QString, QString> Labels{
+                        {"Left", "←"}, {"Right", "→"}, {"Up", "↑"}, {"Down", "↓"}, {"Return", "Enter"}
+                    };
+                    if (const auto It = Labels.constFind(Name); It != Labels.cend())
+                        Key.replace(Key.size() - Name.size(), Name.size(), It.value());
+                }
                 const auto Size = fm::ui::keyCapSize(Key);
                 fm::ui::paintKeyCap(Painter, QRect(X, Option.rect.center().y() - Size.height() / 2, Size.width(), Size.height()), Key, Colors, Dim);
                 X += Size.width() + 4;
@@ -78,7 +88,7 @@ public:
 class KeyboardSettingsPage final : public QWidget {
     enum Column { ScopeColumn, CommandColumn, DescriptionColumn, CurrentKeyColumn, GlobalColumn, ColumnCount };
     // 범위 콤보의 순서. 앞의 일곱 개는 기존 순서를 유지한다(설정·시험이 색인을 쓴다).
-    enum Category { AllCategory, FileCategory, PanelCategory, NavigateCategory, WindowCategory, CommandLineCategory, AudioCategory, ProcessCategory, ServiceCategory, RegistryCategory, EnvironmentCategory, TagCategory };
+    enum Category { AllCategory, FileCategory, PanelCategory, NavigateCategory, WindowCategory, CommandLineCategory, AudioCategory, ProcessCategory, ServiceCategory, RegistryCategory, EnvironmentCategory, TagCategory, VideoCategory };
     static constexpr int InputScopeRole = Qt::UserRole + 1;
 public:
     explicit KeyboardSettingsPage(QWidget* Parent = nullptr) : QWidget(Parent) {
@@ -92,7 +102,15 @@ public:
         Rows->addWidget(builtInKeys_);
         auto* Filter = new QHBoxLayout; Rows->addLayout(Filter);
         search_ = new fm::ui::SearchField(Page); search_->setObjectName("hc.keys.search"); search_->setPlaceholderText(tr("명령 또는 키 찾기")); Filter->addWidget(search_, 1);
-        scope_ = new QComboBox(Page); scope_->setObjectName("hc.keys.scope"); scope_->addItems({tr("전체"), tr("파일 작업"), tr("패널·탭"), tr("탐색"), tr("창·설정"), tr("명령행 입력"), tr("오디오"), tr("프로세스 보기"), tr("서비스 보기"), tr("레지스트리 보기"), tr("환경 변수 보기"), QCoreApplication::translate("TagCommands",hc::tag::TagViewScope)}); Filter->addWidget(scope_);
+        scope_ = new QComboBox(Page); scope_->setObjectName("hc.keys.scope"); scope_->addItems({tr("전체"), tr("파일 작업"), tr("패널·탭"), tr("탐색"), tr("창·설정"), tr("명령행 입력"), tr("오디오"), tr("프로세스 보기"), tr("서비스 보기"), tr("레지스트리 보기"), tr("환경 변수 보기"), QCoreApplication::translate("TagCommands",hc::tag::TagViewScope), tr("동영상")});
+        scope_->setItemData(ProcessCategory, int(InputScope::ProcessView));
+        scope_->setItemData(ServiceCategory, int(InputScope::ServiceView));
+        scope_->setItemData(RegistryCategory, int(InputScope::RegistryView));
+        scope_->setItemData(EnvironmentCategory, int(InputScope::SystemEnvironmentView));
+        scope_->setItemData(TagCategory, int(InputScope::TagView));
+        scope_->setItemData(VideoCategory, int(InputScope::VideoView));
+        scope_->setItemData(VideoCategory, tr("영상에 포커스가 있을 때만 쓰는 키입니다."), Qt::ToolTipRole);
+        Filter->addWidget(scope_);
         scope_->setItemData(ProcessCategory, tr("프로세스 보기에 포커스가 있을 때만 쓰는 키. 같은 키의 전역 명령보다 먼저 처리합니다."), Qt::ToolTipRole);
         scope_->setItemData(ServiceCategory, tr("서비스 보기에 포커스가 있을 때만 쓰는 키. 같은 키의 전역 명령보다 먼저 처리합니다."), Qt::ToolTipRole);
         auto* PresetLabel = new QLabel(tr("기본 키:"), Page); Filter->addWidget(PresetLabel);
@@ -112,7 +130,7 @@ public:
         table_->setColumnWidth(ScopeColumn, 90); table_->setColumnWidth(CommandColumn, 200); table_->setColumnWidth(DescriptionColumn, 260); table_->setColumnWidth(CurrentKeyColumn, 320); table_->setColumnWidth(GlobalColumn, 85);
         table_->setWordWrap(false); table_->setTextElideMode(Qt::ElideRight); Rows->addWidget(table_, 1);
         auto* Edit = new fm::ui::Card(Page); auto* EditRows = new QVBoxLayout(Edit); Rows->addWidget(Edit);
-        selector_ = new CommandSelector(Edit); selector_->setObjectName("hc.keys.command"); EditRows->addWidget(selector_);
+        selector_ = new CommandSelector(Edit, true); selector_->setObjectName("hc.keys.command"); EditRows->addWidget(selector_);
         auto* Capture = new QHBoxLayout; EditRows->addLayout(Capture);
         key_ = new fm::ui::KeyCaptureEdit(Edit); key_->setObjectName("hc.keys.capture"); Capture->addWidget(key_, 1);
         auto* Listen = new QPushButton(tr("키 누르기(&K)"), Edit); Listen->setObjectName("hc.keys.listen"); Capture->addWidget(Listen);
@@ -191,7 +209,8 @@ public:
         connect(preset_, &QComboBox::currentIndexChanged, this, [this](int I) { if (loading_) return; auto G = settings::AppSettings().Read(settings::Section::General).toObject(); G["shortcutPreset"] = hc::defaults::ShortcutPresetIds().value(I, "legacy"); settings::AppSettings().Put(settings::Section::General, G); Refresh(); });
         connect(Reset, &QPushButton::clicked, this, [this] { if (hc::ui::MessageDialog::question(this, tr("단축키 초기화"), tr("사용자 키를 지우고 선택한 기본값으로 되돌리시겠습니까?")) != QMessageBox::Yes) return; settings::AppSettings().Put(settings::Section::Shortcuts, QJsonObject{}); Refresh(); });
         connect(resetScope_, &QPushButton::clicked, this, [this] {
-            const auto Scope = scope_->currentIndex() == TagCategory ? InputScope::TagView : scope_->currentIndex() == EnvironmentCategory ? InputScope::SystemEnvironmentView : scope_->currentIndex() == RegistryCategory ? InputScope::RegistryView : scope_->currentIndex() == ProcessCategory ? InputScope::ProcessView : InputScope::ServiceView;
+            if (!scope_->currentData().isValid()) return;
+            const auto Scope = InputScope(scope_->currentData().toInt());
             if (hc::ui::MessageDialog::question(this, tr("단축키 초기화"), tr("%1 범위의 사용자 키를 지우고 기본값으로 되돌리시겠습니까?").arg(scope_->currentText())) != QMessageBox::Yes) return;
             TyStCommandMgr::GetInstance()->ResetScope(Scope); Refresh();
         });
@@ -231,7 +250,7 @@ public:
         const auto Values = M->Retrieve(), Defaults = DefaultShortcuts(DefaultGeneral);
         const auto Id = selector_->Command(); const auto KeepScope = editScope_; table_->setRowCount(0);
         for (int I = 0; I < selector_->count(); ++I) { const auto Command = selector_->itemData(I).toString(); if (FindCommand(Command).Name.isEmpty()) continue;
-            const auto Label = selector_->itemText(I).section(" · ", 0, 0);
+            const auto Label = selector_->itemText(I).chopped(Command.size() + 3);
             // 두 보기가 함께 쓰는 명령은 범위마다 한 줄씩 보인다(키를 따로 저장한다).
             QList<InputScope> Scopes{HomeScope(Command)};
             if (IsSharedViewCommand(Command)) Scopes = {InputScope::ProcessView, InputScope::ServiceView};
@@ -246,7 +265,7 @@ public:
                     return Labels.join(", ");
                 };
                 const bool CommandInput = IsCommandLineShortcut(Command);
-                const bool View = Scope == InputScope::TagView || Scope == InputScope::ProcessView || Scope == InputScope::ServiceView || Scope == InputScope::RegistryView || Scope == InputScope::SystemEnvironmentView;
+                const bool View = Scope != InputScope::Global && Scope != InputScope::CommandLine;
                 const auto Current = View ? M->RetrieveForScope(Scope) : CommandInput ? M->RetrieveForCommand(Command) : Values;
                 auto* CurrentItem = new QTableWidgetItem(Join(Current)); table_->setItem(Row, CurrentKeyColumn, CurrentItem);
                 if (View) {
@@ -258,6 +277,7 @@ public:
                 }
                 const auto DefaultKeys = Join(View ? DefaultScopeShortcuts(Scope) : CommandInput ? DefaultCommandLineShortcuts() : Defaults);
                 CurrentItem->setData(CombinedKeyDelegate::DefaultRole, DefaultKeys);
+                if (Scope == InputScope::VideoView) CurrentItem->setData(CombinedKeyDelegate::VideoRole, true);
                 CurrentItem->setToolTip(CurrentItem->toolTip() + tr("\n현재 키: %1\n기본값: %2").arg(Join(Current), DefaultKeys));
                 auto* Global = new QTableWidgetItem;
                 if (!View && !CommandInput) {
@@ -267,7 +287,7 @@ public:
                     Global->setToolTip(M->GlobalShortcutError(Command).isEmpty() ? tr("다른 앱 사용 중에도 현재 키로 실행합니다. 키가 없으면 등록하지 않습니다.") : M->GlobalShortcutError(Command));
                 } else { Global->setFlags(Qt::ItemIsSelectable); Global->setToolTip(tr("이 입력 범위에서만 실행하는 명령입니다.")); }
                 table_->setItem(Row, GlobalColumn, Global);
-                const int Category = View ? (Scope == InputScope::TagView ? TagCategory : Scope == InputScope::SystemEnvironmentView ? EnvironmentCategory : Scope == InputScope::RegistryView ? RegistryCategory : Scope == InputScope::ProcessView ? ProcessCategory : ServiceCategory) : category(Command);
+                const int Category = View ? scope_->findData(int(Scope)) : category(Command);
                 table_->setItem(Row, ScopeColumn, new QTableWidgetItem(scope_->itemText(Category)));
                 table_->item(Row, ScopeColumn)->setData(Qt::UserRole, Category); table_->item(Row, ScopeColumn)->setData(InputScopeRole, int(Scope));
             }
@@ -280,12 +300,21 @@ public:
 private:
     struct FunctionDraft { QStringList commands_, captions_; };
     static int category(const QString& Id) { if (IsCommandLineShortcut(Id)) return CommandLineCategory; if (Id.startsWith("hc.process.") && Id != "hc.process.run") return ProcessCategory; if (Id.startsWith("hc.service.")) return ServiceCategory; if (Id.startsWith("hc.registry.")) return RegistryCategory; if (Id.startsWith("hc.systemEnvironment.")) return EnvironmentCategory; if (Id.startsWith("hc.audio.")) return AudioCategory; if (Id.startsWith("hc.file.") || Id.startsWith("hc.archive.") || Id.startsWith("hc.viewer.") || Id.startsWith("hc.jobs.")) return FileCategory; if (Id.startsWith("hc.panel.") || Id.startsWith("hc.tab.") || Id.startsWith("hc.view.") || Id.startsWith("hc.selection.")) return PanelCategory; if (Id.startsWith("hc.navigate.") || Id.startsWith("hc.search.")) return NavigateCategory; return WindowCategory; }
-    bool viewScope() const { return editScope_ == InputScope::TagView || editScope_ == InputScope::ProcessView || editScope_ == InputScope::ServiceView || editScope_ == InputScope::RegistryView || editScope_ == InputScope::SystemEnvironmentView; }
+    bool viewScope() const { return editScope_ != InputScope::Global && editScope_ != InputScope::CommandLine; }
     TyMapShortcutToCMDStr scopeKeys(const QString& Id) const { auto* M = TyStCommandMgr::GetInstance(); return viewScope() ? M->RetrieveForScope(editScope_) : M->RetrieveForCommand(Id); }
     void filter() {
         const auto Text = search_->text().trimmed();
         for (int R = 0; R < table_->rowCount(); ++R) { QString Match; for (int C = 0; C < ColumnCount; ++C) Match += " " + table_->item(R, C)->text() + " " + table_->item(R, C)->data(CombinedKeyDelegate::DefaultRole).toString(); table_->setRowHidden(R, (scope_->currentIndex() && table_->item(R, ScopeColumn)->data(Qt::UserRole) != scope_->currentIndex()) || !Match.contains(Text, Qt::CaseInsensitive)); }
-        resetScope_->setVisible(scope_->currentIndex() == TagCategory || scope_->currentIndex() == ProcessCategory || scope_->currentIndex() == ServiceCategory || scope_->currentIndex() == RegistryCategory || scope_->currentIndex() == EnvironmentCategory);
+        resetScope_->setVisible(scope_->currentData().isValid());
+        // 범위가 바뀐 뒤 숨겨진 전역 명령에 영상 키를 지정하지 않게 한다.
+        if (scope_->currentIndex() == VideoCategory &&
+            (table_->currentRow() < 0 || table_->isRowHidden(table_->currentRow()))) {
+            for (int Row = 0; Row < table_->rowCount(); ++Row) {
+                if (table_->isRowHidden(Row)) continue;
+                table_->setCurrentCell(Row, CommandColumn);
+                break;
+            }
+        }
     }
     void updateConflict() {
         const auto Key = key_->pending(); const auto Id = selector_->Command();

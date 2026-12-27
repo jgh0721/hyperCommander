@@ -9,7 +9,9 @@
 #endif
 /// 플랫폼/프레임워크 헤더파일
 #include <QCoreApplication>
+#include <QHash>
 #include <QJsonObject>
+#include <QMutex>
 #include <QProcess>
 #include <QThread>
 #include <QUuid>
@@ -18,8 +20,20 @@ namespace hc::remote
 {
     namespace
     {
-        QString role(QString Image)
+        QString role(QString Image, PipeEndpoint Target)
         {
+            if (Target == PipeEndpoint::Video)
+            {
+#if HC_VIDEO_FIXTURE
+                if (Image == "hc_video_tests.exe" || Image == "hc_smb_tests.exe") return "hc";
+                if (Image == "hc_document_video_tests.exe") return "editor";
+#endif
+                if (Image == layout::PluginHost) return "broker";
+                if (Image == "HyperEditor.exe") return "editor";
+                if (Image == "HyperCommander.exe") return "hc";
+                if (Image == "HyperSearch.exe") return "search";
+                return {};
+            }
             static const QMap<QString, QString> Roles = {{"HyperCommander.exe", "hc"},
                                                          {"HyperEditor.exe", "editor"},
                                                          {"HyperCompare.exe", "compare"},
@@ -47,8 +61,9 @@ namespace hc::remote
             };
             return Roles.value(Image);
         }
-        QString broker()
+        QString broker(const Scope &S)
         {
+            if (S.endpoint_ == PipeEndpoint::Video) return layout::PluginHost;
 #if HC_REMOTE_FIXTURE
             return "hc_remote_test_host.exe";
 #else
@@ -77,9 +92,9 @@ namespace hc::remote
                 return false;
             auto Image = ipc::Image(P.process_.value_);
             auto Leaf = QFileInfo(Image).fileName();
-            P.role_ = role(Leaf);
+            P.role_ = role(Leaf, S.endpoint_);
             P.instance_ = generation(P.process_.value_);
-            return !P.role_.isEmpty() && (Server ? Leaf == broker() : P.role_ != "broker") && !P.instance_.isEmpty() &&
+            return !P.role_.isEmpty() && (Server ? Leaf == broker(S) : (S.endpoint_ == PipeEndpoint::Video || P.role_ != "broker")) && !P.instance_.isEmpty() &&
                    !Image.compare(S.root_ + '/' + Leaf, Qt::CaseInsensitive) && TrustedFile(S.root_, Leaf) &&
                    Pid(P.file_.value_, &Again) && Id == Again && P.Alive();
         }
@@ -96,6 +111,28 @@ namespace hc::remote
             }
             ~Security() { LocalFree(attributes_.lpSecurityDescriptor); }
         };
+        // startDetached outlives the cancelled connection. A reload in the
+        // same process must wait for that launch, with the same expected PID.
+        // The named startup mutex serializes callers for each scope. Different
+        // scopes may access this short-lived index concurrently.
+        qint64 pendingVideoStart(const QString &Name, qint64 Started = 0)
+        {
+            static QMutex Mutex;
+            using Starts = QHash<QString, QPair<qint64, QDeadlineTimer>>;
+            static Starts Pending;
+            QMutexLocker Lock(&Mutex);
+            Pending.removeIf([](Starts::iterator It) { return It.value().second.hasExpired(); });
+            if (Started)
+            {
+                Pending.insert(Name, {Started, QDeadlineTimer(8000)});
+                return 0;
+            }
+            const auto Pid = Pending.take(Name).first;
+            if (!Pid)
+                return 0;
+            Handle Process(OpenProcess(SYNCHRONIZE, FALSE, DWORD(Pid)));
+            return Process && WaitForSingleObject(Process.value_, 0) == WAIT_TIMEOUT ? Pid : 0;
+        }
         bool finish(HANDLE H, OVERLAPPED &Op, QDeadlineTimer Deadline, std::stop_token Stop, DWORD &Count)
         {
             if (GetLastError() != ERROR_IO_PENDING)
@@ -104,8 +141,9 @@ namespace hc::remote
             if (WaitForSingleObject(Op.hEvent, DWORD(Deadline.remainingTime())) == WAIT_OBJECT_0)
                 return GetOverlappedResult(H, &Op, &Count, FALSE);
             CancelIoEx(H, &Op);
-            GetOverlappedResult(H, &Op, &Count, TRUE);
-            return false;
+            // Cancellation can lose to a completed connect or transfer. Drain
+            // the OVERLAPPED and report the actual result in either case.
+            return GetOverlappedResult(H, &Op, &Count, TRUE) != FALSE;
         }
     } // namespace
     bool TrustedFile(const QString &Root, const QString &Relative)
@@ -152,19 +190,21 @@ namespace hc::remote
         return true;
 #endif
     }
-    std::optional<Scope> Scope::Current(const QString &Config)
+    std::optional<Scope> Scope::Current(const QString &Config, PipeEndpoint Target)
     {
         auto Image = ipc::Image(GetCurrentProcess());
         auto Root = QFileInfo(Image).absolutePath();
         auto Real = QDir(Config).canonicalPath();
         auto Id = ipc::Identity(GetCurrentProcess(), true);
-        auto Role = role(QFileInfo(Image).fileName());
+        auto Role = role(QFileInfo(Image).fileName(), Target);
         if (Config.isEmpty() || Real.isEmpty() || Role.isEmpty() || Id.isEmpty())
             return {};
-        return Scope{Root, Real, ipc::Digest({ipc::Canonical(Root), ipc::Canonical(Real), QString::fromLatin1(Id)}), Role};
+        return Scope{Root, Real, ipc::Digest({ipc::Canonical(Root), ipc::Canonical(Real), QString::fromLatin1(Id)}), Role, Target};
     }
     QString Scope::Pipe() const
     {
+        if (endpoint_ == PipeEndpoint::Video)
+            return "\\\\.\\pipe\\HyperCommander.Video.v1." + name_;
         return "\\\\.\\pipe\\HyperCommander.Remote.v1." + name_ + ".broker";
     }
     QString Scope::Gate() const
@@ -187,18 +227,45 @@ namespace hc::remote
     }
     std::unique_ptr<Pipe> Accept(Handle &Listener, const Scope &S, QDeadlineTimer Deadline, std::stop_token Stop)
     {
+        if (!Listener || Stop.stop_requested())
+            return {};
         Handle Event(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         if (!Event)
+        {
+            QThread::msleep(10);
             return {};
+        }
         OVERLAPPED Op{};
         Op.hEvent = Event.value_;
         DWORD Count = 0;
         if (!ConnectNamedPipe(Listener.value_, &Op) && GetLastError() != ERROR_PIPE_CONNECTED &&
             !finish(Listener.value_, Op, Deadline, Stop, Count))
+        {
+            // A client can connect and close before ConnectNamedPipe. The
+            // instance then returns ERROR_NO_DATA until it is disconnected.
+            // An ordinary cancelled wait leaves a listening instance intact.
+            const auto Error = GetLastError();
+            if (Error != ERROR_OPERATION_ABORTED || (!Deadline.hasExpired() && !Stop.stop_requested()))
+            {
+                if (!DisconnectNamedPipe(Listener.value_) && GetLastError() != ERROR_PIPE_NOT_CONNECTED)
+                    Listener = Listen(S, false);
+                QThread::msleep(10);
+            }
             return {};
+        }
+        // Reserve the replacement while the current instance is still open.
+        // At the instance limit recycle this one instead of losing the listener.
+        auto Next = Listen(S, false);
+        if (!Next || Stop.stop_requested())
+        {
+            DisconnectNamedPipe(Listener.value_);
+            if (!Stop.stop_requested())
+                QThread::msleep(10);
+            return {};
+        }
         auto P = std::make_unique<Pipe>();
         P->file_ = std::move(Listener);
-        Listener = Listen(S, false);
+        Listener = std::move(Next);
         if (!verify(*P, S, false))
             return {};
         return P;
@@ -209,7 +276,7 @@ namespace hc::remote
         Security A;
         if (!A.attributes_.lpSecurityDescriptor)
             return {};
-        Handle Lock(CreateMutexW(&A.attributes_, FALSE, ("Local\\HC.Remote.Start." + S.name_).toStdWString().c_str()));
+        Handle Lock(CreateMutexW(&A.attributes_, FALSE, ((S.endpoint_ == PipeEndpoint::Video ? "Local\\HC.Video.Start." : "Local\\HC.Remote.Start.") + S.name_).toStdWString().c_str()));
         if (!Lock)
             return {};
         for (;;)
@@ -247,13 +314,15 @@ namespace hc::remote
                 *ExistingOnlyAbsent = true;
                 return {};
             }
+            if (Code == ERROR_FILE_NOT_FOUND && !Started && S.endpoint_ == PipeEndpoint::Video)
+                Started = pendingVideoStart(S.name_);
             if (Code == ERROR_FILE_NOT_FOUND && !Started)
             {
-                if (!TrustedFile(S.root_, broker()))
+                if (!TrustedFile(S.root_, broker(S)))
                     return {};
                 QProcess Child;
-                Child.setProgram(S.root_ + '/' + broker());
-                Child.setArguments({"--remote-broker", S.config_});
+                Child.setProgram(S.root_ + '/' + broker(S));
+                Child.setArguments({S.endpoint_ == PipeEndpoint::Video ? "--video-session" : "--remote-broker", S.config_});
                 Child.setWorkingDirectory(S.root_);
                 Child.setStandardInputFile(QProcess::nullDevice());
                 Child.setStandardOutputFile(QProcess::nullDevice());
@@ -268,6 +337,8 @@ namespace hc::remote
             }
             QThread::msleep(10);
         }
+        if (Started && S.endpoint_ == PipeEndpoint::Video && Stop.stop_requested())
+            pendingVideoStart(S.name_, Started);
         return {};
     }
     bool Pipe::Alive() const

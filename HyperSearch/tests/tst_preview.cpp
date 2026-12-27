@@ -48,6 +48,8 @@ namespace
     public:
         explicit ViewerProfile(const QString& Root)
         {
+            saved_.insert("HC_VIDEO_PATTERN_TEST", qgetenv("HC_VIDEO_PATTERN_TEST"));
+            qputenv("HC_VIDEO_PATTERN_TEST", "1");
             for (const auto* Key : {"LOCALAPPDATA","APPDATA","TEMP","TMP"}) {
                 saved_.insert(Key,qgetenv(Key));
                 const auto Path = QDir(Root).filePath(Key);
@@ -213,7 +215,11 @@ void WindowTests::viewerModes()
     QVERIFY(File.open(QIODevice::WriteOnly));
     File.write("간결 표시 · UTF-8");
     File.close();
-    QStringList Samples{"pdf","jpg","txt"};
+    QFile Movie(Root.filePath("test.mp4"));
+    QVERIFY(Movie.open(QIODevice::WriteOnly));
+    Movie.write("preview test");
+    Movie.close();
+    QStringList Samples{"pdf","jpg","txt","mp4"};
     if (QFileInfo::exists(QCoreApplication::applicationDirPath()+"/HyperEditorWeb.exe")) {
         hc::test::MakeOfficeWorkbook(Root.filePath("test.xlsx"));
         QVERIFY(QFile::copy(QFINDTESTDATA("../../tests/document/fixtures/office/sample.docx"),Root.filePath("test.docx")));
@@ -240,6 +246,7 @@ void WindowTests::viewerModes()
             if (Office && Compact) QTRY_COMPARE_WITH_TIMEOUT(Surface->CurrentDocument().current_,1,15000);
             const auto Info = Surface->CurrentDocument();
             QVERIFY(!Info.kind_.isEmpty());
+            if (Sample == "mp4") QCOMPARE(Info.kind_, "video");
             QCOMPARE(Info.devicePixelRatio_,Window.devicePixelRatioF());
             if (Compact) verifyCompact(Surface);
             if (Sample == "jpg") {

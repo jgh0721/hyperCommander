@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
+#include "UniqueLibs/video/videoCommands.hpp"
 #include <QAction>
 #include <QHash>
 #include <QJsonObject>
@@ -48,6 +49,7 @@ public:
             {"epub-edit.tree", QObject::tr("책 구조"), QObject::tr("EPUB 편집의 책 구조 트리에 포커스가 있을 때 동작합니다."), 1},
             {"epub-edit.source", QObject::tr("소스 편집기"), QObject::tr("EPUB 소스 편집기에 포커스가 있을 때 동작합니다."), 1},
             {"pdf", QObject::tr("PDF 뷰어"), QObject::tr("PDF 문서에서 동작합니다.")},
+            {"videoView", QObject::tr("동영상"), QObject::tr("동영상 재생기에 포커스가 있을 때 동작합니다.")},
             {"sqlite", QObject::tr("SQLite 작업 창"), QObject::tr("SQLite 데이터베이스 문서 안 어디에서나 동작합니다.")},
             {"sqlite.query", QObject::tr("쿼리 편집기"), QObject::tr("SQLite 쿼리 탭의 편집기에 포커스가 있을 때 동작합니다."), 1},
             {"sqlite.grid", QObject::tr("결과 · 표"), QObject::tr("SQLite 결과 · 테이블 그리드에 포커스가 있을 때 동작합니다."), 1},
@@ -60,7 +62,7 @@ public:
         return {{"common","edit","text","markdown"},{"common","edit","markdown"},{"common","edit","text","rst"},{"common","edit","rst"},{"common","edit","text"},{"common","edit","epub"},{"common","edit","epub-edit","epub-edit.tree"},
             {"common","edit","text","epub-edit","epub-edit.source"},{"common","edit","epub-edit"},{"common","edit","image","image.basic"},{"common","edit","image","image.comic"},{"common","edit","pdf"},
             {"common","edit","text","sqlite","sqlite.query"},{"common","edit","sqlite","sqlite.grid"},{"common","edit","sqlite","sqlite.schema"},
-            {"common","explorer"}};
+            {"common","videoView"},{"common","explorer"}};
     }
     static bool CoActive(const QString& A, const QString& B)
     {
@@ -83,7 +85,11 @@ public:
     }
     static QList<DocumentShortcut> Commands()
     {
-        return hc::defaults::edit::Commands();
+        auto Commands = hc::defaults::edit::Commands();
+        for (const auto& Item : hc::video::ShortcutDefaults)
+            Commands.append({QString::fromLatin1(Item.id_), QCoreApplication::translate("VideoCommands", Item.label_),
+                QKeySequence(Item.key_).toString(QKeySequence::PortableText), "videoView", true});
+        return Commands;
     }
 
     static QJsonObject Bindings(const QJsonObject& Stored)
@@ -154,7 +160,7 @@ public:
             if (!Known) { Result.append({Item.id_, {}, QObject::tr("%1: 인식할 수 없는 키입니다.").arg(Item.label_)}); continue; }
             const auto First = Key[0]; const auto Mods = First.keyboardModifiers() & ~Qt::KeypadModifier;
             const bool Modified = Mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
-            const bool Input = InputScope(Item.scope_), Printable = Item.scope_ == "image" || Item.scope_.startsWith("image.") || Item.scope_ == "pdf";
+            const bool Input = InputScope(Item.scope_), Printable = Item.scope_ == "videoView" || Item.scope_ == "image" || Item.scope_.startsWith("image.") || Item.scope_ == "pdf";
             const bool Tab = (First.key() == Qt::Key_Tab || First.key() == Qt::Key_Backtab)
                 && (Mods == Qt::ControlModifier || Mods == (Qt::ControlModifier | Qt::ShiftModifier));
             // An input scope keeps its typing, movement and selection keys; only a modified Enter is free.
@@ -164,7 +170,10 @@ public:
                 Result.append({Item.id_, {}, QObject::tr("%1: 문자 입력·이동·선택 기본키와 겹칩니다.").arg(Item.label_)}); continue;
             }
             // Ctrl · Alt + Enter leaves Enter itself to the focused tree (SQLite 스키마: Ctrl+Enter 새 쿼리 탭에 SELECT).
-            if (!Input && Focus.contains(First.key()) && !(First.key() == Qt::Key_Enter && Modified)) { Result.append({Item.id_, {}, QObject::tr("%1: 포커스·입력 기본키는 유지해야 합니다.").arg(Item.label_)}); continue; }
+            const bool VideoKey = Item.scope_ == "videoView" &&
+                ((Item.id_ == "hc.video.escape" && First.key() == Qt::Key_Escape && Mods == Qt::NoModifier)
+                    || (First.key() == Qt::Key_Return && Modified));
+            if (!Input && !VideoKey && Focus.contains(First.key()) && !(First.key() == Qt::Key_Enter && Modified)) { Result.append({Item.id_, {}, QObject::tr("%1: 포커스·입력 기본키는 유지해야 합니다.").arg(Item.label_)}); continue; }
             bool Rejected = false;
             // A command keeps the key the product gave it by default (reST 자동 완성: Ctrl+Space); other commands may not take a reserved key.
             if (Input && Key != QKeySequence(Item.key_)) for (const auto& ReservedKey : Reserved) if (Overlaps(Key, QKeySequence(ReservedKey))) {

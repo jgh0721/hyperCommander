@@ -26,6 +26,8 @@
 #include "cmnHCUtils.hpp"
 #include "commandMgr.hpp"
 #include "commandUiBridge.hpp"
+#include "UniqueLibs/video/ui/videoPlayerWidget.hpp"
+#include "UniqueLibs/video/ui/videoControls.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/remote/peerCommands.hpp"
 #include <QScopedValueRollback>
@@ -4293,6 +4295,142 @@ LRESULT CExternalViewer::cbWndProcChild( HWND hWnd, UINT uMsg, WPARAM wParam, LP
 //////////////////////////////////////////////////////////////////////////////
 ///
 
+namespace {
+class VideoPanelButton final : public QToolButton
+{
+public:
+    enum Kind { Back, Follow, Close };
+    VideoPanelButton(Kind Type, QAction* Action, QWidget* Parent) : QToolButton(Parent), kind_(Type)
+    {
+        setDefaultAction(Action);
+        setFocusPolicy(Qt::NoFocus);
+        setCursor(Qt::PointingHandCursor);
+        setAttribute(Qt::WA_Hover);
+        setAccessibleName(Action->text());
+    }
+
+    void SetMode(bool Narrow, bool Entered)
+    {
+        narrow_ = Narrow;
+        hint_ = !Narrow && Entered && kind_ == Back;
+        const int Base = kind_ == Back ? 106 : kind_ == Follow ? 118 : 122;
+        setFixedSize(Narrow ? 24 : qMax(Base, 42 + fontMetrics().horizontalAdvance(text())) + (hint_ ? 27 : 0), 24);
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        using fm::style::Token;
+        const auto& Colors = fm::style::themeColorsFor(this);
+        QPainter P(this);
+        P.setRenderHint(QPainter::Antialiasing);
+        if (kind_ == Follow || isDown() || underMouse()) {
+            P.setPen(Qt::NoPen);
+            P.setBrush(Colors[isDown() ? Token::Sel : kind_ == Follow ? Token::AccentSoft : Token::Alt]);
+            P.drawRoundedRect(rect(), 6, 6);
+        }
+        const bool Filled = isDown() && Colors.fillsSelection();
+        const auto Ink = Colors[!isEnabled() ? Token::Fg3 : Filled ? Token::OnAccent : Token::Fg];
+        P.setPen(QPen(Ink, 1.0, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        P.setBrush(Qt::NoBrush);
+        P.save();
+        P.translate(narrow_ ? 4 : 9, 4);
+        if (kind_ == Back) {
+            P.drawRoundedRect(QRectF(1.5, 2.5, 13, 11), 1, 1);
+            for (qreal Y : {5.5, 8., 10.5}) P.drawLine(QLineF(4, Y, Y == 10.5 ? 9 : 12, Y));
+        } else if (kind_ == Follow) {
+            QPainterPath Link;
+            Link.moveTo(6.5, 9.5); Link.lineTo(9.5, 6.5);
+            // SVG expands the 2.1 radius to half the diagonal between the endpoints.
+            const qreal Radius = QLineF(3.5, 9, 6.5, 12).length() / 2;
+            Link.moveTo(5, 7.5); Link.lineTo(3.5, 9);
+            Link.arcTo(QRectF(5 - Radius, 10.5 - Radius, 2 * Radius, 2 * Radius), 135, 180);
+            Link.lineTo(8, 10.5);
+            Link.moveTo(11, 8.5); Link.lineTo(12.5, 7);
+            Link.arcTo(QRectF(11 - Radius, 5.5 - Radius, 2 * Radius, 2 * Radius), -45, 180);
+            Link.lineTo(8, 5.5);
+            P.drawPath(Link);
+        } else {
+            // Keep both diagonals on the same device-pixel grid, including at 150%.
+            const auto Transform = P.deviceTransform();
+            const auto Dpr = Transform.m11();
+            const int Side = qMax(2, qRound(8 * Dpr));
+            const auto Corner = Transform.map(QPointF(4, 4)).toPoint();
+            QImage Cross(Side, Side, QImage::Format_ARGB32_Premultiplied);
+            for (int Y = 0; Y < Side; ++Y) {
+                for (int X = 0; X < Side; ++X) {
+                    const int Distance = qMin(qAbs(X - Y), qAbs(Side - 1 - X - Y));
+                    const bool Endpoint = (X == 0 || X == Side - 1) && (Y == 0 || Y == Side - 1);
+                    auto Pixel = Ink;
+                    const qreal Coverage = Endpoint ? 0.5 : Distance == 0 ? 1.0
+                        : qBound(0., (Dpr + 1) / 2 - Distance, 1.);
+                    Pixel.setAlphaF(Ink.alphaF() * Coverage);
+                    Cross.setPixelColor(X, Y, Pixel);
+                }
+            }
+            Cross.setDevicePixelRatio(Dpr);
+            P.drawImage(Transform.inverted().map(QPointF(Corner)), Cross);
+        }
+        P.restore();
+        if (!narrow_) P.drawText(rect().adjusted(33, 0, -9, 0), Qt::AlignVCenter | Qt::AlignLeft, text());
+        if (hint_) {
+            P.setPen(Colors[Filled ? Token::OnAccent : Token::Fg3]);
+            P.drawText(rect().adjusted(0, 0, -9, 0), Qt::AlignVCenter | Qt::AlignRight, "Tab");
+        }
+    }
+private:
+    Kind kind_;
+    bool narrow_ = false, hint_ = false;
+};
+
+class VideoPanelBar final : public QWidget
+{
+public:
+    VideoPanelBar(QWidget* Parent, QAction* Back, QAction* Follow, QAction* Close) : QWidget(Parent)
+    {
+        setObjectName("hc.videoToolbar");
+        setFixedHeight(32);
+        hc::video::BindVideoFont(this, 12);
+        auto* Row = new QHBoxLayout(this);
+        Row->setContentsMargins(8, 4, 8, 4);
+        Row->setSpacing(8);
+        Row->addWidget(back_ = new VideoPanelButton(VideoPanelButton::Back, Back, this));
+        Row->addWidget(follow_ = new VideoPanelButton(VideoPanelButton::Follow, Follow, this));
+        Row->addWidget(title_ = new QLabel(this), 1);
+        title_->setObjectName("hc.quickVideoTitle");
+        title_->setTextFormat(Qt::PlainText);
+        title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        Row->addWidget(close_ = new VideoPanelButton(VideoPanelButton::Close, Close, this));
+    }
+
+    void SetTitle(int Width, bool Entered, const QString& Name, const QString& Size)
+    {
+        const bool Narrow = Width <= 500;
+        for (auto* Button : {back_, follow_, close_}) Button->SetMode(Narrow, Entered);
+        const auto Caption = Narrow || Size.isEmpty() ? Name : Name + " · " + Size;
+        const int Available = Width - back_->width() - follow_->width() - close_->width() - 40;
+        auto Palette = title_->palette();
+        Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(this)[fm::style::Token::Fg2]);
+        title_->setPalette(Palette);
+        title_->setText(title_->fontMetrics().elidedText(Caption, Qt::ElideMiddle, qMax(0, Available)));
+        title_->setAlignment((Narrow ? Qt::AlignHCenter : Qt::AlignRight) | Qt::AlignVCenter);
+        title_->setToolTip(Caption);
+    }
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        using fm::style::Token;
+        const auto& Colors = fm::style::themeColorsFor(this);
+        QPainter P(this);
+        P.fillRect(rect(), Colors[Token::Win]);
+        P.fillRect(0, height() - 1, width(), 1, Colors[Token::Line]);
+    }
+private:
+    VideoPanelButton *back_, *follow_, *close_;
+    QLabel* title_;
+};
+}
+
 CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
     : CViewT( Parent, f )
 {
@@ -4319,6 +4457,11 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
         if (Unpin()) emit StepRequested(Delta);
     });
     connect(bar_, &CPreviewToolBar::saveRequested, this, [this] { if (surface_) surface_->Execute("save"); });
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget*, QWidget* Focus) {
+        if (!video_ || !Focus || Focus->window() != window()) return;
+        entered_ = isAncestorOf(Focus);
+        updateVideoBar();
+    });
     connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CQuickView::refreshKeys);
     refreshKeys();
     // The keyboard can enter an EPUB reader or a plugin process without a Qt focus change here; poll it.
@@ -4331,6 +4474,7 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
 
 void CQuickView::FollowSelection()
 {
+    if (video_) return;
     if (surface_) surface_->ResumeFollowing(); else emit FollowSelectionRequested();
 }
 
@@ -4405,15 +4549,17 @@ void CQuickView::refreshBar()
     State.returnKey_ = returnAction_->shortcut().toString(QKeySequence::NativeText); State.closeKey_ = KeyText(closeAction_);
     bar_->SetState(State);
     static const QSet<QString> Kinds{"image", "text", "markdown", "rst", "epub", "pdf"};
-    const bool Fullscreen = Kinds.contains(Info.kind_);
-    const auto Hint = Info.reading_ ? tr("%1을 누르면 쪽 넘기기") : Fullscreen && Info.kind_ != "image" ? tr("%1으로 문서 안으로") : QString{};
+    const bool Fullscreen = video_ ? !video_->IsAway() : Kinds.contains(Info.kind_);
+    const auto Hint = Info.reading_ ? tr("%1을 누르면 쪽 넘기기") : !video_ && Fullscreen && Info.kind_ != "image" ? tr("%1으로 문서 안으로") : QString{};
     if (std::exchange(modified_, Info.dirty_) != Info.dirty_ | std::exchange(canFullscreen_, Fullscreen) != Fullscreen
         | std::exchange(title_, Name) != Name | std::exchange(enterHint_, Hint) != Hint) emit Changed();
 }
 
 void CQuickView::SetSolo(bool Solo)
 {
-    if (std::exchange(solo_, Solo) != Solo) refreshBar();
+    if (std::exchange(solo_, Solo) == Solo) return;
+    updateVideoBar();
+    refreshBar();
 }
 
 void CQuickView::SetPosition(qint64 Current, qint64 Total)
@@ -4422,7 +4568,19 @@ void CQuickView::SetPosition(qint64 Current, qint64 Total)
     current_ = Current; total_ = Total; refreshBar();
 }
 
-bool CQuickView::CanFullscreen() const { return canFullscreen_; }
+bool CQuickView::CanFullscreen() const { return video_ ? !video_->IsAway() : canFullscreen_; }
+
+void CQuickView::ToggleVideoFullscreen()
+{
+    if (video_ && !video_->IsAway()) video_->ToggleFullscreen();
+}
+
+void CQuickView::SetVideoAway(bool Away)
+{
+    if (!video_) return;
+    video_->SetAway(Away);
+    if (canFullscreen_ == Away) refreshBar();
+}
 
 void CQuickView::SetFullscreen(bool Active, const QString& Key)
 {
@@ -4435,7 +4593,7 @@ QString CQuickView::DocumentPath() const { return surface_ && surface_->IsReady(
 
 QList<hc::ui::DocumentKey> CQuickView::DocumentKeys() const
 {
-    return surface_ && surface_->IsReady() ? surface_->DocumentKeys() : QList<hc::ui::DocumentKey>{};
+    return !video_ && surface_ && surface_->IsReady() ? surface_->DocumentKeys() : QList<hc::ui::DocumentKey>{};
 }
 
 void CQuickView::RunDocumentKey(const QString& Id) { if (surface_) surface_->RunDocumentKey(Id); }
@@ -4506,6 +4664,7 @@ void CQuickView::SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::ICo
     std::shared_ptr<hc::storage::IWritableStorage> Writer)
 {
     if (IsPinned() || !Source) return;
+    closeVideo();
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe(); entered_ = false;
     const auto Entry = Source->Describe();
@@ -4551,6 +4710,7 @@ bool CQuickView::HasKeyboard() const
 {
     // inside_ 는 타이머로 살핀다. 그 사이 포커스가 HC 의 다른 화면으로 옮겨 갔으면 이미 문서 밖이다.
     const auto* Focus = QApplication::focusWidget();
+    if (video_) return Focus && (Focus == video_ || video_->isAncestorOf(Focus));
     return inside_ && (!Focus || Focus == this || isAncestorOf(Focus));
 }
 void CQuickView::updateForeignKeys()
@@ -4672,6 +4832,7 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
 void CQuickView::SetInformation(const QString& Information)
 {
     if (IsPinned()) return;
+    closeVideo();
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe();
     if (surface_) { surface_->Close(); surface_->hide(); }
@@ -4730,10 +4891,120 @@ void CQuickView::SetAudioInformation(hc::audio::AudioSession& Session, const hc:
         });
     Refresh();
 }
+void CQuickView::paintEvent(QPaintEvent* Event)
+{
+    CViewT::paintEvent(Event);
+    if (!video_) return;
+    QPainter Painter(this);
+    Painter.setPen(fm::style::themeColorsFor(this)[fm::style::Token::Line]);
+    Painter.drawRect(rect().adjusted(0, 0, -1, -1));
+}
+
+void CQuickView::resizeEvent(QResizeEvent* Event)
+{
+    CViewT::resizeEvent(Event);
+    if (video_) updateVideoBar();
+}
+
+void CQuickView::updateVideoBar()
+{
+    if (!video_ || !videoBar_) return;
+    // In solo mode the common strip provides the cursor position and step buttons.
+    bar_->setVisible(solo_);
+    videoBar_->setVisible(!solo_);
+    if (!solo_) static_cast<VideoPanelBar*>(videoBar_)->SetTitle(width() - 2, entered_, videoName_, videoSize_);
+}
+
+void CQuickView::closeVideo()
+{
+    emit VideoClosed();
+    delete std::exchange(videoProgress_, nullptr);
+    if (!video_) return;
+    auto* Old = std::exchange(video_, nullptr);
+    if (Old->Fullscreen()) Old->ToggleFullscreen();
+    Old->hide();
+    Old->deleteLater();
+    videoBar_->hide();
+    bar_->show();
+    vbox_->setContentsMargins(0, 0, 0, 0);
+    vbox_->setSpacing(-1);
+    entered_ = false;
+    refreshBar();
+}
+
+void CQuickView::ShowVideoProgress(const QString& Text, int Percent)
+{
+    if (!videoProgress_) {
+        SetInformation(Text);
+        videoProgress_ = new QWidget(this);
+        auto* Row = new QHBoxLayout(videoProgress_);
+        Row->addWidget(new QProgressBar(videoProgress_));
+        auto* Cancel = new QPushButton(tr("취소"), videoProgress_);
+        Cancel->setObjectName("hc.cancelVideo");
+        connect(Cancel, &QPushButton::clicked, this, [this, Progress = QPointer<QWidget>(videoProgress_)] {
+            if (Progress && Progress == videoProgress_) emit VideoCancelled();
+        }, Qt::QueuedConnection);
+        Row->addWidget(Cancel);
+        vbox_->addWidget(videoProgress_);
+    }
+    auto* Progress = videoProgress_->findChild<QProgressBar*>();
+    Progress->setRange(0, Percent < 0 ? 0 : 100);
+    Progress->setValue(qMax(0, Percent));
+}
+
+hc::video::VideoPlayerWidget* CQuickView::SetVideo(hc::video::IVideoSession* Session, const QString& Name, qint64 Size, bool Network,
+    const hc::storage::EntrySnapshot* Entry)
+{
+    using Player = hc::video::VideoPlayerWidget;
+    cancelProbe();
+    delete std::exchange(audioInformation_, nullptr);
+    delete std::exchange(videoProgress_, nullptr);
+    if (surface_ && !surface_->isHidden()) { surface_->Close(); surface_->hide(); }
+    if (information_) information_->hide();
+    if (!video_) {
+        video_ = new Player(Session, Player::Mode::Panel, this);
+        video_->setObjectName("hc.quickVideo");
+        vbox_->setContentsMargins(1, 1, 1, 1);
+        vbox_->setSpacing(0);
+        vbox_->addWidget(video_, 1);
+        setFocusProxy(video_);
+        if (!videoBar_) {
+            videoBar_ = new VideoPanelBar(this, returnAction_, followAction_, closeAction_);
+            hc::video::BindVideoStyle(videoBar_, [this] { updateVideoBar(); });
+            vbox_->insertWidget(0, videoBar_);
+        }
+        connect(video_, &Player::KeyForwarded, this, [this](QKeyCombination Key) {
+            // The player's full-screen window does not inherit the main window's shortcuts.
+            if (!video_ || !video_->Fullscreen()) return;
+            const auto Id = hc::ui::CommandId(TyStCommandMgr::GetInstance()->Retrieve().value(Key));
+            if (Id == "hc.viewer.fullscreen") ToggleVideoFullscreen();
+            else if (Id == "hc.panel.toggleSolo" || Id == "hc.panel.showBoth") {
+                ToggleVideoFullscreen();
+                emit ShowBothRequested();
+            }
+        });
+        connect(video_, &Player::FocusEntered, this, [this] { entered_ = true; updateVideoBar(); });
+        video_->show();
+    }
+    videoName_ = Name;
+    videoSize_ = Size < 0 ? QString{} : QLocale::c().formattedDataSize(Size);
+    video_->SetMedia(Name, Network);
+    if (Entry) describe(*Entry);
+    else {
+        entry_.name_ = Name;
+        entry_.folder_.clear();
+        entry_.size_ = Size;
+        refreshBar();
+    }
+    updateVideoBar();
+    return video_;
+}
+
 bool CQuickView::RequestClose() { return !surface_ || surface_->RequestClose(); }
-bool CQuickView::IsPinned() const { return surface_ && surface_->IsPinned(); }
+bool CQuickView::IsPinned() const { return !video_ && surface_ && surface_->IsPinned(); }
 void CQuickView::CloseView()
 {
+    closeVideo();
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe();
     if (surface_) surface_->Close();

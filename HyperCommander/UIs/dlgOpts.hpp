@@ -12,6 +12,7 @@ class CGridView;
 class QtColumnProfileEditor;
 namespace hc::remote::ui { class Connections; }
 namespace hc::passwords { class SettingsPage; }
+namespace hc::video { class VideoSettingsPage; }
 namespace hc::ui { class SettingsSearch; class OsIntegrationSettings; class AliasBackend; class ProcessServiceSettingsPage; class AudioSettingsPage; class FileColorRulesPage; class ThumbnailSettingsPage; class MenuBarSettingsPage; class FontSettingsPage; class ThemeSettingsPage; class KeyboardSettingsPage; class SoloSettingsPage; }
 
 
@@ -90,6 +91,7 @@ private:
     hc::ui::MenuBarSettingsPage* menuSettings_ = nullptr;
     hc::ui::ThumbnailSettingsPage* thumbnailSettings_ = nullptr;
     hc::ui::AudioSettingsPage* audioSettings_ = nullptr;
+    hc::video::VideoSettingsPage* videoSettings_ = nullptr;
     hc::ui::ProcessServiceSettingsPage* processServiceSettings_ = nullptr;
     hc::ui::FileColorRulesPage* fileColors_ = nullptr;
     QComboBox* defaultConflict_ = nullptr;

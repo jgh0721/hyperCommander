@@ -1,5 +1,10 @@
 ﻿#include "pipeChannel.hpp"
 #include "remote/broker.hpp"
+#include "UniqueLibs/qtTranslation.hpp"
+#include "UniqueLibs/video/service/videoHost.hpp"
+#include "UniqueLibs/video/service/pipWindowHost.h"
+#include "UniqueLibs/video/engine/videoEngine.hpp"
+#include "UniqueLibs/video/subtitle/subtitles.hpp"
 #include "peer/peer.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/backend/heifModule.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperTag/backend/tagHostService.hpp"
@@ -18,6 +23,7 @@
 #include <QUuid>
 #include <QApplication>
 #include <QDir>
+#include <QProcess>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -417,6 +423,8 @@ int main(int Argc, char** Argv)
         QCoreApplication Broker(Argc, Argv);
         return hc::remote::RunBroker(Broker.arguments().value(2));
     }
+    const bool Video = Argc == 3 && std::string_view(Argv[1]) == "--video-session";
+    if (Video) SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Web views and PDF pages own a native window. Without this every sibling in the viewer
     // (toolbars, status bar, tabs) also got one, and creating and moving them took longer than the document.
     QCoreApplication::setAttribute(Qt::AA_DontCreateNativeWidgetSiblings);
@@ -426,6 +434,31 @@ int main(int Argc, char** Argv)
     // teardown and unload; do not rely on a Qt platform plugin's COM lifetime.
     if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return 2;
     const auto Apartment = qScopeGuard([] { CoUninitialize(); });
+    if (Video)
+    {
+        using namespace hc::video;
+#ifdef HC_VIDEO_PATTERN_TEST
+        if (qEnvironmentVariableIsSet("HC_VIDEO_TEST_ENGLISH"))
+            QLocale::setDefault(QLocale(QLocale::English));
+#endif
+        hc::ui::InstallQtTranslation(App);
+        HostHooks Hooks;
+        PipWindowHost Pip(App.arguments().value(2));
+        Hooks.viewer_ = [Config = App.arguments().value(2)](const OpenRequest& Request, qint64 Position, const QString& PipKey) {
+            // 시작 인자로 넘긴 위치는 프로세스를 띄우는 사이 PIP가 닫혔을 때만 쓴다.
+            QProcess::startDetached(QDir(QCoreApplication::applicationDirPath()).filePath("HyperEditor.exe"),
+                {"--config-dir", Config, "--video-view", QString::number(Position), PipKey, "--", Request.path_});
+        };
+        Hooks.pip_ = [&Pip](PipContext Context) { Pip.Update(std::move(Context)); };
+#ifdef HC_VIDEO_PATTERN_TEST
+        if (!qEnvironmentVariableIsSet("HC_VIDEO_PATTERN_TEST"))
+#endif
+            Hooks.create_ = [](QObject *Owner) {
+                return CreateVideoSession(Owner, {CreateSubtitleRenderer, SelectInitialSubtitle, DiscoverSubtitleFile,
+                                                  NextSubtitleChange});
+            };
+        return RunVideoHost(App.arguments().value(2), std::move(Hooks));
+    }
     if ((App.arguments().size() != 3 && App.arguments().size() != 4) || !App.arguments()[1].startsWith("\\\\.\\pipe\\hyperCommander-")) return 2;
     bool Parsed = false; const auto ParentId = App.arguments()[2].toUInt(&Parsed); if (!Parsed || !ParentId) return 2;
     WinHandle Parent;

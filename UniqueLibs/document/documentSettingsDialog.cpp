@@ -10,6 +10,8 @@
 #include "imageUpscaleRuntime.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "documentShortcutRegistry.hpp"
+#include "UniqueLibs/commandUiConfig.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include "documentRecoveryMaintenance.hpp"
 #include "rstProjectDialogs.hpp"
 #include "rst/pythonEnvManager.hpp"
@@ -577,7 +579,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
         // Search results name the scope as well; a long line wraps instead of widening the list.
         Meta->setWordWrap(true); Meta->setForegroundRole(QPalette::PlaceholderText); Names->addWidget(Meta);
         // 키 칸은 고정 폭: 값이 있을 때만 지우기 단추가 생겨 크기 힌트가 달라지므로, 최소 폭만 주면 줄마다 칸 너비가 달라진다.
-        auto* Field = new QKeySequenceEdit(Block); Field->setClearButtonEnabled(true); Field->setMaximumSequenceLength(2); Field->setFixedWidth(200);
+        auto* Field = new QKeySequenceEdit(Block); Field->setClearButtonEnabled(true); Field->setMaximumSequenceLength(Command.scope_ == "videoView" ? 1 : 2); Field->setFixedWidth(200);
         const auto Key = "documentViews/shortcuts/bindings/" + Command.id_;
         Field->setObjectName(Key); Field->setProperty("defaultValue", Command.key_); Field->setProperty("shortcutScope", Command.scope_); Field->setAccessibleName(Command.label_); Name->setBuddy(Field);
         controls_[Key] = Field; RowLayout->addWidget(Field);
@@ -1618,7 +1620,12 @@ void DocumentSettingsDialog::loadControls()
         const int Mode = hc::defaults::edit::TextWrapMode(Text, !Text.isEmpty());
         settings::UnifiedConfig::Set(Effective, {"documentViews", "textView", "wordWrapMode"}, Mode);
     }
-    settings::UnifiedConfig::Set(Effective, {"documentViews", "shortcuts", "bindings"}, DocumentShortcutRegistry::Bindings(settings::UnifiedConfig::Value(base_, {"documentViews", "shortcuts", "bindings"}).toObject()));
+    auto Bindings = DocumentShortcutRegistry::Bindings(Stored);
+    const auto Profile = settings::Repository(QFileInfo(path_).absolutePath()).Read(settings::Section::Shortcuts).toObject();
+    const auto VideoKeys = hc::ui::VideoPlayerKeys(Profile);
+    for (auto It = VideoKeys.cbegin(); It != VideoKeys.cend(); ++It)
+        Bindings[It.key()] = It.value().toString(QKeySequence::PortableText);
+    settings::UnifiedConfig::Set(Effective, {"documentViews", "shortcuts", "bindings"}, Bindings);
     for (auto It = controls_.begin(); It != controls_.end(); ++It) {
         const auto Raw = settings::UnifiedConfig::Value(Effective, It.key().split('/'));
         auto Value = Raw.isUndefined() ? hc::defaults::edit::SettingValue(It.key()) : settings::UnifiedConfig::Decode(Raw);
@@ -1712,6 +1719,32 @@ bool DocumentSettingsDialog::Apply(bool ResolveConflicts)
     auto Changed = base_;
     for (auto It = imported_.begin(); It != imported_.end(); ++It) Changed[It.key()] = It.value();
     Changed = settings::UnifiedConfig::Changed(initial_, Next, Changed);
+    // HC 빠른 보기 · 뷰어 · PIP가 키 → 명령 형식의 한 설정을 공유한다.
+    const QStringList BindingPath{"documentViews", "shortcuts", "bindings"};
+    auto Bindings = settings::UnifiedConfig::Value(Changed, BindingPath).toObject();
+    const auto Initial = settings::UnifiedConfig::Value(initial_, BindingPath).toObject();
+    const auto Desired = settings::UnifiedConfig::Value(Next, BindingPath).toObject();
+    bool VideoChanged = false;
+    QJsonObject Video;
+    for (const auto& Item : hc::video::ShortcutDefaults) {
+        const auto Id = QString::fromLatin1(Item.id_);
+        VideoChanged |= Initial.value(Id) != Desired.value(Id);
+        Bindings.remove(Id);
+        if (Initial.value(Id) != Desired.value(Id) && !Desired.value(Id).toString().isEmpty()
+            && hc::ui::IsProtectedScopeKey(QKeySequence(Desired[Id].toString())[0], hc::ui::InputScope::VideoView)) {
+            error_->setText(tr("다른 동영상 단축키를 선택하십시오."));
+            return false;
+        }
+        Video[QKeySequence(Item.key_).toString(QKeySequence::PortableText)] = QJsonValue::Null;
+    }
+    if (VideoChanged) {
+        for (const auto& Item : hc::video::ShortcutDefaults) {
+            const auto Id = QString::fromLatin1(Item.id_);
+            const auto Key = Desired[Id].toString();
+            if (!Key.isEmpty()) Video[Key] = Id;
+        }
+        settings::UnifiedConfig::Set(Changed, BindingPath, Bindings);
+    }
     const QStringList LegacyHighlight{"documentViews", "textView", "highlightCurrentLine"};
     const QStringList StylePath{"documentViews", "textView", "currentLineStyle"};
     if (!settings::UnifiedConfig::Value(Changed, LegacyHighlight).isUndefined() ||
@@ -1746,6 +1779,16 @@ bool DocumentSettingsDialog::Apply(bool ResolveConflicts)
             if (Dialog.clickedButton() == Reload) { valid_ = settings::UnifiedConfig::Load(path_, base_, Error); if (valid_) { imported_ = {}; loadControls(); initial_ = values(); error_->clear(); } }
         }
         return false;
+    }
+    if (VideoChanged) {
+        settings::Repository Profile(QFileInfo(path_).absolutePath());
+        auto Shortcuts = Profile.Read(settings::Section::Shortcuts).toObject();
+        Shortcuts["videoView"] = Video;
+        if (!Profile.Put(settings::Section::Shortcuts, Shortcuts)) {
+            base_ = Saved;
+            error_->setText(tr("동영상 단축키를 저장하지 못했습니다. %1").arg(Profile.Error()));
+            return false;
+        }
     }
     base_ = Saved; imported_ = {}; loadControls(); initial_ = values();
     if(!epubSettings_->CommitGlobal(Error)){error_->setText(tr("일반 설정은 적용되었으나 EPUB 설정을 적용하지 못했습니다. 입력은 유지됩니다.\n%1").arg(Error));emit PreferencesSaved();return false;}

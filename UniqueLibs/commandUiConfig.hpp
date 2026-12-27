@@ -48,7 +48,7 @@ inline TyMapShortcutToCMDStr DefaultCommandLineShortcuts()
 
 // 입력 범위. 명령행 입력처럼 포커스가 있는 보기의 키 맵을 전역 맵보다 먼저 찾는다.
 // 범위 키 맵은 settings의 shortcuts 객체 안에 범위 이름으로 둔다. 이름은 키로 해석되지 않아야 한다.
-enum class InputScope { Global, CommandLine, ProcessView, ServiceView, RegistryView, SystemEnvironmentView, TagView };
+enum class InputScope { Global, CommandLine, ProcessView, ServiceView, RegistryView, SystemEnvironmentView, TagView, VideoView };
 
 inline QString ScopeKey(InputScope Scope)
 {
@@ -56,6 +56,7 @@ inline QString ScopeKey(InputScope Scope)
     case InputScope::CommandLine: return QStringLiteral("commandLine");
     case InputScope::ProcessView: return QStringLiteral("processView");
     case InputScope::ServiceView: return QStringLiteral("serviceView");
+    case InputScope::VideoView: return QStringLiteral("videoView");
     case InputScope::TagView: return QStringLiteral("tagView");
     case InputScope::RegistryView: return QStringLiteral("registryView");
     case InputScope::SystemEnvironmentView: return hc::defaults::SystemEnvironmentScopeKey;
@@ -68,6 +69,7 @@ inline InputScope ScopeFromKey(const QString& Key)
     if (Key == "commandLine") return InputScope::CommandLine;
     if (Key == "processView") return InputScope::ProcessView;
     if (Key == "serviceView") return InputScope::ServiceView;
+    if (Key == "videoView") return InputScope::VideoView;
     if (Key == "tagView") return InputScope::TagView;
     if (Key == "registryView") return InputScope::RegistryView;
     if (Key == ScopeKey(InputScope::SystemEnvironmentView)) return InputScope::SystemEnvironmentView;
@@ -85,7 +87,7 @@ inline bool IsSharedViewCommand(const QString& Id)
 inline bool IsViewScopedCommand(const QString& Id)
 {
     const auto Command = CommandId(Id);
-    return Command.startsWith("hc.tagView.") || (Command.startsWith("hc.process.") && Command != "hc.process.run") || Command.startsWith("hc.service.") || Command.startsWith("hc.registry.") || Command.startsWith("hc.systemEnvironment.") || IsSharedViewCommand(Command);
+    return Command.startsWith("hc.video.") || Command.startsWith("hc.tagView.") || (Command.startsWith("hc.process.") && Command != "hc.process.run") || Command.startsWith("hc.service.") || Command.startsWith("hc.registry.") || Command.startsWith("hc.systemEnvironment.") || IsSharedViewCommand(Command);
 }
 
 // 프로세스·서비스 보기에서도 그대로 실행하는 전역 명령. 나머지(파일 작업)는 덮인 파일 목록에 닿지 않도록
@@ -111,6 +113,7 @@ inline bool ScopeAccepts(InputScope Scope, const QString& Id)
     case InputScope::CommandLine: return IsCommandLineShortcut(Command);
     case InputScope::ProcessView: return Command.startsWith("hc.process.") || IsSharedViewCommand(Command);
     case InputScope::ServiceView: return Command.startsWith("hc.service.") || IsSharedViewCommand(Command);
+    case InputScope::VideoView: return Command.startsWith("hc.video.");
     case InputScope::TagView: return Command.startsWith("hc.tagView.");
     case InputScope::RegistryView: return Command.startsWith("hc.registry.");
     case InputScope::SystemEnvironmentView: return Command.startsWith("hc.systemEnvironment.");
@@ -123,6 +126,7 @@ inline InputScope HomeScope(const QString& Id)
     const auto Command = CommandId(Id);
     if (IsCommandLineShortcut(Command)) return InputScope::CommandLine;
     if (Command.startsWith("hc.service.")) return InputScope::ServiceView;
+    if (Command.startsWith("hc.video.")) return InputScope::VideoView;
     if (Command.startsWith("hc.tagView.")) return InputScope::TagView;
     if (Command.startsWith("hc.registry.")) return InputScope::RegistryView;
     if (Command.startsWith("hc.systemEnvironment.")) return InputScope::SystemEnvironmentView;
@@ -133,6 +137,13 @@ inline InputScope HomeScope(const QString& Id)
 // 패널 전환·탭·검색·탐색 키는 보기 범위에서 다시 정의할 수 없다.
 inline bool IsProtectedScopeKey(QKeyCombination Key, InputScope Scope = InputScope::Global)
 {
+    if (Scope == InputScope::VideoView) {
+        // 플레이어가 파일 목록 및 Windows 전역 단축키로 전달하는 조합이다.
+        if (Key.key() == Qt::Key_Tab || Key.key() == Qt::Key_Backtab ||
+            Key.keyboardModifiers().testFlags(Qt::ControlModifier | Qt::AltModifier)) return true;
+        // 동영상에 포커스가 있을 때 F11은 플레이어의 전체 화면 전환에 먼저 쓰인다.
+        if (Key == QKeyCombination(Qt::Key_Escape) || Key == QKeyCombination(Qt::Key_F11)) return false;
+    }
     if (Scope == InputScope::TagView && (Key == QKeyCombination(Qt::Key_Tab) || Key == QKeyCombination(Qt::Key_Escape))) return false;
     return hc::defaults::ProtectedScopeKeys().contains(QKeyCombination(Key.keyboardModifiers() & ~Qt::KeypadModifier, Key.key()));
 }
@@ -184,9 +195,25 @@ inline TyMapShortcutToCMDStr EffectiveScopeShortcuts(const QJsonObject& Override
         if (Key.count() != 1 || Key[0].key() == Qt::Key_unknown) continue;
         if (It.value().isNull()) { Values.remove(Key[0]); continue; }
         const auto Command = FindCommand(It.value().toString());
-        if (!Command.Name.isEmpty() && ScopeAccepts(Scope, Command.Name) && !IsProtectedScopeKey(Key[0], Scope)) Values[Key[0]] = Command.Name;
+        if (Command.Name.isEmpty() || !ScopeAccepts(Scope, Command.Name) || IsProtectedScopeKey(Key[0], Scope)) continue;
+        // VideoPlayerWidget은 동작당 한 키를 받는다. 변경한 키가 기본 키를 대신한다.
+        if (Scope == InputScope::VideoView)
+            Values.removeIf([&](auto It) { return It.value() == Command.Name; });
+        Values[Key[0]] = Command.Name;
     }
     return Values;
+}
+
+// HC와 HyperViewer 모두 SetKeys에 이 결과를 전달한다. 해제된 키도 빈 시퀀스로 명시한다.
+inline QHash<QString, QKeySequence> VideoPlayerKeys(const QJsonObject& Overrides)
+{
+    QHash<QString, QKeySequence> Result;
+    for (const auto& Item : hc::video::ShortcutDefaults)
+        Result.insert(QString::fromLatin1(Item.id_), QKeySequence{});
+    const auto Values = EffectiveScopeShortcuts(Overrides, InputScope::VideoView);
+    for (auto It = Values.cbegin(); It != Values.cend(); ++It)
+        Result.insert(CommandId(It.value()), QKeySequence(It.key()));
+    return Result;
 }
 
 inline TyMapShortcutToCMDStr DefaultShortcuts(const QJsonObject& General)

@@ -23,6 +23,8 @@ public:
     void CloseAll();
     bool IsIdle() const;
     std::function<void(const QString&)> reviewPlugin_;
+    // One-shot continuation for an explicit exit deferred by the close timer.
+    std::function<void()> retryClose_;
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:

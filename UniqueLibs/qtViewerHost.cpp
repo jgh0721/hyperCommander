@@ -127,7 +127,8 @@ QtViewerHost::QtViewerHost(QWidget* Main, hc::plugins::PluginViewerService::Mate
         closeTimer_->stop();
         if (main_) {
             main_->setProperty("hc.viewer.closePending", false);
-            main_->close();
+            if (auto Retry = std::exchange(retryClose_, {})) Retry();
+            else main_->close();
         }
     });
 }
@@ -245,7 +246,17 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         const auto Entry = Input.source_->Describe();
         return !Entry.directory_ && hc::document::IsPlainTextOrMarkdown(QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower());
     });
-    const bool HideTransport = EpubStandalone || DirectText;
+    const bool DirectVideo = Standalone && Completion && std::all_of(Inputs.begin(), Inputs.end(), [](const auto& Input) {
+        if (!Input.source_) return false;
+        const auto Entry = Input.source_->Describe();
+        if (Entry.directory_ || Entry.locator_.kind_ != hc::storage::LocatorKind::Local
+            || (Entry.attributes_ & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        const auto Suffix = QFileInfo(QString::fromStdString(Entry.name_)).suffix().toLower().toStdString();
+        const auto& Extensions = hc::document::VideoDocumentExtensions;
+        return !Input.video_.isEmpty() || std::ranges::find(Extensions, Suffix) != Extensions.end();
+    });
+    // 로컬 재생기는 비동기로 열린다. 임시 파일을 가져오는 동안에는 진행과 취소 창을 유지한다.
+    const bool HideTransport = EpubStandalone || DirectText || DirectVideo;
     if(EpubStandalone) {
         const auto Complete=std::move(Completion);
         const QPointer<QtViewerHost> Guard(this);
@@ -286,6 +297,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     };
     const auto Expected = Inputs.size();
     auto PreparedInputs = Prepared || Pending ? Inputs : std::vector<hc::plugins::HostedViewerSession::DocumentInput>{};
+    Options.video_ = Inputs.front().video_;
     Options.writer_ = Inputs.front().writer_; auto First = Inputs.front().source_; Inputs.erase(Inputs.begin());
     if (Prepared || Pending) Inputs.clear();
     // Any other close destroyed the HWND, so only the helper's accepted close can recycle.

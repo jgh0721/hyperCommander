@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentWorkspaceWidget.hpp"
+#include "videoDocument.hpp"
 #include "remoteDocument.hpp"
 #include "remoteSaveIssues.hpp"
 #include <fmwidgets/ConnectionChip.h>
@@ -168,7 +169,11 @@ namespace hc::document
             return Failure.code_ == "link.failed" || Failure.code_ == "stream.stale" ||
                 Failure.code_ == "broker.disconnected" || Failure.code_ == "link.timeout" || Failure.code_ == "peer.lost";
         }
-        QString Message(const QString& Code) { return hc::ui::DescribeDocumentError(Code).Summary(); }
+        QString Message(const QString& Code)
+        {
+            if (Code == "document-video-limit") return QObject::tr("동영상이 임시 파일 크기 제한을 넘었습니다.");
+            return hc::ui::DescribeDocumentError(Code).Summary();
+        }
         // A documentViews value from the applied settings (no disk read), else the product default.
         QVariant PreferenceValue(const QJsonObject& Applied, const QString& Key)
         {
@@ -339,6 +344,25 @@ namespace hc::document
             if (Name.endsWith(QLatin1String(".zoomReset"))) return QStringLiteral("zoom-reset");
             return {};
         }
+        void ApplyVideoTabFonts(QWidget* Docks, bool Playing)
+        {
+            if (!Docks || (!Playing && !Docks->property("hc.videoTabs").toBool())) return;
+            Docks->setProperty("hc.videoTabs", Playing);
+            QSet<QWidget*> Bars;
+            for (auto* Label : Docks->findChildren<QWidget*>()) {
+                if (!Label->property("fmDockTab").toBool()) continue;
+                const auto Font = fm::style::pixelFont(Label->font(), Playing ? 15 : 12);
+                if (Label->font() == Font) continue;
+                Label->setFont(Font);
+                Label->updateGeometry();
+                Bars.insert(Label->parentWidget());
+            }
+            // DockTabBar lays out tabs manually on resize. Its private header is outside the public dock API.
+            for (auto* Bar : std::as_const(Bars)) {
+                QResizeEvent Resize(Bar->size(), Bar->size());
+                QCoreApplication::sendEvent(Bar, &Resize);
+            }
+        }
         void RefreshWorkspaceIcons(QWidget& Workspace)
         {
             ThemeManager::instance().setTheme(fm::style::isDarkVariant(fm::style::ThemeManager::instance().effectiveVariant())
@@ -434,7 +458,8 @@ namespace hc::document
 
         bool comparingText_ = false;
         std::optional<SaveTicket> pending_;
-        TextInput input_; QJsonObject readPrefix_;
+        TextInput input_; QJsonObject readPrefix_, videoHandoff_;
+        bool temporaryVideo_ = false;
         std::shared_ptr<RemoteDocument> remote_;
         std::optional<TextSnapshot> remoteBase_;
         std::optional<storage::EntrySnapshot> overwriteRevision_;
@@ -830,6 +855,7 @@ namespace hc::document
             if (Scope == "text" && Tab && Tab->pane_->HasPreview())return !Tab->loading_ && Tab->pane_->PreviewSourceVisible() && (InText || ViewToggle);
             if (Scope == "text") return Tab && !Tab->loading_ && (Tab->pane_->ViewId() == "text" || (EpubEditing && (InText || ViewToggle)));
             if (Scope == "edit") {
+                if (Tab && Tab->pane_->IsVideo()) return false;
                 auto* Input = Tab ? Tab->pane_->InputWidget() : nullptr;
                 return Input && !Tab->loading_ && (Focus == Input || Input->isAncestorOf(Focus));
             }
@@ -884,6 +910,13 @@ namespace hc::document
         connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState State) { if (State == Qt::ApplicationActive) externalWatcher_->recheckAll(); });
         connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed,
             this, [this] { RefreshWorkspaceIcons(*this); });
+        // DockTabBar restores its own font during the style change. Recheck the active mode after it settles.
+        const auto RestoreVideoTabs = [this] {
+            if (docks_ && docks_->property("hc.videoTabs").toBool()) ApplyVideoTabFonts(docks_, true);
+        };
+        auto& Theme = fm::style::ThemeManager::instance();
+        connect(&Theme, &fm::style::ThemeManager::changed, this, RestoreVideoTabs, Qt::QueuedConnection);
+        connect(&Theme, &fm::style::ThemeManager::fontsChanged, this, RestoreVideoTabs, Qt::QueuedConnection);
         WatchersTrace.End();
         if (explorerTool_) shortcutRouter_->AddScope(explorerTool_);
         { hc::document::startup::Scope Trace("editor.preferences"); refreshPreferences(); }
@@ -954,10 +987,10 @@ namespace hc::document
         fileMenu_->addAction(A("resolveDocumentConflict"));
         fileMenu_->addSeparator();
         // SQLite 작업 창은 인쇄 · 복구 대상이 아니다(내보내기 · 커밋을 쓴다).
-        fileMenu_->addAction(scoped(A("printDocument"), All & ~Epub & ~Of(K::Sqlite)));
-        fileMenu_->addAction(scoped(A("previewDocument"), All & ~Epub & ~Of(K::Sqlite)));
+        fileMenu_->addAction(scoped(A("printDocument"), All & ~Epub & ~Of({K::Sqlite, K::Video})));
+        fileMenu_->addAction(scoped(A("previewDocument"), All & ~Epub & ~Of({K::Sqlite, K::Video})));
         fileMenu_->addSeparator();
-        fileMenu_->addAction(scoped(A("documentRecovery"), All & ~Epub & ~Of(K::Sqlite)));
+        fileMenu_->addAction(scoped(A("documentRecovery"), All & ~Epub & ~Of({K::Sqlite, K::Video})));
         auto* Recover = new QMenu(tr("복구"), fileMenu_); Recover->setObjectName("documentRecoveryMenu");
         Recover->menuAction()->setProperty("documentIconName", "refresh");
         Recover->addAction(MakeProxy(A("documentRecovery"), tr("복구 목록…"), Recover, {}, false));
@@ -1019,7 +1052,7 @@ namespace hc::document
                 : QStringLiteral("F11");
             Fullscreen->setText(Keys.isEmpty() ? tr("전체 화면") : tr("전체 화면") + QLatin1Char('\t') + Keys);
         });
-        viewMenu_->addAction(scoped(Fullscreen, All & ~viewKinds::Markup));
+        viewMenu_->addAction(scoped(Fullscreen, All & ~viewKinds::Markup & ~Of(K::Video)));
         chromeMenu_ = viewMenu_->addMenu(tr("화면 구성")); chromeMenu_->setObjectName("documentChromeMenu");
         chromeMenu_->menuAction()->setProperty("documentIconName", "view-preview");
         chromeMenu_->addAction(A("workspaceDisplayOptions"));
@@ -1081,11 +1114,16 @@ namespace hc::document
             auto* Proxy = MakeProxy(Source, Label, this, QStringLiteral("toolbar.") + Source->objectName(), false);
             toolbar_->addAction(scoped(Proxy, Kinds)); return Proxy;
         };
+        if (hosted_) {
+            auto* Leading = new QWidget(toolbar_);
+            Leading->setFixedWidth(4);
+            scoped(toolbar_->addWidget(Leading), Of(K::Video));
+        }
         Tool(A("newDocument"), tr("새 문서"), Of({K::None, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit}))->setVisible(!hosted_);
         Tool(A("openDocument"), tr("열기"), All);
-        Tool(A("saveDocument"), tr("저장"), Of({K::None, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit, K::Pdf, K::Image, K::EpubEdit}));
+        Tool(A("saveDocument"), tr("저장"), Of({K::None, K::Video, K::Text, K::MarkdownPreview, K::RstPreview, K::MarkdownEdit, K::RstEdit, K::Pdf, K::Image, K::EpubEdit}));
         Tool(A("printDocument"), tr("인쇄"), Of(K::Pdf));
-        const quint32 History = Of({K::None, K::Text, K::MarkdownEdit, K::RstEdit, K::Image, K::EpubEdit});
+        const quint32 History = Of({K::None, K::Video, K::Text, K::MarkdownEdit, K::RstEdit, K::Image, K::EpubEdit});
         toolbar_->addAction(scoped(Separator(this), History));
         Tool(A("undoDocument"), tr("실행 취소"), History);
         Tool(A("redoDocument"), tr("다시 실행"), History);
@@ -1112,6 +1150,31 @@ namespace hc::document
     {
         if (kindApplied_ && Kind == appliedKind_) return;
         kindApplied_ = true; appliedKind_ = Kind;
+        if (Kind == DocumentViewKind::Video && hosted_ && !property("hc.quickPreview").toBool()) {
+            toolbar_->setProperty("hc.videoTools", true);
+            toolbar_->setProperty("fmToolBarItemSpacing", 4);
+            toolbar_->layout()->setSpacing(4);
+            if (searchTool_ && searchTool_->isAutoHidden() && !searchTool_->isClosed()) {
+                searchTool_->setProperty("hc.videoHidden", true);
+                searchTool_->toggleView(false);
+            }
+        } else if (hosted_ && toolbar_->property("hc.videoTools").toBool()) {
+            toolbar_->setProperty("hc.videoTools", false);
+            toolbar_->setProperty("fmToolBarItemSpacing", QVariant());
+            toolbar_->layout()->setSpacing(toolbar_->style()->pixelMetric(QStyle::PM_ToolBarItemSpacing, nullptr, toolbar_));
+            if (searchTool_ && searchTool_->property("hc.videoHidden").toBool()) {
+                searchTool_->setProperty("hc.videoHidden", false);
+                searchTool_->toggleView(true);
+            }
+        }
+        if (Kind == DocumentViewKind::Video && hosted_ && !parentWidget() && !property("hc.quickPreview").toBool()
+            && !findChild<QWidget*>("documentWindowChrome", Qt::FindDirectChildrenOnly)) {
+            // F3의 실제 최상위 창에만 제품 제목 표시줄을 둔다. 미리 보기에는 부모 창의 테두리가 있다.
+            auto* Chrome = new fm::ui::WindowChrome(this, this);
+            Chrome->setObjectName("documentWindowChrome");
+            static_cast<QVBoxLayout*>(layout())->insertWidget(0, Chrome);
+            Chrome->show();
+        }
         for (const auto& Action : kindActions_) if (Action) Action->setVisible(viewKinds::Applies(Action, Kind));
         if (auto* Draft = findChild<QAction*>("epubDraftRecovery", Qt::FindDirectChildrenOnly)) Draft->setVisible(!hosted_);
         if (auto* New = findChild<QAction*>("toolbar.newDocument", Qt::FindDirectChildrenOnly); New && hosted_) New->setVisible(false);
@@ -1136,6 +1199,7 @@ namespace hc::document
         const auto Tab = active();
         if (hosted_) {
             const auto Title = Tab && Tab->remote_ ? tr("%1 — %2 — HyperViewer").arg(documentName(*Tab), Tab->remote_->name_)
+                                                   : Tab && Tab->pane_->IsVideo() ? tr("%1 — HyperViewer").arg(documentName(*Tab))
                                                    : QStringLiteral("HyperViewer");
             if (windowTitle() != Title) setWindowTitle(Title);
             return;
@@ -1240,10 +1304,11 @@ namespace hc::document
     void DocumentWorkspaceWidget::externalChange(const QString& Path, bool Missing)
     {
         for (const auto& Tab : documents_) {
-            if (Tab->closed_ || Tab->loading_ || Tab->saving_ || !Tab->originalAuthority_ ||
+            if (Tab->closed_ || Tab->loading_ || Tab->saving_ || (!Tab->originalAuthority_ && !Tab->pane_->IsVideo()) ||
                 QString::compare(QFileInfo(Tab->path_).absoluteFilePath(), Path, Qt::CaseInsensitive) != 0) continue;
             Tab->error_ = Missing ? "document-external-missing" : "document-external-changed";
             update();
+            if (Missing && Tab->pane_->Video()) Tab->pane_->Video()->SourceMissing();
             if (Missing || Tab->externalPrompt_) return;
             if (!Tab->Dirty() && externalWatcher_->action() == mrst::ExternalChangeWatcher::Action::Reload) { load(Tab); return; }
             // Nonblocking: an IPC request must not wait on a nested dialog loop.
@@ -1364,15 +1429,19 @@ namespace hc::document
     void DocumentWorkspaceWidget::applyPreferences(const QJsonObject& Product, bool Loaded, const QJsonObject& Root, const QString& Error)
     {
         DocumentThemeAdapter::ApplyProductTheme(Product, hosted_ ? this : nullptr);
+        if (docks_ && docks_->property("hc.videoTabs").toBool()) ApplyVideoTabFonts(docks_, true);
         if (!Loaded) { ShowShellError(tr("설정을 읽지 못했습니다: %1\n%2").arg(QDir::toNativeSeparators(settingsPath_), Error)); return; }
         closeViewerOnEscape_ = Root["documentViews"].toObject()["common"].toObject()["closeViewerOnEscape"].toBool(hc::defaults::edit::ViewValue("common/closeViewerOnEscape").toBool());
         if (viewerEscape_) viewerEscape_->setEnabled(closeViewerOnEscape_);
         const auto Chrome = Root["appearance"].toObject()["documentWorkspace"].toObject();
         // The EPUB editor's saved panel layout changes while dragging and never needs a reload.
         auto Views = Root.value("documentViews").toObject(); auto EpubEditor = Views["epubEditor"].toObject(); EpubEditor.remove("layout"); Views["epubEditor"] = EpubEditor;
-        const QJsonObject Relevant{{"documentViews", Views}, {"chrome", Chrome}};
+        const auto VideoSettings = Product["general"].toObject()["videoPlayer"].toObject();
+        const auto Shortcuts = Product["shortcuts"].toObject();
+        const QJsonObject Relevant{{"documentViews", Views}, {"chrome", Chrome}, {"video", VideoSettings}, {"shortcuts", Shortcuts}};
         if (Relevant == appliedPreferences_) return;
         appliedPreferences_ = Relevant;
+        for (auto* Video : findChildren<VideoDocument*>()) Video->Configure(VideoSettings, Shortcuts);
         if (searchPanel_) {
             const auto Location = searchLocation();
             // A closed panel stays closed and opens at the new place next time.
@@ -2095,6 +2164,8 @@ namespace hc::document
         }
         if ((!hosted_ && documents_.size() >= 16) || (!tabbed_ && !documents_.empty())) return Error("document-workspace-limit");
         auto Tab = std::make_shared<DocumentWorkspaceWidget::Tab>(); Tab->path_ = Path; Tab->readPrefix_ = std::move(ReadPrefix);
+        Tab->videoHandoff_ = Tab->readPrefix_.take("video").toObject();
+        Tab->temporaryVideo_ = Tab->readPrefix_.take("temporary").toBool();
         Tab->session_->SetUnlimitedBytes(hosted_);
         Tab->hotExitRestore_ = pendingHotExitRestore_;
         Tab->recoveryBaseline_ = pendingRecoveryBaseline_;
@@ -2385,6 +2456,7 @@ namespace hc::document
         if (RemotePath(Path) && RecoveryPath.isEmpty()) {
             if (Tab->everReady_ && Tab->readPrefix_.contains("remoteId")) Tab->readPrefix_["reload"] = true;
             Tab->remote_ = RemoteDocument::Start(this, Path, Tab->readPrefix_, Cancellation->get_token());
+            Tab->remote_->videoSettings_ = appliedPreferences_["video"].toObject();
             Tab->displayName_ = QDir::fromNativeSeparators(Tab->remote_->display_).section('/', -1);
         }
         // After a replaced document has gone: its renderer serves this one.
@@ -2507,7 +2579,15 @@ namespace hc::document
                     QImage Image;QString Text;{std::lock_guard Lock(Progress->mutex_);Image=Progress->image_;Text=Progress->text_;Tab->preparation_=Progress->preparation_;}
                     Tab->pane_->ShowLoadingPreview(Image,true);
                     // 부분 그림이 없으면 빈 문서 자리 대신 오류 화면(무엇이 · 왜 · 영향 · 다음 행동 · 접힌 세부 정보).
-                    if(Image.isNull())Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(QString::fromStdString(Result.Failure().code_),Tab->path_,Result.Failure()));
+                    if (Image.isNull()) {
+                        const auto Code = QString::fromStdString(Result.Failure().code_);
+                        auto Screen = hc::ui::DescribeDocumentScreen(Code, Tab->path_, Result.Failure());
+                        if (Code == "document-video-limit") {
+                            Screen.description_ = Message(Code);
+                            Screen.hint_ = tr("로컬에 복사해 열거나 동영상 설정에서 임시 파일 크기 제한을 조정하세요.");
+                        }
+                        Tab->pane_->ShowOpenError(Screen);
+                    }
                 }
                 if (Tab->hotExitRestore_) restorationIncomplete_ = true;
                 Tab->session_->CompleteOpen(Generation, Result.Failure()); Tab->error_ = QString::fromStdString(Result.Failure().code_);
@@ -2545,11 +2625,18 @@ namespace hc::document
                 const bool Hwp=hc::document::IsWebDocumentFormat(Tab->input_.viewId_);
                 // SQLite 는 sqlite3 가 파일을 직접 쓴다(커밋). 문서 바이트 저장 · 중개 저장을 쓰지 않는다.
                 const bool Sqlite=Tab->input_.viewId_=="sqlite";
+                const bool Video = Tab->input_.viewId_ == "video";
+                if (Video) {
+                    Tab->input_.video_ = {{"config", settingsPath_}, {"name", Tab->displayName_},
+                        {"settings", appliedPreferences_["video"]}, {"shortcuts", appliedPreferences_["shortcuts"]},
+                        {"handoff", std::exchange(Tab->videoHandoff_, {})}, {"preview", property("hc.quickPreview").toBool()},
+                        {"child", property("hc.videoChild").toBool()}, {"temporary", Tab->temporaryVideo_ || bool(Tab->remote_)}};
+                }
                 const bool CompositeOnly = Tab->input_.sheet_ || Tab->input_.partialImage_ || (Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_));
                 // Shown in part: there is no complete text to write back.
                 const bool PartialText = Tab->input_.prefixTotal_ >= 0 || Tab->input_.parts_;
-                Tab->originalSave_ = !Hwp && !Sqlite && !CompositeOnly && !PartialText && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
-                if(Hwp || Sqlite || Tab->input_.viewId_=="epub")Tab->broker_=false;
+                Tab->originalSave_ = !Hwp && !Sqlite && !Video && !CompositeOnly && !PartialText && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
+                if(Hwp || Sqlite || Video || Tab->input_.viewId_=="epub")Tab->broker_=false;
                 if (Tab->input_.book_ || CompositeOnly || PartialText) Tab->broker_ = false;
                 SourceIdentity Source{Tab->input_.source_, {}, Tab->path_.toUtf8().toStdString(), Tab->sourceToken_.toStdString(),
                     (Tab->originalSave_ || Tab->broker_) && !Tab->recovered_};
@@ -2560,6 +2647,32 @@ namespace hc::document
                 const auto SqliteKey = std::exchange(Tab->newSqliteKey_, {});
                 const auto RecoveredText = std::exchange(Tab->input_.recovered_, {});
                 const bool Loaded=Tab->pane_->Load(Tab->input_,Tab->originalAuthority_,!hosted_||(!Tab->temporarySource_.isEmpty() && !MarkdownDocumentView::IsHtmlPath(Tab->input_.path_)),&SqliteKey);
+                if (auto* Player = Tab->pane_->Video()) {
+                    connect(Player, &VideoDocument::SettingsError, this, [this](const QString& Message) { ShowShellError(Message); });
+                    connect(Player, &VideoDocument::SourceReopened, this, [this, Tab, Player] {
+                        if (Tab->closed_ || Tab->pane_->Video() != Player || Tab->error_ != "document-external-missing") return;
+                        Tab->error_.clear();
+                        update();
+                    });
+                    connect(Player, &VideoDocument::Cancelled, this, [this, Tab] {
+                        const auto At = std::find(documents_.begin(), documents_.end(), Tab);
+                        if (At != documents_.end()) closeTab(int(std::distance(documents_.begin(), At)));
+                    }, Qt::QueuedConnection);
+                    connect(Player, &VideoDocument::Returned, this, [this, Tab] {
+                        if (Tab->closed_) return;
+                        activate(Tab);
+                        if (isMinimized()) showNormal();
+                        raise();
+                        activateWindow();
+                    });
+                    connect(Player, &VideoDocument::Navigated, this, [this, Tab](const QString& Path) {
+                        Tab->path_ = Tab->input_.path_ = Path;
+                        Tab->displayName_ = QFileInfo(Path).fileName();
+                        Tab->error_.clear();
+                        recordRecent(Tab);
+                        update();
+                    });
+                }
                 Tab->input_.utf8_.clear();
                 Tab->input_.textSnapshot_.reset();
                 Tab->input_.loaded_.reset();
@@ -2621,7 +2734,7 @@ namespace hc::document
                             if (Tab->hotExitRestore_) restorationIncomplete_ = true;
                         }
                     }
-                    if (Tab->remote_) {
+                    if (Tab->remote_ && !Video) {
                         if (hosted_ && Tab->pane_->ViewId() == "text") Tab->pane_->LockText();
                         if (!hosted_ && !Tab->input_.recoveryRecord_) Tab->remoteBase_ = Tab->session_->NativeText();
                         Tab->pane_->AttachRemote(Tab->remote_, hosted_, Tab->input_);
@@ -2675,7 +2788,9 @@ namespace hc::document
         // Quick view shows the beginning at once instead of asking; its notice offers the whole file.
         Large.prefix_ = property("hc.quickPreview").toBool() && !Tab->largeTextConfirmed_;
         Large.longLines_ = Tab->longLinesConfirmed_;
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, Private=qApp->property("privateReading").toBool(), DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, Remote=Tab->remote_, Confirmed=Tab->largeTextConfirmed_, ReadPrefix=Tab->remote_ ? QJsonObject{} : std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        if (!Tab->remote_) Tab->readPrefix_["videoSettings"] = appliedPreferences_["video"];
+        const bool TakePip = Tab->videoHandoff_.contains("takePip") && !Tab->videoHandoff_["pipKey"].toString().isEmpty();
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, Private=qApp->property("privateReading").toBool(), DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, Remote=Tab->remote_, Confirmed=Tab->largeTextConfirmed_, TakePip, ReadPrefix=Tab->remote_ ? QJsonObject{} : std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.progressClock_ = std::make_shared<storage::ProgressClock>(std::chrono::seconds(30));
                 if (Private) Context.contentCache_.emplace().privateReading_ = true;
@@ -2743,6 +2858,14 @@ namespace hc::document
                     };
                 }
                 if (Remote) return Remote->Read(Context, Unlimited, Confirmed, Large, Override);
+                // PIP 호스트가 재생 사본을 보유한다. 원래 임시 경로가 이미 없어도 먼저 인수한다.
+                if (TakePip) {
+                    TextInput Video;
+                    Video.path_ = Path;
+                    Video.viewId_ = "video";
+                    Video.hash_ = hc::crypto::Sha256::Hash(Path.toUtf8());
+                    return Video;
+                }
                 auto Input = ReadDocumentFile(Path, Context, Unlimited, [Progress, Notify](QImage Image) {
                     {std::lock_guard Lock(Progress->mutex_);Progress->image_=std::move(Image);}
                     Notify();
@@ -3772,7 +3895,11 @@ namespace hc::document
     {
         if (externalWatcher_) {
             QStringList Paths;
-            for (const auto& Tab : documents_) if (!Tab->closed_ && !Tab->loading_ && !Tab->remote_ && Tab->originalAuthority_ && !Tab->broker_ && Tab->sourceToken_.isEmpty()) Paths.append(Tab->path_);
+            for (const auto& Tab : documents_) if (!Tab->closed_ && !Tab->loading_ && !Tab->remote_ &&
+                // A restored video is opened only by explicit playback. Resume
+                // watching with a fresh baseline after a successful reopen.
+                (Tab->pane_->Video() ? !Tab->pane_->Video()->Temporary() && Tab->error_ != "document-external-missing"
+                    : Tab->originalAuthority_ && !Tab->broker_ && Tab->sourceToken_.isEmpty())) Paths.append(Tab->path_);
             externalWatcher_->setWatchedFiles(Paths);
         }
         for (const auto& Tab : documents_) {
@@ -3786,12 +3913,20 @@ namespace hc::document
             // 오류는 이름 뒤 빨간 점(Carbon 시안 er-10 .dtab) — 탭 도구 설명 · 접근성 이름에는 '오류'를 글로 남긴다(fmdock errorText).
             Tab->dock_->setErrorText(Tab->session_->Snapshot().error_ || !Tab->error_.isEmpty() ? tr("오류") : QString());
             // 다른 프로세스 창(미리보기 · EPUB · 한글)은 끄는 동안 grab()으로 그릴 수 없다: 끌기 미리보기는 틀만.
+            if (auto* Video = Tab->pane_->Video()) {
+                if (auto* Area = Tab->dock_->dockArea())
+                    Video->SetHiddenTab(Area->currentDockWidget() != Tab->dock_);
+            }
             Tab->dock_->setNativeContent(Tab->pane_->IsProcessDocument() || Tab->pane_->HasPreview());
             if (Tab->previewDock_) Tab->previewDock_->setTitle(tr("%1 미리보기").arg(Name));
             for (auto* Host : std::as_const(toolHosts_)) Host->RenameOwner(Tab->id_, Name);
         }
         collectToolPanels();
         syncToolViews();
+        if (hosted_ && !property("hc.quickPreview").toBool()) {
+            const auto Owner = active();
+            ApplyVideoTabFonts(docks_, Owner && Owner->pane_->IsVideo());
+        }
         auto Tab = active();
         if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "pdf")
             if (auto* Pdf = Tab->pane_->findChild<QPDFView*>()) Pdf->SetFullscreen(true);
@@ -3843,8 +3978,8 @@ namespace hc::document
             findChild<QAction*>("saveDocument")->setEnabled(CanSave && Tab->originalSave_ || bool(Tab->activeSave_));findChild<QAction*>("saveDocumentAs")->setEnabled(CanSave);
         }
         if(auto* Reopen=findChild<QAction*>("epubReopenDocument"))Reopen->setVisible(Tab && Tab->pane_->IsEpub() && Tab->pane_->findChild<QAction*>("epubReopen"));
-        findChild<QAction*>("printDocument")->setEnabled(Tab&&!IsOfficeDocumentFormat(Tab->pane_->ViewId())&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Tab->loading_&&!Tab->pane_->IsBusy()&&(!Hwp||Tab->pane_->ViewState()["ready"].toBool()));
-        findChild<QAction*>("previewDocument")->setEnabled(Tab&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Hwp&&!Tab->loading_&&!Tab->pane_->IsBusy());
+        findChild<QAction*>("printDocument")->setEnabled(Tab&&!Tab->pane_->IsVideo()&&!IsOfficeDocumentFormat(Tab->pane_->ViewId())&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Tab->loading_&&!Tab->pane_->IsBusy()&&(!Hwp||Tab->pane_->ViewState()["ready"].toBool()));
+        findChild<QAction*>("previewDocument")->setEnabled(Tab&&!Tab->pane_->IsVideo()&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Hwp&&!Tab->loading_&&!Tab->pane_->IsBusy());
         for (auto* Action : findChildren<QAction*>()) {
             const auto Id = Action->property("documentCommandId").toString();
             const auto Scope=DocumentShortcutRegistry::ScopeOf(Id);
@@ -3868,7 +4003,7 @@ namespace hc::document
                 Action->setEnabled(tabbed_ && Open > 1);
             }
         }
-        if (property("hc.compactPreview").toBool()) {
+        if (property("hc.compactPreview").toBool() || (Tab && Tab->pane_->IsVideo())) {
             for (const auto* Name : {"saveDocument", "saveDocumentAs", "editHwpDocument", "epubEdit", "undoDocument", "redoDocument"})
                 if (auto* Action = findChild<QAction*>(Name, Qt::FindDirectChildrenOnly)) Action->setEnabled(false);
         }
@@ -3910,7 +4045,7 @@ namespace hc::document
                     Fields.insert((std::min)(qsizetype(2), Fields.size()), DocumentStatusField{"received",
                         tr("%1 중 %2 읽음").arg(Format(InputSize), Format(Tab->remote_->ranges_->Received())), {}, {}, {}, true, true});
                 }
-            } else if(!Tab->loading_ && InputSize) {
+            } else if(!Tab->loading_ && InputSize && !Tab->pane_->IsVideo()) {
                 const auto Size=QLocale().formattedDataSize(qint64(InputSize));
                 const auto Format=std::find_if(Fields.begin(),Fields.end(),[](const auto& Field){return Field.id_=="format";});
                 if(Format!=Fields.end()){Format->text_+=" · "+Size;Format->detail_=tr("열 때의 파일 크기 %1").arg(Size);}
@@ -3919,7 +4054,7 @@ namespace hc::document
             if(!Tab->remote_&&Tab->pane_->ViewId()=="text"&&InputSize >= 32ull * 1024 * 1024)
                 Fields.append(DocumentStatusField{"largeFile",tr("대용량 문서"),{},tr("편집·검색에 시간이 걸릴 수 있습니다."),{},false});
             // SQLite 작업 창은 저장 대상이 없다(sqlite3 가 커밋으로 쓴다). 읽기 전용 표시는 작업 창이 낸다.
-            if(!Tab->pane_->IsSqlite())Fields.append(DocumentStatusField{"mode",Mode,{},Destination,{},true,true});
+            if(!Tab->pane_->IsSqlite() && !Tab->pane_->IsVideo())Fields.append(DocumentStatusField{"mode",Mode,{},Destination,{},true,true});
             QString MessageText,Detail;
             using OverlayState=DocumentProgressOverlay::State;
             const auto Shown=progressOverlay_?progressOverlay_->CurrentState():OverlayState::Idle;
@@ -3953,7 +4088,19 @@ namespace hc::document
             const auto Hidden=chrome_->Settings()["statusHidden"].toObject()[viewKinds::Name(CurrentKind())].toArray();
             if(!Hidden.isEmpty())Fields.erase(std::remove_if(Fields.begin(),Fields.end(),[&Hidden](const auto& Field){return Field.id_!="mode"&&Field.id_!="state"&&Hidden.contains(Field.id_);}),Fields.end());
         }
+        const auto* Video = Tab && !Tab->loading_ ? Tab->pane_->Video() : nullptr;
+        auto* StatusLayout = statusSlot_->parentWidget()->layout();
+        const int Inset = hosted_ && Video && Video->Toolbar() ? qMax(0, Video->mapTo(this, QPoint()).x() - 7) : 0;
+        StatusLayout->setContentsMargins(Inset, 0, Video ? 1 : 8, 0);
         statusBar_->SetFields(Fields);statusSlot_->show();
+        if (Video || statusBar_->property("hc.videoStatus").toBool()) {
+            statusBar_->setProperty("hc.videoStatus", bool(Video));
+            auto Colors = QPalette();
+            if (Video) Colors.setColor(QPalette::Mid, Qt::transparent);
+            statusBar_->setPalette(Colors);
+            for (auto* Label : statusBar_->findChildren<QLabel*>(QString(), Qt::FindDirectChildrenOnly))
+                Label->setAlignment(Qt::AlignVCenter | (Video ? Qt::AlignHCenter : Qt::AlignLeft));
+        }
     }
 
     void DocumentWorkspaceWidget::refreshRecentMenu()
@@ -3983,6 +4130,11 @@ namespace hc::document
         Context.failed_ = Tab->session_->Snapshot().lifecycle_ != DocumentLifecycle::Ready;
         Context.privateReading_ = View["reading"].toObject()["private"].toBool() || qApp->property("privateReading").toBool()
             || View["epub"].toObject()["profile"].toObject()["privateReading"].toBool();
+        if (auto* Video = Tab->pane_->Video()) {
+            if (Video->Temporary()) return;
+            Context.brokerCopy_ = false;
+            Context.originalAuthority_ = true;
+        }
         if (!ShouldRecordRecent(Context)) return;
         RecentDocument Document;
         Document.path_ = Tab->path_; Document.viewId_ = Tab->pane_->ViewId(); Document.openedAt_ = QDateTime::currentDateTime();
@@ -4005,6 +4157,7 @@ namespace hc::document
                 Document.kind_ = "epub"; Document.epubMode_ = Tab->pane_->IsEpubEditing() ? "edit" : "read"; break;
             case DocumentViewKind::Hwp: Document.kind_ = Tab->pane_->ViewId(); break;
             case DocumentViewKind::Sqlite: Document.kind_ = "sqlite"; break;
+            case DocumentViewKind::Video: Document.kind_ = "video"; break;
             default: Document.kind_ = "text"; break;
         }
         recent_->Record(std::move(Document));
@@ -4446,6 +4599,10 @@ namespace hc::document
                 && !(preferences_ && preferences_->isVisible())
                 && Widget && (Widget == this || isAncestorOf(Widget))) {
                 const auto Tab = active();
+                if (Tab && Tab->pane_->Video() && Tab->pane_->Video()->Fullscreen()) {
+                    if (Event->type() == QEvent::KeyPress) Tab->pane_->Video()->ExitFullscreen();
+                    Event->accept(); return true;
+                }
                 auto* Text = Tab && Tab->pane_->ViewId() == "text" ? Tab->pane_->findChild<QTextView*>() : nullptr;
                 // Reserve ESC before Qt's window shortcut can close the viewer.
                 // Search takes precedence even when focus has returned to the document.
@@ -4934,6 +5091,10 @@ namespace hc::document
     }
     void DocumentWorkspaceWidget::escapeViewer()
     {
+        if (auto Tab = active(); Tab && Tab->pane_->Video() && Tab->pane_->Video()->Fullscreen()) {
+            Tab->pane_->Video()->ExitFullscreen();
+            return;
+        }
         if (!hosted_ || QApplication::activeModalWidget() || QApplication::activePopupWidget()
             || (preferences_ && preferences_->isVisible())) return;
         if (hostFullscreen_) {
@@ -5326,8 +5487,39 @@ bool DocumentWorkspaceWidget::toolAvailable(const QString& Kind) const
 }
 void DocumentWorkspaceWidget::syncToolViews()
 {
-    if (hosted_ || toolSyncing_ || docks_->isRestoringState()) return;
+    if (toolSyncing_ || docks_->isRestoringState()) return;
     const auto Tab = active();
+    if (hosted_) {
+        auto* Outline = tools_.value("outline");
+        if (!Outline || property("hc.compactPreview").toBool()) return;
+        const auto* Video = Tab && !Tab->loading_ ? Tab->pane_->Video() : nullptr;
+        const bool Chapters = Video && Video->OutlineToggle() && Video->OutlineToggle()->isChecked();
+        const QScopedValueRollback Guard(toolSyncing_, true);
+        if (Chapters && Outline->isAutoHidden() && !Outline->isClosed()) {
+            if (docks_->setAutoHidden(Outline, false)) {
+                Outline->setProperty("hc.videoOutline", true);
+                if (auto* Area = Outline->dockArea()) {
+                    // 도크가 이미 선을 그린다. Qt의 0px 분할 핸들은 양쪽으로 잡는 범위를 유지한다.
+                    if (auto* Split = qobject_cast<QSplitter*>(Area->parentWidget()); Split && Split->count() == 2) {
+                        Split->setProperty("hc.videoPreviousHandle", Split->handleWidth());
+                        Split->setHandleWidth(0);
+                    }
+                    docks_->setAreaSize(Area, Qt::Horizontal, 256);
+                }
+            }
+        } else if (!Chapters && Outline->property("hc.videoOutline").toBool()) {
+            Outline->setProperty("hc.videoOutline", false);
+            if (auto* Area = Outline->dockArea()) {
+                if (auto* Split = qobject_cast<QSplitter*>(Area->parentWidget()); Split && Split->property("hc.videoPreviousHandle").isValid()) {
+                    Split->setHandleWidth(Split->property("hc.videoPreviousHandle").toInt());
+                    Split->setProperty("hc.videoPreviousHandle", {});
+                }
+            }
+            if (!Outline->isClosed() && !Outline->isFloating() && !Outline->isAutoHidden())
+                docks_->setAutoHidden(Outline, true, fm::dock::SideBarLocation::Left);
+        }
+        return;
+    }
     for (auto At = toolHosts_.cbegin(); At != toolHosts_.cend(); ++At) {
         const auto& Kind = At.key();
         const bool Available = toolAvailable(Kind);

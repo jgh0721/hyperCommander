@@ -88,9 +88,17 @@ namespace hc::settings
         bool newTab_ = true;
         QString id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
 
+        QString mediaFile_;
+
         bool Valid() const
         {
             if (QUuid(id_).isNull()) return false;
+            if (!mediaFile_.isEmpty()) {
+                const auto Path = QDir::fromNativeSeparators(mediaFile_);
+                return folder_.isEmpty() && cursor_.isEmpty() && page_.isEmpty() && newTab_
+                    && AbsoluteFolder(Path) && ChildName(Path.section('/', -1))
+                    && (!Path.startsWith("//") || Path.count('/') >= 4);
+            }
             if (folder_.isEmpty()) return cursor_.isEmpty() && newTab_
                 && (page_.isEmpty() || page_ == "fileIndex" || page_ == "theme" || page_ == "addPc");
             return page_.isEmpty() && (PeerFolder(folder_) || AbsoluteFolder(folder_)) && (cursor_.isEmpty() || ChildName(cursor_));
@@ -108,6 +116,11 @@ namespace hc::settings
         {
             QJsonObject Object{{"version",1},{"id",id_},{"paths",Paths()},{"show",true}};
             if (!page_.isEmpty()) Object["page"] = page_;
+            if (!mediaFile_.isEmpty()) {
+                // 기존 수신기가 모르는 필드를 무시하고 창만 연 뒤 성공을 반환하지 않게 한다.
+                Object["version"] = 2;
+                Object["mediaFile"] = mediaFile_;
+            }
             return QJsonDocument(Object).toJson(QJsonDocument::Compact) + '\n';
         }
 
@@ -116,11 +129,14 @@ namespace hc::settings
             if (Bytes.size() > 262144) return {};
             const auto Object = QJsonDocument::fromJson(Bytes).object();
             const auto Paths = Object["paths"].toArray();
-            if (Object["version"] != QJsonValue(1) || Object["show"] != QJsonValue(true)
+            const bool Media = Object.contains("mediaFile");
+            if (Media && (Object["mediaFile"].toString().isEmpty() || Object.contains("page"))) return {};
+            if (Object["version"] != QJsonValue(Media ? 2 : 1) || Object["show"] != QJsonValue(true)
                 || !Object["paths"].isArray() || Paths.size() > 1
                 || (Object.contains("page") && !Object["page"].isString())) return {};
             OpenRequest Request;
             Request.id_ = Object["id"].toString();
+            Request.mediaFile_ = Object["mediaFile"].toString();
             Request.page_ = Object["page"].toString();
             if (!Paths.isEmpty()) {
                 const auto Item = Paths.first().toObject();

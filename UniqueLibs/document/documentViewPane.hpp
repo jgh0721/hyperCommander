@@ -31,6 +31,7 @@ namespace hc::document
     struct RemoteDocument;
     struct RemoteSphinxProject;
     class EpubProcessView;
+    class VideoDocument;
     class MarkdownDocumentView;
     class RstDocumentView;
     class EpubSourceEditor;
@@ -80,9 +81,11 @@ namespace hc::document
         // 다른 문서에서 넘어온 위치: 줄( 1부터 )로 간다. 텍스트 계열 보기에서만 뜻이 있다.
         void GoToLine(int Line);
         bool IsEpub() const { return viewId_ == "epub"; }
-        bool IsProcessDocument() const { return UsesDocumentWebHelper() || IsEpub(); }
+        bool IsProcessDocument() const { return UsesDocumentWebHelper() || IsEpub() || IsVideo(); }
         bool UsesDocumentWebHelper() const { return hc::document::IsWebDocumentFormat(viewId_); }
         // SQLite 데이터베이스 작업 창(설계 261113). 저장 · 인쇄가 없고 문서 바이트를 읽지 않는다.
+        bool IsVideo() const { return viewId_ == "video"; }
+        VideoDocument* Video() const { return video_; }
         bool IsSqlite() const { return viewId_ == "sqlite"; }
         // 설정 › SQLite › 글꼴을 다시 읽는다(문서 창의 설정 반영).
         void ReloadSqlitePreferences();
@@ -308,6 +311,7 @@ namespace hc::document
         ImageReadingView* reading_ = nullptr;
         ImageFramePlayer* animation_ = nullptr;
         HwpOpenWindow* hwp_ = nullptr;
+        VideoDocument* video_ = nullptr;
         hc::sqlite::DocumentView* sqlite_ = nullptr;
         bool sqliteBroker_ = false;
         bool hwpFocusPending_ = false;

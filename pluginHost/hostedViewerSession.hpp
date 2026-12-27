@@ -17,7 +17,7 @@ namespace hc::plugins
         std::shared_ptr<storage::IWritableStorage> writer_;
         int flags_ = 0;
         viewer::ViewerPurpose purpose_ = viewer::ViewerPurpose::FullViewer;
-        QJsonObject textFont_;
+        QJsonObject textFont_, video_;
         bool compactPreview_ = false;
         bool followSelection_ = false;
         // How long the first document may stay without progress after the helper accepted it.
@@ -82,7 +82,7 @@ namespace hc::plugins
         storage::Result<std::uint64_t> SendDocument(QJsonObject Request);
         // 0: close plugin and inspect, 1: publish saved draft, 2: discard saved draft.
         storage::Result<std::uint64_t> CloseArchive(int Decision = 0);
-        struct DocumentInput { std::shared_ptr<storage::IContentSource> source_; std::shared_ptr<storage::IWritableStorage> writer_; };
+        struct DocumentInput { std::shared_ptr<storage::IContentSource> source_; std::shared_ptr<storage::IWritableStorage> writer_; QJsonObject video_; };
         storage::Result<std::uint64_t> OpenDocuments(std::vector<DocumentInput> Inputs, bool ReplacePrepared = false);
         // A built-in preview accepts another document at any time, also while its first one is still being
         // prepared: the started helper stays and only the input that is no longer wanted is given up.

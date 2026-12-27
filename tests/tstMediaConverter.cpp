@@ -9,6 +9,7 @@
 #include <QStringConverter>
 #include <QTableWidget>
 #include <QTabBar>
+#include <Windows.h>
 
 using namespace hc::media;
 namespace
@@ -59,6 +60,12 @@ class MediaTests final : public QObject
     {
         QString Error;
         QVERIFY2(LoadRuntime(Error), qPrintable(Error));
+        const auto Filter = GetModuleHandleW(L"avfilter-12.dll");
+        QVERIFY(Filter);
+        wchar_t Path[32768]{};
+        QVERIFY(GetModuleFileNameW(Filter, Path, DWORD(std::size(Path))));
+        QCOMPARE(QFileInfo(QString::fromWCharArray(Path)).canonicalFilePath(),
+            QFileInfo(QCoreApplication::applicationDirPath() + "/Libs/ffmpeg/avfilter-12.dll").canonicalFilePath());
         const auto Values = Encoders("aac");
         QVERIFY(std::any_of(Values.begin(), Values.end(), [](const auto &E) { return E.name_ == "aac"; }));
         QVERIFY(!Encoders("flac").empty());

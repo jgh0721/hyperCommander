@@ -68,13 +68,19 @@ namespace hc::document
                 if (Event->type() == QEvent::Polish)
                     if (auto* Widget = qobject_cast<QWidget*>(Object)) applyFont(Widget);
                 if (Event->type() == QEvent::Polish)
-                    if (auto* Widget = qobject_cast<QWidget*>(Object); Widget && Widget->style() != style_)
+                    if (auto* Widget = qobject_cast<QWidget*>(Object); Widget && Widget->style() != style_ && !ownsMenuStyle(Widget))
                         Widget->setStyle(style_);
                 return false;
             }
         private:
+            // 자막·오디오 메뉴는 행 높이와 마우스 영역을 맞추는 전용 스타일을 직접 소유한다.
+            static bool ownsMenuStyle(QWidget* Widget)
+            {
+                return qobject_cast<QMenu*>(Widget) && Widget->style()->parent() == Widget;
+            }
             void applyFont(QWidget* Widget)
             {
+                if (ownsMenuStyle(Widget)) return;
                 if (qobject_cast<QMenu*>(Widget) || qobject_cast<QMenuBar*>(Widget))
                     Widget->setFont(menuFont_);
                 else if (Widget->objectName() == "documentStatusBar")
@@ -84,7 +90,7 @@ namespace hc::document
             {
                 if (Object == this || Object == style_) return;
                 Object->installEventFilter(this);
-                if (auto* Widget = qobject_cast<QWidget*>(Object); Widget && Widget->style() != style_)
+                if (auto* Widget = qobject_cast<QWidget*>(Object); Widget && Widget->style() != style_ && !ownsMenuStyle(Widget))
                     Widget->setStyle(style_);
                 const auto Children = Object->children();
                 for (auto* Child : Children) watch(Child);
@@ -121,8 +127,9 @@ namespace hc::document
         auto Root = ReadRoot(Files[0]);
         if (Root.isEmpty()) Root = ReadRoot(Files[1]);
         if (Root.isEmpty()) return {};
-        // The product file is large; only these two sections reach the GUI thread.
-        return {{"appearance", Root["appearance"]}, {"general", Root["general"]}};
+        // 동영상 키도 같은 파일 변경 알림으로 이미 열린 창에 전달한다.
+        return {{"appearance", Root["appearance"]}, {"general", Root["general"]},
+            {"shortcuts", QJsonObject{{"videoView", Root["shortcuts"].toObject()["videoView"]}}}};
     }
     bool DocumentThemeAdapter::LoadProductTheme(const QString& Directory)
     {

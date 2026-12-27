@@ -26,6 +26,7 @@ struct ColumnView;
 class QtitanColumnAdapter;
 class QtViewerHost;
 class QtViewerSurface;
+namespace hc::video { class VideoPlayerWidget; class IVideoSession; }
 class ThumbnailModel;
 namespace fm::filelist { class ThumbnailView; }
 namespace hc::audio { class AudioSession; }
@@ -523,6 +524,12 @@ public:
     void                            SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
                                         std::shared_ptr<hc::storage::IWritableStorage> Writer = {});
     void                            SetInformation(const QString& Information);
+    hc::video::VideoPlayerWidget* SetVideo(hc::video::IVideoSession* Session, const QString& Name, qint64 Size, bool Network,
+        const hc::storage::EntrySnapshot* Entry = nullptr);
+    void SetVideoAway(bool Away);
+    void ToggleVideoFullscreen();
+    bool HasVideo() const { return video_ != nullptr; }
+    void ShowVideoProgress(const QString& Text, int Percent);
     void                            SetAudioInformation(hc::audio::AudioSession& Session, const hc::storage::EntrySnapshot& Entry, const QString& Path);
     bool                            RequestClose();
     bool                            IsPinned() const;
@@ -562,14 +569,20 @@ signals:
     // 문서 안에서 전체 화면 키 · 단독 전환 키를 눌렀다. Modified 는 Ctrl·Alt 를 함께 누르는 키다.
     void                            FullscreenKeyPressed();
     void                            SoloKeyPressed(bool Modified);
+    void                            ShowBothRequested();
     // 이름, 고침 표시, 형식, 키 입력 위치 가운데 하나가 바뀌었다.
     void                            Changed();
     void                            CloseRequested();
     void                            ReturnFocusRequested();
     void                            FollowSelectionRequested();
+    void VideoCancelled();
+    void VideoClosed();
+    void VideoViewerRequested();
 
 protected:
     void                            showEvent( QShowEvent* event ) override;
+    void resizeEvent(QResizeEvent* Event) override;
+    void paintEvent(QPaintEvent* Event) override;
     bool                            nativeEventFilter( const QByteArray& Type, void* Message, qintptr* Result ) override;
 
 private:
@@ -593,6 +606,12 @@ private:
     QWidget*                        information_ = nullptr;
     QObject*                        audioInformation_ = nullptr;
     QString                         informationText_;
+    hc::video::VideoPlayerWidget* video_ = nullptr;
+    QWidget* videoBar_ = nullptr;
+    QWidget* videoProgress_ = nullptr;
+    QString videoName_, videoSize_;
+    void closeVideo();
+    void updateVideoBar();
     QAction*                        returnAction_ = nullptr;
     QAction*                        followAction_ = nullptr;
     QAction*                        closeAction_ = nullptr;

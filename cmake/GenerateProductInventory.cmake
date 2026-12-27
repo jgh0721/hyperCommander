@@ -168,7 +168,10 @@ endif()
 foreach(REQUIRED IN ITEMS pdfium.dll Licenses/Scintilla/License.txt Licenses/Lexilla/License.txt Licenses/PDFium/LICENSE Licenses/waterColorStyle/LICENSE Licenses/lz4/LICENSE
         Licenses/libebur128/COPYING Licenses/libebur128/queue.h
         Licenses/lama-manga/LICENSE.txt Licenses/Lua/ThirdPartyNotices.txt Licenses/IsoImage/COPYING Licenses/SevenZip/License.txt
-        Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt)
+        Licenses/EverythingSDK2/License.txt Licenses/EverythingSDK3/License.txt Licenses/FFmpeg/LICENSE.html Licenses/FFmpeg/README.txt
+        Licenses/FFmpeg/qt-ffmpeg-build.json Libs/ffmpeg/avfilter-12.dll
+        Licenses/FFmpeg/licenses/libass.txt Licenses/FFmpeg/licenses/freetype.txt
+        Licenses/FFmpeg/licenses/harfbuzz.txt Licenses/FFmpeg/licenses/fribidi.txt)
     if(NOT REQUIRED IN_LIST FILES)
         message(FATAL_ERROR "Required runtime/license is absent: ${REQUIRED}")
     endif()
@@ -187,17 +190,17 @@ endif()
 if(NOT PLATFORM IN_LIST FILES)
     message(FATAL_ERROR "Windows platform plugin is missing")
 endif()
-# Audio preview: the FFmpeg backend and its preloaded libraries (Libs/ffmpeg, never ROOT).
+# Video playback, media conversion and audio preview: the FFmpeg backend and its preloaded libraries (Libs/ffmpeg, never ROOT).
 if(CONFIG STREQUAL "Debug")
     set(MULTIMEDIA "Libs/multimedia/ffmpegmediaplugind.dll")
 else()
     set(MULTIMEDIA "Libs/multimedia/ffmpegmediaplugin.dll")
 endif()
 set(FFMPEG_FILES ${FILES})
-list(FILTER FFMPEG_FILES INCLUDE REGEX "^Libs/ffmpeg/(avcodec|avformat|avutil|swresample|swscale)-[0-9]+\\.dll$")
+list(FILTER FFMPEG_FILES INCLUDE REGEX "^Libs/ffmpeg/(avcodec|avfilter|avformat|avutil|swresample|swscale)-[0-9]+\\.dll$")
 list(LENGTH FFMPEG_FILES FFMPEG_COUNT)
-if(NOT MULTIMEDIA IN_LIST FILES OR NOT FFMPEG_COUNT EQUAL 5)
-    message(FATAL_ERROR "Audio preview runtime is incomplete: ${MULTIMEDIA}, Libs/ffmpeg (${FFMPEG_COUNT}/5)")
+if(NOT MULTIMEDIA IN_LIST FILES OR NOT FFMPEG_COUNT EQUAL 6)
+    message(FATAL_ERROR "Media runtime is incomplete: ${MULTIMEDIA}, Libs/ffmpeg (${FFMPEG_COUNT}/6)")
 endif()
 # An explicit native pin selects the shared runtime; adjacent candidates never opt in.
 if(RHWP_SOURCE)

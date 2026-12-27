@@ -318,6 +318,40 @@ private slots:
         QCOMPARE(DocumentHandlerResolver::Resolve(Split, DocumentIntent::View, {{"a.txt"}, false, false}).reason_, std::string("document-provider-unsupported"));
         auto ReadOnly = Handler("read-only", {"*"}, false); ReadOnly.edit_ = true; QVERIFY(!DocumentHandlerResolver::Supports(ReadOnly, DocumentIntent::Edit, {"a.txt"}));
     }
+    void videoViewerFormatsAndPluginPreference() {
+        using hc::settings::Section;
+        QTemporaryDir Temp; QVERIFY(Temp.isValid());
+        hc::settings::Repository Settings(Temp.path());
+        hc::plugins::PluginViewerOptions Options;
+        Options.binaryPath_ = Options.executable_ = QCoreApplication::applicationFilePath();
+        Options.approval_.approved_ = true;
+        const auto External = BuildPluginViewerTarget("video.wlx64", Options, {"mkv"});
+        const auto Catalog = [&] { return BuildDocumentHandlerCatalog(Settings, QCoreApplication::applicationDirPath(), {External}); };
+        const auto Default = Catalog();
+        const auto* Builtin = Default.registry_.Find("builtin.hyperviewer");
+        QVERIFY(Builtin);
+        for (const auto* Name : {"clip.MP4", "clip.mkv", "clip.webm", "clip.ts", "clip.vob", "clip.rmvb"})
+            QVERIFY(DocumentHandlerResolver::Supports(*Builtin, DocumentIntent::View, {Name}));
+
+        auto Plugins = Settings.Read(Section::Plugins).toObject();
+        const QJsonObject Rule{{"version", 1}, {"enabled", true}, {"mode", "excludeExtensions"}, {"extensions", QJsonArray{"MKV"}}};
+        Plugins["builtin"] = QJsonObject{{"builtin.hyperviewer", QJsonObject{{"application", Rule}}}};
+        QVERIFY(Settings.Put(Section::Plugins, Plugins));
+        const auto Preferred = Catalog();
+        QCOMPARE(DocumentHandlerResolver::Resolve(Preferred.registry_, DocumentIntent::View, {{"clip.mkv"}}, Preferred.defaultView_).candidates_,
+            std::vector<std::string>{External.descriptor_.stableId_});
+
+        auto General = Settings.Read(Section::General).toObject();
+        auto Video = General["videoPlayer"].toObject();
+        Video["extensions"] = "mkv,custom"; General["videoPlayer"] = Video;
+        QVERIFY(Settings.Put(Section::General, General));
+        const auto Custom = Catalog();
+        Builtin = Custom.registry_.Find("builtin.hyperviewer");
+        QVERIFY(Builtin);
+        QVERIFY(!DocumentHandlerResolver::Supports(*Builtin, DocumentIntent::View, {"clip.mp4"}));
+        QVERIFY(DocumentHandlerResolver::Supports(*Builtin, DocumentIntent::View, {"clip.CUSTOM"}));
+        QVERIFY(DocumentHandlerResolver::Supports(*Builtin, DocumentIntent::View, {"source.ts"}));
+    }
     void registeredViewerFormatsAndContentText() {
         QTemporaryDir Temp; QVERIFY(Temp.isValid()); hc::settings::Repository Settings(Temp.path());
         hc::plugins::PluginViewerOptions Options; Options.binaryPath_ = QCoreApplication::applicationFilePath();

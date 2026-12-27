@@ -96,6 +96,7 @@ int main(int Argc, char** Argv)
     Parser.addOption(QCommandLineOption("office-edit-copy", "Edit a copy of an Office document"));
     Parser.addOption(QCommandLineOption("rhwp-edit", "Edit one HWP/HWPX document"));
     Parser.addOption(QCommandLineOption("rhwp-edit-copy", "Edit a provider copy with Save As only"));
+    Parser.addOption(QCommandLineOption("video-view", "Return a playing video from PIP", "position-ms"));
     Parser.addOption(QCommandLineOption("rhwp-view", "Open one HWP/HWPX in the isolated read-only viewer"));
     Parser.addOption(QCommandLineOption("epub-edit", "Open one DRM-free EPUB in edit mode"));
     Parser.addOption(QCommandLineOption("new-epub", "Create a new EPUB (dialog) and open it in edit mode"));
@@ -127,6 +128,22 @@ int main(int Argc, char** Argv)
     }
     if (Parser.isSet("verify-epub-runtime")) return VerifyEpubRuntime(QFileInfo(Parser.value("verify-epub-runtime")).absoluteFilePath());
     if (Parser.isSet("verify-runtime")) { hc::fonts::RegisterBundledFonts(); return VerifyDocumentRuntime(); }
+    if (Parser.isSet("video-view")) {
+        bool Valid = false;
+        const auto Position = Parser.value("video-view").toLongLong(&Valid);
+        const auto Files = Parser.positionalArguments();
+        // --video-view 위치 PIP키 -- 파일경로
+        if (!Valid || Position < 0 || Files.size() != 2 || Files.first().isEmpty()
+            || !QFileInfo(Files.last()).isAbsolute()) return 10;
+        Workspace Window(hc::defaults::edit::RecoveryDirectory(Config.directory_), true);
+        QObject::connect(&Window, &Workspace::StateChanged, &Window, [&Window] {
+            if (Window.Snapshot()["closeRequested"].toBool()) Window.close();
+        });
+        Window.show();
+        Window.Handle({{"action", "open"}, {"path", Files.last()},
+            {"readPrefix", QJsonObject{{"video", QJsonObject{{"takePip", Position}, {"pipKey", Files.first()}}}}}});
+        return App.exec();
+    }
     const bool OfficeView = Parser.isSet("office-view");
     const bool ViewWebDocument = OfficeView || Parser.isSet("rhwp-view");
     if (OfficeView && Parser.isSet("rhwp-view")) return 10;

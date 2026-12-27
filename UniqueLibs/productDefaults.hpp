@@ -5,6 +5,8 @@
 #include "comic/comicCommands.hpp"
 #include "recycle/recycleCommands.hpp"
 #include "tag/tagCommands.hpp"
+#include "video/videoCommands.hpp"
+#include "commonLibs/document/documentFormatSupport.hpp"
 
 // 제품 기본값의 편집 지점. 이 헤더를 고친 뒤 다시 빌드하면 새 설치에 적용된다.
 // settings.json에 저장된 값(빈 배열·단축키 해제 포함)은 기본값보다 우선한다.
@@ -764,6 +766,8 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
         Result.append({QObject::tr("만화 정보"),QLatin1String(C.id_),Qt::Key_unknown,hc::comic::CommandLabel(C)});
     for (const auto& C : hc::recycle::Commands)
         Result.append({QObject::tr("휴지통"),QLatin1String(C.id_),Qt::Key_unknown,hc::recycle::CommandLabel(C)});
+    for (const auto& C : hc::video::ShortcutDefaults)
+        Result.append({QObject::tr("동영상"), QLatin1String(C.id_), Qt::Key_unknown, QCoreApplication::translate("VideoCommands", C.label_)});
     for (const auto& C : hc::tag::TagKeys)
         Result.append({QObject::tr("태그 보기"),QLatin1String(C.id_),C.shortcut_,QCoreApplication::translate("TagCommands",C.label_)});
     return Result;
@@ -1096,6 +1100,12 @@ namespace hc::defaults
     inline QList<QPair<QKeyCombination, QString>> ScopeShortcutDefaults( const QString& Scope )
     {
         using K = QKeyCombination;
+        if (Scope == "videoView") {
+            QList<QPair<QKeyCombination, QString>> Keys;
+            for (const auto& Command : hc::video::ShortcutDefaults)
+                Keys.append({Command.key_, QString::fromLatin1(Command.id_)});
+            return Keys;
+        }
         if (Scope == "tagView")
             return {
                 {Qt::Key_F2,"hc.tagView.edit"},
@@ -1663,6 +1673,20 @@ namespace hc::defaults
                  { "animateNowPlaying",       true },
                  { "materializeLimitMiB",     1024 } };
     }
+    inline QJsonObject VideoPlayer()
+    {
+        QStringList Extensions;
+        for (const auto Extension : hc::document::VideoDocumentExtensions)
+            Extensions.append(QString::fromLatin1(Extension.data(), qsizetype(Extension.size())));
+        return { {"quickAction", "still"}, {"posterPercent", 10}, {"viewerStart", "play"}, {"atEnd", "stop"},
+                 {"stepSeconds", 5}, {"hardwareDecoding", "auto"}, {"resume", true}, {"pauseAudioPreview", true},
+                 {"subtitleLanguages", "ko,en"}, {"audioLanguage", ""}, {"audioDevice", ""}, {"autoSubtitle", true},
+                 {"pipOnExit", "close"}, {"pipSize", "normal"}, {"pipCorner", "bottomRight"},
+                 {"pipTopmost", true}, {"pipSnap", true}, {"pipOnMinimize", false},
+                 {"subtitle", QJsonObject{{"font", "맑은 고딕"}, {"bold", true}, {"size", 100}, {"bottom", 6},
+                     {"outline", 2}, {"color", "#FFFFFF"}, {"background", "#00000000"}, {"encoding", "auto"}, {"assNative", true}}},
+                 {"volume", 70}, {"muted", false}, {"extensions", Extensions.join(',')}, {"materializeLimitMiB", 1024} };
+    }
     inline QJsonObject MigrateAudioPreview(QJsonObject Audio)
     {
         const auto Version = Audio.value("version").toInt(1);
@@ -1747,6 +1771,7 @@ namespace hc::defaults
                  { "solo",                    Solo() },
                  { "thumbnails",              Thumbnails() },
                  { "audioPreview",            AudioPreview() },
+                 { "videoPlayer",             VideoPlayer() },
                  { "functionBars",            FunctionBars() },
                  { "processService",          ProcessService() },
                  // 한 번만 적용하는 사용자 메뉴 파일 이관 표식

@@ -22,6 +22,7 @@ namespace hc::document
         std::optional<remote::Ticket> open_;
         std::shared_ptr<remote::ViewRanges> ranges_;
         std::shared_ptr<QTemporaryFile> local_;
+        QJsonObject videoSettings_;
         mutable std::shared_ptr<PeerCopy> peerCopy_, pendingCopy_;
         storage::EntrySnapshot entry_;
         qint64 observed_ = 0;
