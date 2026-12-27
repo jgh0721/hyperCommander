@@ -16044,10 +16044,15 @@ private slots:
                 if (!qEnvironmentVariableIsEmpty("HC_UI_ARTIFACT_DIR"))
                     QVERIFY(System->grab().save(QDir(qEnvironmentVariable("HC_UI_ARTIFACT_DIR")).filePath("system-processes-wide.png")));
                 QVERIFY(Wide);
-                // 글자 열은 처음 정한 비율(이름 260 : 사용자 140 : 설명 260)을 지킨다. 전에는 사용자 열이 설명 열만큼 넓어졌다.
+                // 글자 열은 처음 정한 비율(이름 264 : 사용자 136 : 설명 248)로 줄고, 자리가 남으면 설명 열만 늘어난다.
+                // 전에는 사용자 열이 설명 열만큼 넓어졌다. 사용자 열은 머리글이 잘리지 않는 너비 아래로는 줄지 않는다.
                 auto* User = ColumnOf(ProcessTreeModel::User); auto* Description = ColumnOf(ProcessTreeModel::Description); QVERIFY(User && Description);
-                QVERIFY2(Description->width() > User->width() * 3 / 2, qPrintable(QString("%1 vs %2").arg(Description->width()).arg(User->width())));
-                QVERIFY2(qAbs(Name->width() - Description->width()) <= 2, qPrintable(QString("%1 vs %2").arg(Name->width()).arg(Description->width())));
+                const auto Shown = QString("%1 / %2 / %3").arg(Name->width()).arg(User->width()).arg(Description->width());
+                if (Name->width() >= 264) QVERIFY2(Name->width() == 264 && User->width() <= 136 && Description->width() >= 248, qPrintable(Shown));
+                else {
+                    QVERIFY2(qAbs(Name->width() * 248 / 264 - Description->width()) <= 2, qPrintable(Shown));
+                    QVERIFY2(User->width() <= std::max(User->minWidth() + 24, Description->width() * 136 / 248 + 2), qPrintable(Shown));
+                }
             }
         }
         // 숫자 열 머리글(정렬 표시 포함)이 잘리지 않는다: 이전에는 'CPU'가 'C...'로 보였다.
@@ -16704,7 +16709,7 @@ private slots:
         QTest::mouseClick(Tabs, Qt::MiddleButton, Qt::NoModifier, Tabs->tabRect(0).center());
         QCOMPARE(Left->CaptureWorkspace().tabs_.size(), 1); QCOMPARE(Left->CaptureWorkspace().tabs_[0].id_, A.id_);
         auto* CommandLine = main_->findChild<fm::ui::CommandLine*>("hc.commandLine"); QVERIFY(CommandLine);
-        Left->sig_NotifyPanelActivated(); QVERIFY(CommandLine->prompt().contains("A")); QVERIFY(main_->windowTitle().contains(PathA));
+        Left->sig_NotifyPanelActivated(); QVERIFY(CommandLine->prompt().contains("A")); QCOMPARE(main_->windowTitle(), Tabs->tabText(0) + QStringLiteral(" — HyperCommander"));
         CommandLine->lineEdit()->setText("echo r2>r2-command.txt"); QTest::keyClick(CommandLine->lineEdit(), Qt::Key_Return);
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(Dir.filePath("A/r2-command.txt")), 10000);
         QTRY_VERIFY(CommandLine->lineEdit()->isEnabled());
@@ -18210,7 +18215,10 @@ private slots:
                     QVERIFY2(InPreviewProcess("HyperEpubWeb.exe"), qPrintable("duplicate EPUB entry: " + Describe()));
                 }
             }
-            if (Name == "note.md" || Name == "note.rst") {
+            // Without a reST runtime (a machine that never prepared it) the preview process does not start.
+            const bool NoRst = Name == "note.rst" && !Record()["view"].toObject()["rst"].toObject()["environmentReady"].toBool();
+            if (NoRst) qInfo() << "note.rst: reST environment not ready, source switching skipped";
+            else if (Name == "note.md" || Name == "note.rst") {
                 // Tab entered the rendered preview (a helper process). Alt+O there switches to the source, which belongs to
                 // the plugin host: the keyboard must follow it, not stay in the hidden preview.
                 const auto View = [&] { return Record()["view"].toObject(); };
@@ -18226,7 +18234,7 @@ private slots:
                     QTRY_VERIFY_WITH_TIMEOUT(!View()["canUndo"].toBool() && !Record()["dirty"].toBool(), 5000);
                 }
                 QVERIFY(Press({VK_MENU, 'O'}));
-                QTRY_VERIFY2_WITH_TIMEOUT(View()[Kind].toObject()["mode"].toString()=="preview" && InPreviewProcess(Name.endsWith(".rst")?"hc-rst-preview.exe":"hc-markdown-render.exe"),qPrintable("return to preview: "+Describe()),10000);
+                QTRY_VERIFY2_WITH_TIMEOUT(View()[Kind].toObject()["mode"].toString()=="preview" && InPreviewProcess(Name.endsWith(".rst")?"hc-rst-preview.exe":"hc-markdown-render.exe"),qPrintable("return to preview: "+QString::fromUtf8(QJsonDocument(View()[Kind].toObject()).toJson(QJsonDocument::Compact).left(1500))+Describe()),10000);
                 if (Name == "note.md")
                     QTRY_VERIFY_WITH_TIMEOUT(hc::tests::MarkdownRendered(View()["markdown"].toObject()), 15000);
                 }
@@ -18260,7 +18268,9 @@ private slots:
                 QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
                 QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " return key: " + Describe()), 5000);
             }
-            QVERIFY(Dispatch("hc.viewer.close", Index)); QTRY_VERIFY_WITH_TIMEOUT(Quick.isNull(), 15000);
+            QVERIFY(Dispatch("hc.viewer.close", Index));
+            QTRY_VERIFY2_WITH_TIMEOUT(Quick.isNull(), qPrintable(Name + " did not close: " + Describe().left(200) + " "
+                + QString::fromUtf8(QJsonDocument(Native->Details().documentState_).toJson(QJsonDocument::Compact).left(3000))), 15000);
             QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " after close: " + Describe()), 5000);
         }
     }

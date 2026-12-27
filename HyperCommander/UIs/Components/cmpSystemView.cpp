@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "cmpSystemView.hpp"
-#include "detailClose.hpp"
+#include "choiceButton.hpp"
+#include "detailParts.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
@@ -31,7 +32,9 @@
 #include <QtitanGrid.h>
 #include "UniqueLibs/qtitanColumnAlignment.hpp"
 #include <fmstyle/ThemeManager.h>
+#include <fmwidgets/Button.h>
 #include <fmwidgets/FlowLayout.h>
+#include <fmwidgets/Label.h>
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/Tag.h>
 
@@ -48,7 +51,6 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTabWidget>
-#include <QToolButton>
 #include <QTreeWidget>
 
 #include <limits>
@@ -84,7 +86,7 @@ int HeaderChrome( const QWidget* Grid )
 class Sparkline final : public QWidget
 {
 public:
-    Sparkline( const QString& Title, QWidget* Parent ) : QWidget( Parent ), title_( Title ) { setMinimumHeight( 64 ); }
+    Sparkline( const QString& Title, QWidget* Parent ) : QWidget( Parent ), title_( Title ) { setFixedHeight( 72 ); }
     void SetValues( const QVector<float>& Values, const QString& Current, const QColor& Color )
     {
         values_ = Values;
@@ -99,13 +101,19 @@ protected:
         QPainter Painter( this );
         const auto& Colors = fm::style::ThemeManager::instance().colors();
         const QRect Header( 0, 0, width(), fontMetrics().height() + 2 );
-        Painter.setPen( Colors[fm::style::Token::Fg2] );
+        Painter.setPen( Colors[fm::style::Token::Fg] );
         Painter.drawText( Header, Qt::AlignLeft | Qt::AlignVCenter, title_ );
+        Painter.save();
+        auto Strong = font();
+        Strong.setBold( true );
+        Painter.setFont( Strong );
         Painter.drawText( Header, Qt::AlignRight | Qt::AlignVCenter, current_ );
-        const QRect Plot = rect().adjusted( 0, Header.height() + 2, -1, -1 );
-        Painter.fillRect( Plot, Colors[fm::style::Token::Alt] );
+        Painter.restore();
+        // 틀 없이 위아래 줄만 긋는다.
+        const QRect Plot = rect().adjusted( 0, Header.height() + 8, -1, -1 );
         Painter.setPen( Colors[fm::style::Token::Line] );
-        Painter.drawRect( Plot );
+        Painter.drawLine( Plot.topLeft(), Plot.topRight() );
+        Painter.drawLine( Plot.bottomLeft(), Plot.bottomRight() );
         if( values_.size() < 2 )
             return;
         float Maximum = 0;
@@ -120,15 +128,8 @@ protected:
             const double Y = Plot.bottom() - 1 - ( Plot.height() - 4 ) * double( values_[Index] / Maximum );
             Index == 0 ? Line.moveTo( X, Y ) : Line.lineTo( X, Y );
         }
-        auto Area = Line;
-        Area.lineTo( Line.currentPosition().x(), Plot.bottom() );
-        Area.lineTo( Plot.left() + 1, Plot.bottom() );
-        Area.closeSubpath();
         Painter.setRenderHint( QPainter::Antialiasing );
-        auto Fill = color_;
-        Fill.setAlphaF( 0.18 );
-        Painter.fillPath( Area, Fill );
-        Painter.setPen( QPen( color_, 1.4 ) );
+        Painter.setPen( QPen( color_, 1.5 ) );
         Painter.drawPath( Line );
     }
 
@@ -148,7 +149,7 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
     viewMode_ = VM_SYSTEM;
     setObjectName( kind_ == Kind::Processes ? "hc.system.processView" : "hc.system.serviceView" );
     auto* Layout = new QVBoxLayout( this );
-    Layout->setContentsMargins( 0, 6, 0, 0 );
+    Layout->setContentsMargins( 0, 2, 0, 0 );
     Layout->setSpacing( 4 );
     auto* Bar = new QWidget( this );
     Bar->setObjectName( "hc.system.bar" );
@@ -159,24 +160,27 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
     noticeRow_ = new QWidget( this );
     noticeRow_->setObjectName( "hc.system.notice" );
     auto* NoticeLayout = new QHBoxLayout( noticeRow_ );
-    NoticeLayout->setContentsMargins( 6, 2, 6, 2 );
-    notice_ = new QLabel( noticeRow_ );
+    NoticeLayout->setContentsMargins( 8, 2, 8, 0 );
+    NoticeLayout->setSpacing( 8 );
+    notice_ = new fm::ui::Label( {}, fm::ui::Label::Meta, noticeRow_ );
     notice_->setWordWrap( true );
     notice_->setTextFormat( Qt::PlainText );
-    auto* Helper = new QPushButton( tr( "관리자 도우미 미리 시작" ), noticeRow_ );
+    auto* Helper = new fm::ui::Button( noticeRow_ );
+    Helper->setCompact( true );
     Helper->setObjectName( "hc.system.startHelper" );
     hc::sys::BindAdminButton( Helper );
     connect( &hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigStateChanged, this, &CSystemView::updateNotice );
     NoticeLayout->addWidget( notice_, 1 );
     NoticeLayout->addWidget( Helper );
     Layout->addWidget( noticeRow_ );
+    hc::ui::UseToolFont( noticeRow_ );
 
     if( kind_ == Kind::Processes )
     {
         searchRow_ = new QWidget( this );
         searchRow_->setObjectName( "hc.system.searchRow" );
         auto* Search = new QHBoxLayout( searchRow_ );
-        Search->setContentsMargins( 6, 0, 6, 0 );
+        Search->setContentsMargins( 8, 0, 8, 0 );
         searchStatus_ = new QLabel( searchRow_ );
         searchScope_ = new QComboBox( searchRow_ );
         searchScope_->setObjectName( "hc.system.searchScope" );
@@ -392,9 +396,9 @@ void CSystemView::CloseView()
 void CSystemView::buildProcessBar( QWidget* Bar )
 {
     auto* Layout = new QHBoxLayout( Bar );
-    Layout->setContentsMargins( 6, 0, 6, 0 );
-    Layout->setSpacing( 6 );
-    summary_ = new QLabel( Bar );
+    Layout->setContentsMargins( 8, 2, 8, 2 );
+    Layout->setSpacing( 8 );
+    summary_ = new fm::ui::Label( {}, fm::ui::Label::Meta, Bar );
     summary_->setObjectName( "hc.system.summary" );
     summary_->setTextFormat( Qt::PlainText );
     mode_ = new fm::ui::SegmentedControl( { tr( "트리" ), tr( "목록" ) }, Bar );
@@ -408,31 +412,34 @@ void CSystemView::buildProcessBar( QWidget* Bar )
     autoFlatTag_->setCompact( true );
     autoFlatTag_->setToolTip( tr( "숫자 열로 정렬하는 동안 목록으로 보입니다. 다른 열로 정렬하거나 [트리]를 누르면 트리로 돌아갑니다." ) );
     autoFlatTag_->hide();
-    interval_ = new QComboBox( Bar );
+    interval_ = new hc::ui::CChoiceButton( Bar );
     interval_->setObjectName( "hc.system.interval" );
     for( const int Ms : { 500, 1000, 2000, 5000 } )
         interval_->addItem( Ms < 1000 ? tr( "%1초" ).arg( Ms / 1000.0 ) : tr( "%1초" ).arg( Ms / 1000 ), Ms );
     interval_->setCurrentIndex( std::max( 0, interval_->findData( settings_.refreshMs ) ) );
     interval_->setToolTip( tr( "갱신 주기 · 설정 → 프로세스 · 서비스에서 기본값을 바꿉니다." ) );
-    connect( interval_, &QComboBox::currentIndexChanged, this, [this] { timer_.setInterval( interval_->currentData().toInt() ); } );
-    pause_ = new QToolButton( Bar );
+    interval_->setAccessibleName( tr( "갱신 주기" ) );
+    interval_->changed_ = [this]( int ) { timer_.setInterval( interval_->currentData().toInt() ); };
+    pause_ = new fm::ui::Button( Bar );
+    pause_->setCompact( true );
     pause_->setObjectName( "hc.system.pause" );
     pause_->setText( tr( "일시 정지" ) );
     pause_->setCheckable( true );
     pause_->setToolTip( tr( "갱신 일시 정지·재개 (Pause)" ) );
-    connect( pause_, &QToolButton::toggled, this, [this]( bool Checked ) { if( Checked != paused_ ) TogglePause(); } );
+    connect( pause_, &QAbstractButton::toggled, this, [this]( bool Checked ) { if( Checked != paused_ ) TogglePause(); } );
     Layout->addWidget( summary_, 1 );
     Layout->addWidget( autoFlatTag_ );
     Layout->addWidget( mode_ );
     Layout->addWidget( interval_ );
     Layout->addWidget( pause_ );
+    hc::ui::UseToolFont( Bar );
 }
 
 void CSystemView::buildServiceBar( QWidget* Bar )
 {
     auto* Layout = new QHBoxLayout( Bar );
-    Layout->setContentsMargins( 6, 0, 6, 0 );
-    Layout->setSpacing( 6 );
+    Layout->setContentsMargins( 8, 2, 8, 2 );
+    Layout->setSpacing( 8 );
     stateFilter_ = new fm::ui::SegmentedControl( { tr( "전체" ), tr( "실행 중" ), tr( "중지됨" ), tr( "오류 중지" ), tr( "사용 안 함" ) }, Bar );
     stateFilter_->setObjectName( "hc.system.stateFilter" );
     stateFilter_->setSegmentSize( fm::ui::SegmentedControl::Compact );
@@ -443,23 +450,27 @@ void CSystemView::buildServiceBar( QWidget* Bar )
         serviceProxy_->SetFilter( ServiceListModel::Filter( std::clamp( Index, 0, 4 ) ) );
         updateBar();
     } );
-    drivers_ = new QCheckBox( tr( "드라이버" ), Bar );
+    drivers_ = new fm::ui::Button( tr( "드라이버" ), Bar );
+    drivers_->setCompact( true );
+    drivers_->setCheckable( true );
     drivers_->setObjectName( "hc.system.drivers" );
     drivers_->setToolTip( tr( "커널·파일 시스템 드라이버를 함께 표시합니다." ) );
-    connect( drivers_, &QCheckBox::toggled, this, [this]( bool Checked ) { SetIncludeDrivers( Checked ); } );
-    summary_ = new QLabel( Bar );
+    connect( drivers_, &QAbstractButton::toggled, this, [this]( bool Checked ) { SetIncludeDrivers( Checked ); } );
+    summary_ = new fm::ui::Label( {}, fm::ui::Label::Meta, Bar );
     summary_->setObjectName( "hc.system.summary" );
+    // 거르기는 왼쪽에, 누르면 일이 벌어지는 단추는 오른쪽에 모은다.
     Layout->addWidget( stateFilter_ );
-    Layout->addWidget( drivers_ );
     Layout->addWidget( summary_, 1 );
+    Layout->addWidget( drivers_ );
     for( const auto& [Id, Label] : { std::pair{ "hc.service.start", tr( "시작" ) }, std::pair{ "hc.service.stop", tr( "중지" ) }, std::pair{ "hc.service.restart", tr( "다시 시작" ) } } )
     {
-        auto* Button = new QToolButton( Bar );
+        auto* Button = new fm::ui::Button( Label, Bar );
+        Button->setCompact( true );
         Button->setObjectName( QString( "hc.system.button." ) + Id );
-        Button->setText( Label );
-        connect( Button, &QToolButton::clicked, this, [Id = QString( Id )] { if( auto* B = Bridge() ) B->ExecuteCommand( Id ); } );
+        connect( Button, &QAbstractButton::clicked, this, [Id = QString( Id )] { if( auto* B = Bridge() ) B->ExecuteCommand( Id ); } );
         Layout->addWidget( Button );
     }
+    hc::ui::UseToolFont( Bar );
 }
 
 void CSystemView::configureGrid()
@@ -475,7 +486,7 @@ void CSystemView::configureGrid()
     Options.setGridLines( Qtitan::LinesNone );
     Options.setModelDecoration( true );
     Options.setRowAutoHeight( false );
-    applyRowHeight();
+    fitListRows( view_ );
     Options.setFocusFrameEnabled( false );
     Options.setShowFocusDecoration( true );
     Options.setKeepFocusedRow( true );
@@ -486,8 +497,6 @@ void CSystemView::configureGrid()
     Options.setShowWaitCursor( false );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     Options.setBackgroundColor( Colors[fm::style::Token::Surface] );
-    Options.setSelectedBackgroundColor( Colors[fm::style::Token::Sel] );
-    Options.setRowFocusColor( Colors[fm::style::Token::InvCur] );
     // 파일 패널처럼 왼쪽 세로 머리글(빠른 열 구성·행 선택 칸)을 두지 않는다.
     view_->tableOptions().setColumnsQuickCustomization( false );
     view_->tableOptions().setColumnsQuickMenuVisible( false );
@@ -497,27 +506,32 @@ void CSystemView::configureGrid()
     // 파일 목록과 같은 커서·표시 방식. 커서가 움직여도(거르기·정렬) 찾기 상자의 키보드 포커스를 빼앗지 않는다
     // (Qtitan HC-QTN-011은 파일 관리자 방식에서만 외부 포커스를 지킨다). 표시는 Space·Insert·Ctrl+클릭.
     view_->setFileManagerMode( true );
-    applyCursorColors();
+    useFileRowFocus( view_ );
     for( const auto& Action : view_->actions() )
     {
         ( void )Action->disconnect();
         Action->setShortcut( {} );
     }
-    struct Spec { int column; int width; bool visible; };
+    // narrow 는 양쪽 보기처럼 좁은 자리에서 숫자 열이 쓰는 너비다(0 = width 와 같다).
+    // wide 열은 다른 열을 줄이지 않고도 들어갈 때만 앞에서부터 차례로 보인다(fitColumns).
+    enum Show { Always, Wide, Never };
+    struct Spec { int column; int width; Show show; int narrow = 0; };
     QVector<Spec> Specs;
     const int Role = kind_ == Kind::Processes ? int( ProcessTreeModel::SortRole ) : int( ServiceListModel::SortRole );
     const auto* Model = kind_ == Kind::Processes ? static_cast<QAbstractItemModel*>( processes_ ) : static_cast<QAbstractItemModel*>( services_ );
     if( kind_ == Kind::Processes )
-        Specs = { { ProcessTreeModel::Name, 260, true },       { ProcessTreeModel::Pid, 64, true },          { ProcessTreeModel::Cpu, 60, true },
-                  { ProcessTreeModel::PrivateBytes, 92, true }, { ProcessTreeModel::WorkingSet, 92, true },   { ProcessTreeModel::User, 140, true },
-                  { ProcessTreeModel::Description, 260, true }, { ProcessTreeModel::Company, 170, false },    { ProcessTreeModel::Threads, 64, false },
-                  { ProcessTreeModel::Handles, 72, false },     { ProcessTreeModel::Session, 56, false },     { ProcessTreeModel::Priority, 84, false },
-                  { ProcessTreeModel::Integrity, 72, false },   { ProcessTreeModel::CommandLine, 320, false }, { ProcessTreeModel::ImagePath, 300, false },
-                  { ProcessTreeModel::Io, 90, false } };
+        Specs = { { ProcessTreeModel::Name, 264, Always },              { ProcessTreeModel::Pid, 72, Always, 64 },
+                  { ProcessTreeModel::Cpu, 72, Always, 60 },            { ProcessTreeModel::PrivateBytes, 112, Always, 92 },
+                  { ProcessTreeModel::WorkingSet, 112, Always, 92 },    { ProcessTreeModel::User, 136, Always },
+                  { ProcessTreeModel::Description, 248, Always },       { ProcessTreeModel::Company, 184, Wide },
+                  { ProcessTreeModel::Threads, 72, Wide, 64 },          { ProcessTreeModel::Handles, 80, Wide, 72 },
+                  { ProcessTreeModel::Session, 56, Never },             { ProcessTreeModel::Priority, 84, Never },
+                  { ProcessTreeModel::Integrity, 80, Wide },            { ProcessTreeModel::CommandLine, 320, Wide },
+                  { ProcessTreeModel::ImagePath, 300, Never },          { ProcessTreeModel::Io, 90, Never } };
     else
-        Specs = { { ServiceListModel::Name, 170, true },     { ServiceListModel::DisplayName, 250, true }, { ServiceListModel::State, 140, true },
-                  { ServiceListModel::StartType, 150, true }, { ServiceListModel::Account, 130, true },     { ServiceListModel::Pid, 64, true },
-                  { ServiceListModel::Description, 320, true }, { ServiceListModel::Type, 200, false },    { ServiceListModel::ImagePath, 320, false } };
+        Specs = { { ServiceListModel::Name, 192, Always },      { ServiceListModel::DisplayName, 296, Always }, { ServiceListModel::State, 88, Always },
+                  { ServiceListModel::StartType, 144, Always }, { ServiceListModel::Account, 128, Always },     { ServiceListModel::Pid, 64, Always },
+                  { ServiceListModel::Description, 320, Always }, { ServiceListModel::Type, 200, Never },       { ServiceListModel::ImagePath, 360, Wide } };
     const QFontMetrics Metrics( grid_->font() );
     const int Chrome = HeaderChrome( grid_ );
     for( const auto& Item : Specs )
@@ -528,11 +542,15 @@ void CSystemView::configureGrid()
         // 머리글 글자와 정렬 표시가 잘리지 않는 너비
         const int HeaderWidth = Metrics.horizontalAdvance( Caption ) + Chrome;
         Column->setMinWidth( Numeric ? HeaderWidth : std::max( HeaderWidth, 72 ) );
-        Column->setWidth( std::max( Item.width, HeaderWidth ) );
+        const int Narrow = std::max( Item.narrow ? Item.narrow : Item.width, HeaderWidth );
+        Column->setWidth( Narrow );
         // 열이 패널 너비를 채운다. 숫자 열은 정한 너비를 지키고, 글자 열이 남는 너비를 이 비율로 나눈다(fitColumns).
-        if( !Numeric )
+        if( Numeric )
+            numericWidths_.insert( Item.column, { Narrow, std::max( Item.width, HeaderWidth ) } );
+        else
             preferredWidths_.insert( Item.column, Item.width );
-        Column->setVisible( Item.visible );
+        if( Item.show == Wide ) wideColumns_.append( Item.column );
+        Column->setVisible( Item.show == Always );
         hc::ui::SetColumnAlignment( Column, ( Numeric ? Qt::AlignRight : Qt::AlignLeft ) | Qt::AlignVCenter );
         Column->dataBinding()->setSortRole( Qt::ItemDataRole( Role ) );
     }
@@ -542,44 +560,12 @@ void CSystemView::configureGrid()
     view_->endUpdate();
 }
 
-// 행 높이는 파일 목록과 같은 '행 밀도' 설정(설정 › 일반 · 모양)과 목록 글꼴 크기로 정한다(Carbon 결정 6, 보통 = 30).
-// 이 목록은 화면 글꼴(맑은 고딕)로 그리므로 그 글꼴이 더 크면 글꼴 높이 + 4 가 이긴다.
-void CSystemView::applyRowHeight()
-{
-    auto Appearance = hc::ui::ReadFilePanelSettings(
-        hc::settings::AppSettings().Read( hc::settings::Section::General ).toObject().value( "filePanel" ).toObject() ).appearance_;
-    const auto ListFont = TyStColorSchemeMgr::GetInstance()->Current().FileList_Font;
-    // 파일 목록(CGridView::applyPresentation)과 같은 계산: 픽셀 크기, 없으면 포인트 크기를 화면 DPI로 바꾼다.
-    Appearance.fontPx = QFontMetrics( ListFont ).height() > 0
-        ? ( ListFont.pixelSize() > 0 ? ListFont.pixelSize() : qRound( ListFont.pointSizeF() * logicalDpiY() / 72.0 ) ) : 13;
-    const auto Geometry = fm::filelist::detail::RecordGeometry::make( fm::style::ThemeManager::instance().colors().design(), false, Appearance );
-    const int Height = std::max( Geometry.cellHeight(), QFontMetrics( grid_->font() ).height() + 4 );
-    if( view_->options().cellHeight() != Height )
-        view_->options().setCellHeight( Height );
-}
-
-void CSystemView::applyCursorColors()
-{
-    using fm::style::Token;
-    const auto& Colors = fm::style::ThemeManager::instance().colors();
-    auto& Manager = view_->fileManagerOptions();
-    Manager.cursorColor = Colors[Token::InvCur];
-    Manager.cursorTextColor = Colors[Token::OnInvCur];
-    Manager.selectedColor = Colors[Token::InvSel];
-    Manager.selectedTextColor = Colors[Token::OnInvSel];
-    Manager.backgroundColor = QColor();          // 분류 바탕색(모델 BackgroundRole)을 그대로 쓴다
-    Manager.alternateBackgroundColor = QColor();
-}
-
 void CSystemView::ApplyColorScheme( const TyColorScheme& )
 {
-    applyCursorColors();
     // 설정 저장(행 밀도 · 목록 글꼴)은 색 구성 변경으로 알려진다.
-    applyRowHeight();
+    fitListRows( view_ );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
     view_->options().setBackgroundColor( Colors[fm::style::Token::Surface] );
-    view_->options().setSelectedBackgroundColor( Colors[fm::style::Token::Sel] );
-    view_->options().setRowFocusColor( Colors[fm::style::Token::InvCur] );
     if( processes_ ) processes_->RefreshColors();
     grid_->viewport()->update();
 }
@@ -858,39 +844,74 @@ void CSystemView::restoreTreeSort()
 void CSystemView::fitColumns()
 {
     // Qtitan의 열 자동 너비는 줄인 너비를 열에 그대로 써 두어, 한 번 좁아지면(창을 띄우기 전의 작은 영역 포함)
-    // 글자 열의 비율을 잃었다(사용자 열이 설명 열만큼 넓어졌다). 선호 너비의 비율로 남는 너비를 직접 나눈다.
+    // 글자 열의 비율을 잃었다(사용자 열이 설명 열만큼 넓어졌다). 너비를 직접 나눈다.
+    // 자리가 넉넉하면 열마다 정한 너비를 주고 남는 너비를 글이 긴 열에 몰아 준다. 모자라면 글자 열을 비율로 줄인다.
     const int Area = grid_->viewport()->width();
     if( Area <= 0 || fitting_ )
         return;
-    QVector<Qtitan::GridTableColumn*> Texts;
-    int Fixed = 0;
-    bool Dragged = false;
+    const auto At = [this]( int Model ) { return static_cast<Qtitan::GridTableColumn*>( view_->getColumnByModelColumn( Model ) ); };
+    // 사용자가 끌어 바꾼 열을 먼저 가려낸다. 마지막으로 맞춘 너비와 다르면 사용자가 바꾼 것이다.
+    int Shown = 0, Wanted = 0;
+    QVector<int> Dragged;
+    for( auto It = fittedWidths_.cbegin(); It != fittedWidths_.cend(); ++It )
+    {
+        const int Width = At( It.key() )->width();
+        if( It.value() != Width ) Dragged.append( It.key() );
+        if( preferredWidths_.contains( It.key() ) ) { Shown += Width; Wanted += preferredWidths_.value( It.key() ); }
+    }
+    bool Text = false;
+    for( const int Model : Dragged )
+        if( numericWidths_.contains( Model ) ) userWidths_.insert( Model, At( Model )->width() );
+        else if( squeezed_ ) Text = true;
+        // 남는 너비를 받던 열은 늘어난 너비가 아니라 바뀐 비율만큼만 기준을 옮긴다.
+        else if( stretched_.contains( Model ) )
+            preferredWidths_[Model] = std::max( 1, int( qint64( preferredWidths_[Model] ) * At( Model )->width() / std::max( 1, fittedWidths_.value( Model ) ) ) );
+        else preferredWidths_[Model] = At( Model )->width();
+    // 줄어든 상태에서 끌었으면 지금의 비율을 새 기준으로 삼되, 넓을 때의 합은 그대로 둔다.
+    if( Text && Shown > 0 )
+        for( auto It = fittedWidths_.cbegin(); It != fittedWidths_.cend(); ++It )
+            if( preferredWidths_.contains( It.key() ) ) preferredWidths_[It.key()] = std::max( 1, int( qint64( At( It.key() )->width() ) * Wanted / Shown ) );
+
+    const auto Preferred = [&]( int Model ) {
+        return numericWidths_.contains( Model ) ? userWidths_.value( Model, numericWidths_.value( Model ).second )
+                                                : std::max( preferredWidths_.value( Model ), At( Model )->minWidth() );
+    };
+    fitting_ = true;
+    view_->beginUpdate();
+    int  Need = 0;
+    for( int Index = 0; Index < view_->getColumnCount(); ++Index )
+        if( const int Model = static_cast<Qtitan::GridTableColumn*>( view_->getColumn( Index ) )->dataBinding()->column(); !wideColumns_.contains( Model ) && At( Model )->isVisible() )
+            Need += Preferred( Model );
+    bool Fits = true;
+    for( const int Model : wideColumns_ )
+    {
+        Fits = Fits && Need + Preferred( Model ) <= Area;
+        // 정렬 기준으로 쓰는 열은 좁아져도 남긴다. 무엇으로 정렬했는지 알 수 없게 되기 때문이다.
+        const bool Visible = Fits || At( Model )->sortOrder() != Qtitan::SortNone;
+        if( At( Model )->isVisible() != Visible ) At( Model )->setVisible( Visible );
+        if( Visible ) Need += Preferred( Model );
+    }
+    squeezed_ = Need > Area;
+    stretched_.clear();
+    const auto Shows = [&]( int Model ) { return At( Model )->isVisible(); };
+    if( kind_ == Kind::Processes ) stretched_ = { Shows( ProcessTreeModel::CommandLine ) ? int( ProcessTreeModel::CommandLine ) : int( ProcessTreeModel::Description ) };
+    else stretched_ = { ServiceListModel::Description, ServiceListModel::ImagePath };
+    stretched_.removeIf( [&]( int Model ) { return !Shows( Model ); } );
+
+    QVector<Qtitan::GridTableColumn*> Free;
+    int Rest = Area;
     for( int Index = 0; Index < view_->getColumnCount(); ++Index )
     {
         auto* Column = static_cast<Qtitan::GridTableColumn*>( view_->getColumn( Index ) );
-        if( !Column->isVisible() )
-            continue;
         const int Model = Column->dataBinding()->column();
-        if( !preferredWidths_.contains( Model ) )
-        {
-            Fixed += Column->width();
-            continue;
-        }
-        Texts.append( Column );
-        if( const auto Fitted = fittedWidths_.constFind( Model ); Fitted != fittedWidths_.cend() && *Fitted != Column->width() )
-            Dragged = true;
+        if( !Column->isVisible() ) continue;
+        if( numericWidths_.contains( Model ) )
+            Column->setWidth( userWidths_.value( Model, squeezed_ ? numericWidths_.value( Model ).first : numericWidths_.value( Model ).second ) );
+        else if( squeezed_ || stretched_.contains( Model ) ) { Free.append( Column ); continue; }
+        else Column->setWidth( Preferred( Model ) );
+        Rest -= Column->width();
     }
-    if( Texts.isEmpty() )
-        return;
-    // 사용자가 글자 열을 끌어 바꿨으면 지금의 비율을 새 기준으로 삼는다.
-    if( Dragged )
-        for( auto* Column : Texts )
-            preferredWidths_[Column->dataBinding()->column()] = Column->width();
-    fitting_ = true;
-    view_->beginUpdate();
     // 최소 너비에 걸리는 열을 하나씩 빼고, 남는 너비를 나머지 열에 비율로 나눈다(나머지 픽셀은 마지막 열에).
-    auto Free = Texts;
-    int Rest = Area - Fixed;
     for( bool Clamped = true; Clamped && !Free.isEmpty(); )
     {
         Clamped = false;
@@ -917,8 +938,9 @@ void CSystemView::fitColumns()
     }
     view_->endUpdate();
     fittedWidths_.clear();
-    for( auto* Column : Texts )
-        fittedWidths_.insert( Column->dataBinding()->column(), Column->width() );
+    for( int Index = 0; Index < view_->getColumnCount(); ++Index )
+        if( auto* Column = static_cast<Qtitan::GridTableColumn*>( view_->getColumn( Index ) ); Column->isVisible() )
+            fittedWidths_.insert( Column->dataBinding()->column(), Column->width() );
     fitting_ = false;
 }
 
@@ -1247,7 +1269,8 @@ QJsonObject CSystemView::CaptureState() const
         auto* Column = static_cast<Qtitan::GridTableColumn*>( view_->getColumn( Index ) );
         // 글자 열은 패널 너비에 맞춘 값이 아니라 비율의 기준(선호 너비)을 남긴다. 좁을 때 저장해도 비율을 잃지 않는다.
         const int Model = Column->dataBinding()->column();
-        Columns.append( QJsonObject{ { "column", Model }, { "width", preferredWidths_.value( Model, Column->width() ) }, { "visible", Column->isVisible() },
+        // 숫자 열은 사용자가 바꾼 너비만 남긴다. 나머지는 자리에 맞춰 다시 정한다.
+        Columns.append( QJsonObject{ { "column", Model }, { "width", preferredWidths_.value( Model, userWidths_.value( Model ) ) }, { "visible", Column->isVisible() },
                                      { "order", Column->visualIndex() }, { "sort", int( Column->sortOrder() ) } } );
     }
     State["columns"] = Columns;
@@ -1273,19 +1296,24 @@ void CSystemView::RestoreState( const QJsonObject& State )
         const auto Item = Value.toObject();
         auto* Column = static_cast<Qtitan::GridTableColumn*>( view_->getColumnByModelColumn( Item["column"].toInt( -1 ) ) );
         if( !Column ) continue;
-        if( Item["width"].toInt() >= 24 ) Column->setWidth( std::min( Item["width"].toInt(), 2000 ) );
-        Column->setVisible( Item["visible"].toBool(hc::defaults::DefaultValue("workspace/columnVisible").toBool()) );
+        // 자리에 따라 나타나는 열은 저장된 표시 여부를 따르지 않는다.
+        if( !wideColumns_.contains( Item["column"].toInt() ) ) Column->setVisible( Item["visible"].toBool(hc::defaults::DefaultValue("workspace/columnVisible").toBool()) );
         const int Sort = Item["sort"].toInt();
         if( Sort >= 0 && Sort <= 2 ) Column->setSortOrder( Qtitan::SortOrder( Sort ) );
     }
     view_->endUpdate();
-    // 저장된 글자 열 너비를 비율의 기준으로 삼아 지금 패널 너비에 다시 맞춘다.
+    // 저장된 너비를 기준으로 삼아 지금 패널 너비에 다시 맞춘다.
     fittedWidths_.clear();
+    userWidths_.clear();
     for( const auto& Value : State["columns"].toArray() )
     {
         const auto Item = Value.toObject();
-        if( const int Model = Item["column"].toInt( -1 ); preferredWidths_.contains( Model ) && Item["width"].toInt() >= 24 )
-            preferredWidths_[Model] = std::min( Item["width"].toInt(), 2000 );
+        const int  Model = Item["column"].toInt( -1 ), Width = std::min( Item["width"].toInt(), 2000 );
+        if( Width < 24 ) continue;
+        if( preferredWidths_.contains( Model ) ) preferredWidths_[Model] = Width;
+        // 예전 작업공간은 손대지 않은 숫자 열도 그때의 기본 너비로 적어 두었다.
+        else if( const auto Known = numericWidths_.constFind( Model ); Known != numericWidths_.cend() && Width != Known->first && Width != Known->second )
+            userWidths_.insert( Model, Width );
     }
     fitTimer_.start();
     // 저장 당시 숫자 열 정렬로 목록이 되어 있었으면 그 상태를 잇는다. 정렬과 맞지 않으면 applySortMode가 바로잡는다.
@@ -1480,65 +1508,54 @@ CSystemDetailView::CSystemDetailView( QWidget* Parent ) : CViewT( Parent )
 {
     viewMode_ = VM_DETAIL;
     setObjectName( "hc.system.detail" );
-    auto* Layout = new QVBoxLayout( this );
-    Layout->setContentsMargins( 8, 8, 8, 4 );
-    auto* Header = new QHBoxLayout;
-    icon_ = new QLabel( this );
-    icon_->setFixedSize( 36, 36 );
-    auto* Texts = new QVBoxLayout;
-    title_ = new QLabel( this );
+    title_ = hc::ui::NewDetailTitle( this );
     title_->setObjectName( "hc.system.detail.title" );
-    const auto RefreshTitle = [this] {
-        auto Font = QApplication::font();
-        Font.setBold(true);
-        Font.setPointSizeF(Font.pointSizeF() * 1.2);
-        title_->setFont(Font);
-    };
-    RefreshTitle();
-    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, RefreshTitle);
-    subtitle_ = new QLabel( this );
-    subtitle_->setWordWrap( true );
-    badges_ = new QLabel( this );
+    useListBackground();
+    auto* Layout = hc::ui::DetailBody( new QVBoxLayout( this ), title_, this );
+    badges_ = new QWidget( this );
     badges_->setObjectName( "hc.system.detail.badges" );
-    badges_->setTextFormat( Qt::PlainText );
-    Texts->addLayout( hc::ui::DetailTitleRow( title_, this ) );
-    Texts->addWidget( subtitle_ );
-    Texts->addWidget( badges_ );
-    Header->addWidget( icon_, 0, Qt::AlignTop );
-    Header->addLayout( Texts, 1 );
-    Layout->addLayout( Header );
-    tabs_ = new QTabWidget( this );
+    new fm::ui::FlowLayout( 8, 4, badges_ );
+    badges_->layout()->setContentsMargins( 0, 0, 0, 4 );
+    Layout->addWidget( badges_ );
+    tabs_ = hc::ui::NewDetailTabs( this );
     tabs_->setObjectName( "hc.system.detail.tabs" );
     auto* Scroll = new QScrollArea( tabs_ );
     Scroll->setWidgetResizable( true );
     Scroll->setFrameShape( QFrame::NoFrame );
+    Scroll->setHorizontalScrollBarPolicy( Qt::ScrollBarAlwaysOff );
+    // 개요 한 쪽에서 무엇이고(표) 지금 어떤지(그래프) 함께 본다. 드물게 찾는 보안 정보는 그 아래에 둔다.
     auto* Page = new QWidget( Scroll );
-    form_ = new QFormLayout( Page );
-    form_->setLabelAlignment( Qt::AlignRight | Qt::AlignTop );
-    form_->setFieldGrowthPolicy( QFormLayout::AllNonFixedFieldsGrow );
-    Scroll->setWidget( Page );
-    tabs_->addTab( Scroll, tr( "개요" ) );
-    graphs_ = new QWidget( tabs_ );
+    auto* Column = hc::ui::NewDetailPage( Page );
+    form_ = hc::ui::NewDetailForm();
+    Column->addLayout( form_ );
+    graphs_ = new QWidget( Page );
     auto* GraphLayout = new QVBoxLayout( graphs_ );
-    for( const auto& Title : { tr( "CPU" ), tr( "개인 바이트" ), tr( "I/O" ) } )
+    GraphLayout->setContentsMargins( 0, 0, 0, 0 );
+    GraphLayout->setSpacing( 16 );
+    for( const auto& Title : { tr( "CPU" ), tr( "개인 바이트" ), tr( "읽기 · 쓰기" ) } )
     {
         auto* Spark = new Sparkline( Title, graphs_ );
         Spark->setObjectName( QString( "hc.system.detail.spark%1" ).arg( GraphLayout->count() ) );
         GraphLayout->addWidget( Spark );
     }
-    GraphLayout->addStretch( 1 );
-    tabs_->addTab( graphs_, tr( "성능 그래프" ) );
+    Column->addWidget( graphs_ );
+    extra_ = hc::ui::NewDetailForm();
+    Column->addLayout( extra_ );
+    Column->addStretch( 1 );
+    Scroll->setWidget( Page );
+    tabs_->addTab( Scroll, tr( "개요" ) );
     inspection_ = new hc::ui::ProcessInspectionTabs( tabs_ );
     dependencies_ = new QTreeWidget( tabs_ );
     dependencies_->setObjectName( "hc.system.detail.dependencies" );
     dependencies_->setHeaderLabels( { tr( "구성 요소" ), tr( "상태" ) } );
     dependencies_->setColumnWidth( 0, 300 );
-    tabs_->addTab( dependencies_, tr( "종속성" ) );
+    connect( dependencies_, &QTreeWidget::itemActivated, this, [this]( QTreeWidgetItem* Item ) {
+        if( const auto Pid = Item->data( 0, Qt::UserRole ).toUInt(); Pid && source_ ) source_->SelectProcess( Pid );
+    } );
+    tabs_->insertTab( 2, dependencies_, tr( "종속성" ) );
     Layout->addWidget( tabs_, 1 );
     actions_ = new QWidget( this );
-    // 상세 칸은 384까지 좁아진다. 글을 자르지 않고 다음 줄로 넘긴다.
-    new fm::ui::FlowLayout( 8, 8, actions_ );
-    actions_->layout()->setContentsMargins( 0, 0, 0, 0 );
+    hc::ui::NewDetailActions( actions_ );
     Layout->addWidget( actions_ );
     clear( tr( "왼쪽 패널의 프로세스·서비스 보기에서 항목을 고르세요." ) );
 }
@@ -1569,8 +1586,9 @@ void CSystemDetailView::SetSource( CSystemView* Source )
     const bool Processes = Source && Source->ViewKind() == CSystemView::Kind::Processes;
     inspection_->SetProcess( std::nullopt );
     inspection_->SetVisible( Processes );
-    tabs_->setTabVisible( tabs_->indexOf( graphs_ ), Processes );
-    tabs_->setTabVisible( tabs_->indexOf( dependencies_ ), Source && !Processes );
+    graphs_->setVisible( Processes );
+    dependencies_->setHeaderLabels( Processes ? QStringList{ tr( "프로세스 · 서비스" ), tr( "PID" ) } : QStringList{ tr( "구성 요소" ), tr( "상태" ) } );
+    tabs_->setTabVisible( tabs_->indexOf( dependencies_ ), Source != nullptr );
     Update();
 }
 
@@ -1579,13 +1597,84 @@ void CSystemDetailView::clear( const QString& Message )
     inspection_->SetProcess( std::nullopt );
     for( auto* Child : graphs_->findChildren<QWidget*>( Qt::FindDirectChildrenOnly ) )
         static_cast<Sparkline*>( Child )->SetValues( {}, {}, {} );
-    icon_->clear();
     title_->setText( Message );
-    subtitle_->clear();
-    badges_->clear();
-    while( form_->rowCount() ) form_->removeRow( 0 );
+    setBadges( {} );
+    hc::ui::ClearDetailRows( form_ );
+    hc::ui::ClearDetailRows( extra_ );
     dependencies_->clear();
+    dependencyKey_.clear();
+    clearActions();
     shownKey_.clear();
+}
+
+void CSystemDetailView::clearActions()
+{
+    auto* Layout = actions_->layout();
+    while( auto* Item = Layout->takeAt( 0 ) ) { delete Item->widget(); delete Item; }
+}
+
+// 이름표마다 {명령, 글자, 키}. 마지막 단추는 오른쪽 끝에 따로 선다(끝내기·중지처럼 되돌릴 수 없는 일).
+void CSystemDetailView::setActions( const QVector<std::array<QString, 3>>& Buttons )
+{
+    clearActions();
+    auto* Row = static_cast<fm::ui::FlexLayout*>( actions_->layout() );
+    for( int Index = 0; Index < Buttons.size(); ++Index )
+    {
+        const auto& [Id, Text, Key] = Buttons[Index];
+        if( Index && Index + 1 == Buttons.size() ) hc::ui::AddDetailGap( Row );
+        connect( hc::ui::AddDetailButton( Row, "hc.system.detail." + Id, Text, Key ), &QAbstractButton::clicked, this, [this, Id] {
+            if( auto* B = Bridge(); B && source_ ) B->ExecuteSystemCommand( Id, {}, source_ );
+        } );
+    }
+}
+
+// CPU 표는 갱신할 때마다 바뀐다. 수가 같으면 글자만 바꿔 깜박이지 않게 한다.
+void CSystemDetailView::setBadges( const QStringList& Texts )
+{
+    auto* Layout = badges_->layout();
+    if( Layout->count() != Texts.size() )
+    {
+        while( auto* Item = Layout->takeAt( 0 ) ) { delete Item->widget(); delete Item; }
+        for( const auto& Text : Texts )
+        {
+            auto* Chip = new fm::ui::Tag( Text, fm::ui::Tag::Info, badges_ );
+            Chip->setCompact( true );
+            Layout->addWidget( Chip );
+        }
+        badges_->setVisible( !Texts.isEmpty() );
+        return;
+    }
+    for( int Index = 0; Index < Texts.size(); ++Index )
+        if( auto* Chip = static_cast<fm::ui::Tag*>( Layout->itemAt( Index )->widget() ); Chip->text() != Texts[Index] ) Chip->setText( Texts[Index] );
+}
+
+// 무엇이 시작했고 무엇을 시작했는지, 어떤 서비스를 돌리는지. 두 번 누르면 그 프로세스로 간다.
+void CSystemDetailView::setDependencies( const hc::sys::ProcessNode& Node )
+{
+    const auto  Hosted = source_->Processes()->Services( Node.key.pid );
+    QStringList Parts{ QString::number( Node.key.pid ), QString::number( Node.parent ? Node.parent->key.pid : 0 ), Hosted.join( ',' ) };
+    for( const auto* Child : Node.children ) Parts << QString::number( Child->key.pid );
+    const auto Key = Parts.join( '/' );
+    if( dependencyKey_ == Key ) return;
+    dependencyKey_ = Key;
+    dependencies_->clear();
+    const auto Group = [this]( const QString& Title ) { return new QTreeWidgetItem( dependencies_, { Title } ); };
+    const auto Add = []( QTreeWidgetItem* Parent, const hc::sys::ProcessNode& Item ) {
+        auto* Row = new QTreeWidgetItem( Parent, { Item.name, QString::number( Item.key.pid ) } );
+        Row->setIcon( 0, Item.listIcon );
+        Row->setData( 0, Qt::UserRole, uint( Item.key.pid ) );
+    };
+    const auto None = []( QTreeWidgetItem* Parent ) { if( !Parent->childCount() ) ( new QTreeWidgetItem( Parent, { tr( "없음" ) } ) )->setDisabled( true ); };
+    auto* Starter = Group( tr( "이 프로세스를 시작한 프로세스" ) );
+    if( Node.parent ) Add( Starter, *Node.parent );
+    None( Starter );
+    auto* Started = Group( tr( "이 프로세스가 시작한 프로세스" ) );
+    for( const auto* Child : Node.children ) Add( Started, *Child );
+    None( Started );
+    auto* Services = Group( tr( "이 프로세스에서 실행 중인 서비스" ) );
+    for( const auto& Name : Hosted ) new QTreeWidgetItem( Services, { Name } );
+    None( Services );
+    dependencies_->expandAll();
 }
 
 void CSystemDetailView::Update()
@@ -1611,80 +1700,70 @@ void CSystemDetailView::showProcess( const hc::sys::ProcessNode& Node )
     inspection_->SetProcess( Node.exiting || Node.pseudo ? std::nullopt : std::optional( Node.key ), Node.sample.basePriority, &Node.sample );
     const auto Key = QString( "p:%1:%2:%3" ).arg( Node.key.pid ).arg( Node.key.createTime ).arg( Node.detailsRevision );
     const auto& Colors = fm::style::ThemeManager::instance().colors();
+    setDependencies( Node );
     if( shownKey_ != Key )
     {
         shownKey_ = Key;
-        while( form_->rowCount() ) form_->removeRow( 0 );
-        const auto Add = [this]( const QString& Label, const QString& Value ) {
-            auto* Text = new QLabel( Value.isEmpty() ? tr( "—" ) : Value );
-            Text->setWordWrap( true );
-            Text->setTextInteractionFlags( Qt::TextSelectableByMouse );
-            form_->addRow( Label, Text );
-        };
-        const auto* Parent = source_->Processes()->Find( { Node.sample.parentPid, 0 } );
-        Q_UNUSED( Parent );
-        Add( tr( "PID / 부모" ), tr( "%1 · 부모 %2" ).arg( Node.key.pid ).arg( Node.sample.parentPid ) );
-        Add( tr( "사용자" ), Node.user.isEmpty() ? QString{} : tr( "%1 · 세션 %2 · 무결성 %3" ).arg( Node.user ).arg( Node.sample.sessionId ).arg( hc::sys::IntegrityText( Node.integrity ) ) );
-        Add( tr( "시작 시각" ), hc::sys::FileTimeText( Node.key.createTime ) );
-        Add( tr( "이미지 경로" ), Node.image );
-        Add( tr( "명령줄" ), Node.commandLine );
-        Add( tr( "회사·버전" ), Node.company + ( Node.version.isEmpty() ? QString{} : " · " + Node.version ) );
-        Add( tr( "보호" ), Node.protectedProcess ? tr( "보호된 프로세스" ) : Node.critical ? tr( "중요 프로세스" ) : tr( "없음" ) );
-        hc::ui::AddProcessSecurityRows( form_, Node.key );
-        const auto Hosted = source_->Processes()->Services( Node.key.pid );
-        if( !Hosted.isEmpty() ) Add( tr( "서비스" ), Hosted.join( ", " ) );
-        if( Node.detailsLoaded && !Node.opened )
-            Add( tr( "알림" ), tr( "표준 권한으로 이 프로세스의 상세 정보를 읽을 수 없습니다." ) );
-        icon_->setPixmap( Node.icon.isNull() ? QPixmap() : Node.icon.pixmap( 32, 32 ) );
         // 서명 확인은 처음 볼 때 백그라운드에서 한 번 한다.
         if( !Node.image.isEmpty() && signatureFor_ != Node.image )
         {
             signatureFor_ = Node.image;
-            signature_.clear();
+            signature_ = tr( "확인 중…" );
             const QString Path = Node.image;
             hc::sys::RunAsync( this, [Path] { return hc::system::VerifySignature( Path.toStdWString() ); },
                                [this, Path]( const hc::system::SignatureInfo& Info ) {
                                    if( signatureFor_ != Path ) return;
                                    using hc::system::SignatureState;
-                                   signature_ = Info.state == SignatureState::Signed ? tr( "✓ 서명 확인됨%1" ).arg( Info.signer.empty() ? QString{} : " · " + QString::fromStdWString( Info.signer ) )
+                                   signature_ = Info.state == SignatureState::Signed ? tr( "서명됨%1" ).arg( Info.signer.empty() ? QString{} : " · " + QString::fromStdWString( Info.signer ) )
                                               : Info.state == SignatureState::Unsigned ? tr( "서명 없음" )
                                               : Info.state == SignatureState::Invalid  ? tr( "⚠ 서명이 올바르지 않음" ) : QString{};
-                                   shownKey_.clear();
-                                   Update();
+                                   if( signatureRow_ ) signatureRow_->SetValue( signature_.isEmpty() ? QStringLiteral( "—" ) : signature_ );
                                } );
         }
-        // 동작 단추
-        auto* Layout = actions_->layout();
-        while( auto* Item = Layout->takeAt( 0 ) ) { delete Item->widget(); delete Item; }
-        for( const auto& [Id, Label] : { std::pair{ "hc.process.openLocation", tr( "파일 위치 열기(F4)" ) }, std::pair{ "hc.process.suspendToggle", tr( "일시 중단·재개(F9)" ) },
-                                         std::pair{ "hc.process.terminateTree", tr( "트리 끝내기" ) }, std::pair{ "hc.process.terminate", tr( "끝내기(F8)" ) } } )
-        {
-            auto* Button = new QPushButton( Label, actions_ );
-            Button->setObjectName( QString( "hc.system.detail." ) + Id );
-            connect( Button, &QPushButton::clicked, this, [this, Id = QString( Id )] {
-                if( auto* B = Bridge(); B && source_ ) B->ExecuteSystemCommand( Id, {}, source_ );
-            } );
-            Layout->addWidget( Button );
-        }
+        hc::ui::ClearDetailRows( form_ );
+        hc::ui::ClearDetailRows( extra_ );
+        const auto Add = []( QFormLayout* Form, const QString& Label, const QString& Value ) { return hc::ui::AddDetailRow( Form, Label, Value ); };
+        Add( form_, tr( "PID / 부모" ), Node.parent ? tr( "%1 / %2 (%3)" ).arg( Node.key.pid ).arg( Node.sample.parentPid ).arg( Node.parent->name )
+                                                   : tr( "%1 / %2" ).arg( Node.key.pid ).arg( Node.sample.parentPid ) );
+        Add( form_, tr( "사용자" ), Node.user.isEmpty() ? QString{} : tr( "%1 · 세션 %2 · %3" ).arg( Node.user ).arg( Node.sample.sessionId ).arg( hc::sys::IntegrityText( Node.integrity ) ) );
+        Add( form_, tr( "시작 시각" ), hc::sys::FileTimeText( Node.key.createTime ) );
+        Add( form_, tr( "이미지 경로" ), Node.image );
+        Add( form_, tr( "명령줄" ), Node.commandLine );
+        signatureRow_ = Add( form_, tr( "서명" ), Node.image.isEmpty() ? QString{} : signature_ );
+        const auto Hosted = source_->Processes()->Services( Node.key.pid );
+        if( !Hosted.isEmpty() ) Add( form_, tr( "서비스" ), Hosted.join( ", " ) );
+        if( Node.detailsLoaded && !Node.opened )
+            Add( form_, tr( "알림" ), tr( "표준 권한으로 이 프로세스의 상세 정보를 읽을 수 없습니다." ) );
+        Add( extra_, tr( "설명" ), source_->Processes()->DescriptionText( Node ) );
+        Add( extra_, tr( "회사·버전" ), Node.company + ( Node.version.isEmpty() ? QString{} : " · " + Node.version ) );
+        Add( extra_, tr( "보호" ), Node.protectedProcess ? tr( "보호된 프로세스" ) : Node.critical ? tr( "중요 프로세스" ) : tr( "없음" ) );
+        const int First = extra_->rowCount();
+        hc::ui::AddProcessSecurityRows( extra_, Node.key );
+        for( int Index = First; Index < extra_->rowCount(); ++Index )
+            if( auto* Label = qobject_cast<QLabel*>( extra_->itemAt( Index, QFormLayout::LabelRole )->widget() ) ) hc::ui::StyleDetailName( Label );
+        setActions( { { "hc.process.openLocation", tr( "파일 위치 열기" ), "F4" }, { "hc.process.suspendToggle", tr( "일시 중단" ), {} }, { "hc.process.terminate", tr( "끝내기" ), "F8" } } );
     }
     title_->setText( QString::fromStdWString( hc::system::ProcessDisplayName( Node.sample ) ) );
-    subtitle_->setText( QStringList{ source_->Processes()->DescriptionText( Node ), Node.company }.filter( QRegularExpression( "\\S" ) ).join( " · " ) );
+    if( auto* Toggle = actions_->findChild<fm::ui::Button*>( "hc.system.detail.hc.process.suspendToggle" ) )
+        if( const auto Text = Node.sample.suspended ? tr( "다시 실행" ) : tr( "일시 중단" ); Toggle->text() != Text ) Toggle->setText( Text );
     QStringList Badges;
-    if( !signature_.isEmpty() ) Badges << signature_;
     Badges << ( Node.wow64 ? tr( "32비트" ) : tr( "64비트" ) );
-    if( Node.priorityClass ) Badges << tr( "%1 우선순위" ).arg( hc::sys::PriorityText( Node.priorityClass ) );
+    if( Node.priorityClass ) Badges << tr( "우선순위 %1" ).arg( hc::sys::PriorityText( Node.priorityClass ) );
     if( Node.elevated ) Badges << tr( "관리자 권한" );
     if( Node.sample.suspended ) Badges << tr( "일시 중단됨" );
     uint32_t Windows = 0;
     if( hc::system::HasTopLevelWindows( Node.key.pid, &Windows ) ) Badges << tr( "창 %1개" ).arg( Windows );
-    Badges << tr( "CPU %1 %" ).arg( Node.cpu >= 0 ? hc::sys::FormatCpu( Node.cpu ) : QStringLiteral( "—" ) );
-    badges_->setText( Badges.join( "   " ) );
+    // 목록은 0 을 빈칸으로 두지만 상세에서는 값이 빠진 것처럼 보인다.
+    const auto CpuText = hc::sys::FormatCpu( Node.cpu );
+    const auto Cpu = Node.cpu < 0 ? QStringLiteral( "—" ) : ( CpuText.isEmpty() ? QStringLiteral( "0" ) : CpuText ) + " %";
+    Badges << tr( "CPU %1" ).arg( Cpu );
+    setBadges( Badges );
     QVector<Sparkline*> Sparks;
     for( int Index = 0; Index < 3; ++Index )
         if( auto* Spark = graphs_->findChild<QWidget*>( QString( "hc.system.detail.spark%1" ).arg( Index ) ) ) Sparks.append( static_cast<Sparkline*>( Spark ) );
     if( Sparks.size() == 3 )
     {
-        Sparks[0]->SetValues( Node.cpuHistory, Node.cpu >= 0 ? hc::sys::FormatCpu( Node.cpu ) + " %" : QString{}, Colors[fm::style::Token::Accent] );
+        Sparks[0]->SetValues( Node.cpuHistory, Cpu, Colors[fm::style::Token::Accent] );
         Sparks[1]->SetValues( Node.privateHistory, hc::sys::FormatBytes( Node.sample.privateBytes ), Colors[fm::style::Token::KCode] );
         Sparks[2]->SetValues( Node.ioHistory, Node.io < 0 ? tr( "표본 대기 중" ) : hc::sys::FormatRate( Node.io ), Colors[fm::style::Token::Warn] );
     }
@@ -1701,7 +1780,8 @@ void CSystemDetailView::showService( const QString& Name )
         shownKey_ = Key;
         configFor_.clear();
         renderedStatus_.clear();
-        while( form_->rowCount() ) form_->removeRow( 0 );
+        hc::ui::ClearDetailRows( form_ );
+        hc::ui::ClearDetailRows( extra_ );
         dependencies_->clear();
         form_->addRow( new QLabel( tr( "서비스 정보를 읽는 중…" ) ) );
         const auto Generation = ++queryGeneration_;
@@ -1717,36 +1797,20 @@ void CSystemDetailView::showService( const QString& Name )
                 Update();
                 emit sigServiceLoaded( Name );
             } );
-        auto* Layout = actions_->layout();
-        while( auto* Item = Layout->takeAt( 0 ) ) { delete Item->widget(); delete Item; }
-        for( const auto& [Id, Label] : { std::pair{ "hc.service.properties", tr( "속성(F3)" ) }, std::pair{ "hc.service.openLocation", tr( "파일 위치(F4)" ) },
-                                         std::pair{ "hc.service.restart", tr( "다시 시작(F6)" ) }, std::pair{ "hc.service.stop", tr( "중지(F8)" ) } } )
-        {
-            auto* Button = new QPushButton( Label, actions_ );
-            Button->setObjectName( QString( "hc.system.detail." ) + Id );
-            connect( Button, &QPushButton::clicked, this, [this, Id = QString( Id )] {
-                if( auto* B = Bridge(); B && source_ ) B->ExecuteSystemCommand( Id, {}, source_ );
-            } );
-            Layout->addWidget( Button );
-        }
+        setActions( { { "hc.service.properties", tr( "속성" ), "F3" }, { "hc.service.openLocation", tr( "파일 위치" ), "F4" },
+                      { "hc.service.restart", tr( "다시 시작" ), "F6" }, { "hc.service.stop", tr( "중지" ), "F8" } } );
     }
     title_->setText( QString::fromStdWString( Row->status.displayName ) );
-    subtitle_->setText( Name + " · " + hc::sys::ServiceTypeText( Row->status.type ) );
     QStringList Badges{ hc::sys::ServiceStateText( Row->status.state ) };
     if( Row->configLoaded ) Badges << hc::sys::StartTypeText( Row->start, Row->trigger ) << hc::sys::AccountText( Row->account );
-    badges_->setText( Badges.join( "   " ) );
-    icon_->setPixmap( QApplication::style()->standardIcon( QStyle::SP_ComputerIcon ).pixmap( 32, 32 ) );
+    setBadges( Badges );
     if( configFor_ != Name ) return;
     const auto StatusKey = QStringLiteral( "%1/%2/%3" ).arg( Row->status.pid ).arg( Row->status.win32ExitCode ).arg( Row->status.serviceExitCode );
     if( renderedStatus_ == StatusKey ) return;
     renderedStatus_ = StatusKey;
-    while( form_->rowCount() ) form_->removeRow( 0 );
-    const auto Add = [this]( const QString& Label, const QString& Value ) {
-        auto* Text = new QLabel( Value.isEmpty() ? tr( "—" ) : Value );
-        Text->setWordWrap( true );
-        Text->setTextInteractionFlags( Qt::TextSelectableByMouse );
-        form_->addRow( Label, Text );
-    };
+    hc::ui::ClearDetailRows( form_ );
+    const auto Add = [this]( const QString& Label, const QString& Value ) { hc::ui::AddDetailRow( form_, Label, Value ); };
+    Add( tr( "이름" ), Name + " · " + hc::sys::ServiceTypeText( Row->status.type ) );
     Add( tr( "프로세스" ), Row->status.pid ? tr( "PID %1 · 바로 가기 메뉴의 ‘프로세스 보기로 이동’" ).arg( Row->status.pid ) : QString{} );
     if( configError_ )
     {

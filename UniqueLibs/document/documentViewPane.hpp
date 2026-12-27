@@ -9,13 +9,13 @@
 #include "documentToolPanel.hpp"
 #include "documentProgressOverlay.hpp"
 #include <QPointer>
+#include <QToolBar>
 #include <QWidget>
 #include <QJsonObject>
 #include <functional>
 #include <optional>
 
 class QHBoxLayout;
-class QToolBar;
 class QMenu;
 class QTreeView;
 class QTimer;
@@ -76,6 +76,26 @@ namespace hc::document
         // 미리보기 전체 화면( .md · .rst ): 미리보기만 남기고, 끄면 들어가기 전의 보기로 돌아간다.
         void SetPreviewOnly(bool Enabled);
         bool IsPreviewOnly() const;
+        // 전체 화면의 이미지 · 만화 · 웹툰은 테마와 상관없이 어두운 바탕에 놓는다.
+        void SetImageFullscreen(bool Active);
+        // 빠른 보기의 도구 줄: 형식마다 자주 쓰는 것만 한 줄에 남긴다. 뺀 명령은 메뉴와 단축키에 그대로 있다.
+        void TrimPreviewToolbar();
+        // 빠른 보기는 도구 줄을 이 칸 밖, 도구 창 위까지 걸치는 한 줄에 둔다. 도구 줄의 주인은 그대로 이 칸이다.
+        // 옮겨 둔 도구 줄은 이 칸이 바뀌거나 사라지기 전에 돌아온다.
+        void ReturnToolbar();
+        // 그 줄의 치수: 높이 40, 단추 24, 그림 16.
+        void FitPreviewToolbar();
+        // Widget 이 이 문서의 것인가. 밖에 옮겨 둔 도구 줄도 문서의 것이다.
+        bool Owns(const QWidget* Widget) const;
+        // 이름으로 찾는다. 밖에 옮겨 둔 도구 줄 안도 본다.
+        template <class T> T* Part(const QString& Name) const
+        {
+            if (auto* Found = findChild<T*>(Name)) return Found;
+            auto* Bar = PrimaryToolbar();
+            return Bar && Bar->parentWidget() != this ? Bar->template findChild<T*>(Name) : nullptr;
+        }
+        // 전체 화면 이미지의 아래 줄: 크기 · 배율 · 맞춤 · 품질 · 형식. 책을 읽는 중이면 빈 글이다.
+        QString ImageCaption(qint64 FileSize) const;
         // Markdown · reST 문서의 개요. 없으면 nullptr.
         QTreeView* OutlineView() const;
         // 다른 문서에서 넘어온 위치: 줄( 1부터 )로 간다. 텍스트 계열 보기에서만 뜻이 있다.
@@ -299,6 +319,10 @@ namespace hc::document
         bool readOnly_ = true;
         PeerCanvas* canvas_ = nullptr;
         QToolBar* toolbar_ = nullptr;
+        QPointer<QToolBar> epubBar_;
+        // 빠른 보기의 도구 줄에서 나란히 볼 때만 보이는 단추와 그 앞의 구분선.
+        QList<QPointer<QAction>> splitTools_;
+        void syncSplitTools();
         QBaseView* view_ = nullptr;
         QTextView* text_ = nullptr;
         mutable std::optional<TextSnapshot> textSnapshot_;

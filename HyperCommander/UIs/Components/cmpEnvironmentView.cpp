@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentView.hpp"
+#include "detailParts.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #ifdef HC_INSPECTOR_ENABLED
 #include "HyperInspector/gridAdapter.hpp"
@@ -31,7 +32,8 @@
 #include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/BreadcrumbBar.h>
 #include <fmwidgets/WrapCheckBox.h>
-#include <fmwidgets/FlowLayout.h>
+#include <fmwidgets/FlexLayout.h>
+#include <fmstyle/ThemeManager.h>
 #include <fmwidgets/Menu.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
@@ -42,6 +44,9 @@
 #include <QContextMenuEvent>
 #include <QJsonArray>
 #include <QScrollBar>
+#include <QTimer>
+#include <QIcon>
+#include <QPainter>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(lcEnvironmentView, "hc.ui.environment")
@@ -68,38 +73,57 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     viewMode_ = VM_SYSTEM; setObjectName("hc.environment.view");
     if (!Session && EnvironmentApplication::Shared()->Native()) pathProbe_ = std::make_shared<NativePathProbe>();
     if (!session_) session_ = EnvironmentApplication::Shared()->Session();
-    model_ = new EnvironmentModel(this); filterProxy_ = new EnvironmentFilter(this); filterProxy_->setSourceModel(model_);
+    model_ = new EnvironmentModel(this);
+    // 값은 자릿수를 맞춰 읽으므로 코드 글꼴로 그리고, 확인할 것이 있는 줄에는 점을 찍어 긴 목록에서도 바로 찾게 한다.
+    const auto Appearance = [this] {
+        QPixmap Canvas(QSize(16, 16) * 3); Canvas.setDevicePixelRatio(3); Canvas.fill(Qt::transparent);
+        QPainter Painter(&Canvas); Painter.setRenderHint(QPainter::Antialiasing); Painter.setPen(Qt::NoPen);
+        Painter.setBrush(fm::style::ThemeManager::instance().colors()[fm::style::Token::Warn]);
+        Painter.drawEllipse(QRectF(4, 4, 8, 8)); Painter.end();
+        model_->SetAppearance(hc::theme::CodeFont(), QIcon(Canvas));
+        if (itemsGrid_) itemsGrid_->viewport()->update();
+    };
+    Appearance();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, Appearance);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, Appearance);
+    filterProxy_ = new EnvironmentFilter(this); filterProxy_->setSourceModel(model_);
     scopeModel_ = new QStandardItemModel(this);
     for (int I = 0; I < ScopeNames.size(); ++I) { auto* Item = new QStandardItem(ScopeNames[I]); Item->setEditable(false); scopeModel_->appendRow(Item); }
     historyModel_ = new hc::registry::RegistryHistoryModel(this);
-    auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(0, 4, 0, 0); Layout->setSpacing(4);
-    auto* Navigation = new QHBoxLayout; Layout->addLayout(Navigation);
+    auto* Outer = new QVBoxLayout(this); Outer->setContentsMargins(0, 4, 0, 0); Outer->setSpacing(4);
+    auto* Layout = new QVBoxLayout; Layout->setContentsMargins(8, 0, 8, 0); Layout->setSpacing(8); Outer->addLayout(Layout);
+    auto* Navigation = new QHBoxLayout; Navigation->setSpacing(8); Layout->addLayout(Navigation); Layout->addSpacing(8);
     const auto AddButton = [this, Navigation](const QString& Text, auto Callback) {
         auto* Button = new fm::ui::Button(Text, this); Button->setCompact(true); connect(Button, &QPushButton::clicked, this, Callback); Navigation->addWidget(Button); return Button;
     };
-    AddButton(QStringLiteral("←"), [this] { Back(); }); AddButton(QStringLiteral("→"), [this] { Forward(); });
+    const std::array Arrows{AddButton(QStringLiteral("←"), [this] { Back(); }), AddButton(QStringLiteral("→"), [this] { Forward(); })};
     AddButton(tr("범위 트리"), [this] { ToggleTree(); });
-    address_ = new fm::ui::BreadcrumbBar(this); address_->setObjectName("hc.environment.address"); Navigation->addWidget(address_, 1);
+    address_ = new fm::ui::BreadcrumbBar(this); address_->setObjectName("hc.environment.address"); address_->setFramed(true); Navigation->addWidget(address_, 1);
     auto* Helper = new fm::ui::Button(QString{}, this);
     Helper->setObjectName("hc.environment.adminHelper");
     Helper->setCompact(true);
     hc::sys::BindAdminButton(Helper);
     Navigation->addWidget(Helper);
-    auto* Bar = new fm::ui::FlowLayout(4, 4); Layout->addLayout(Bar);
+    auto* Bar = new fm::ui::FlexLayout; Bar->setWrap(fm::ui::FlexLayout::Wrap::Wrap); Bar->setAlignItems(fm::ui::FlexLayout::Align::Center); Bar->setGap(8); Layout->addLayout(Bar);
     modes_ = new fm::ui::SegmentedControl({tr("원문"), tr("확장값")}, this); modes_->setSegmentSize(fm::ui::SegmentedControl::Compact); modes_->setCurrentIndex(0); Bar->addWidget(modes_);
     connect(modes_, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) { expanded_ = Index == 1; rebuild(); });
-    filter_ = new fm::ui::FindBox(this); filter_->setObjectName("hc.environment.filter"); filter_->setPlaceholderText(tr("이름 · 값 거르기")); filter_->setMinimumWidth(140); Bar->addWidget(filter_);
+    filter_ = new fm::ui::FindBox(this); filter_->setObjectName("hc.environment.filter"); filter_->setPlaceholderText(tr("이름 · 값 거르기")); filter_->setMinimumWidth(140); Bar->addWidget(filter_, 1, 1, 140);
     connect(filter_, &QLineEdit::textChanged, this, [this](const QString& Text) { filterProxy_->setFilterFixedString(Text); emit sigSummaryChanged(); });
     auto* Problems = new fm::ui::WrapCheckBox(tr("문제만"), this); Problems->setObjectName("hc.environment.problemsOnly"); Bar->addWidget(Problems);
     connect(Problems, &QCheckBox::toggled, this, [this](bool Checked) { static_cast<EnvironmentFilter*>(filterProxy_)->SetProblems(Checked); emit sigSummaryChanged(); });
     for (const auto& Pair : {qMakePair(tr("새 변수"), "hc.systemEnvironment.new"), qMakePair(tr("명령 찾기"), "hc.systemEnvironment.findCommand"),
             qMakePair(tr("옛 환경 찾기"), "hc.environment.oldProcesses"), qMakePair(tr("새 프로필"), "hc.environment.newProfile"), qMakePair(tr("가져오기"), "hc.environment.import"), qMakePair(tr("내보내기"), "hc.environment.export")}) {
-        auto* Button = new fm::ui::Button(Pair.first, this); Button->setCompact(true); Bar->addWidget(Button);
+        auto* Button = new fm::ui::Button(Pair.first, this); Button->setCompact(true); Bar->addWidget(Button, 0, 0);
         connect(Button, &QPushButton::clicked, this, [this, Command = QString::fromLatin1(Pair.second)] { emit sigCommandRequested(Command); });
     }
-    notice_ = new fm::ui::Label(tr("저장 전 변경 내용을 확인합니다. 이미 실행 중인 프로그램의 환경은 자동으로 바뀌지 않습니다."), fm::ui::Label::Description, this);
+    hc::ui::UseToolFont(this, [this, Arrows] {
+        for (auto* Arrow : Arrows) Arrow->setFixedWidth(std::max(24, Arrow->sizeHint().height()));
+        filter_->setFont(fm::style::pixelFont(QApplication::font(), 15));
+        filter_->setFixedHeight(std::max(modes_->sizeHint().height(), filter_->fontMetrics().height() + 4));
+    });
+    notice_ = new fm::ui::Label(tr("저장 전 변경 내용을 확인합니다. 이미 실행 중인 프로그램의 환경은 자동으로 바뀌지 않습니다."), fm::ui::Label::Meta, this);
     notice_->setWordWrap(true); notice_->setObjectName("hc.environment.notice"); Layout->addWidget(notice_);
-    splitter_ = new QSplitter(this); Layout->addWidget(splitter_, 1);
+    splitter_ = new QSplitter(this); Outer->addWidget(splitter_, 1);
     treeGrid_ = new Qtitan::TreeGrid(splitter_); itemsGrid_ = new Qtitan::TreeGrid(splitter_); historyGrid_ = new Qtitan::TreeGrid(splitter_);
     treeGrid_->setObjectName("hc.environment.scopes"); itemsGrid_->setObjectName("hc.environment.variables"); historyGrid_->setObjectName("hc.environment.history");
     for (auto* Grid : {treeGrid_, itemsGrid_, historyGrid_}) {
@@ -113,7 +137,7 @@ CEnvironmentView::CEnvironmentView(QWidget* Parent, EnvironmentSession* Session)
     hc::inspector::GridAdapter::Bind(historyGrid_, historyView_, "GridTreeView");
 #endif
     configure(treeGrid_, treeView_, scopeModel_, true); configure(itemsGrid_, itemsView_, filterProxy_, false); configure(historyGrid_, historyView_, historyModel_, false);
-    historyGrid_->hide(); splitter_->setSizes({180, 600, 600});
+    historyGrid_->hide(); splitter_->setStretchFactor(0, 0); splitter_->setStretchFactor(1, 1); splitter_->setStretchFactor(2, 1); splitter_->setSizes({208, 600, 600});
     connect(treeView_, &Qtitan::GridViewBase::focusRowChanged, this, [this] {
         if (syncing_) return; const auto Row = treeView_->focusedRow();
         if (Row.isValid()) {
@@ -139,8 +163,8 @@ void CEnvironmentView::configure(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* V
     View->options().setGridLines(Qtitan::LinesNone); View->options().setDragEnabled(false); View->options().setDropEnabled(false);
     View->options().setFocusFollowsMouse(false); View->options().setKeepFocusedRow(true);
     View->tableOptions().setRowsQuickSelection(false); View->tableOptions().setColumnsQuickCustomization(false);
-    View->tableOptions().setColumnsQuickMenuVisible(false); View->setFileManagerMode(true);
-    useFileRowFocus(View);
+    View->tableOptions().setColumnsQuickMenuVisible(false); View->setFileManagerMode(true); View->options().setModelDecoration(true);
+    useFileRowFocus(View, 0, Tree); fitListRows(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
         Column->setWidth(I == 0 ? 190 : 230); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter);
@@ -236,6 +260,8 @@ void CEnvironmentView::SetScope(EnvironmentViewScope Scope, bool Remember)
     const auto Row = treeView_->getRow(scopeModel_->index(int(Scope), 0)); if (Row.isValid()) treeView_->setFocusedRowIndex(Row.rowIndex());
     syncing_ = false;
     address_->setSegments({tr("환경 변수"), ScopeNames[int(scope_)]}); address_->setFullPath(PathText());
+    if (auto* Check = static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(3)))
+        Check->setCaption(Scope == EnvironmentViewScope::Process || Scope == EnvironmentViewScope::Profile ? tr("비교") : tr("점검"));
     itemsGrid_->setVisible(Scope != EnvironmentViewScope::History); historyGrid_->setVisible(Scope == EnvironmentViewScope::History);
     rebuild();
     if (Scope == EnvironmentViewScope::History) emit sigCommandRequested("hc.environment.loadHistory");
@@ -318,20 +344,62 @@ QString CEnvironmentView::FilterText() const { return filter_->text(); }
 void CEnvironmentView::ToggleTree() { treeGrid_->setVisible(!treeGrid_->isVisible()); if (treeGrid_->isVisible()) treeGrid_->viewport()->setFocus(); }
 void CEnvironmentView::Refresh() { if (session_) session_->Refresh(); if (scope_ == EnvironmentViewScope::Process) emit sigCommandRequested("hc.environment.refreshProcess"); }
 void CEnvironmentView::SetShown(bool Shown) { shown_ = Shown; if (session_ && session_->parent() == this) session_->SetWatching(Shown); }
-void CEnvironmentView::SetPanelActive(bool Active) { active_ = Active; setProperty("panelActive", Active); }
-void CEnvironmentView::ApplyColorScheme(const TyColorScheme& Colors) { CViewT::ApplyColorScheme(Colors); update(); }
+void CEnvironmentView::SetPanelActive(bool Active) { active_ = Active; setProperty("panelActive", Active); address_->SetPaneActive(Active); }
+void CEnvironmentView::ApplyColorScheme(const TyColorScheme& Colors)
+{
+    CViewT::ApplyColorScheme(Colors);
+    // 설정 저장(행 밀도 · 목록 글꼴)은 색 구성 변경으로 알려진다.
+    for (auto* View : {treeView_, itemsView_, historyView_}) fitListRows(View);
+    update();
+}
 void CEnvironmentView::EnsureKeyboardFocusOnView() const { (scope_ == EnvironmentViewScope::History ? historyGrid_ : itemsGrid_)->viewport()->setFocus(Qt::OtherFocusReason); }
 void CEnvironmentView::CloseView() { if (pathCancel_) pathCancel_->store(true); SetShown(false); }
 QString CEnvironmentView::PathText() const { return QStringLiteral("system://environment/") + QString::number(int(scope_)); }
 QString CEnvironmentView::SummaryText() const { return tr("환경 변수 · %1 · %2개%3").arg(ScopeNames[int(scope_)]).arg(filterProxy_->rowCount()).arg(session_ && session_->Pending() ? tr(" · 읽는 중") : QString()); }
 QString CEnvironmentView::StatusRight() const { return scope_ == EnvironmentViewScope::User ? QStringLiteral("HKCU\\Environment") : scope_ == EnvironmentViewScope::System ? tr("HKLM · 관리자 도우미로 저장") : tr("읽기 전용"); }
 void CEnvironmentView::ShowNotice(const QString& Text) { notice_->setText(Text); }
+// 이름은 고르게, 값은 남는 너비를 모두 쓴다. 자리가 모자라면 값·설명·점검이 나누어 줄어든다.
+void CEnvironmentView::fitColumns()
+{
+    const int Area = itemsGrid_->viewport()->width();
+    if (Area <= 0 || itemsView_->getColumnCount() < 4) return;
+    for (int I = 0; I < 4; ++I)
+        if (const int Width = itemsView_->getColumn(I)->width(); fittedWidths_[I] && Width != fittedWidths_[I]) { columnWidths_[I] = Width; placedColumns_[I] = true; }
+    auto Widths = columnWidths_;
+    if (!placedColumns_[1]) {
+        Widths[1] = Area - Widths[0] - Widths[2] - Widths[3];
+        if (Widths[1] < 240) {
+            if (!placedColumns_[0]) Widths[0] = 190;
+            const int Rest = std::max(300, Area - Widths[0]);
+            if (!placedColumns_[2]) Widths[2] = Rest * 30 / 100;
+            if (!placedColumns_[3]) Widths[3] = Rest * 25 / 100;
+            Widths[1] = std::max(120, Area - Widths[0] - Widths[2] - Widths[3]);
+        }
+    }
+    for (int I = 0; I < 4; ++I) { itemsView_->getColumn(I)->setWidth(Widths[I]); fittedWidths_[I] = itemsView_->getColumn(I)->width(); }
+}
+QString CEnvironmentView::StatusLeft() const
+{
+    if (!session_ || session_->Pending() || (scope_ != EnvironmentViewScope::User && scope_ != EnvironmentViewScope::System)) return SummaryText();
+    auto Text = tr("변수 %1").arg(model_->rowCount());
+    for (int I = 0; I < model_->rowCount(); ++I)
+        if (const auto* Row = model_->Item(model_->index(I, 0)); Row && Row->name_.compare("Path", Qt::CaseInsensitive) == 0) {
+            Text += tr(" · Path 항목 %1").arg(Row->children_.size());
+            if (const auto Count = std::count_if(Row->children_.begin(), Row->children_.end(), [](const auto& Child) { return Child.problem_; })) Text += tr(" · 확인 필요 %1").arg(Count);
+        }
+    if (!filter_->text().isEmpty()) Text += tr(" · 일치 %1").arg(filterProxy_->rowCount());
+    return Text;
+}
 QJsonObject CEnvironmentView::CaptureState() const
 {
     const auto* Row = Current(); QJsonArray Sizes; for (int Size : splitter_->sizes()) Sizes.append(Size);
     QJsonObject State{{"kind", "environment"}, {"scope", int(scope_)}, {"cursor", Row ? Row->id_ : QString()}, {"expanded", expanded_}, {"tree", !treeGrid_->isHidden()}, {"sizes", Sizes}, {"profile", profileId_}};
     QJsonArray Widths, Open;
-    for (int I = 0; I < itemsView_->getColumnCount(); ++I) Widths.append(itemsView_->getColumn(I)->width());
+    // 사용자가 바꾼 너비만 남긴다. 0 은 자리에 맞춰 다시 정하라는 뜻이다.
+    for (int I = 0; I < 4; ++I) {
+        const int Width = itemsView_->getColumn(I)->width();
+        Widths.append(placedColumns_[I] || (fittedWidths_[I] && Width != fittedWidths_[I]) ? Width : 0);
+    }
     for (int I = 0; I < filterProxy_->rowCount(); ++I) {
         const auto Index = filterProxy_->index(I, 0);
         if (itemsView_->modelController()->isExpanded(Index)) Open.append(Index.data(EnvironmentModel::IdRole).toString());
@@ -354,8 +422,12 @@ void CEnvironmentView::restoreItems()
 {
     if (pendingItems_.isEmpty()) return;
     const auto Widths = pendingItems_["columns"].toArray();
-    for (int I = 0; I < Widths.size() && I < itemsView_->getColumnCount(); ++I)
-        itemsView_->getColumn(I)->setWidth(std::clamp(Widths[I].toInt(160), 40, 2000));
+    for (int I = 0; I < Widths.size() && I < 4; ++I) {
+        // 190 과 230 은 예전 작업공간이 손대지 않은 열에 적어 둔 기본 너비다.
+        const int Width = Widths[I].toInt(); placedColumns_[I] = Width >= 40 && Width != (I ? 230 : 190);
+        if (placedColumns_[I]) columnWidths_[I] = std::min(Width, 2000);
+    }
+    fittedWidths_ = {}; fitColumns();
     if (pendingItems_.contains("open")) {
         const auto Open = pendingItems_["open"].toArray();
         for (int I = 0; I < filterProxy_->rowCount(); ++I) {
@@ -410,6 +482,7 @@ bool CEnvironmentView::ExecuteCommand(const QString& Command)
 }
 bool CEnvironmentView::eventFilter(QObject* Watched, QEvent* Event)
 {
+    if (Event->type() == QEvent::Resize && itemsGrid_ && Watched == itemsGrid_->viewport()) QTimer::singleShot(0, this, &CEnvironmentView::fitColumns);
     if (Event->type() == QEvent::FocusIn || Event->type() == QEvent::MouseButtonPress) emit sig_NotifyViewActivated();
     if (Event->type() == QEvent::ContextMenu) {
         fm::ui::Menu Menu(this);

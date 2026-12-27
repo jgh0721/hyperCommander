@@ -57,6 +57,9 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     void OpenPath(const QString &Path, const QString &Entry = {}, int RequestedMode = -1);
     void SetMode(Mode Value, bool UserSelected = true);
     void SetFilter(const QString &Id);
+    // Dark surround: every image in full screen, and also books in a panel preview.
+    enum class Backdrop { Theme, DarkBooks, Dark };
+    void SetBackdrop(Backdrop Value);
     void SetRightToLeft(bool Enabled);
     void SetCover(bool Enabled);
     void SetSplit(bool Enabled);
@@ -268,6 +271,10 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     int gap_ = hc::defaults::edit::ImageReading()["gap"].toInt();
     Mode mode_ = Mode(hc::defaults::edit::ImageReading()["mode"].toInt());
     QString modeOrigin_ = "legacy";
+    Backdrop backdrop_ = Backdrop::Theme;
+    bool darkSurround() const { return backdrop_ == Backdrop::Dark || (backdrop_ == Backdrop::DarkBooks && mode_ != Single); }
+    QBrush surroundBrush() const;
+    QColor surroundText() const;
     bool analysisStarted_ = false, expansionStarted_ = false;
     QString filter_ = hc::defaults::edit::ImageReading()["filter"].toString(), error_;
     bool rtl_ = ComicDirection::Instance().RightToLeft();

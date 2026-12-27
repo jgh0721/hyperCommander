@@ -103,6 +103,8 @@ QVariant RegistryTreeModel::data(const QModelIndex& Index, int Role) const
     case ValueTypeRole: return Item->kind == Kind::Value ? QVariant(Item->value.type) : QVariant();
     case ErrorRole: return Item->error;
     case Qt::ToolTipRole: return Item->kind == Kind::Value ? Item->value.Warning() : Item->status;
+    case Qt::FontRole: return Index.column() == Data ? dataFont_ : QVariant();
+    case Qt::DecorationRole: return Index.column() == Name && Item->kind == Kind::Key ? keyIcon_ : QVariant();
     case Qt::DisplayRole:
         if (Item->kind == Kind::Status) return Index.column() == Name ? Item->status : QVariant();
         switch (Index.column()) {

@@ -7,6 +7,7 @@
 #include "core/ToolbarIcons.h"
 #include "utils/FileLoadHelper.h"
 
+#include <fmstyle/StyleProps.h>
 #include <fmstyle/ThemeManager.h>
 
 #include <fpdfview.h>
@@ -135,13 +136,13 @@ namespace
     }
     qint64 kib(const QRect& Tile) { return 1 + area(Tile.size()) * 4 / 1024; }
 
-    // Marks the page on screen with an accent frame on the selection colour. It follows the
+    // Marks the pages on screen with an accent frame on the selection colour. It follows the
     // view's current page rather than the list selection, which a click can clear.
     class ThumbnailDelegate final : public QStyledItemDelegate
     {
     public:
-        ThumbnailDelegate(const int& CurrentPage, const QCache<int, QPixmap>& Thumbnails, std::function<void()> Missing, QObject* Parent)
-            : QStyledItemDelegate(Parent), currentPage_(CurrentPage), thumbnails_(Thumbnails), missing_(std::move(Missing)) {}
+        ThumbnailDelegate(std::function<bool(int)> OnScreen, const QCache<int, QPixmap>& Thumbnails, std::function<void()> Missing, QObject* Parent)
+            : QStyledItemDelegate(Parent), onScreen_(std::move(OnScreen)), thumbnails_(Thumbnails), missing_(std::move(Missing)) {}
 
         QSize sizeHint(const QStyleOptionViewItem& Option, const QModelIndex&) const override
         {
@@ -151,14 +152,18 @@ namespace
         void paint(QPainter* Painter, const QStyleOptionViewItem& Option, const QModelIndex& Index) const override
         {
             using fm::style::Token;
-            const bool Current = Index.row() == currentPage_;
+            const bool Current = onScreen_(Index.row());
             const auto& Colors = fm::style::themeColorsFor(Option.widget);
             Painter->save();
             if (Current) {
+                // 쪽을 감싸는 카드. 고른 항목이 아니라 화면에 보이는 쪽이라 연한 강조색을 쓴다.
+                const auto* Shown = thumbnails_.object(Index.row());
+                const int Side = Shown && !Shown->isNull() ? Shown->deviceIndependentSize().scaled(ThumbnailSize, Qt::KeepAspectRatio).toSize().width() : ThumbnailSize.height() * 7 / 10;
+                const int Width = qMin(Option.rect.width() - 8, Side + 2 * CardX);
                 Painter->setRenderHint(QPainter::Antialiasing);
-                Painter->setPen(QPen(Colors[Token::Accent], 2));
-                Painter->setBrush(Colors[Token::Sel]);
-                Painter->drawRoundedRect(QRectF(Option.rect).adjusted(4, 2, -4, -2), 5, 5);
+                Painter->setPen(QPen(Colors[Token::Accent], 1));
+                Painter->setBrush(Colors[Token::AccentSoft]);
+                Painter->drawRoundedRect(QRectF(Option.rect.center().x() - Width / 2, Option.rect.top() + 2, Width, Option.rect.height() - 4).adjusted(.5, .5, -.5, -.5), 5, 5);
             }
 
             const QRect Content = Option.rect.adjusted(PadX, PadY, -PadX, -PadY);
@@ -176,20 +181,24 @@ namespace
                                  Size.width(), Size.height());
                 Painter->setRenderHint(QPainter::SmoothPixmapTransform);
                 Painter->drawPixmap(Page, *Thumbnail, Thumbnail->rect());
+                Painter->setRenderHint(QPainter::Antialiasing, false);
+                Painter->setPen(Colors[Token::Line]);
+                Painter->setBrush(Qt::NoBrush);
+                Painter->drawRect(Page.adjusted(-1, -1, 0, 0));
                 LabelRect.moveTop(Page.bottom() + 1 + LabelGap);
             }
 
-            // Designs that fill the selection with the accent need the on-accent text colour.
-            const QColor Text = !Current ? Colors[Token::Fg2] : Colors.fillsSelection() ? Colors[Token::OnAccent] : Colors[Token::Fg];
-            Painter->setFont(Option.font);
-            Painter->setPen(Text);
+            auto Font = Option.font;
+            if (Current) Font.setBold(true);
+            Painter->setFont(Font);
+            Painter->setPen(Colors[Current ? Token::Fg : Token::Fg2]);
             Painter->drawText(LabelRect, Qt::AlignCenter, Index.data(Qt::DisplayRole).toString());
             Painter->restore();
         }
 
     private:
-        static constexpr int PadX = 8, PadY = 6, LabelGap = 4;
-        const int& currentPage_;
+        static constexpr int PadX = 8, PadY = 6, LabelGap = 4, CardX = 12;
+        const std::function<bool(int)> onScreen_;
         const QCache<int, QPixmap>& thumbnails_;
         const std::function<void()> missing_;
     };
@@ -226,6 +235,7 @@ void QPDFView::setupUI()
 {
     m_splitter    = new QSplitter(Qt::Horizontal, this);
     m_sidebarTabs = new QTabWidget(this);
+    m_sidebarTabs->setObjectName(QStringLiteral("pdfSidebar"));
     m_thumbList   = new QListWidget(this);
     m_bookmarkTree= new QTreeWidget(this);
     m_scrollArea  = new QScrollArea(this);
@@ -251,7 +261,7 @@ void QPDFView::setupUI()
     m_thumbList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_thumbList->setUniformItemSizes(true);
     m_thumbList->setObjectName(QStringLiteral("pdfThumbnails"));
-    m_thumbList->setItemDelegate(new ThumbnailDelegate(m_currentPage, thumbnails_, [this] { requestSchedule(); }, m_thumbList));
+    m_thumbList->setItemDelegate(new ThumbnailDelegate([this](int Page) { return Page >= m_currentPage && Page <= LastVisiblePage(); }, thumbnails_, [this] { requestSchedule(); }, m_thumbList));
     m_thumbList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_thumbList, &QWidget::customContextMenuRequested, this, &QPDFView::showThumbnailContextMenu);
     m_bookmarkTree->setHeaderHidden(true);
@@ -260,8 +270,16 @@ void QPDFView::setupUI()
     m_bookmarkTree->installEventFilter(this);
     m_sidebarTabs->addTab(m_thumbList, tr("썸네일"));
     m_sidebarTabs->addTab(m_bookmarkTree, tr("목차"));
-    // The styles answer AlignLeft for SH_TabBar_Alignment; a sheet rule is the supported override.
-    m_sidebarTabs->setStyleSheet(QStringLiteral("QTabWidget::tab-bar { alignment: center; }"));
+    // 목록은 틀 없이 옆 칸을 채우고, 탭은 왼쪽을 조금 띄운다. 패널 안의 보기는 활성 창이 아니어서 탭의 강조선을 직접 켠다.
+    m_sidebarTabs->setDocumentMode(true);
+    auto* Inset = new QWidget(m_sidebarTabs);
+    Inset->setFixedSize(8, 1);
+    m_sidebarTabs->setCornerWidget(Inset, Qt::TopLeftCorner);
+    fm::style::setPaneActive(m_sidebarTabs->tabBar(), true);
+    m_thumbList->setFrameShape(QFrame::NoFrame);
+    m_bookmarkTree->setFrameShape(QFrame::NoFrame);
+    m_scrollArea->setFrameShape(QFrame::NoFrame);
+    m_splitter->setHandleWidth(1);
     m_sidebarTabs->setMaximumWidth(220);
     m_sidebarTabs->setMinimumWidth(120);
 
@@ -298,6 +316,10 @@ void QPDFView::setupUI()
     m_splitter->addWidget(m_scrollArea);
     m_splitter->setStretchFactor(0, 0);
     m_splitter->setStretchFactor(1, 1);
+    // 이 보기는 제 바탕을 칠하지 않는다(WA_OpaquePaintEvent). 나누는 막대 둘레는 여기서 칠한다.
+    m_splitter->setAutoFillBackground(true);
+    // 크기 힌트가 최대 너비보다 커서, 그대로 두면 쪽 목록 옆에 빈 띠가 남는다.
+    m_splitter->setSizes({m_sidebarTabs->maximumWidth(), 4 * m_sidebarTabs->maximumWidth()});
 
     layout()->addWidget(m_splitter);
 
@@ -552,7 +574,7 @@ void QPDFView::setSidebarPosition(SidebarPos pos)
     m_sidebarPos = pos;
     if (pos != SidebarHidden)
         m_splitter->insertWidget(pos == SidebarLeft ? 0 : 1, m_sidebarTabs);
-    m_sidebarTabs->setVisible(!fullscreen_ && pos != SidebarHidden);
+    m_sidebarTabs->setVisible(fullscreen_ ? fullscreenSidebar_ : pos != SidebarHidden);
     // The toolbar '패널' toggle and the 보기 menu follow this state.
     emit viewStateChanged();
 }
@@ -562,7 +584,21 @@ void QPDFView::SetFullscreen(bool Enabled)
 {
     if (fullscreen_ == Enabled) return;
     fullscreen_ = Enabled;
+    fullscreenSidebar_ = false;
     m_sidebarTabs->setVisible(!Enabled && m_sidebarPos != SidebarHidden);
+}
+void QPDFView::ShowFullscreenSidebar(bool Shown)
+{
+    if (!fullscreen_ || fullscreenSidebar_ == Shown) return;
+    fullscreenSidebar_ = Shown;
+    m_sidebarTabs->setVisible(Shown);
+    if (Shown) syncThumbnailSelection(m_currentPage);
+    else setFocus(Qt::OtherFocusReason);
+    emit viewStateChanged();
+}
+int QPDFView::LastVisiblePage() const
+{
+    return m_viewMode == TwoPageSpread ? qMin(m_currentPage + 1, qMax(m_pageCount - 1, m_currentPage)) : m_currentPage;
 }
 
 void QPDFView::setViewMode(ViewMode mode)

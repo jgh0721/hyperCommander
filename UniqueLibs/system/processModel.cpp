@@ -2,6 +2,7 @@
 #include "processModel.hpp"
 
 /// 고유 라이브러리
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
 
 /// 내부 라이브러리
@@ -699,6 +700,9 @@ QVariant ProcessTreeModel::data( const QModelIndex& Index, int Role ) const
                     return int( Qt::AlignRight | Qt::AlignVCenter );
                 default: return int( Qt::AlignLeft | Qt::AlignVCenter );
             }
+        // 명령줄과 경로는 코드 글꼴로 그린다. 글자 폭이 고르면 행끼리 어디가 다른지 눈에 띈다.
+        case Qt::FontRole:
+            return Column == CommandLine || Column == ImagePath ? QVariant( hc::theme::CodeFont() ) : QVariant();
         case Qt::DecorationRole:
             if( Column != Name ) return {};
             if( !Node->listIcon.isNull() ) return Node->listIcon;

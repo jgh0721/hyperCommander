@@ -16,15 +16,23 @@
 #include "UniqueLibs/qtPluginViewerSurface.hpp"
 #include "UniqueLibs/qtViewerSurface.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "UniqueLibs/system/environmentApplication.hpp"
 #include "UniqueLibs/soloSettings.hpp"
 #include "UniqueLibs/tag/tagDetailView.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
+#include "UniqueLibs/tag/tagForm.hpp"
+/// 공통 라이브러리
+#include "commonLibs/document/epub/epubTemplate.hpp"
 /// 외부 라이브러리
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/PanelTabStrip.h>
+#include <fmwidgets/SegmentedControl.h>
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <functional>
 #include <QAbstractProxyModel>
+#include <QBuffer>
+#include <QCryptographicHash>
+#include <QLineEdit>
 #include <QLabel>
 #include <QMimeData>
 #include <QPainter>
@@ -185,6 +193,29 @@ class SoloHarness
         ( Screen.isNull() ? Image : Screen ).save( QDir( Out ).filePath( QString( "%1-dpr%2.png" ).arg( Name ).arg( main_->devicePixelRatioF() ) ) );
     }
 
+    // 화면에 실제로 보이는 색. 미리 보기는 다른 프로세스가 그린다.
+    // 뷰어는 다른 프로세스의 창이라 Qt 이벤트가 닿지 않는다.
+    static bool Click( QPoint Global )
+    {
+        const auto* Screen = QGuiApplication::screenAt( Global );
+        if( !Screen ) return false;
+        const auto Origin = Screen->geometry().topLeft();
+        const auto At = Origin + ( QPointF( Global - Origin ) * Screen->devicePixelRatio() ).toPoint();
+        INPUT Events[2]{};
+        Events[0].type = Events[1].type = INPUT_MOUSE;
+        Events[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+        Events[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+        // 사람이 누르는 만큼 누르고 있는다. 미리 보기는 다른 프로세스 위의 클릭을 타이머로 살핀다.
+        if( !SetCursorPos( At.x(), At.y() ) || SendInput( 1, Events, sizeof( INPUT ) ) != 1 ) return false;
+        QTest::qWait( 120 );
+        return SendInput( 1, Events + 1, sizeof( INPUT ) ) == 1;
+    }
+    QColor Pixel( QPoint Global ) const
+    {
+        const auto At = Global - main_->screen()->geometry().topLeft();
+        return main_->screen()->grabWindow( 0, At.x(), At.y(), 1, 1 ).toImage().pixelColor( 0, 0 );
+    }
+
     QMainUI*              main_;
     hc::workspace::State  saved_;
     QJsonObject           settings_;
@@ -219,6 +250,8 @@ inline void SoloPanelsUi( QMainUI* Main )
     QVERIFY( H.Shown( 0, "hc.solo.both" ) && H.Shown( 0, "hc.solo.swap" ) && !H.Shown( 0, "hc.solo.wide" ) );
     QCOMPARE( H.State(), QStringLiteral( "단독 모드 · 왼쪽 패널" ) );
     QVERIFY( !H.Button( 0, "hc.solo.both" )->geometry().intersects( H.Button( 0, "hc.solo.swap" )->geometry() ) );
+    // 창 제목은 전체 경로가 아니라 탭에 보이는 이름이다.
+    QTRY_COMPARE( Main->windowTitle(), QFileInfo( H.Folder( 0 ) ).fileName() + QStringLiteral( " — HyperCommander" ) );
     H.Capture( "solo-list" );
 
     // Tab 은 숨은 패널로 바꾼다. 다시 누르면 돌아온다.
@@ -356,6 +389,7 @@ inline void SoloPreviewUi( QMainUI* Main )
     QTRY_COMPARE( Main->windowTitle(), QStringLiteral( "first.txt — HyperCommander" ) );
     QVERIFY( H.State().startsWith( QStringLiteral( "단독 모드 · 미리 보기 · ↑↓로 파일 넘기기" ) ) );
     QTRY_VERIFY( H.State().contains( QStringLiteral( " · Tab으로 문서 안으로 · " ) ) );
+    QTest::qWait( 600 );
     H.Capture( "solo-preview" );
 
     // ↑↓ 와 이전/다음 단추는 목록의 커서를 옮긴다.
@@ -454,6 +488,13 @@ inline void SoloDetailUi( QMainUI* Main )
     QTRY_VERIFY_WITH_TIMEOUT( System->CurrentProcess().has_value(), 15000 );
     Solo->PressKey( true );
     QTRY_VERIFY( Solo->Active() && !H.At( 1 )->isVisible() );
+    QTRY_VERIFY_WITH_TIMEOUT( System->VisibleRowCount() > 5, 15000 );
+    // 옮겨 다닐 경로가 없는 도구에는 경로 줄이 없다. 탭과 단추에는 도구의 그림이 있다.
+    const auto Shown = [&]( const char* Name ) { return H.At( 0 )->findChild<QWidget*>( Name )->isVisible(); };
+    const auto TabIcon = [&] { return H.At( 0 )->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" )->tabMenuIcon( H.At( 0 )->CurrentTabIndex() ); };
+    QVERIFY( Shown( "hc.panelDrive" ) && !Shown( "hc.panelPath" ) );
+    QCOMPARE( TabIcon(), QString( "chip" ) );
+    QTest::qWait( 2500 );
     H.Capture( "solo-process" );
     QVERIFY( H.Run( "hc.viewer.quick" ) );
     QTRY_COMPARE_WITH_TIMEOUT( Solo->Current().shape_, CSoloMode::Shape::Detail, 5000 );
@@ -462,6 +503,7 @@ inline void SoloDetailUi( QMainUI* Main )
     // 상세 칸에는 탭 줄 대신 제목 옆 닫기가 있다.
     QVERIFY( !H.At( 1 )->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" )->isVisible() );
     QTRY_VERIFY( H.At( 1 )->findChild<QWidget*>( "hc.detail.close" ) && H.At( 1 )->findChild<QWidget*>( "hc.detail.close" )->isVisible() );
+    QTest::qWait( 1500 );
     H.Capture( "solo-process-detail" );
 
     // 손잡이로 너비를 바꾸고, 창 크기가 바뀌어도 상세 너비를 지킨다.
@@ -523,14 +565,48 @@ inline void SoloDetailUi( QMainUI* Main )
         { "registry", [&]() -> QWidget* { return H.At( 0 )->ShowRegistryView(); } },
         { "environment", [&]() -> QWidget* { return H.At( 0 )->ShowEnvironmentView(); } },
     };
+    {
+        using namespace hc::environment;
+        auto* Application = EnvironmentApplication::Shared();
+        QTRY_VERIFY( Application->Session()->Ready() && !Application->Session()->Pending() );
+        const auto User = EnvironmentLocation( Scope::User, Application->CallerSid() );
+        for( const auto& Item : { Value{ L"Path", L"%USERPROFILE%\\AppData\\Local\\Microsoft\\WindowsApps;C:\\Windows\\system32;C:\\Windows;C:\\hc-no-such-folder\\bin", ValueType::ExpandString, Scope::User },
+                                  Value{ L"PATHEXT", L".COM;.EXE;.BAT;.CMD;.VBS;.JS;.MSC", ValueType::String, Scope::User },
+                                  Value{ L"TEMP", L"%USERPROFILE%\\AppData\\Local\\Temp", ValueType::ExpandString, Scope::User } } )
+            QCOMPARE( Application->Backend()->Write( User, EncodeEnvironmentValue( Item ) ), quint32( 0 ) );
+        Application->Refresh();
+    }
+    const QStringList Icons{ "service", "registry", "env" };
+    int Tool = 0;
     for( const auto& [Name, Show] : Tools )
     {
         QVERIFY2( Show(), Name );
+        QVERIFY2( !Shown( "hc.panelPath" ) && Shown( "hc.panelDrive" ) == !Tool, Name );
+        QCOMPARE( TabIcon(), Icons[Tool++] );
+        if( auto* Registry = H.At( 0 )->RegistryView() )
+        {
+            const QString Key = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+            QVERIFY( Registry->Navigate( Key, QString( "HideFileExt" ) ) );
+            QTRY_COMPARE( Registry->PathText(), Key );
+            QTRY_VERIFY( Registry->VisibleRowCount() > 3 );
+            // 키 트리도 그 키까지 따라간다.
+            auto* Keys = Registry->findChild<Qtitan::TreeGrid*>( "hc.registry.keys" );
+            QVERIFY( Keys );
+            QTRY_VERIFY( [&] {
+                const auto Row = Keys->view<Qtitan::GridTreeView>()->focusedRow();
+                if( !Row.isValid() || Row.modelIndex( 0 ).data().toString() != "Advanced" ) return false;
+                const auto Shown = Keys->hitInfoAll();
+                return std::ranges::any_of( Shown, [&]( const auto& Hit ) {
+                    return Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().rowIndex() == Row.rowIndex() && Keys->viewport()->rect().contains( Hit.rect().center() );
+                } );
+            }() );
+        }
         emit H.At( 0 )->sig_NotifyPanelActivated();
         H.At( 0 )->SetFocusView( H.At( 0 )->CurrentTabIndex() );
         QTRY_VERIFY( H.View( 0 ) && H.View( 0 )->isAncestorOf( QApplication::focusWidget() ) );
         QTest::qWait( 1200 );
-        QTest::keyClick( QApplication::focusWidget(), Qt::Key_Down );
+        if( !H.At( 0 )->RegistryView() ) QTest::keyClick( QApplication::focusWidget(), Qt::Key_Down );
+        H.Capture( QString( "solo-%1" ).arg( Name ) );
         QVERIFY2( H.Run( "hc.viewer.quick" ), Name );
         QTRY_COMPARE_WITH_TIMEOUT( Solo->Current().shape_, CSoloMode::Shape::Detail, 5000 );
         QCOMPARE( H.At( 1 )->width(), hc::defaults::SoloDetailWidth );
@@ -543,7 +619,25 @@ inline void SoloDetailUi( QMainUI* Main )
         QTRY_COMPARE( Solo->Current().shape_, CSoloMode::Shape::List );
     }
 
-    // 태그 상세도 상세 칸이다. 저장 상태를 적는 줄은 남는다.
+    // 태그 상세도 상세 칸이다. 저장 상태는 칸 아래쪽에 있고, 온라인 자료의 출처를 알릴 때만 상태 줄이 나온다.
+    QTemporaryDir Album;
+    QVERIFY( Album.isValid() );
+    const QStringList Songs{ "새벽길", "강가에서", "비 갠 오후", "오래된 다리", "창문 너머", "겨울 정류장", "돌아오는 길", "등불", "긴 산책" };
+    const auto SongFile = [&]( int Index ) { return QString( "%1 %2.wav" ).arg( Index + 1, 2, 10, QChar( '0' ) ).arg( Songs[Index] ); };
+    {
+        QByteArray  Wave;
+        QDataStream Out( &Wave, QIODevice::WriteOnly );
+        Out.setByteOrder( QDataStream::LittleEndian );
+        const quint32 Rate = 8000, Bytes = Rate * 2;
+        Out.writeRawData( "RIFF", 4 ); Out << quint32( 36 + Bytes ); Out.writeRawData( "WAVEfmt ", 8 );
+        Out << quint32( 16 ) << quint16( 1 ) << quint16( 1 ) << Rate << quint32( Rate * 2 ) << quint16( 2 ) << quint16( 16 );
+        Out.writeRawData( "data", 4 ); Out << Bytes;
+        Wave.append( QByteArray( Bytes, '\0' ) );
+        for( int Index = 0; Index < Songs.size(); ++Index ) QVERIFY( H.Put( Album.filePath( SongFile( Index ) ), Wave ) );
+    }
+    H.At( 0 )->HideSystemView();
+    H.At( 0 )->ChangeCurrentPath( QDir::toNativeSeparators( Album.path() ), {} );
+    QTRY_VERIFY_WITH_TIMEOUT( H.Model( 0 ) && !H.Model( 0 )->IsLoading() && H.Model( 0 )->rowCount() >= Songs.size(), 10000 );
     auto& Settings = hc::settings::AppSettings();
     auto  General = Settings.Read( hc::settings::Section::General ).toObject();
     auto Tags = hc::defaults::TagSettings();
@@ -552,13 +646,104 @@ inline void SoloDetailUi( QMainUI* Main )
     QVERIFY( Settings.Put( hc::settings::Section::General, General ) );
     auto* Editor = H.At( 0 )->ShowTagView();
     QVERIFY( Editor );
+    using hc::tag::FieldText;
+    auto* Model = Editor->Model();
+    const auto Song = [&]( int Index ) {
+        for( int Row = 0; Row < Model->rowCount(); ++Row ) if( Model->Row( Row ).name_ == SongFile( Index ) ) return Row;
+        return -1;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT( Song( 7 ) >= 0, 10000 );
+    // 파일은 두고 화면에 보일 값만 넣는다.
+    QImage Cover( 1200, 1200, QImage::Format_RGB32 );
+    Cover.fill( QColor( "#5C8069" ) );
+    QByteArray Png;
+    {
+        QBuffer Buffer( &Png );
+        QVERIFY( Buffer.open( QIODevice::WriteOnly ) && Cover.save( &Buffer, "png" ) );
+    }
+    const auto Hash = QCryptographicHash::hash( Png, QCryptographicHash::Sha256 );
+    const auto Fill = [&] {
+        for( int Index = 0; Index < Songs.size(); ++Index )
+        {
+            auto& Row = Model->Row( Song( Index ) );
+            Row.original_.state_ = hc::meta::ReadState::Hit;
+            auto& Fields = Row.original_.fields_;
+            Fields["tag.title"] = { { Songs[Index] } };
+            Fields["tag.artist"] = Fields["tag.albumArtist"] = { { QString( "푸른 언덕" ) } };
+            Fields["tag.album"] = { { QString( "긴 산책" ) } };
+            Fields["tag.track"] = { { qint64( Index + 1 ) } };
+            Fields["tag.trackTotal"] = { { qint64( Songs.size() ) } };
+            Fields["tag.disc"] = Fields["tag.discTotal"] = { { qint64( 1 ) } };
+            Fields["tag.year"] = { { QString( "2024" ) } };
+            if( Index < 7 ) Fields["tag.genre"] = { { QString( "포크" ) } };
+            Fields["tag.replayGain.trackGain"] = { { -7.8 } };
+            Fields["tag.artwork"] = { { hc::meta::BinaryRef{ "Front Cover", "image/png", Png.size(), Hash } } };
+            Row.images_.insert( Hash, Png );
+            Row.artworkLoaded_ = true;
+            Model->Notify( Song( Index ) );
+        }
+    };
+    Editor->Select( { Album.filePath( SongFile( 7 ) ) } );
+    QTRY_COMPARE( Editor->Selected(), QList<int>{ Song( 7 ) } );
     if( !Editor->Detail() ) emit Editor->detailRequested( true );
     QTRY_VERIFY_WITH_TIMEOUT( H.At( 1 )->TagDetail(), 5000 );
+    QTRY_VERIFY_WITH_TIMEOUT( Model->Row( Song( 7 ) ).detailed_, 20000 );
+    Fill();
+    Editor->RefreshForm();
+    Editor->ShowArtwork();
     QTRY_COMPARE( Solo->Current().shape_, CSoloMode::Shape::Detail );
     QTRY_COMPARE( H.At( 1 )->width(), hc::defaults::SoloDetailWidth );
-    QVERIFY( H.At( 1 )->findChild<QWidget*>( "hc.panelStatus" )->isVisible() );
+    QVERIFY( !H.At( 1 )->findChild<QWidget*>( "hc.panelStatus" )->isVisible() );
+    auto* Detail = H.At( 1 )->TagDetail();
+    auto* Pages = Detail->findChild<QStackedWidget*>( "tagDetailPages" );
+    auto* Selector = Detail->findChild<fm::ui::SegmentedControl*>( "tagDetailTabs" );
+    const auto Field = [&]( const char* Name ) { return Detail->findChild<QLineEdit*>( Name ); };
+    QVERIFY( Pages && Selector && Pages->currentIndex() == 0 && !Selector->isVisible() );
+    QTRY_VERIFY( Field( "tag.track" ) && Field( "tag.track" )->text() == "8 / 9" );
+    QCOMPARE( Field( "tag.disc" )->text(), QString( "1 / 1" ) );
+    QCOMPARE( Field( "tag.genre" )->placeholderText(), QStringLiteral( "비어 있음" ) );
+    QVERIFY( Field( "tag.title" )->height() >= 32 );
+    QVERIFY( Detail->findChild<QWidget*>( "tagCoverReplace" )->isVisible() && Detail->findChild<QWidget*>( "tagCoverRemove" )->isVisible() );
     QTest::qWait( 600 );
     H.Capture( "solo-tags-detail" );
+    // 번호와 전체 수를 한 칸에서 고친다. 빗금 뒤를 지우면 전체 수도 지운다.
+    const auto Pending = [&]( const char* Name ) -> QString {
+        const auto& Changes = Model->Row( Song( 7 ) ).pending_;
+        return Changes.contains( Name ) ? "=" + FieldText( Name, Changes.value( Name ) ) : QString( "-" );
+    };
+    const auto Type = [&]( const QString& Text ) {
+        auto* Edit = Field( "tag.track" );
+        Edit->setFocus();
+        Edit->selectAll();
+        QTest::keyClicks( Edit, Text );
+    };
+    Type( "3 / 12" );
+    QCOMPARE( Pending( "tag.track" ), QString( "=3" ) );
+    QCOMPARE( Pending( "tag.trackTotal" ), QString( "=12" ) );
+    Type( "4" );
+    QCOMPARE( Pending( "tag.track" ), QString( "=4" ) );
+    QCOMPARE( Pending( "tag.trackTotal" ), QString( "=" ) );
+    QVERIFY( Editor->Form() );
+    QVERIFY( Detail->findChild<hc::tag::TagForm*>( "tagForm" )->CancelField() );
+    QCOMPARE( Pending( "tag.track" ), QString( "-" ) );
+    QCOMPARE( Pending( "tag.trackTotal" ), QString( "-" ) );
+    QCOMPARE( Field( "tag.track" )->text(), QString( "8 / 9" ) );
+    // 다른 쪽으로 가면 탭이 나와 돌아올 수 있다.
+    emit Editor->tabRequested( 2, false );
+    QTRY_VERIFY( Pages->currentIndex() == 2 && Selector->isVisible() );
+    H.Capture( "solo-tags-detail-raw" );
+    emit Editor->tabRequested( 0, false );
+    QTRY_VERIFY( Pages->currentIndex() == 0 && !Selector->isVisible() );
+    // 양쪽 보기로 돌아가면 탭과 작은 입력 칸도 돌아온다.
+    Solo->PressKey( true );
+    QTRY_VERIFY( !Solo->Active() );
+    QTRY_VERIFY( Selector->isVisible() && Field( "tag.track" ) && Field( "tag.track" )->text() == "8" );
+    QVERIFY( H.At( 1 )->findChild<QWidget*>( "hc.panelStatus" )->isVisible() );
+    H.Capture( "both-tags-detail" );
+    H.At( 0 )->SetFocusView( H.At( 0 )->CurrentTabIndex() );
+    Solo->PressKey( true );
+    QTRY_COMPARE( Solo->Current().shape_, CSoloMode::Shape::Detail );
+    QTRY_VERIFY( !Selector->isVisible() );
     H.At( 1 )->findChild<QAbstractButton*>( "tagDetailClose" )->click();
     QTRY_COMPARE( Solo->Current().shape_, CSoloMode::Shape::List );
 }
@@ -693,8 +878,17 @@ inline void SoloFullscreenUi( QMainUI* Main, const std::function<QString( const 
     auto& Full = Solo->Fullscreen();
     const auto Chrome = [&] { return Main->menuWidget()->isVisible(); };
     const bool Web = QFileInfo::exists( QCoreApplication::applicationDirPath() + "/Qt6WebEngineCore.dll" );
-    for( const QString Name : { "a1.png", "guide.md", "notes.rst", "paper.pdf", "first.txt" } )
+    if( Web )
     {
+        const auto Book = hc::document::epub::CreateBook( { "Synthetic book", {}, "en", "Synthetic chapter" } );
+        QVERIFY2( Book.error_.isEmpty(), qPrintable( Book.error_ ) );
+        QVERIFY( H.Put( H.left_.filePath( "book.epub" ), Book.bytes_ ) );
+        QTRY_VERIFY_WITH_TIMEOUT( H.Model( 0 )->rowCount() >= 9, 10000 );
+    }
+    for( const QString Name : { "a1.png", "guide.md", "notes.rst", "paper.pdf", "first.txt", "book.epub" } )
+    {
+        // EPUB 은 고정된 실행 환경을 함께 넣은 묶음에서만 열린다.
+        if( Name.endsWith( ".epub" ) && ( !Web || qEnvironmentVariable( "HC_UI_EPUB" ) != "1" ) ) continue;
         if( !Web && ( Name.endsWith( ".md" ) || Name.endsWith( ".rst" ) ) )
         {
             // 웹 엔진을 뺀 시험 묶음에서는 Markdown 과 reST 를 그릴 수 없다. 뷰어가 스스로 전체 화면을 끝내고, 키는 그 뒤에도 그대로다.
@@ -716,13 +910,44 @@ inline void SoloFullscreenUi( QMainUI* Main, const std::function<QString( const 
         QVERIFY2( H.OpenPreview( 0, Name ), qPrintable( Name ) );
         QVERIFY2( H.Ready( 1 ), qPrintable( Name ) );
         QTRY_VERIFY2_WITH_TIMEOUT( Full.CanToggle(), qPrintable( Name ), 20000 );
+        if( Name.endsWith( ".epub" ) )
+            QTRY_VERIFY2_WITH_TIMEOUT( H.Quick( 1 )->findChild<QtPluginViewerSurface*>()->Details().documentState_["documents"].toArray().first()
+                .toObject()["view"].toObject()["ready"].toBool(), qPrintable( Name ), 60000 );
         // 바깥 도구 줄이 같은 일을 하므로 표면의 도구 줄과 상태 글은 접혀 있다.
         QVERIFY( !H.Quick( 1 )->findChild<QWidget*>( "hc.viewer.toolbar" )->isVisible() );
         QTRY_VERIFY( !H.Quick( 1 )->findChild<QWidget*>( "hc.viewer.status" )->isVisible() );
         QVERIFY( H.Quick( 1 )->OptionsMenu() );
         Solo->PressKey( true );
         QTRY_VERIFY( Solo->Active() );
+        if( qEnvironmentVariableIsSet( "HC_UI_ARTIFACT_DIR" ) ) QTest::qWait( Web ? 2500 : 600 );
         H.Capture( "solo-" + QFileInfo( Name ).suffix() );
+        if( Name.endsWith( ".md" ) || Name.endsWith( ".rst" ) )
+        {
+            // 나란히 보기의 도구 줄과 옆에 붙은 개요를 남긴다. 단추는 다른 프로세스의 창에 있어 자리를 눌러 바꾼다.
+            QVERIFY( H.Click( H.Quick( 1 )->mapToGlobal( QPoint( 170, 84 ) ) ) );
+            // 미리 보기에 처음 들어가는 클릭도 단추를 누른 것이다.
+            const auto Mode = [&] {
+                const auto Documents = H.Quick( 1 )->findChild<QtPluginViewerSurface*>()->Details().documentState_["documents"].toArray();
+                const auto View = Documents.isEmpty() ? QJsonObject{} : Documents[0].toObject()["view"].toObject();
+                return View[Name.endsWith( ".md" ) ? "markdown" : "rst"].toObject()["mode"].toString();
+            };
+            QTRY_COMPARE_WITH_TIMEOUT( Mode(), QString( "split" ), 5000 );
+            if( qEnvironmentVariableIsSet( "HC_UI_ARTIFACT_DIR" ) ) QTest::qWait( Web ? 2000 : 600 );
+            H.Capture( "solo-split-" + QFileInfo( Name ).suffix() );
+        }
+        if( Name.endsWith( ".pdf" ) && qEnvironmentVariableIsSet( "HC_UI_ARTIFACT_DIR" ) )
+        {
+            // 찾기 칸을 누르면 글자가 그 칸으로 들어간다.
+            QVERIFY( H.Click( H.Quick( 1 )->mapToGlobal( QPoint( 400, 84 ) ) ) );
+            QTest::qWait( 600 );
+            INPUT Typed[2]{};
+            Typed[0].type = Typed[1].type = INPUT_KEYBOARD;
+            Typed[0].ki.wVk = Typed[1].ki.wVk = '7';
+            Typed[1].ki.dwFlags = KEYEVENTF_KEYUP;
+            QCOMPARE( SendInput( 2, Typed, sizeof( INPUT ) ), 2u );
+            QTest::qWait( 600 );
+            H.Capture( "solo-find-pdf" );
+        }
         Solo->PressKey( true );
         QTRY_VERIFY( !Solo->Active() );
         H.Capture( "both-" + QFileInfo( Name ).suffix() );
@@ -736,7 +961,13 @@ inline void SoloFullscreenUi( QMainUI* Main, const std::function<QString( const 
             return Documents["hostFullscreen"].toBool();
         };
         QTRY_VERIFY2_WITH_TIMEOUT( Document(), qPrintable( Name ), 5000 );
+        if( Web && !Name.endsWith( ".txt" ) ) QTest::qWait( 1200 );
         H.Capture( "fullscreen-" + QFileInfo( Name ).suffix() );
+        // 그림은 어두운 바탕에, 쪽 문서는 밝은 바탕에 놓는다.
+        const auto Screen = Main->screen()->geometry();
+        const auto Edge = [&] { return H.Pixel( Screen.topLeft() + QPoint( 6, Screen.height() * 3 / 5 ) ); };
+        if( Name.endsWith( ".png" ) ) QTRY_VERIFY2( Edge().lightness() < 48, qPrintable( Edge().name() ) );
+        if( Name.endsWith( ".pdf" ) && qEnvironmentVariable( "HC_UI_SCHEME" ) == "light" ) QTRY_VERIFY2( Edge().lightness() > 160, qPrintable( Edge().name() ) );
         // 이 키는 전체 화면을 끝내기만 한다. 양쪽 보기에서 들어왔으니 양쪽 보기로 나온다.
         Solo->PressKey( false );
         QTRY_VERIFY2( !Full.Active() && !Main->isFullScreen() && Chrome(), qPrintable( Name ) );
@@ -765,6 +996,23 @@ inline void SoloFullscreenUi( QMainUI* Main, const std::function<QString( const 
         QTest::qWait( 300 );
         H.Capture( "fullscreen-comic" );
         QCOMPARE( Reading()["pageCount"].toInt(), 5 );
+        const auto Screen = Main->screen()->geometry();
+        const auto Edge = [&] { return H.Pixel( Screen.topLeft() + QPoint( 6, Screen.height() * 3 / 5 ) ); };
+        QTRY_VERIFY2( Edge().lightness() < 48, qPrintable( Edge().name() ) );
+        // 전체 화면에서 보기 방식을 웹툰으로 바꾸면 막대도 웹툰의 것으로 바뀐다.
+        const auto Mode = [&]( int Value ) {
+            auto* Surface = H.Quick( 1 )->findChild<QtPluginViewerSurface*>();
+            const auto Id = Surface->Details().documentState_["documents"].toArray()[0].toObject()["documentId"].toString();
+            return Surface->SendDocument( { { "action", "reading.mode" }, { "mode", Value }, { "documentId", Id } } ).HasValue();
+        };
+        QVERIFY( Mode( 2 ) );
+        QTRY_VERIFY_WITH_TIMEOUT( Reading()["mode"].toInt() == 2, 10000 );
+        QTest::qWait( 800 );
+        H.Capture( "fullscreen-webtoon" );
+        QTRY_VERIFY2( Edge().lightness() < 48, qPrintable( Edge().name() ) );
+        QVERIFY( Main->isFullScreen() );
+        QVERIFY( Mode( 1 ) );
+        QTRY_VERIFY_WITH_TIMEOUT( Reading()["mode"].toInt() == 1, 10000 );
         Solo->PressKey( true );
         QTRY_VERIFY( !Main->isFullScreen() && !Solo->Active() );
         QVERIFY( H.Focus( 0, Comic ) );

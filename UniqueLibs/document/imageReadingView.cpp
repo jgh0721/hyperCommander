@@ -16,6 +16,7 @@
 #include "imagePartialDecoder.hpp"
 #include "imagePerformance.hpp"
 #include "core/AppSettings.h"
+#include "image/QImageView.h"
 #include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
@@ -434,6 +435,22 @@ void ImageReadingView::Cancel()
     volumePending_ = false;
     animationPending_ = false;
     suspended_ = true;
+}
+void ImageReadingView::SetBackdrop(Backdrop Value)
+{
+    if (backdrop_ == Value) return;
+    backdrop_ = Value;
+    // 전체 화면에서는 아래 탐색 막대가 위치를 보여 준다. 밝은 스크롤 막대는 어두운 바탕에서 도드라진다.
+    setVerticalScrollBarPolicy(Value == Backdrop::Dark ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    viewport()->update();
+}
+QBrush ImageReadingView::surroundBrush() const
+{
+    return darkSurround() ? QBrush(QColor(QImageView::DarkSurround)) : palette().brush(QPalette::Base);
+}
+QColor ImageReadingView::surroundText() const
+{
+    return darkSurround() ? QColor(0xf1, 0xf4, 0xf8) : palette().color(QPalette::Text);
 }
 void ImageReadingView::SetMode(Mode Value, bool UserSelected)
 {
@@ -1177,8 +1194,8 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
     if (!PreviewShown) paintTiles(Painter);
     if (!Error.isEmpty()) {
         transitionPending_=false;
-        const QRect Banner(0,0,viewport()->width(),64);Painter.fillRect(Banner,palette().brush(QPalette::Base));
-        Painter.setPen(palette().color(QPalette::Text));
+        const QRect Banner(0,0,viewport()->width(),64);Painter.fillRect(Banner,surroundBrush());
+        Painter.setPen(surroundText());
         Painter.drawText(Banner.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,
             tr("%1 페이지를 읽지 못했습니다. 다시 읽거나 다른 페이지로 이동할 수 있습니다. %2").arg(index_+1).arg(Error));
     } else if (transitionPending_ && !PreviewShown && presentedPage_ != index_) {
@@ -1339,10 +1356,10 @@ void ImageReadingView::paintEvent(QPaintEvent *)
     QTimer::singleShot(0,this,&ImageReadingView::prefetch);
     setToolTip(book_ && !book_->listingWarning_.isEmpty()?tr("일부 목록만 확인했습니다: %1").arg(book_->listingWarning_):QString{});
     QPainter Painter(viewport());
-    Painter.fillRect(viewport()->rect(), palette().brush(QPalette::Base));
+    Painter.fillRect(viewport()->rect(), surroundBrush());
     if (!book_)
     {
-        Painter.setPen(palette().color(QPalette::Text));
+        Painter.setPen(surroundText());
         Painter.drawText(viewport()->rect(), Qt::AlignCenter, error_.isEmpty() ? tr("불러오는 중…") : error_);
         return;
     }
@@ -1350,7 +1367,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         paintGroup(Painter);
         if (presentedPage_ == index_) watermarks_->PaintFills(Painter);
         if (!pageWarnings_.value(index_).isEmpty()) {
-            Painter.setPen(palette().color(QPalette::Text));
+            Painter.setPen(surroundText());
             Painter.drawText(QRect(8,viewport()->height()-32,viewport()->width()-16,28),tr("손상된 파일에서 복구한 이미지입니다."));
         }
         return;
@@ -1405,19 +1422,19 @@ void ImageReadingView::paintEvent(QPaintEvent *)
     paintTiles(Painter);
     if (Ready) watermarks_->PaintFills(Painter);
     if (Ready) for (const auto &P : Errors) {
-        Painter.setPen(palette().color(QPalette::Text));
+        Painter.setPen(surroundText());
         Painter.drawText(P.rect_.intersected(QRectF(viewport()->rect())), Qt::AlignCenter,
             tr("이 페이지를 읽지 못했습니다.\n다른 페이지로 이동하거나 마우스 오른쪽 메뉴에서 다시 읽을 수 있습니다.\n%1").arg(pageErrors_.value(P.page_)));
     }
     if (presentedTiles_.isEmpty() && Errors.isEmpty()) {
-        Painter.setPen(palette().color(QPalette::Text));
+        Painter.setPen(surroundText());
         Painter.drawText(viewport()->rect(), Qt::AlignCenter, tr("불러오는 중…"));
     }
     // Per-page previews are normal while scrolling; a transient top banner
     // would itself flash each time a nearby source starts or completes.
     if(!book_->listingWarning_.isEmpty() || !pageWarnings_.value(index_).isEmpty()){
-        const QRect Banner(0,0,viewport()->width(),44);Painter.fillRect(Banner,palette().brush(QPalette::Base));
-        Painter.setPen(palette().color(QPalette::Text));Painter.drawText(Banner.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,
+        const QRect Banner(0,0,viewport()->width(),44);Painter.fillRect(Banner,surroundBrush());
+        Painter.setPen(surroundText());Painter.drawText(Banner.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,
             tr("손상되거나 불완전한 파일에서 읽을 수 있는 내용만 표시하고 있습니다."));
     }
 }

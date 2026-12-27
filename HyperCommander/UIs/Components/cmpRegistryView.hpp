@@ -14,6 +14,7 @@
 #include "UniqueLibs/registry/registryAutoruns.hpp"
 #include "UniqueLibs/registry/registrySearch.hpp"
 
+namespace hc::ui { class CChoiceButton; }
 namespace fm::ui { class BreadcrumbBar; class Button; class SegmentedControl; class FindBox; class Label; class ChoiceBox; }
 namespace Qtitan { class TreeGrid; class GridTreeView; }
 class TreeBranchStyle;
@@ -72,6 +73,8 @@ public:
     bool ExecuteCommand(const QString& Command);
     bool CanExecuteCommand(const QString& Command) const;
     QString PathText() const;
+    // The current key without its path; empty at the root.
+    QString KeyName() const;
     QString SummaryText() const;
     QString StatusLeft() const;
     QString StatusRight() const;
@@ -121,6 +124,7 @@ private:
     void fitColumns();
     void saveCursor();
     void restoreCursor();
+    void revealKey();
     void applySort();
     void updateWatched();
     hc::registry::RegistryDescriptions* descriptions_ = nullptr;
@@ -148,7 +152,7 @@ private:
     RegistryPolicyFilter* policyFilter_ = nullptr;
     fm::ui::BreadcrumbBar* address_ = nullptr;
     fm::ui::FindBox* filter_ = nullptr;
-    fm::ui::ChoiceBox* bits_ = nullptr;
+    hc::ui::CChoiceButton* bits_ = nullptr;
     fm::ui::SegmentedControl* listMode_ = nullptr;
     fm::ui::Label* notice_ = nullptr;
     fm::ui::Button* back_ = nullptr;
@@ -157,7 +161,7 @@ private:
     RegistryNameOverlay* treeNameEditor_ = nullptr;
     bool sourceTree_ = false, renameTree_ = false;
     QPersistentModelIndex renameSource_;
-    QString cursorId_;
+    QString cursorId_, revealId_;
     QString permissionNotice_;
     RegistryGridState itemState_, treeState_, autorunState_;
     bool restoringState_ = false, retainState_ = false;
@@ -166,4 +170,6 @@ private:
     int sortColumn_ = -1;
     Qt::SortOrder sortOrder_ = Qt::AscendingOrder;
     bool shown_ = true, syncing_ = false;
+    // 사용자가 키 트리의 나눔선을 옮겼는지
+    bool treePlaced_ = false;
 };

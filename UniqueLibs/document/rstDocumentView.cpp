@@ -4,6 +4,7 @@
 /// 모듈
 #include "documentShortcutRegistry.hpp"
 #include "documentStatusPopup.hpp"
+#include "outlineTree.hpp"
 #include "rstPreviewProcess.hpp"
 #include "rstProjectDialogs.hpp"
 #include "rst/pythonEnvManager.hpp"
@@ -144,7 +145,7 @@ namespace hc::document
             auto* Filter = new QLineEdit( Page );
             Filter->setObjectName( QLatin1String( Name ) + QStringLiteral( "Filter" ) );
             Filter->setPlaceholderText( QObject::tr( "개요 검색" ) ); Filter->setClearButtonEnabled( true );
-            Tree = new TreeType( Page );
+            Tree = new OutlineTree<TreeType>( Page );
             Tree->setObjectName( QLatin1String( Name ) );
             Tree->setHeaderHidden( true ); Tree->setContextMenuPolicy( Qt::CustomContextMenu );
             Layout->addWidget( Filter ); Layout->addWidget( Tree, 1 );
@@ -521,6 +522,17 @@ namespace hc::document
         return { DocumentToolPanelItem{ QStringLiteral( "outline" ), outlinePanel_, {}, actions_[ "rst.toggleToc" ] },
                  DocumentToolPanelItem{ QStringLiteral( "problems" ), diagnostics_, {}, actions_[ "rst.toggleProblems" ] },
                  DocumentToolPanelItem{ QStringLiteral( "output" ), log_, tr( "빌드 로그" ), {} } };
+    }
+
+    void RstDocumentView::SimplifyOutline()
+    {
+        for( auto* Filter : outlinePanel_->findChildren<QLineEdit*>() ) Filter->hide();
+        outlineTabs_->tabBar()->hide();
+        for( auto* Tree : outlineTabs_->findChildren<QTreeView*>() )
+        {
+            SimplifyOutlineTree( Tree );
+            if( auto* Page = Tree->parentWidget()->layout() ) Page->setContentsMargins( 0, 0, 0, 0 );
+        }
     }
 
     QWidget* RstDocumentView::TakePreview()
@@ -1216,7 +1228,9 @@ namespace hc::document
             if( Entry.severity == 1 && Danger.isValid() ) Item->setForeground( 0, Danger );
             else if( Entry.severity == 2 && Warn.isValid() ) Item->setForeground( 0, Warn );
         }
-        problems_->setTabText( 0, shownDiagnostics_.isEmpty() ? tr( "진단" ) : tr( "진단 %1" ).arg( shownDiagnostics_.size() ) );
+        const auto Caption = shownDiagnostics_.isEmpty() ? tr( "진단" ) : tr( "진단 %1" ).arg( shownDiagnostics_.size() );
+        problems_->setTabText( 0, Caption );
+        actions_[ "rst.toggleProblems" ]->setText( Caption );
         // 문제가 생기면 패널을 연다. 사용자가 닫았으면 다시 열지 않는다.
         if( problemsPolicy_ == QLatin1String( "auto" ) && !problemsClosedByUser_ && !previewOnly_ && errorCount_ + warningCount_ > 0
             && !actions_[ "rst.toggleProblems" ]->isChecked() )

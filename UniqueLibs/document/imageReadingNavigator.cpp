@@ -12,6 +12,7 @@
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QMouseEvent>
@@ -27,6 +28,8 @@
 #include <QtConcurrentRun>
 #include <functional>
 #include <optional>
+
+#include <fmstyle/StylePaint.h>
 
 namespace hc::document
 {
@@ -298,7 +301,7 @@ QIcon NavigatorIcon(Glyph Value)
         }
         else if (Value == Glyph::More) {
             P.setPen(Qt::NoPen); P.setBrush(QColor("#f1f4f8"));
-            for (int X : {5, 12, 19}) P.drawEllipse(QPointF(X, 12), 1.5, 1.5);
+            for (int X : {6, 12, 18}) P.drawEllipse(QPointF(X, 12), 1.2, 1.2);
         }
         else if (Value == Glyph::ExitFullscreen) {
             // Four corners turned inward.
@@ -310,15 +313,54 @@ QIcon NavigatorIcon(Glyph Value)
         }
         else {
             QPainterPath Path;
-            Path.moveTo(10, 3); Path.lineTo(20, 13); Path.lineTo(16, 13); Path.lineTo(13, 16);
-            Path.lineTo(13, 20); Path.lineTo(4, 11); Path.lineTo(8, 11); Path.lineTo(11, 8); Path.closeSubpath();
-            P.drawPath(Path); P.drawLine(QPointF(7, 17), QPointF(3, 21));
+            Path.moveTo(8, 3); Path.lineTo(16, 3); Path.moveTo(9.5, 3); Path.lineTo(9.5, 9.5); Path.lineTo(7, 14);
+            Path.lineTo(17, 14); Path.lineTo(14.5, 9.5); Path.lineTo(14.5, 3);
+            P.drawPath(Path); P.drawLine(QPointF(12, 14), QPointF(12, 21));
         }
         P.end();
         Icon.addPixmap(Pixmap);
     }
     return Icon;
 }
+// 둥근 단추들과 한 줄에 서는 고르기 칸. 스타일의 콤보 상자는 화살표 칸을 따로 그려 알약 모양이 되지 않는다.
+class NavigatorCombo final : public QComboBox
+{
+public:
+    explicit NavigatorCombo(QWidget *Parent) : QComboBox(Parent)
+    {
+        setAttribute(Qt::WA_Hover);
+        setSizeAdjustPolicy(QComboBox::AdjustToContents);
+        setFont(fm::style::pixelFont(font(), 15));
+    }
+    QSize sizeHint() const override
+    {
+        int Text = 0;
+        for (int I = 0; I < count(); ++I) Text = qMax(Text, fontMetrics().horizontalAdvance(itemText(I)));
+        return {Side + Text + Gap + QFontMetrics(caretFont()).horizontalAdvance(Caret) + Side, Height};
+    }
+    QSize minimumSizeHint() const override { return sizeHint(); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter Painter(this);
+        Painter.setRenderHint(QPainter::Antialiasing);
+        const bool Lit = isEnabled() && (underMouse() || hasFocus());
+        Painter.setPen(QPen(QColor(Lit ? "#86b7e7" : "#59616d"), 1));
+        Painter.setBrush(QColor(Lit ? "#404b59" : "#252a32"));
+        Painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), height() / 2., height() / 2.);
+        Painter.setPen(QColor(isEnabled() ? "#f1f4f8" : "#8a929c"));
+        Painter.drawText(rect().adjusted(Side, 0, -Side, 0), Qt::AlignLeft | Qt::AlignVCenter, currentText());
+        Painter.setFont(caretFont());
+        Painter.setPen(QColor("#a4acb6"));
+        Painter.drawText(rect().adjusted(0, 0, -Side, 0), Qt::AlignRight | Qt::AlignVCenter, Caret);
+    }
+
+private:
+    static constexpr int Side = 13, Gap = 8, Height = 36;
+    static inline const QString Caret = QStringLiteral("▾");
+    QFont caretFont() const { return fm::style::pixelFont(font(), 12, QFont::DemiBold); }
+};
 }
 ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget(Reader->viewport()), reader_(Reader)
 {
@@ -336,22 +378,23 @@ ImageReadingNavigator::ImageReadingNavigator(ImageReadingView *Reader) : QWidget
     progress_->setAccessibleName(tr("읽기 위치")); progress_->setMinimumWidth(20);
     position_ = new QLabel(this); position_->setMinimumWidth(88); position_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     position_->setObjectName("imageNavigatorPosition");
+    position_->setFont(fm::style::pixelFont(font(), 15));
     Top->addWidget(progress_, 1); Top->addSpacing(12); Top->addWidget(position_); Layout->addLayout(Top);
     auto *Buttons = new QHBoxLayout;
     Buttons->setSpacing(6);
     auto Button = [&](const char *Name, const QString &Tip, Glyph Icon) {
         auto *B = new QToolButton(this); B->setObjectName(Name); B->setToolTip(Tip); B->setAccessibleName(Tip);
-        B->setIcon(NavigatorIcon(Icon)); B->setIconSize(QSize(24, 24)); B->setFixedSize(36, 36);
+        B->setIcon(NavigatorIcon(Icon)); B->setIconSize(QSize(20, 20)); B->setFixedSize(36, 36);
         B->setToolButtonStyle(Qt::ToolButtonIconOnly); B->setFocusPolicy(Qt::TabFocus); Buttons->addWidget(B); return B;
     };
     pages_ = Button("imageNavigatorPages", tr("페이지 목록"), Glyph::Pages);
-    mode_ = new QComboBox(this); mode_->setObjectName("imageNavigatorMode"); mode_->setAccessibleName(tr("읽기 모드"));
+    mode_ = new NavigatorCombo(this); mode_->setObjectName("imageNavigatorMode"); mode_->setAccessibleName(tr("읽기 모드"));
     // Item order is the mode value minus one (ModeRequested); only the labels follow the menu terms.
     mode_->addItems({tr("만화"), tr("웹툰")}); Buttons->addWidget(mode_);
     Buttons->addStretch();
     previousVolume_ = Button("imageNavigatorPreviousVolume", tr("이전 권"), Glyph::PreviousVolume);
     previous_ = Button("imageNavigatorPrevious", tr("이전 쪽"), Glyph::Previous);
-    fit_ = new QComboBox(this); fit_->setObjectName("imageNavigatorFit"); fit_->setAccessibleName(tr("이미지 맞춤"));
+    fit_ = new NavigatorCombo(this); fit_->setObjectName("imageNavigatorFit"); fit_->setAccessibleName(tr("이미지 맞춤"));
     Buttons->addWidget(fit_);
     minus_ = Button("imageNavigatorZoomOut", tr("축소"), Glyph::Minus);
     plus_ = Button("imageNavigatorZoomIn", tr("확대"), Glyph::Plus);
@@ -446,13 +489,12 @@ QString ImageReadingNavigator::OverlayStyleSheet(const QString &Root)
         "#%1 QToolButton:hover, #%1 QToolButton:focus { background: #404b59; border-color: #86b7e7; }"
         "#%1 QToolButton:checked { background: #35516d; border-color: #86b7e7; }"
         "#%1 QToolButton:disabled { color: #8a929c; background: transparent; }"
-        "#%1 QComboBox { color: #f1f4f8; background: #282d35; border: 1px solid #59616d; border-radius: 7px; padding: 4px 8px; }"
-        "#%1 QComboBox:focus { border-color: #86b7e7; }"
+        "#%1 QToolButton::menu-indicator { image: none; width: 0px; }"
         "#%1 QComboBox QAbstractItemView { color: #f1f4f8; background: #282d35; selection-background-color: #35516d; }"
         "#%1 QLabel { color: #f1f4f8; background: transparent; }"
         "#%1 QSlider { background: transparent; min-height: 24px; }"
-        "#%1 QSlider::groove:horizontal { height: 6px; background: #545960; border-radius: 3px; }"
-        "#%1 QSlider::sub-page:horizontal { background: #86b7e7; border-radius: 3px; }"
+        "#%1 QSlider::groove:horizontal { height: 6px; background: #444b55; border-radius: 3px; }"
+        "#%1 QSlider::sub-page:horizontal { background: #5aa2e8; border-radius: 3px; }"
         "#%1 QSlider::handle:horizontal { width: 16px; margin: -5px 0; background: #f1f4f8; border-radius: 8px; }").arg(Root);
 }
 QIcon ImageReadingNavigator::OverlayIcon(const QString &Name)

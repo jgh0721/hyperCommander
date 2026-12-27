@@ -1884,6 +1884,15 @@ void QImageView::wheelEvent(QWheelEvent* event)
 // ═══════════════════════════════════════════════════════════
 // Canvas context menu
 // ═══════════════════════════════════════════════════════════
+void QImageView::SetDarkSurround(bool Dark)
+{
+    // The application sheet paints the canvas; a sheet on the area itself wins over it and leaves the scroll bars alone.
+    const auto Sheet = !Dark ? QString() : QStringLiteral(
+        "QScrollArea#canvasScrollArea, "
+        "QScrollArea#canvasScrollArea > QWidget#qt_scrollarea_viewport, "
+        "QScrollArea#canvasScrollArea > QWidget#qt_scrollarea_viewport > QWidget { background-color: %1; color: #f1f4f8; }").arg(QColor(DarkSurround).name());
+    if (m_scrollArea->styleSheet() != Sheet) m_scrollArea->setStyleSheet(Sheet);
+}
 void QImageView::SetEditModeChecked(bool Checked)
 {
     // Showing the toolbars is independent of editing a pixel. A transform or

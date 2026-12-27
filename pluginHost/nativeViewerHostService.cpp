@@ -250,6 +250,25 @@ namespace hc::plugins
                 interacted_ = false;
                 return QJsonObject{{"configured", true}};
             }
+            if (Request.size() == 3 && Request["press"].isString()) {
+                // The disabled preview passed this press to its parent. Enable the preview and repeat the press on the
+                // window under the pointer, so the first click already works its button. The release follows by itself.
+                const bool Right = Request["press"].toString() == "right";
+                POINT At{Request["x"].toInt(INT_MIN), Request["y"].toInt(INT_MIN)};
+                if ((!Right && Request["press"].toString() != "left") || At.x == INT_MIN || At.y == INT_MIN) return Invalid("host-viewer-press");
+                // Losing a click is harmless, but an error here would end the viewer.
+                if (!preview_ || manifest_.compatibility_ != "hyperviewer-v1") return QJsonObject{{"pressed", false}};
+                EnableWindow(container_, TRUE);
+                const auto Under = WindowFromPoint(At);
+                if (!Under || (Under != container_ && !IsChild(container_, Under))) return QJsonObject{{"pressed", false}};
+                ScreenToClient(Under, &At);
+                const auto Position = MAKELPARAM(At.x, At.y);
+                PostMessageW(Under, Right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN, Right ? MK_RBUTTON : MK_LBUTTON, Position);
+                // A short click is over before this request arrived, and its release went to the parent.
+                const bool Physical = Right != (GetSystemMetrics(SM_SWAPBUTTON) != 0);
+                if (!(GetAsyncKeyState(Physical ? VK_RBUTTON : VK_LBUTTON) & 0x8000)) PostMessageW(Under, Right ? WM_RBUTTONUP : WM_LBUTTONUP, 0, Position);
+                return QJsonObject{{"pressed", true}};
+            }
             if (!Request.isEmpty()) return Invalid("host-viewer-focus-fields");
             if (manifest_.id_ == "builtin.hyperviewer" && manifest_.compatibility_ == "hyperviewer-v1"
                 && !(GetWindowLongPtrW(container_, GWL_STYLE) & WS_CHILD))

@@ -102,6 +102,7 @@ namespace hc::document
 
         /// 한 줄짜리 "rstToolbar". 소스가 보이는 동안에는 텍스트 편집기의 바꾸기 · 줄바꿈 · 공백 · 미니맵을 함께 싣는다.
         [[nodiscard]] QToolBar*         Toolbar() const { return toolbar_; }
+        [[nodiscard]] bool              IsSplit() const { return mode_ == QLatin1String( "split" ); }
         [[nodiscard]] bool              SourceVisible() const;
         [[nodiscard]] bool              PreviewVisible() const;
         [[nodiscard]] bool              CanRun( const QString& Id ) const;
@@ -139,6 +140,8 @@ namespace hc::document
         /// 도킹 작업 공간: 개요 · 진단 · 빌드 로그 칸을 넘긴다( 한 번만 ). 넘긴 뒤 켜기 · 끄기는 도구 창을 연다 · 닫는다.
         QList< DocumentToolPanelItem >  TakeToolPanels();
         /// 옆에 미리보기 열기: 미리보기 칸을 넘긴다. 보기 방식은 나란히로 두고 바꾸지 못한다. ReturnPreview 로 되돌린다.
+        // 빠른 보기의 개요: 활성 문서의 제목만 보인다.
+        void                            SimplifyOutline();
         QWidget*                        TakePreview();
         void                            ReturnPreview();
         [[nodiscard]] bool              IsPreviewTaken() const { return previewTaken_; }

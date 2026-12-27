@@ -53,7 +53,12 @@ signals:
     void                            sig_NotifyViewActivated();
 
 protected:
-    void                            useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole = 0);
+    // Navigation: 옆 목록을 고르는 트리. 고른 줄이 지금 위치이므로 포커스가 떠나도 같은 색을 지킨다.
+    void                            useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole = 0, bool Navigation = false);
+    // 상세 칸의 바탕. 목록과 같은 바탕이라야 옆 목록에 딸린 칸으로 보인다.
+    void                            useListBackground();
+    // 시스템 도구와 태그 목록의 줄 높이를 파일 목록과 같은 '행 밀도' 설정에 맞춘다.
+    static void                     fitListRows(Qtitan::GridViewBase* View);
     bool                            eventFilter( QObject* watched, QEvent* Event ) override;
 
     TyEnViewMode                    viewMode_ = VM_NONE;
@@ -541,6 +546,8 @@ public:
     // 탭에 보이는 이름과 고침 표시.
     QString                         Title() const { return title_; }
     bool                            IsModified() const { return modified_; }
+    // 그림이 아니라 읽는 문서다. 다음 파일을 읽는 동안에는 앞 파일의 값이다.
+    bool                            IsDocument() const { return document_; }
     // 미리 보기 안으로 들어가면 할 수 있는 일. 그림 한 장처럼 따로 할 일이 없으면 비어 있다.
     QString                         EnterHint() const { return enterHint_; }
     // 단독 모드면 도구 줄에 이전/다음과 위치, 폴더 경로를 더한다.
@@ -596,6 +603,8 @@ private:
     // Tab or a click (EnsureKeyboardFocusOnView) entered the preview. Until then a child that takes the keyboard
     // itself (the EPUB reader activates its window when created) gives it back to the file panel.
     mutable bool                    entered_ = false;
+    // A left click enters once the button is up, so the control under it keeps the press.
+    bool                            mouseDown_ = false, pressedInside_ = false;
     QKeyCombination                 returnKey_{ Qt::Key_unknown };
     enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignFullscreen, ForeignSoloPlain, ForeignSolo, ForeignKeyCount };
     struct ForeignKey { QKeyCombination key_{ Qt::Key_unknown }; int hotKeyId_ = 0; bool refused_ = false; };
@@ -617,7 +626,7 @@ private:
     QAction*                        closeAction_ = nullptr;
     CPreviewToolBar*                bar_ = nullptr;
     struct { QString name_, folder_; qint64 size_ = -1; } entry_;
-    bool                            solo_ = false, modified_ = false, inside_ = false, fullscreen_ = false, canFullscreen_ = false;
+    bool                            solo_ = false, modified_ = false, document_ = false, inside_ = false, fullscreen_ = false, canFullscreen_ = false;
     QString                         title_, fullscreenKey_, enterHint_;
     qint64                          current_ = 0, total_ = 0;
     void                            describe(const hc::storage::EntrySnapshot& Entry);

@@ -80,6 +80,8 @@ inline void EnvironmentCommandsSmoke(QMainUI* Main)
     Editor->findChild<fm::ui::Button*>("hc.environment.save")->click(); QTRY_VERIFY(!Bridge->Environment()->Busy());
     QVERIFY(Editor->IsModified()); QCOMPARE(DecodeEnvironmentValue(Backend->Read(User, "SYNTHETIC_EDITOR").value, Scope::User).value, External);
     Editor->Discard(); emit Left->sig_NotifyPanelActivated(); QVERIFY(Bridge->ExecuteCommand("hc.viewer.quick")); Detail.clear();
+    // 명령의 켜짐은 타이머로 갱신된다. 저장이 끝난 직후에는 아직 꺼져 있을 수 있다.
+    QTRY_VERIFY(Bridge->Action("hc.systemEnvironment.new")->isEnabled());
     MakeNew = true; QVERIFY(Bridge->ExecuteCommand("hc.systemEnvironment.new"));
     QTRY_VERIFY(Backend->Read(User, "SYNTHETIC_EMPTY"));
     QCOMPARE(Backend->Read(User, "SYNTHETIC_EMPTY").value.type, quint32(REG_SZ));

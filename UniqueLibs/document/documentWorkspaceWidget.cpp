@@ -705,13 +705,15 @@ namespace hc::document
         auto* Fullscreen=new ImageFullscreen(this,[this]()->ImageReadingView*{const auto Tab=active();return Tab?Tab->pane_->findChild<ImageReadingView*>():nullptr;},[this](int Direction){if(auto Tab=active())if(auto* Action=Tab->pane_->findChild<QAction*>(Direction>0?"image.next":"image.previous"))Action->trigger();});Fullscreen->setObjectName("imageFullscreen");
         connect(Fullscreen, &ImageFullscreen::HostRequested, this, &DocumentWorkspaceWidget::requestHostFullscreen);
         Fullscreen->SetSurface([this] { return fullscreenSurface(); });
+        Fullscreen->SetCaption([this] { const auto Tab = active(); return Tab && !Tab->loading_ ? Tab->pane_->ImageCaption(qint64(Tab->input_.source_.size_)) : QString(); });
         connect(Fullscreen, &ImageFullscreen::ActiveChanged, chrome_, &WorkspaceChromeController::SetSuppressed);
         connect(Fullscreen, &ImageFullscreen::ActiveChanged, this, [this](bool Active) {
             readingFullscreenDocks_ = Active;
             docks_->expandAutoHide(nullptr);
             for (auto* Pdf : findChildren<QPDFView*>()) Pdf->SetFullscreen(Active);
+            for (const auto& Item : documents_) if (Item->pane_) Item->pane_->SetImageFullscreen(Active);
             if (Active) refreshReadingFullscreenDocks();
-            else restoreReadingFullscreenDocks();
+            else { restoreReadingFullscreenDocks(); if (inHostPreview()) syncPreviewTools(); }
         });
         // F11 leaves the current presentation or enters the active view's fullscreen.
         auto* FullscreenAction=new QAction(tr("전체 화면"),this);FullscreenAction->setObjectName("view.fullscreen");addAction(FullscreenAction);
@@ -739,7 +741,7 @@ namespace hc::document
         auto* EpubRestore=new QAction(tr("EPUB 편집 초안 복구…"),this);EpubRestore->setObjectName("epubDraftRecovery");EpubRestore->setProperty("documentIconName","refresh");addAction(EpubRestore);
         connect(EpubRestore,&QAction::triggered,this,[this]{ShowRecoveryManager("epub");});
         auto* EpubReopen=new QAction(tr("저장본 다시 열기"),this);EpubReopen->setObjectName("epubReopenDocument");EpubReopen->setProperty("documentIconName","open");addAction(EpubReopen);
-        connect(EpubReopen,&QAction::triggered,this,[this]{if(auto Tab=active())if(auto* Reopen=Tab->pane_->findChild<QAction*>("epubReopen"))Reopen->trigger();});
+        connect(EpubReopen,&QAction::triggered,this,[this]{if(auto Tab=active())if(auto* Reopen=Tab->pane_->Part<QAction>("epubReopen"))Reopen->trigger();});
         Restore->setObjectName("documentRecovery");
         connect(Restore, &QAction::triggered, this, [this] { ShowRecoveryManager(); });
         for (const auto& Item : {std::pair{QString("tab.next"), 1}, std::pair{QString("tab.previous"), -1}}) {
@@ -801,7 +803,7 @@ namespace hc::document
             auto* Action = new QAction(Item.second == "epubEdit" ? tr("편집 모드로 전환") : tr("읽기 모드로 전환"), this);
             Action->setObjectName(Item.first); Action->setProperty("documentIconName", Item.second == "epubEdit" ? "annotation-freetext" : "toc-toggle"); addAction(Action);
             connect(Action, &QAction::triggered, this, [this, Target = Item.second] {
-                if (auto Tab = active()) if (auto* Mode = Tab->pane_->findChild<QAction*>(Target)) if (Mode->isEnabled()) Mode->trigger();
+                if (auto Tab = active()) if (auto* Mode = Tab->pane_->Part<QAction>(Target)) if (Mode->isEnabled()) Mode->trigger();
             });
         }
         // 탐색기 · 워크스페이스 명령(폴더 열기 · 워크스페이스 닫기 · 탐색기로 이동 · explorer.*).
@@ -813,7 +815,7 @@ namespace hc::document
             {"printDocument", "file.print"}, {"previewDocument", "file.printPreview"}, {"cancelDocument", "file.cancel"},
             {"captureScreen", "capture.screen"}, {"workspaceDisplayOptions", "view.displayOptions"}, {"documentPreferences", "app.settings"}};
         qApp->installEventFilter(this);
-        new DocumentFocusRestore(this,[this]()->QWidget*{auto* Focus=QApplication::focusWidget();if(searchPanel_&&Focus&&(Focus==searchPanel_||searchPanel_->isAncestorOf(Focus)))return Focus;auto Tab=active();return Tab&&!Tab->loading_?Tab->pane_->InputWidget():nullptr;},[this]{auto* Focus=QApplication::focusWidget();if(searchPanel_&&Focus&&(Focus==searchPanel_||searchPanel_->isAncestorOf(Focus)))return;auto Tab=active();if(Tab&&!Tab->loading_&&Tab->pane_->IsMarkdown())Tab->pane_->Focus();});
+        new DocumentFocusRestore(this,[this]()->QWidget*{if(auto* Clicked=clickedInput())return Clicked;auto* Focus=QApplication::focusWidget();if(searchPanel_&&Focus&&(Focus==searchPanel_||searchPanel_->isAncestorOf(Focus)))return Focus;auto Tab=active();return Tab&&!Tab->loading_?Tab->pane_->InputWidget():nullptr;},[this]{if(clickedInput())return;auto* Focus=QApplication::focusWidget();if(searchPanel_&&Focus&&(Focus==searchPanel_||searchPanel_->isAncestorOf(Focus)))return;auto Tab=active();if(Tab&&!Tab->loading_&&Tab->pane_->IsMarkdown())Tab->pane_->Focus();});
         if (hosted_) {
             viewerEscape_ = new QShortcut(QKeySequence(hc::defaults::edit::AuxiliaryShortcut("viewer.close")), this);
             viewerEscape_->setAutoRepeat(false);
@@ -846,7 +848,7 @@ namespace hc::document
             auto Tab = active(); const auto Scope = DocumentShortcutRegistry::ScopeOf(Id);
             const auto Within = [Focus](const auto& Test) { for (auto* Widget = Focus; Widget; Widget = Widget->parentWidget()) if (Test(Widget)) return true; return false; };
             const bool InText = Within([](QWidget* Widget) { return qobject_cast<QTextView*>(Widget) != nullptr; });
-            const bool EpubEditing = Tab && !Tab->loading_ && Tab->pane_->IsEpubEditing() && Tab->pane_->isAncestorOf(Focus);
+            const bool EpubEditing = Tab && !Tab->loading_ && Tab->pane_->IsEpubEditing() && Tab->pane_->Owns(Focus);
             if (Scope == "epub") return Tab && !Tab->loading_ && Tab->pane_->IsEpub() && !Tab->pane_->IsEpubEditing() && !qobject_cast<QLineEdit*>(Focus) && !qobject_cast<QPlainTextEdit*>(Focus);
             if(Scope=="markdown")return Tab && !Tab->loading_ && Tab->pane_->IsMarkdown() && Tab->pane_->CanRunViewCommand(Id);
             if(Scope=="rst")return Tab && !Tab->loading_ && Tab->pane_->IsRst() && Tab->pane_->CanRunViewCommand(Id);
@@ -872,7 +874,7 @@ namespace hc::document
             // 화질 패널 안에서는 화살표 · Space · 글자 키가 막대와 단추의 것이다.
             if ((Scope == "image" || Scope.startsWith("image.")) && Within([](QWidget* Widget) { return Widget->objectName() == "imageQualityPanel"; })
                 && !QStringList{"image.upscaleToggle", "image.qualityPanel", "image.export", "image.zoomIn", "image.zoomOut", "image.zoomReset"}.contains(Id)) return false;
-            if (Scope == "image" || Scope.startsWith("image.") || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->isAncestorOf(Focus) && !qobject_cast<QLineEdit*>(Focus)
+            if (Scope == "image" || Scope.startsWith("image.") || Scope == "pdf") return Tab && !Tab->loading_ && Tab->pane_->Owns(Focus) && !qobject_cast<QLineEdit*>(Focus)
                 && !qobject_cast<QAbstractSpinBox*>(Focus) && !qobject_cast<QComboBox*>(Focus) && Tab->pane_->CanRunViewCommand(Id);
             // SQLite: 작업 창이 포커스 자리(쿼리 편집기 · 그리드 · 스키마 트리)로 범위를 판정한다.
             if (Scope == "sqlite" || Scope.startsWith(QLatin1String("sqlite."))) return Tab && !Tab->loading_ && Tab->pane_->OwnsSqliteScope(Scope, Focus) && Tab->pane_->CanRunViewCommand(Id);
@@ -1248,6 +1250,7 @@ namespace hc::document
         if (preferences_) DocumentThemeAdapter::ReleaseLocal(*preferences_);
         for (const auto& Tab : documents_) if (Tab->externalPrompt_) DocumentThemeAdapter::ReleaseLocal(*Tab->externalPrompt_);
         delete preferences_.data();
+        for (const auto& Tab : documents_) if (Tab->pane_) Tab->pane_->ReturnToolbar();
         // Children can emit modified/history signals while their PDF or image
         // resources are closed. Disconnect before members start destruction.
         for(const auto& Tab:documents_){Tab->closed_=true;Tab->cancellation_->request_stop();}
@@ -1272,6 +1275,8 @@ namespace hc::document
         if (!Tab || Tab->loading_) return;
         const auto* Reader = qobject_cast<ImageReadingView*>(Tab->pane_->InputWidget());
         if (Reader && Reader->window() == this && !Reader->isVisible()) return;
+        // 방금 숨긴 도구 줄은 배치가 끝나야 자리를 내준다. 그 전에 재면 창이 그 높이만큼 크게 남는다.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         const auto Delta = Reader && Reader->window() == this && Tab->error_.isEmpty()
             ? Reader->InitialComicHeightDelta() : std::optional<int>{0};
         if (!Delta) return;
@@ -1611,7 +1616,8 @@ namespace hc::document
         const auto Tab = active();
         if (!inHostPreview() || !Tab || Tab->loading_) return {};
         using Keys = QList<QPair<QString, QString>>;
-        const auto View = Tab->pane_->ViewId();
+        // Markdown 과 reST 도 텍스트로 읽은 문서라 보기 이름만으로는 갈리지 않는다.
+        const auto View = Tab->pane_->IsRst() ? QStringLiteral("rst") : Tab->pane_->IsMarkdown() ? QStringLiteral("markdown") : Tab->pane_->ViewId();
         const Keys Items = View == "text" ? Keys{{"file.save", tr("저장")}, {"text.find", tr("찾기")}, {"text.replace", tr("바꾸기")}, {"text.goToLine", tr("줄 이동")}, {"text.wordWrap", tr("줄바꿈")}}
             : View == "markdown" ? Keys{{"file.save", tr("저장")}, {"markdown.toggleSource", tr("소스 ↔ 미리보기")}, {"markdown.focusOtherPane", tr("반대쪽으로")}, {"markdown.toggleToc", tr("개요")}, {"text.find", tr("찾기")}}
             : View == "rst" ? Keys{{"file.save", tr("저장")}, {"rst.toggleSource", tr("소스 ↔ 미리보기")}, {"rst.focusOtherPane", tr("반대쪽으로")}, {"rst.toggleProblems", tr("진단")}, {"rst.rebuild", tr("다시 빌드")}}
@@ -1654,6 +1660,7 @@ namespace hc::document
                                    std::optional<bool> Checked = {}, QMenu* Menu = nullptr) {
             Result.tools_.append({Icon, Text, Labelled, std::move(Command), Checked, Menu});
         };
+        const auto Divide = [&Result] { ImageFullscreen::Tool Line; Line.separator_ = true; Result.tools_.append(std::move(Line)); };
         const auto Menu = [Pane](const char* Name) { return Pane->findChild<QMenu*>(QString::fromLatin1(Name)); };
         const auto Fields = Pane->StatusFields();
         const auto Field = [&Fields](const char* Id) {
@@ -1662,14 +1669,18 @@ namespace hc::document
         };
         if (Pane->ViewId() == "pdf") {
             Result.detail_ = Field("page");
-            Add("chevron-left", tr("이전 쪽"), false, Run("pdf.pagePrevious"));
-            Add("chevron-right", tr("다음 쪽"), false, Run("pdf.pageNext"));
+            Add("previous", tr("이전 쪽"), false, Run("pdf.pagePrevious"));
+            Add("next", tr("다음 쪽"), false, Run("pdf.pageNext"));
+            // 목차와 썸네일은 문서를 왼쪽에 남긴 채 열어 두고 본다.
+            if (auto* Pdf = Pane->findChild<QPDFView*>())
+                Add("pages", tr("썸네일 · 목차 패널"), false, [Pdf = QPointer(Pdf)] { if (Pdf) Pdf->ShowFullscreenSidebar(!Pdf->FullscreenSidebarShown()); }, Pdf->FullscreenSidebarShown());
             Add("search", tr("찾기"), true, Run("pdf.find"));
+            Divide();
             Add("spread", Field("pdfLayout").section(QStringLiteral(" · "), 0, 0), true, {}, {}, Menu("pdfLayoutMenu"));
             const auto Zoom = Field("zoom");
             Add({}, Zoom.contains(QStringLiteral(" · ")) ? Zoom.section(QStringLiteral(" · "), 1) : Zoom, true, {}, {}, Menu("pdfFitMenu"));
-            Add("zoom-out", tr("축소"), false, Run("view.zoomOut"));
-            Add("zoom-in", tr("확대"), false, Run("view.zoomIn"));
+            Add("minus", tr("축소"), false, Run("view.zoomOut"));
+            Add("plus", tr("확대"), false, Run("view.zoomIn"));
         } else if (Pane->HasPreview()) {
             Result.floating_ = true;
             Result.detail_ = Field("heading").section(QStringLiteral(" · "), 0, -2);
@@ -1695,15 +1706,15 @@ namespace hc::document
             }
             Add("toc-toggle", tr("개요"), false, {}, {}, outlineMenu_);
             Add("search", tr("찾기"), true, Run(Prefix + "find"));
-            Add("zoom-out", tr("축소"), false, Run(Prefix + "zoomOut"));
-            Add("zoom-in", tr("확대"), false, Run(Prefix + "zoomIn"));
+            Add("minus", tr("축소"), false, Run(Prefix + "zoomOut"));
+            Add("plus", tr("확대"), false, Run(Prefix + "zoomIn"));
         } else if (Pane->IsEpub()) {
             Result.floating_ = !Pane->IsEpubEditing(); Result.status_ = true;
             if (!Fields.isEmpty()) Result.detail_ = Fields.first().text_;
             const auto Reader = [this](const QString& Action) { return [this, Action] { if (auto Current = active()) Current->pane_->Execute({{"action", "epub.reader." + Action}}); }; };
             if (!Pane->IsEpubEditing()) {
-                Add("chevron-left", tr("이전 화면"), false, Reader("previous"));
-                Add("chevron-right", tr("다음 화면"), false, Reader("next"));
+                Add("previous", tr("이전 화면"), false, Reader("previous"));
+                Add("next", tr("다음 화면"), false, Reader("next"));
                 Add("toc-toggle", tr("목차"), false, Reader("toggle-toc"));
                 Add("search", tr("검색"), true, Reader("toggle-search"));
                 Add("bookmark", tr("책갈피"), false, Reader("toggle-bookmarks"));
@@ -1716,8 +1727,8 @@ namespace hc::document
             Add("save", tr("저장"), false, Trigger("saveDocument"));
             Add("search", tr("찾기"), true, Trigger("text.find"));
             Add("word-wrap", tr("자동 줄바꿈"), false, Trigger("text.wordWrap"), Text->isWordWrapEnabled());
-            const auto* Minimap = Text->findChild<QAction*>("text.minimap");
-            Add("minimap", tr("미니맵"), false, Trigger("text.minimap"), Minimap && Minimap->isChecked());
+            // 같은 이름의 동작은 단축키만 받아 켜짐을 모른다. 편집기에 묻는다.
+            Add("minimap", tr("미니맵"), false, Trigger("text.minimap"), Text->IsMinimapEnabled());
         }
         return Result;
     }
@@ -2082,7 +2093,7 @@ namespace hc::document
         // A command that left this book shown and gave the keyboard to nothing else (save, reload) returns it.
         if (!Released || !Pane || active() != Tab || Tab->closed_ || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
         auto* Focus = QApplication::focusWidget();
-        if (!Focus || Focus == Pane || Pane->isAncestorOf(Focus)) Pane->Focus();
+        if (!Focus || Pane->Owns(Focus)) Pane->Focus();
     }
     bool DocumentWorkspaceWidget::SetTabbed(bool Enabled)
     {
@@ -3696,7 +3707,8 @@ namespace hc::document
                     // window). A later switch to the source then has no focus to move, and keys stay in the
                     // hidden preview.
                     SetFocus(Native);
-                    Tab->pane_->Focus();
+                    if (auto* Clicked = clickedInput()) Clicked->setFocus(Qt::MouseFocusReason);
+                    else Tab->pane_->Focus();
                 }
             }
             return {{"accepted",true}};
@@ -3930,6 +3942,7 @@ namespace hc::document
         auto Tab = active();
         if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "pdf")
             if (auto* Pdf = Tab->pane_->findChild<QPDFView*>()) Pdf->SetFullscreen(true);
+        if (readingFullscreenDocks_ && Tab && Tab->pane_->ViewId() == "image") Tab->pane_->SetImageFullscreen(true);
         if(epubFullscreen_ && (!Tab || !Tab->pane_->IsEpub()))toggleEpubFullscreen();
         if (hostFullscreen_ && Tab && !Tab->loading_ && Tab->pane_->HasPreview() && !Tab->pane_->IsPreviewOnly()) Tab->pane_->SetPreviewOnly(true);
         // 미리보기 전체 화면: 옮겨 간 탭이 Markdown 이나 reST 면 그 미리보기를 이어서 보여 주고, 아니면 나온다.
@@ -3945,6 +3958,9 @@ namespace hc::document
             if(!findChild<ImageFullscreen*>("imageFullscreen")->Active()) {
                 auto Contribution=Tab->pane_->Contribution();
                 if(Tab->pane_->IsEpub())Contribution.menuActions_=Tab->pane_->IsEpubEditing() && Tab->pane_->EpubEditor()?Tab->pane_->EpubEditor()->MenuActions():findChild<QMenu*>("epubCommands")->actions();
+                // 빠른 보기의 이미지 · 만화는 그림만 둔다. 명령은 오른쪽 단추 메뉴와 전체 화면 막대에 있다.
+                if (inHostPreview()) Contribution.bare_ = Tab->pane_->Kind() == DocumentViewKind::None
+                    ? IsImageFile(Tab->path_) || IsImageBook(Tab->path_) : Tab->pane_->ViewId() == "image";
                 chrome_->SetActive(std::move(Contribution));
             }
         }
@@ -3977,7 +3993,7 @@ namespace hc::document
             const bool CanSave = !hosted_ && !Tab->loading_ && !Tab->saving_ && !Tab->choosingSavePath_ && Tab->pendingToken_.isEmpty() && Tab->pane_->CanPrepareEpubSave();
             findChild<QAction*>("saveDocument")->setEnabled(CanSave && Tab->originalSave_ || bool(Tab->activeSave_));findChild<QAction*>("saveDocumentAs")->setEnabled(CanSave);
         }
-        if(auto* Reopen=findChild<QAction*>("epubReopenDocument"))Reopen->setVisible(Tab && Tab->pane_->IsEpub() && Tab->pane_->findChild<QAction*>("epubReopen"));
+        if(auto* Reopen=findChild<QAction*>("epubReopenDocument"))Reopen->setVisible(Tab && Tab->pane_->IsEpub() && Tab->pane_->Part<QAction>("epubReopen"));
         findChild<QAction*>("printDocument")->setEnabled(Tab&&!Tab->pane_->IsVideo()&&!IsOfficeDocumentFormat(Tab->pane_->ViewId())&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Tab->loading_&&!Tab->pane_->IsBusy()&&(!Hwp||Tab->pane_->ViewState()["ready"].toBool()));
         findChild<QAction*>("previewDocument")->setEnabled(Tab&&!Tab->pane_->IsVideo()&&(!Tab->pane_->HasPreview()||Tab->pane_->PreviewSourceVisible())&&!Tab->pane_->IsEpub()&&!Hwp&&!Tab->loading_&&!Tab->pane_->IsBusy());
         for (auto* Action : findChildren<QAction*>()) {
@@ -4035,7 +4051,10 @@ namespace hc::document
             QString Mode=ReadOnly?tr("읽기 전용"):Tab->pane_->ViewId()=="pdf"?tr("주석 편집"):tr("편집");
             const auto Destination=Tab->remote_ ? tr("%1에 저장").arg(Tab->remote_->name_) : Tab->pane_->IsEpub()?(Tab->originalSave_?tr("현재 EPUB에 저장"):tr("사본 · 다른 이름으로 저장")):Tab->broker_?tr("원본 공급자에 저장"):Tab->originalSave_?tr("로컬 파일"):tr("사본 · 다른 이름으로 저장");
             // Where a save goes only shows when it is not the file itself (prototype "편집 · 사본으로 저장").
-            if(!ReadOnly && !Tab->originalSave_)Mode+=Tab->broker_?tr(" · 원본 공급자에 저장"):tr(" · 사본으로 저장");
+            const bool Panel=inHostPreview();
+            // 미리보기만 보는 중에도 소스로 바꾸면 그대로 고칠 수 있다.
+            if(Panel && Tab->pane_->HasPreview() && !Tab->pane_->IsReadOnly() && (Capability.save_||Capability.saveAs_))Mode=tr("편집");
+            if(!ReadOnly && !Panel && !Tab->originalSave_)Mode+=Tab->broker_?tr(" · 원본 공급자에 저장"):tr(" · 사본으로 저장");
             const auto InputSize = Tab->input_.source_.size_;
             if (!Tab->loading_ && Tab->remote_) {
                 Fields.insert((std::min)(qsizetype(1), Fields.size()), DocumentStatusField{"serverPath",
@@ -4051,6 +4070,11 @@ namespace hc::document
                 if(Format!=Fields.end()){Format->text_+=" · "+Size;Format->detail_=tr("열 때의 파일 크기 %1").arg(Size);}
                 else Fields.append(DocumentStatusField{"fileSize",Size,{},tr("열 때의 파일 크기"),{},false});
             }
+            // 패널 안에서는 자리가 좁다: 바뀐 것이 없는 상태와 위쪽 줄에 이미 있는 값은 적지 않는다.
+            if(Panel)Fields.removeIf([Tab, SourceShown=Tab->pane_->ViewId()=="text" && (!Tab->pane_->HasPreview() || Tab->pane_->PreviewSourceVisible())](const DocumentStatusField& Field) {
+                return Field.id_==QLatin1String("rstDiag") || (Field.id_==QLatin1String("insert") && Tab->pane_->HasPreview()) || (SourceShown && Field.id_==QLatin1String("fileSize"))
+                    || (!Field.essential_ && QStringList{"render","rstPreview","rstEnv"}.contains(Field.id_));
+            });
             if(!Tab->remote_&&Tab->pane_->ViewId()=="text"&&InputSize >= 32ull * 1024 * 1024)
                 Fields.append(DocumentStatusField{"largeFile",tr("대용량 문서"),{},tr("편집·검색에 시간이 걸릴 수 있습니다."),{},false});
             // SQLite 작업 창은 저장 대상이 없다(sqlite3 가 커밋으로 쓴다). 읽기 전용 표시는 작업 창이 낸다.
@@ -4210,18 +4234,41 @@ namespace hc::document
         connect(Box, &QMessageBox::finished, this, [this](int Result) { if (Result == QMessageBox::Yes && recent_) recent_->Clear(false); });
         Box->open();
     }
+    namespace
+    {
+        // 메뉴 아래, 문서 위의 한 줄. 문서와 같은 바탕이고 아래에 선이 있다.
+        class PreviewToolRow final : public QWidget
+        {
+        public:
+            explicit PreviewToolRow(QWidget* Parent) : QWidget(Parent)
+            {
+                setObjectName("documentPreviewToolRow");
+                auto* Row = new QHBoxLayout(this); Row->setContentsMargins(8, 8, 8, 8); Row->setSpacing(0);
+            }
+        protected:
+            void paintEvent(QPaintEvent*) override
+            {
+                const auto& Colors = fm::style::themeColorsFor(this);
+                QPainter Painter(this);
+                Painter.fillRect(rect(), Colors[fm::style::Token::Surface]);
+                Painter.fillRect(QRect(0, height() - 1, width(), 1), Colors[fm::style::Token::Line]);
+            }
+        };
+    }
     void DocumentWorkspaceWidget::syncToolbarRow()
     {
         if (!chrome_ || !toolbar_) return;
         // 문서 묶음이 여럿이면 공통 동작을 합칠 문서 도구모음을 하나로 정할 수 없다: 공통 도구모음은 창 위 한 줄로 둔다.
-        const bool Single = false;
+        // 빠른 보기는 문서가 하나뿐이라 한 줄로 합친다.
+        const bool Single = inHostPreview();
         const auto Layout = Single ? QStringLiteral("single") : QStringLiteral("split");
         const auto Tab = active();
         QToolBar* ActiveBar = Tab && Tab->pane_ && !Tab->loading_ ? Tab->pane_->PrimaryToolbar() : nullptr;
-        toolbar_->setVisible(toolbarVisible_ && (!Single || !ActiveBar));
+        toolbar_->setVisible(toolbarVisible_ && (!Single || (Tab && !Tab->loading_ && !ActiveBar)));
         for (const auto& Each : documents_) {
             auto* Bar = Each->pane_ ? Each->pane_->PrimaryToolbar() : nullptr; if (!Bar) continue;
-            if (Bar->isHidden() == toolbarVisible_) Bar->setVisible(toolbarVisible_);
+            const bool Shown = toolbarVisible_ && (!Single || Each == Tab);
+            if (Bar->isHidden() == Shown) Bar->setVisible(Shown);
             if (Bar->property("documentCommonLayout").toString() == Layout) continue;
             Bar->setProperty("documentCommonLayout", Layout);
             for (auto* Action : Bar->actions()) {
@@ -4230,14 +4277,31 @@ namespace hc::document
                 if (Action->objectName() == QLatin1String("documentCommonSeparator")) Action->deleteLater();
             }
             if (!Single) continue;
+            Each->pane_->TrimPreviewToolbar();
+            if (Each->pane_->ViewId() == "image" || Each->pane_->IsVideo()) continue;
+            // 도구 줄은 접힌 도구 창과 고정한 개요 위까지 한 줄로 걸친다.
+            const auto Place = qScopeGuard([this, Bar, Shown, Pane = Each->pane_.data()] {
+                if (!previewRow_) {
+                    previewRow_ = new PreviewToolRow(this);
+                    auto* Rows = static_cast<QVBoxLayout*>(layout()); Rows->insertWidget(Rows->indexOf(docks_), previewRow_);
+                }
+                previewRow_->layout()->addWidget(Bar);
+                Pane->FitPreviewToolbar();
+                Bar->setVisible(Shown);
+            });
+            if (Each->pane_->ViewId() != "text" || Each->pane_->HasPreview()) continue;
             // Shared QActions: kind visibility and enablement follow the common toolbar.
             auto* First = Bar->actions().value(0);
             for (auto* Action : toolbar_->actions()) {
-                if (qobject_cast<QWidgetAction*>(Action)) continue;
+                if (!QStringList{"toolbar.saveDocument", "toolbar.undoDocument", "toolbar.redoDocument"}.contains(Action->objectName())) continue;
                 Action->setProperty("documentCommon", true); Bar->insertAction(First, Action);
             }
             auto* Split = new QAction(Bar); Split->setSeparator(true); Split->setObjectName("documentCommonSeparator"); Split->setProperty("documentCommon", true);
             Bar->insertAction(First, Split);
+        }
+        if (previewRow_) {
+            const auto* Bar = Tab && Tab->pane_ ? Tab->pane_->PrimaryToolbar() : nullptr;
+            previewRow_->setVisible(toolbarVisible_ && Bar && Bar->parentWidget() == previewRow_);
         }
     }
     void DocumentWorkspaceWidget::showChromeMenu(const QPoint& Global, bool Toolbar)
@@ -4368,6 +4432,7 @@ namespace hc::document
     void DocumentWorkspaceWidget::resizeEvent(QResizeEvent* Event)
     {
         QWidget::resizeEvent(Event);
+        if (inHostPreview() && previewWide_ != previewToolsWide()) QMetaObject::invokeMethod(this, &DocumentWorkspaceWidget::syncPreviewTools, Qt::QueuedConnection);
         // The layout places the document area after this event; place the start page once it has.
         QMetaObject::invokeMethod(this, &DocumentWorkspaceWidget::placeStartPage, Qt::QueuedConnection);
     }
@@ -4432,7 +4497,7 @@ namespace hc::document
         const auto Disposition = PreserveRecovery && hotExitReady_ && Tab->Dirty() && !Tab->pane_->IsEpub() ? CloseDisposition::PreserveSnapshot
             : Discard ? CloseDisposition::Discard : CloseDisposition::KeepChanges;
         if (!workspace_.Remove(Tab->id_.toStdString(), Disposition).HasValue()) return;
-        const bool HadDocumentFocus = currentDock_ == Tab->dock_ && Tab->dock_->isAncestorOf(QApplication::focusWidget());
+        const bool HadDocumentFocus = currentDock_ == Tab->dock_ && (Tab->dock_->isAncestorOf(QApplication::focusWidget()) || Tab->pane_->Owns(QApplication::focusWidget()));
         Tab->cancellation_->request_stop(); Tab->closed_ = true;
         if (Tab->largeTextPrompt_) Tab->largeTextPrompt_->reject();
         Tab->pane_->Cancel();
@@ -4546,8 +4611,29 @@ namespace hc::document
         return true;
     }
 
+    // 목록에서 넘어온 첫 클릭 뒤에 HC 가 키 입력을 이 창으로 넘긴다. 그때 포커스를 문서로 옮기면
+    // 찾기 칸을 눌러도 글자가 문서로 간다.
+    QWidget* DocumentWorkspaceWidget::clickedInput() const
+    {
+        constexpr qint64 EntryMs = 1000;
+        if (!inHostPreview() || !clicked_ || !clickedAt_.isValid() || clickedAt_.hasExpired(EntryMs)) return nullptr;
+        for (auto* Widget = clicked_.data(); Widget && Widget != this; Widget = Widget->parentWidget()) {
+            if (!Widget->isEnabled() || !(Widget->focusPolicy() & Qt::ClickFocus)) continue;
+            while (Widget->focusProxy()) Widget = Widget->focusProxy();
+            return Widget->isVisible() && isAncestorOf(Widget) ? Widget : nullptr;
+        }
+        return nullptr;
+    }
     bool DocumentWorkspaceWidget::eventFilter(QObject* Watched, QEvent* Event)
     {
+        if (Event->type() == QEvent::MouseButtonPress && inHostPreview())
+            if (auto* Widget = qobject_cast<QWidget*>(Watched); Widget && isAncestorOf(Widget)) {
+                // 누름은 받지 않은 위젯에서 부모로 올라간다. 처음 받은 위젯이 누른 곳이다.
+                const auto* Mouse = static_cast<QMouseEvent*>(Event);
+                if (!clicked_ || !clickedAt_.isValid() || clickedStamp_ != Mouse->timestamp()) { clicked_ = Widget; clickedStamp_ = Mouse->timestamp(); clickedAt_.start(); }
+            }
+        // 요청은 단추를 뗀 뒤에 온다. 오래 누르고 있던 클릭도 뗀 때부터 센다.
+        if (Event->type() == QEvent::MouseButtonRelease && clicked_ && inHostPreview()) clickedAt_.start();
         // 간결 보기는 본문 이동과 선택·복사만 제공한다. 숨은 작업 공간 명령이
         // 편집기·주석 도구나 찾기 패널을 다시 열지 않게 한다.
         if (property("hc.compactPreview").toBool()) {
@@ -5315,7 +5401,8 @@ void DocumentWorkspaceWidget::restoreReadingFullscreenDocks()
 }
 void DocumentWorkspaceWidget::restoreFullscreenFrames()
 {
-    for (auto* Area : docks_->dockContainer()->dockAreas()) Area->setFrameVisible(true);
+    // 패널 안에서는 둘레가 이미 패널의 테두리다.
+    for (auto* Area : docks_->dockContainer()->dockAreas()) Area->setFrameVisible(!inHostPreview());
     for (const auto& [Canvas, Shape] : std::exchange(fullscreenFrames_, {}))
         if (Canvas) Canvas->setFrameShape(Shape);
 }
@@ -5352,10 +5439,18 @@ void DocumentWorkspaceWidget::buildDocks()
         if (explorerTool_) docks_->addAutoHideDockWidget(SideBarLocation::Left, explorerTool_);
         docks_->addAutoHideDockWidget(SideBarLocation::Left, tools_["outline"]);
         docks_->addAutoHideDockWidget(SideBarLocation::Left, tools_["bookTree"]);
-        docks_->addAutoHideDockWidget(SideBarLocation::Bottom, searchTool_);
+        docks_->addAutoHideDockWidget(inHostPreview() ? SideBarLocation::Left : SideBarLocation::Bottom, searchTool_);
         docks_->addAutoHideDockWidget(SideBarLocation::Bottom, tools_["problems"]);
         docks_->addAutoHideDockWidget(SideBarLocation::Bottom, tools_["output"]);
         for (auto* Dock : {tools_["bookTree"], tools_["problems"], tools_["output"]}) Dock->toggleView(false);
+        connect(docks_, &DockManager::autoHideChanged, this, [this](DockWidget* Dock, bool Hidden) {
+            if (!inHostPreview() || toolSyncing_ || docks_->isRestoringState()) return;
+            const auto Kind = Dock->property("hc.toolKind").toString();
+            if (Hidden) previewPinned_.remove(Kind); else previewPinned_.insert(Kind);
+            const QScopedValueRollback Guard(toolSyncing_, true);
+            if (const auto Tab = active()) for (const auto& Item : Tab->toolPanels_)
+                if (Item.kind_ == Kind && Item.toggle_ && Item.toggle_->isChecked() == Hidden) Item.toggle_->trigger();
+        });
     } else {
         // 시안: 아래 = 파일에서 찾기 | 문제(문서 열 아래), 왼쪽 위 = 탐색기, 왼쪽 아래 = 개요 | 책 구조, 출력 = 아래 자동 숨김.
         // 탐색기는 처음부터 열려 있다. 문서별 도구 창은 해당 문서가 활성화되면 표시 조건을 적용한다.
@@ -5397,6 +5492,7 @@ fm::dock::DockWidget* DocumentWorkspaceWidget::makeTool(const QString& Kind, con
             if (Tab == Current) Item.toggle_->trigger();
             else if (!Open) { const QSignalBlocker Block(Item.toggle_); Item.toggle_->setChecked(false); }
         }
+        if (inHostPreview()) { if (!Open) previewPinned_.remove(Kind); QMetaObject::invokeMethod(this, &DocumentWorkspaceWidget::syncPreviewTools, Qt::QueuedConnection); }
     });
     if (Kind == QLatin1String("search"))
         connect(Dock, &DockWidget::visibilityChanged, this, [this](bool Visible) {
@@ -5408,6 +5504,7 @@ void DocumentWorkspaceWidget::watchArea(fm::dock::DockArea* Area)
 {
     if (!Area || Area->property("hc.watched").toBool()) return;
     Area->setProperty("hc.watched", true);
+    if (inHostPreview()) Area->setFrameVisible(false);
     connect(Area, &fm::dock::DockArea::currentChanged, this, [this, Guard = QPointer<fm::dock::DockArea>(Area)] {
         if (!Guard || docks_->isRestoringState()) return;
         // 포커스 문서가 든 묶음에서 탭을 바꿨거나(그 문서가 가려짐) 마지막으로 쓴 문서 묶음이면 그 앞 탭을 따른다.
@@ -5434,7 +5531,7 @@ void DocumentWorkspaceWidget::setCurrentDocument(fm::dock::DockWidget* Dock)
         SetFocus(Native); Refocus = true;
     }
     setFocusProxy(Tab->pane_->InputWidget());
-    if (Refocus || (!Tab->loading_ && (Tab->pane_->ViewId() == "pdf" || Tab->pane_->IsProcessDocument()) && !Tab->pane_->isAncestorOf(QApplication::focusWidget())))
+    if (Refocus || (!Tab->loading_ && (Tab->pane_->ViewId() == "pdf" || Tab->pane_->IsProcessDocument()) && !Tab->pane_->Owns(QApplication::focusWidget())))
         Tab->pane_->Focus();
     syncToolHosts();
     update();
@@ -5463,6 +5560,13 @@ void DocumentWorkspaceWidget::collectToolPanels()
             if (Item.toggle_) connect(Item.toggle_.data(), &QAction::toggled, this, [this, Kind = Item.kind_, Id = Tab->id_](bool On) {
                 if (toolSyncing_) return;
                 const auto Owner = find(Id); if (!Owner || active() != Owner) return;
+                if (inHostPreview()) {
+                    if (!On) previewPinned_.remove(Kind);
+                    syncPreviewTools();
+                    // 좁으면 띠에서 펼쳐 보인다.
+                    if (auto* Dock = tools_.value(Kind); Dock && Dock->isAutoHidden() && !hostFullscreen_) docks_->expandAutoHide(On ? Dock : nullptr);
+                    return;
+                }
                 showTool(Kind, On, On);
             });
             Tab->toolPanels_.append(Item);
@@ -5475,6 +5579,7 @@ void DocumentWorkspaceWidget::syncToolHosts()
     const auto Tab = active();
     for (auto* Host : std::as_const(toolHosts_)) Host->SetActiveOwner(Tab ? Tab->id_ : QString());
     if (!hosted_ || !Tab) return;
+    if (inHostPreview()) { syncPreviewTools(); return; }
     for (const auto& Item : Tab->toolPanels_) if (Item.toggle_ && Item.toggle_->isChecked()) showTool(Item.kind_, true);
 }
 bool DocumentWorkspaceWidget::toolAvailable(const QString& Kind) const
@@ -5485,8 +5590,53 @@ bool DocumentWorkspaceWidget::toolAvailable(const QString& Kind) const
     // EPUB 읽기로 전환해도 편집 초안과 편집 패널은 메모리에 남는다.
     return Tab && !Tab->loading_ && Host->HasOwner(Tab->id_) && Tab->pane_->Kind() != DocumentViewKind::EpubRead;
 }
+bool DocumentWorkspaceWidget::previewToolsWide() const { return width() >= 1100; }
+void DocumentWorkspaceWidget::syncPreviewTools()
+{
+    using namespace fm::dock;
+    const auto Tab = active();
+    // 다음 문서를 읽는 동안에는 앞 문서의 배치를 둔다. 전체 화면은 도구 창을 모두 감추고, 나올 때 다시 부른다.
+    if (!inHostPreview() || property("hc.compactPreview").toBool() || hostFullscreen_ || readingFullscreenDocks_ || toolSyncing_
+        || docks_->isRestoringState() || !Tab || Tab->loading_) return;
+    const QScopedValueRollback Guard(toolSyncing_, true);
+    previewWide_ = previewToolsWide();
+    const bool Source = Tab->pane_->ViewId() == "text";
+    const auto Checked = [&](const QString& Kind) {
+        return std::any_of(Tab->toolPanels_.cbegin(), Tab->toolPanels_.cend(), [&](const auto& Item) { return Item.kind_ == Kind && Item.toggle_ && Item.toggle_->isChecked(); });
+    };
+    const auto Place = [this](const QString& Kind, SideBarLocation Side, bool Shown, bool Docked, int Extent) {
+        auto* Dock = tools_.value(Kind);
+        if (!Dock || Dock->isFloating()) return;
+        if (!Shown) { if (!Dock->isClosed()) Dock->toggleView(false); return; }
+        const bool Left = Side == SideBarLocation::Left;
+        if (Docked && Dock->isAutoHidden()) {
+            Dock->toggleView(true);
+            docks_->moveDockWidget(Dock, Left ? DropArea::Left : DropArea::Bottom);
+            if (auto* Area = Dock->dockArea()) docks_->setAreaSize(Area, Left ? Qt::Horizontal : Qt::Vertical, Extent);
+        } else if (!Docked && !Dock->isAutoHidden()) {
+            docks_->setAutoHidden(Dock, true, Side);
+            // 띠의 순서는 개요, 파일에서 찾기다. 띠는 새 탭을 끝에 붙인다.
+            if (Left && searchTool_->isAutoHidden() && searchTool_->autoHideSide() == Side) {
+                docks_->setAutoHidden(searchTool_, true, SideBarLocation::Right); docks_->setAutoHidden(searchTool_, true, Side);
+            }
+        }
+        if (Dock->isClosed()) Dock->toggleView(true);
+    };
+    const auto Pinned = [this](const char* Kind) { return previewWide_ || previewPinned_.contains(QLatin1String(Kind)); };
+    const bool Outline = Checked("outline"), Problems = Checked("problems");
+    Place("outline", SideBarLocation::Left, Source, Outline && Pinned("outline"), 260);
+    Place("problems", SideBarLocation::Bottom, Problems, Pinned("problems"), qBound(120, height() / 5, 220));
+    // 사용자가 탭이나 아래로 옮긴 찾기 창은 그대로 둔다.
+    if (searchTool_->isAutoHidden()) {
+        if (searchTool_->autoHideSide() != SideBarLocation::Left) docks_->setAutoHidden(searchTool_, true, SideBarLocation::Left);
+        const int Strip = !Source ? 0 : tools_.value("outline") && !tools_["outline"]->isAutoHidden() ? 2 : 1;
+        if (std::exchange(previewStrip_, Strip) != Strip && searchTool_->isClosed() == (Strip == 1)) searchTool_->toggleView(Strip == 1);
+    }
+}
 void DocumentWorkspaceWidget::syncToolViews()
 {
+    // 동영상의 챕터 목록은 아래에서 따로 놓는다.
+    if (inHostPreview() && !(active() && active()->pane_->IsVideo())) { syncPreviewTools(); return; }
     if (toolSyncing_ || docks_->isRestoringState()) return;
     const auto Tab = active();
     if (hosted_) {
@@ -5620,7 +5770,8 @@ void DocumentWorkspaceWidget::applyLayout(const QString& Name)
 }
 void DocumentWorkspaceWidget::storeDockSettings()
 {
-    if (!docks_ || !chrome_) return;
+    // 빠른 보기의 배치는 문서와 너비가 정한다. 뷰어 창이 남긴 배치를 덮어쓰지 않는다.
+    if (!docks_ || !chrome_ || inHostPreview()) return;
     auto Settings = chrome_->Settings();
     Settings["dockLayout"] = QString::fromLatin1(docks_->saveState(DockLayoutVersion).toBase64());
     QJsonObject Perspectives;
@@ -5641,7 +5792,7 @@ void DocumentWorkspaceWidget::storeDockSettings()
 void DocumentWorkspaceWidget::restoreDockSettings(const QJsonObject& Settings)
 {
     // 시작할 때 한 번만(문서를 열기 전에). 설정 파일이 바뀌어 다시 읽혀도 쓰는 중인 배치는 그대로 둔다.
-    if (dockRestored_ || !docks_) return;
+    if (dockRestored_ || !docks_ || inHostPreview()) return;
     dockRestored_ = true;
     QMap<QString, QByteArray> Perspectives;
     const auto Saved = Settings["dockPerspectives"].toObject();

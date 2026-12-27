@@ -9,6 +9,7 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <array>
 #include <functional>
 #include <optional>
 
@@ -20,13 +21,13 @@
 class QLabel;
 class QComboBox;
 class QCheckBox;
-class QToolButton;
 class QStackedWidget;
 class QTabWidget;
 class QFormLayout;
 class QTreeWidget;
 class QPushButton;
-namespace fm::ui { class SegmentedControl; class Tag; }
+namespace fm::ui { class Button; class SegmentedControl; class Tag; }
+namespace hc::ui { class CChoiceButton; }
 namespace Qtitan { class TreeGrid; class GridTreeView; }
 namespace hc::system { class ServiceMonitor; class ProcessCollector; }
 
@@ -122,7 +123,6 @@ private:
     void buildProcessBar( QWidget* Bar );
     void buildServiceBar( QWidget* Bar );
     void configureGrid();
-    void applyRowHeight();
     void updateBackgroundWork();
     bool serviceMapping_ = false;
     SortKey primarySort() const;
@@ -132,7 +132,6 @@ private:
     void expandProcessSearchResults();
     void updateAutoFlatTag();
     void fitColumns();
-    void applyCursorColors();
     void sample();
     void startMonitor();
     void queueRefresh( std::function<void()> Apply );
@@ -178,8 +177,16 @@ private:
     QTimer                             sortModeTimer_;
     // 글자 열이 남는 너비를 나눌 비율(모델 열 → 선호 너비). 사용자가 열을 끌어 바꾸면 그때의 너비로 바꾼다.
     QHash<int, int>                    preferredWidths_;
-    // 마지막으로 맞춘 글자 열 너비. 지금 너비와 다르면 사용자가 바꾼 것이다.
+    // 숫자 열의 너비(좁을 때, 넓을 때)와 사용자가 끌어 정한 너비
+    QHash<int, QPair<int, int>>        numericWidths_;
+    QHash<int, int>                    userWidths_;
+    // 자리가 넉넉할 때만 앞에서부터 차례로 보이는 열
+    QVector<int>                       wideColumns_;
+    // 마지막으로 맞춘 열 너비. 지금 너비와 다르면 사용자가 바꾼 것이다.
     QHash<int, int>                    fittedWidths_;
+    // 마지막으로 맞출 때 남는 너비를 받은 열과, 자리가 모자라 줄였는지
+    QVector<int>                       stretched_;
+    bool                               squeezed_ = false;
     QTimer                             fitTimer_;
     bool                               fitting_ = false;
     hc::sys::Settings                  settings_;
@@ -193,16 +200,16 @@ private:
     fm::ui::SegmentedControl*          mode_ = nullptr;
     fm::ui::Tag*                       autoFlatTag_ = nullptr;
     fm::ui::SegmentedControl*          stateFilter_ = nullptr;
-    QComboBox*                         interval_ = nullptr;
-    QToolButton*                       pause_ = nullptr;
-    QCheckBox*                         drivers_ = nullptr;
+    hc::ui::CChoiceButton*             interval_ = nullptr;
+    fm::ui::Button*                    pause_ = nullptr;
+    fm::ui::Button*                    drivers_ = nullptr;
     std::shared_ptr<std::atomic_bool>  alive_;
     class TreeBranchStyle*             branchStyle_ = nullptr;
     QStringList                        stateLabels_;
 };
 
 // 반대 패널의 상세 보기. 시스템 보기의 커서 행을 따라간다.
-namespace hc::ui { class ProcessInspectionTabs; }
+namespace hc::ui { class ProcessInspectionTabs; class CDetailValue; }
 
 class CSystemDetailView : public CViewT
 {
@@ -223,12 +230,19 @@ private:
     void clear( const QString& Message );
 
     QPointer<CSystemView> source_;
-    QLabel*               icon_ = nullptr;
+    void clearActions();
+    void setActions( const QVector<std::array<QString, 3>>& Buttons );
+    void setBadges( const QStringList& Texts );
+    void setDependencies( const hc::sys::ProcessNode& Node );
+
     QLabel*               title_ = nullptr;
-    QLabel*               subtitle_ = nullptr;
-    QLabel*               badges_ = nullptr;
+    QWidget*              badges_ = nullptr;
     QTabWidget*           tabs_ = nullptr;
     QFormLayout*          form_ = nullptr;
+    // 그래프 아래의 나머지 정보
+    QFormLayout*          extra_ = nullptr;
+    QPointer<hc::ui::CDetailValue> signatureRow_;
+    QString               dependencyKey_;
     QWidget*              graphs_ = nullptr;
     hc::ui::ProcessInspectionTabs* inspection_ = nullptr;
     QTreeWidget*          dependencies_ = nullptr;

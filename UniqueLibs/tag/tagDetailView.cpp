@@ -3,6 +3,7 @@
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "lyricsPage.hpp"
 #include "tagLookupDialog.hpp"
+#include "tagFont.hpp"
 #include "workInfoDialog.hpp"
 
 /// 모듈
@@ -26,6 +27,8 @@
 #include <QDialogButtonBox>
 #include "UniqueLibs/ProductDefaults_Edit.hpp"
 #include <fmwidgets/Label.h>
+#include <fmwidgets/Menu.h>
+#include <fmstyle/ThemeManager.h>
 #include <fmwidgets/SegmentedControl.h>
 #include "UniqueLibs/areaFontBinding.hpp"
 #include <fmstyle/StylePaint.h>
@@ -46,10 +49,16 @@ namespace hc::tag
         Save->setContext(Qt::WidgetWithChildrenShortcut);
         connect(Save,&QShortcut::activated,Source,&TagView::Save);
         viewMode_=VM_DETAIL;
+        useListBackground();
         auto* Root=new QVBoxLayout(this);
+        root_=Root;
         Root->setContentsMargins(4,3,4,3);
         auto* Header=new QHBoxLayout;
-        auto* Title=new Label(tr("태그 상세"),Label::SectionTitle);
+        header_=Header;
+        auto* Title=new ScreenLabel(tr("태그 상세"),Label::SectionTitle);
+        title_=Title;
+        Title->setTextFormat(Qt::PlainText);
+        Title->setElideMode(Qt::ElideMiddle);
         count_=new Label({},Label::Meta);
         // 닫기: 테두리 있는 24 × 24 아이콘 단추. 테두리 없는 X 는 글자처럼 보여 단추인 줄 알기 어렵다.
         auto* Close=new Button;
@@ -65,6 +74,7 @@ namespace hc::tag
         Root->addLayout(Header);
         auto* Pages=new QStackedWidget;
         Pages->setObjectName("tagDetailPages");
+        pages_=Pages;
         form_=new TagForm(Source->Model(),true,Pages);
         Pages->addWidget(form_);
         auto* Artwork=new QWidget;
@@ -143,6 +153,9 @@ namespace hc::tag
         Pages->addWidget(Online);
         auto* Selector=new SegmentedControl({tr("태그"),tr("아트워크"),tr("원본"),tr("기술"),tr("가사"),tr("매칭")});
         Selector->setObjectName("tagDetailTabs");
+        tabs_=Selector;
+        connect(Pages,&QStackedWidget::currentChanged,this,&TagDetailView::showTabs);
+        connect(form_,&TagForm::moreRequested,this,&TagDetailView::moreMenu);
         Selector->setSegmentSize(SegmentedControl::Compact);
         Selector->setCurrentIndex(0);
         Root->addWidget(Selector);
@@ -365,8 +378,58 @@ namespace hc::tag
     void TagDetailView::ShowSource()
     {
         if (!source_) return;
+        if (pane_) {
+            const auto Rows=source_->Selected();
+            title_->setText(Rows.size()==1 ? source_->Model()->Row(Rows.first()).name_ : tr("선택 %1개").arg(Rows.size()));
+            count_->setText(tr("태그 상세"));
+            return;
+        }
+        title_->setText(tr("태그 상세"));
         count_->setText((source_->property("fromLeft").toBool() ? tr("· 왼쪽 패널의 선택 %1개") :
             tr("· 오른쪽 패널의 선택 %1개")).arg(source_->Selected().size()));
+    }
+
+    void TagDetailView::SetPane(bool On)
+    {
+        if (pane_==On) return;
+        pane_=On;
+        root_->setContentsMargins(On ? QMargins() : QMargins(4,3,4,3));
+        root_->setSpacing(On ? 0 : style()->pixelMetric(QStyle::PM_LayoutVerticalSpacing));
+        header_->setContentsMargins(On ? QMargins(16,8,12,8) : QMargins());
+        header_->setSpacing(On ? 8 : 6);
+        // 이름이 짧으면 '태그 상세'가 바로 옆에 붙고, 길면 이름이 줄어든다.
+        header_->setStretch(0,0);
+        title_->setTextRole(Label::SectionTitle);
+        title_->SetScreenFont(On ? 16 : 0,QFont::Bold);
+        form_->SetPane(On);
+        showTabs();
+        ShowSource();
+        if (source_) source_->ShowArtwork();
+    }
+
+    void TagDetailView::showTabs()
+    {
+        tabs_->setVisible(!pane_ || pages_->currentIndex()!=0);
+        const int Side=pane_ && pages_->currentIndex()!=0 ? 16 : 0;
+        pages_->setContentsMargins(Side,Side/2,Side,Side/2);
+    }
+
+    // 탭 줄을 감춘 상세 칸에서 나머지 필드와 다른 쪽으로 가는 길.
+    void TagDetailView::moreMenu()
+    {
+        fm::ui::Menu Menu(window());
+        Menu.setObjectName("tagDetailMore");
+        auto* All=Menu.addAction(tr("모든 필드"));
+        All->setCheckable(true);
+        All->setChecked(form_->Extended());
+        connect(All,&QAction::toggled,form_,&TagForm::SetExtended);
+        Menu.addAction(tr("사용자 정의 필드 추가…"),this,[this]{editRaw(true);});
+        Menu.addSeparator();
+        const auto Names=tabs_->items();
+        for (int I=1;I<Names.size();++I)
+            Menu.addAction(Names[I]+"\tAlt+"+QString::number(I+1),tabs_,[this,I]{tabs_->setCurrentIndex(I);});
+        auto* From=form_->MoreButton();
+        Menu.exec(From->mapToGlobal(QPoint(0,From->height())));
     }
 
     void TagDetailView::refresh()
@@ -405,6 +468,7 @@ namespace hc::tag
     void TagDetailView::ApplyColorScheme(const TyColorScheme& Colors)
     {
         setFont(Colors.Dialog_Font);
+        if (pane_) title_->SetScreenFont(16,QFont::Bold);
         raw_->setFont(hc::theme::CodeFont());
         raw_->verticalHeader()->setDefaultSectionSize(qMax(24,raw_->fontMetrics().height()+10));
         technical_->setFont(hc::theme::CodeFont());

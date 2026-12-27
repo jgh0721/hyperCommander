@@ -75,6 +75,8 @@ namespace hc::plugins
         PluginViewerDetails Details() const;
         storage::Result<storage::Unit> Resize(std::uint32_t Width, std::uint32_t Height, const QString& MonoFamily = {}, int MonoPx = 0);
         storage::Result<storage::Unit> Focus();
+        // Passes a press on the disabled preview (screen pixels) to the viewer window under it. The keyboard stays.
+        storage::Result<storage::Unit> Press(int X, int Y, bool Right);
         storage::Result<storage::Unit> SetReturnKey(unsigned Key, unsigned Modifiers, unsigned ReturnMessage, unsigned InteractionMessage);
         // Acceptance queues work; Details reports its completion sequence/error.
         storage::Result<std::uint64_t> SendCommand(int Command, int Parameter);

@@ -39,10 +39,13 @@ public:
     void SetSort(int Column, Qt::SortOrder Order);
     using DescriptionProvider = std::function<QString(const RegistryLocation&, const std::optional<QString>&, std::optional<quint32>)>;
     void SetDescriptions(DescriptionProvider Provider);
+    // 데이터 열의 글꼴과 키 앞의 그림. 이 라이브러리는 화면 모듈을 쓰지 않으므로 보는 쪽이 정해 넣는다.
+    void SetAppearance(QVariant DataFont, QVariant KeyIcon) { dataFont_ = std::move(DataFont); keyIcon_ = std::move(KeyIcon); }
 signals:
     void BatchAboutToChange();
     void BatchChanged();
 private:
+    QVariant dataFont_, keyIcon_;
     struct Node {
         Node* parent = nullptr;
         Kind kind = Kind::Key;

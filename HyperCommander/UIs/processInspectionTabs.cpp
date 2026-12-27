@@ -128,13 +128,13 @@ ProcessInspectionTabs::ProcessInspectionTabs( QTabWidget* Tabs ) : QObject( Tabs
     Scroll->viewport()->installEventFilter( this );
     Layout->addWidget( Scroll );
     Tabs->addTab( performancePage_, tr( "성능" ) );
-    const auto ObjectsPage = [&]( const QString& Title, const QStringList& Headers, QTreeWidget*& Tree ) {
+    const auto ObjectsPage = [&]( const QString& Name, const QString& Title, const QStringList& Headers, QTreeWidget*& Tree ) {
         auto* Page = new QWidget( Tabs );
         auto* Column = new QVBoxLayout( Page );
         auto* Refresh = new QPushButton( tr( "새로 고침" ), Page );
         Column->addWidget( Refresh, 0, Qt::AlignRight );
         Tree = new QTreeWidget( Page );
-        Tree->setObjectName( "hc.process." + Title );
+        Tree->setObjectName( "hc.process." + Name );
         Tree->setRootIsDecorated( false );
         Tree->setUniformRowHeights( true );
         Tree->setHeaderLabels( Headers );
@@ -145,8 +145,8 @@ ProcessInspectionTabs::ProcessInspectionTabs( QTabWidget* Tabs ) : QObject( Tabs
         connect( Refresh, &QPushButton::clicked, this, &ProcessInspectionTabs::refresh );
         return Page;
     };
-    handlesPage_ = ObjectsPage( tr( "Handles" ), { tr( "핸들" ), tr( "개체 유형" ), tr( "접근 권한" ), tr( "개체 이름" ) }, handles_ );
-    modulesPage_ = ObjectsPage( tr( "DLL" ), { tr( "모듈" ), tr( "기준 주소" ), tr( "크기" ), tr( "경로" ) }, modules_ );
+    handlesPage_ = ObjectsPage( "Handles", tr( "핸들" ), { tr( "핸들" ), tr( "개체 유형" ), tr( "접근 권한" ), tr( "개체 이름" ) }, handles_ );
+    modulesPage_ = ObjectsPage( "DLL", tr( "DLL" ), { tr( "모듈" ), tr( "기준 주소" ), tr( "크기" ), tr( "경로" ) }, modules_ );
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, [this] {
         for (auto* Tree : {handles_, modules_})
             for (int Row = 0; Row < Tree->topLevelItemCount(); ++Row) {

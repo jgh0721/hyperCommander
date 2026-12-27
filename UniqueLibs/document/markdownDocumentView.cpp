@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "markdownDocumentView.hpp"
 #include "markdownProcessView.hpp"
+#include "outlineTree.hpp"
 #include "documentShortcutRegistry.hpp"
 #include "text/QTextView.h"
 #include "text/ScintillaQtDirectBackend.h"
@@ -226,7 +227,7 @@ MarkdownDocumentView::MarkdownDocumentView(QTextView *Source, const QString &Pat
     Filter->setPlaceholderText(tr("개요 검색"));
     Filter->setClearButtonEnabled(true);
     OutlineLayout->addWidget(Filter);
-    outline_ = new QTreeWidget(outlinePanel_);
+    outline_ = new OutlineTree<QTreeWidget>(outlinePanel_);
     outline_->setHeaderLabel(tr("개요 (활성 문서)"));
     OutlineLayout->addWidget(outline_);
     connect(Filter, &QLineEdit::textChanged, this, [this](const QString &Text) {
@@ -370,6 +371,11 @@ QList<DocumentToolPanelItem> MarkdownDocumentView::TakeToolPanels()
     splitter_->setOpaqueResize(false);
     takenPanels_.append(outlinePanel_);
     return {DocumentToolPanelItem{QStringLiteral("outline"), outlinePanel_, {}, actions_["markdown.toggleToc"]}};
+}
+void MarkdownDocumentView::SimplifyOutline()
+{
+    outlinePanel_->findChild<QLineEdit *>("markdownOutlineFilter")->hide();
+    SimplifyOutlineTree(outline_);
 }
 QWidget *MarkdownDocumentView::TakePreview()
 {

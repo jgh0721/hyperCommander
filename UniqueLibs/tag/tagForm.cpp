@@ -34,6 +34,12 @@ namespace hc::tag
 {
     using namespace fm::ui;
 
+    // 번호와 전체 수를 한 칸에서 "8 / 9" 로 고치는 필드. 상세 칸에서만 묶는다.
+    static QString totalKey(const QString& Key)
+    {
+        return Key=="tag.track" ? QStringLiteral("tag.trackTotal") : Key=="tag.disc" ? QStringLiteral("tag.discTotal") : QString();
+    }
+
     TagForm::TagForm(TagGridModel* Model,bool Vertical,QWidget* Parent)
         : QWidget(Parent), model_(Model), vertical_(Vertical)
     {
@@ -48,7 +54,7 @@ namespace hc::tag
         unsupported_->setWordWrap(true);
         Root->addWidget(unsupported_,1);
         auto* Container=new QWidget;
-        auto* Body=new QBoxLayout(Vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight,Container);
+        auto* Body=body_=new QBoxLayout(Vertical ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight,Container);
         Body->setContentsMargins(0,0,0,0);
         Body->setSpacing(12);
         auto* Picture=new QWidget;
@@ -59,7 +65,7 @@ namespace hc::tag
         const int Size=Vertical ? 128 : 112;
         cover_->setFixedSize(Size,Size);
         cover_->setIconSize({Size-4,Size-4});
-        caption_=new Label(tr("아트워크"),Label::Meta);
+        caption_=new ScreenLabel(tr("아트워크"),Label::Meta);
         caption_->setWordWrap(true);
         Art->addWidget(cover_);
         if (Vertical) {
@@ -79,6 +85,23 @@ namespace hc::tag
             connect(Extract,&Button::clicked,this,&TagForm::extract);
             Info->addWidget(artLinks_);
             artLinks_->hide();
+            // 상세 칸의 표지 단추. 추출은 표지를 누르면 나오는 메뉴에 있다.
+            artButtons_=new QWidget;
+            auto* Large=new QHBoxLayout(artButtons_);
+            Large->setContentsMargins(0,0,0,0);
+            Large->setSpacing(8);
+            auto* Change=new Button(tr("바꾸기…"));
+            auto* Remove=new Button(tr("빼기"));
+            Change->setObjectName("tagCoverReplace");
+            Remove->setObjectName("tagCoverRemove");
+            Large->addWidget(Change);
+            Large->addWidget(Remove);
+            Large->addStretch();
+            connect(Change,&Button::clicked,this,&TagForm::replaceCover);
+            connect(Remove,&Button::clicked,this,&TagForm::removeCover);
+            Info->addWidget(artButtons_);
+            artButtons_->hide();
+            Info->addStretch();
             Art->addLayout(Info);
         } else Art->addWidget(caption_);
         Art->addStretch();
@@ -90,6 +113,7 @@ namespace hc::tag
         Body->addLayout(inputs_,1);
         if (Vertical && Parent && Parent->objectName()=="tagDetailPages") {
             auto* Custom=new Button(tr("+ 사용자 정의 필드 (MOOD, REPLAYGAIN_* …)"));
+            custom_=Custom;
             Custom->setObjectName("tagCustom");
             Custom->setCompact(true);
             Custom->setRole(Button::Link);
@@ -104,9 +128,10 @@ namespace hc::tag
         Scroll->setMinimumHeight(100);
         Root->addWidget(Scroll,1);
         auto* Actions=new QHBoxLayout;
+        actions_=Actions;
         more_=new Button(tr("필드 더 보기 ▾"));
         more_->setRole(Button::Link);
-        notice_=new Label({},Label::Summary);
+        notice_=new ScreenLabel(QString(),Label::Summary);
         notice_->setObjectName("tagPending");
         notice_->setElideMode(Qt::ElideRight);
         revert_=new Button(tr("되돌리기"));
@@ -115,11 +140,9 @@ namespace hc::tag
         revert_->setObjectName("tagRevert");
         save_->setRole(Button::Primary);
         if (!Vertical) save_->setKeyHint("Ctrl+S");
-        for (auto* B : {more_,revert_,save_}) {
-            B->setCompact(true);
-            BindScreenFont(B,12.5);
-        }
-        BindScreenFont(cover_,12.5);
+        for (auto* B : {more_,revert_,save_}) B->setCompact(true);
+        applyFonts();
+        connect(&fm::style::ThemeManager::instance(),&fm::style::ThemeManager::fontsChanged,this,&TagForm::applyFonts);
         Actions->addWidget(more_);
         Actions->addWidget(notice_,1);
         Actions->addWidget(revert_);
@@ -128,12 +151,66 @@ namespace hc::tag
         connect(save_,&Button::clicked,this,&TagForm::save);
         connect(revert_,&Button::clicked,this,&TagForm::revert);
         connect(more_,&Button::clicked,this,[this] {
-            if (!Valid()) return;
-            extended_=!extended_;
-            more_->setText(extended_ ? tr("간단히 ▴") : tr("필드 더 보기 ▾"));
-            Bind(rows_,true);
+            if (pane_) emit moreRequested();
+            else SetExtended(!extended_);
         });
         SetDirty(false);
+    }
+
+    QWidget* TagForm::MoreButton() const { return more_; }
+
+    void TagForm::SetExtended(bool On)
+    {
+        if (!Valid() || extended_==On) return;
+        extended_=On;
+        more_->setText(On && !pane_ ? tr("간단히 ▴") : tr("필드 더 보기 ▾"));
+        Bind(rows_,true);
+    }
+
+    void TagForm::applyFonts()
+    {
+        const auto Font=fm::style::pixelFont(QApplication::font(),pane_ ? 15 : 12.5);
+        for (auto* B : {more_,revert_,save_}) B->setFont(Font);
+        cover_->setFont(fm::style::pixelFont(QApplication::font(),12.5));
+        if (artButtons_) for (auto* B : artButtons_->findChildren<Button*>()) B->setFont(Font);
+        for (auto* L : {caption_,notice_}) L->SetScreenFont(pane_ ? 15 : 0);
+    }
+
+    void TagForm::SetPane(bool On)
+    {
+        if (!vertical_ || pane_==On) return;
+        const auto Field=CurrentField();
+        const bool Shown=!artLinks_->isHidden() || !artButtons_->isHidden();
+        pane_=On;
+        layout()->setContentsMargins(On ? 24 : 9,On ? 8 : 7,On ? 24 : 9,On ? 16 : 7);
+        layout()->setSpacing(On ? 16 : 5);
+        body_->setSpacing(On ? 16 : 12);
+        static_cast<QBoxLayout*>(cover_->parentWidget()->layout())->setSpacing(On ? 16 : 6);
+        inputs_->setHorizontalSpacing(On ? 16 : 5);
+        inputs_->setVerticalSpacing(On ? 8 : 5);
+        actions_->setSpacing(On ? 8 : 5);
+        // 더 보기는 입력 칸 바로 아래에, 되돌리기와 저장은 칸의 아래쪽 끝에 둔다.
+        if (On) body_->insertWidget(body_->indexOf(inputs_)+1,more_,0,Qt::AlignLeft);
+        else actions_->insertWidget(0,more_);
+        more_->setText(extended_ && !On ? tr("간단히 ▴") : tr("필드 더 보기 ▾"));
+        for (auto* B : {more_,revert_,save_}) B->setCompact(!On);
+        save_->setKeyHint(On ? "Ctrl+S" : QString());
+        for (auto* L : {caption_,notice_}) L->setTextRole(On ? Label::Body : L==caption_ ? Label::Meta : Label::Summary);
+        notice_->setTone(On ? Label::Secondary : Label::Default);
+        artLinks_->setVisible(Shown && !On);
+        artButtons_->setVisible(Shown && On);
+        if (custom_) custom_->setVisible(!On);
+        applyFonts();
+        keys_.clear();
+        Bind(rows_,true);
+        if (!Field.isEmpty()) FocusField(Field);
+    }
+
+    QStringList TagForm::parts(const QString& Key) const
+    {
+        QStringList Keys{Key};
+        if (const auto Total=totalKey(Key); pane_ && !Total.isEmpty()) Keys.append(Total);
+        return Keys;
     }
 
     void TagForm::SetQuickFields(const QStringList& Keys)
@@ -169,8 +246,12 @@ namespace hc::tag
             const bool Total=Track && Key=="tag.trackTotal";
             const int Row=vertical_ ? Position : Position/2,Col=vertical_ ? 0 : (Position%2)*2;
             if (!Total) ++Position;
-            auto* Name=Total ? nullptr : new Label(Caption(Key),Label::FieldLabel);
-            if (Name) { inputs_->addWidget(Name,Row,Col); labels_.insert(Key,Name); }
+            auto* Name=Total ? nullptr : new ScreenLabel(Caption(Key),pane_ ? Label::Body : Label::FieldLabel);
+            if (Name) {
+                if (pane_) { Name->setTone(Label::Secondary); Name->SetScreenFont(15); }
+                inputs_->addWidget(Name,Row,Col,pane_ ? Qt::AlignRight|Qt::AlignVCenter : Qt::Alignment{});
+                labels_.insert(Key,Name);
+            }
             if (Key=="tag.rating") {
                 rating_=new StarRating;
                 rating_->setObjectName(Key);
@@ -186,7 +267,7 @@ namespace hc::tag
             auto* Edit=new QLineEdit;
             edits_[Key]=Edit;
             Edit->setObjectName(Key);
-            BindScreenFont(Edit,12.5,QFont::Normal,26);
+            BindScreenFont(Edit,pane_ ? 15 : 12.5,QFont::Normal,pane_ ? 32 : 26);
             Edit->setMinimumWidth(64);
             if (Name) Name->setBuddy(Edit);
             else Edit->setAccessibleName(Caption(Key));
@@ -203,7 +284,7 @@ namespace hc::tag
                 Menu->addAction(tr("원래 값 유지"),this,[this,Key] {
                     beginEdit(Key);
                     for (const int I : targets(Key)) {
-                        model_->Row(I).pending_.remove(Key);
+                        for (const auto& Part : parts(Key)) model_->Row(I).pending_.remove(Part);
                         model_->Notify(I);
                     }
                     invalid_.remove(Key);
@@ -274,6 +355,8 @@ namespace hc::tag
             }
         }
         if (!extra_.isEmpty() && !Keys.contains(extra_)) Keys.append(extra_);
+        if (pane_) for (const auto& Key : {QStringLiteral("tag.track"),QStringLiteral("tag.disc")})
+            if (Keys.contains(Key)) Keys.removeAll(totalKey(Key));
         rebuild(Keys);
         for (const auto& Key : keys_) updateField(Key);
         notice_->setText(rows_.isEmpty() ? tr("파일을 선택하세요.") : QString());
@@ -289,12 +372,18 @@ namespace hc::tag
             Name->setText(Caption(Key)+(Rows.size()<rows_.size() ? tr("  %1 / %2개 파일").arg(Rows.size()).arg(rows_.size()) : QString()));
         bool Multiple=false,Enabled=!Rows.isEmpty(),Changed=false;
         Values First;
+        const auto Total=parts(Key).value(1);
+        Values Count;
         for (const int I : Rows) {
             const auto& R=model_->Row(I);
             Enabled &= R.detailed_ && R.original_.state_==meta::ReadState::Hit && !R.original_.truncated_;
             if (I==Rows.first()) First=R.Value(Key);
             else if (First!=R.Value(Key)) Multiple=true;
             Changed|=R.pending_.contains(Key);
+            if (Total.isEmpty()) continue;
+            if (I==Rows.first()) Count=R.Value(Total);
+            else if (Count!=R.Value(Total)) Multiple=true;
+            Changed|=R.pending_.contains(Total);
         }
         if (!E) {
             rating_->setEnabled(Enabled);
@@ -304,9 +393,10 @@ namespace hc::tag
         }
         if (auto* Combo=qobject_cast<QComboBox*>(E->parentWidget())) Combo->setEnabled(Enabled);
         E->setEnabled(Enabled);
-        E->setPlaceholderText(Multiple ? tr("<여러 값 유지>") : Changed && First.isEmpty() ? tr("<비움>") : QString());
-        E->setText(Multiple ? QString() : FieldText(Key,First));
-        auto Font=fm::style::pixelFont(font(),12.5);
+        E->setPlaceholderText(Multiple ? tr("<여러 값 유지>") : Changed && First.isEmpty() ? tr("<비움>")
+            : pane_ && Enabled && First.isEmpty() ? tr("비어 있음") : QString());
+        E->setText(Multiple ? QString() : FieldText(Key,First)+(Count.isEmpty() ? QString() : " / "+FieldText(Total,Count)));
+        auto Font=fm::style::pixelFont(font(),pane_ ? 15 : 12.5);
         Font.setItalic(Multiple);
         E->setFont(Font);
         auto Palette=palette();
@@ -318,18 +408,28 @@ namespace hc::tag
     {
         beginEdit(Key);
         const auto Rows=targets(Key);
+        const auto Total=parts(Key).value(1);
         if (Clear) {
-            if (!model_->Apply(Rows,{{Key,{}}})) return;
+            FieldMap Fields{{Key,{}}};
+            if (!Total.isEmpty()) Fields.insert(Total,{});
+            if (!model_->Apply(Rows,Fields)) return;
             updateField(Key);
         } else if (Text.isEmpty()) {
             // An empty draft means keep. Only the explicit clear action removes a field.
             for (int I : Rows) {
-                model_->Row(I).pending_.remove(Key);
+                for (const auto& Part : parts(Key)) model_->Row(I).pending_.remove(Part);
                 model_->Notify(I);
             }
         } else {
-            const auto Parsed=ParseField(Key,Text);
-            if (!Parsed || !model_->Apply(Rows,{{Key,*Parsed}})) {
+            // 상세 칸의 "8 / 9". 빗금 뒤를 지우면 전체 수도 지운다.
+            const auto Number=Total.isEmpty() ? Text : Text.section('/',0,0).trimmed();
+            const auto Whole=Total.isEmpty() ? QString() : Text.section('/',1).trimmed();
+            const auto Parsed=ParseField(Key,Number);
+            const auto Count=Whole.isEmpty() ? std::optional<Values>(Values{}) : ParseField(Total,Whole);
+            FieldMap Fields;
+            if (Parsed) Fields.insert(Key,*Parsed);
+            if (Count && !Total.isEmpty()) Fields.insert(Total,*Count);
+            if (!Parsed || !Count || !model_->Apply(Rows,Fields)) {
                 invalid_.insert(Key);
                 notice_->setText(tr("%1 입력을 확인하세요.").arg(Caption(Key)));
                 emit edited();
@@ -352,7 +452,8 @@ namespace hc::tag
         cover_->setIcon(QPixmap::fromImage(Image));
         cover_->setText(Image.isNull() ? (Enabled ? tr("표지 추가…") : tr("아트워크")) : QString());
         caption_->setText(Info);
-        if (artLinks_) artLinks_->setVisible(Enabled && !Image.isNull());
+        if (artLinks_) artLinks_->setVisible(Enabled && !Image.isNull() && !pane_);
+        if (artButtons_) artButtons_->setVisible(Enabled && !Image.isNull() && pane_);
     }
 
     QList<int> TagForm::targets(const QString& Key) const
@@ -372,11 +473,12 @@ namespace hc::tag
         return Focus && field(Focus->objectName())==Focus ? Focus->objectName() : QString{};
     }
 
-    bool TagForm::FocusField(const QString& Key)
+    bool TagForm::FocusField(const QString& Name)
     {
+        const auto Key=pane_ && Name=="tag.trackTotal" ? QStringLiteral("tag.track") : pane_ && Name=="tag.discTotal" ? QStringLiteral("tag.disc") : Name;
         if (!field(Key) && Valid() && !targets(Key).isEmpty()) {
             extended_=true;
-            more_->setText(tr("간단히 ▴"));
+            if (!pane_) more_->setText(tr("간단히 ▴"));
             extra_=Key;
             Bind(rows_,true);
         }
@@ -403,7 +505,7 @@ namespace hc::tag
         draft_=Key;
         for (int I : targets(Key)) {
             const auto& Pending=model_->Row(I).pending_;
-            if (Pending.contains(Key)) previous_.insert(I,Pending.value(Key));
+            for (const auto& Part : parts(Key)) if (Pending.contains(Part)) previous_[I].insert(Part,Pending.value(Part));
         }
     }
 
@@ -413,8 +515,10 @@ namespace hc::tag
         if (Key.isEmpty() || Key!=draft_) return false;
         for (int I : targets(Key)) {
             auto& Pending=model_->Row(I).pending_;
-            if (previous_.contains(I)) Pending[Key]=previous_.value(I);
-            else Pending.remove(Key);
+            for (const auto& Part : parts(Key)) {
+                if (previous_.value(I).contains(Part)) Pending[Part]=previous_[I][Part];
+                else Pending.remove(Part);
+            }
             model_->Notify(I);
         }
         invalid_.remove(Key);

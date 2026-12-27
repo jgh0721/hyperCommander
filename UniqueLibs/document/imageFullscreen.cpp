@@ -8,6 +8,8 @@
 #include "documentStatusBar.hpp"
 #include "core/AppSettings.h"
 #include "core/ToolbarIcons.h"
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/ThemeManager.h>
 #include <QApplication>
 #include <QAction>
 #include <QActionEvent>
@@ -23,6 +25,8 @@
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QPainter>
 #include <QScreen>
 #include <QShortcut>
@@ -41,6 +45,9 @@ namespace
 // Capsule metrics follow the bottom navigator: 36 px round buttons on the same dark glass.
 // The widget keeps a transparent margin around the glass for its drop shadow.
 constexpr int Shadow = 8, Margin = 10, GlassTop = 12, ButtonSize = 36, NameWidth = 220;
+constexpr int TextPx = 15, NamePx = 14, SmallPx = 12;
+// Side is the room at both round ends of a labelled button.
+constexpr int IconPx = 20, IconGap = 8, HintGap = 8, Side = 13;
 QIcon LightIcon(const QIcon &Source)
 {
     if (Source.isNull())
@@ -49,7 +56,7 @@ QIcon LightIcon(const QIcon &Source)
     QIcon Icon;
     for (const qreal Scale : {1.0, 2.0, 3.0})
     {
-        QPixmap Pixmap = Source.pixmap(QSize(18, 18), Scale);
+        QPixmap Pixmap = Source.pixmap(QSize(IconPx, IconPx), Scale);
         if (Pixmap.isNull())
             continue;
         if (Pixmap.hasAlphaChannel())
@@ -86,31 +93,52 @@ class OverlayCapsule final : public QWidget
         ImageReadingNavigator::PaintOverlay(Painter, Glass, Glass.height() / 2, Shadow);
     }
 };
-// A capsule button. A shared action keeps driving text, check and menu; the icon is redrawn light and a
-// trailing hint (menu caret or key) is painted in the right padding reserved for it.
+// A capsule button. A shared action keeps driving text, check and menu; the icon is redrawn light.
+// A labelled button lays out icon, text and trailing hint (menu caret or key) itself: styles add room
+// after the text, so the content would sit left of the centre.
 class OverlayButton final : public QToolButton
 {
   public:
     OverlayButton(QWidget *Parent, bool Labelled) : QToolButton(Parent), labelled_(Labelled)
     {
         setFocusPolicy(Qt::TabFocus);
-        setIconSize(QSize(18, 18));
+        setIconSize(QSize(IconPx, IconPx));
         setToolButtonStyle(Labelled ? Qt::ToolButtonTextBesideIcon : Qt::ToolButtonIconOnly);
-        setProperty("overlayText", Labelled);
         if (Labelled)
             setFixedHeight(ButtonSize);
         else
             setFixedSize(ButtonSize, ButtonSize);
     }
-    void Bind(QAction *Action)
+    // Glyph replaces the action's icon where the capsule has its own drawing of the command.
+    void Bind(QAction *Action, const QIcon &Glyph = {})
     {
+        glyph_ = Glyph;
         setDefaultAction(Action);
         restyle();
+    }
+    // For a button without an action; an action brings its own icon.
+    void SetIcon(const QIcon &Icon)
+    {
+        setIcon(LightIcon(Icon));
     }
     void SetHint(const QString &Hint)
     {
         hint_ = Hint;
-        restyle();
+        updateGeometry();
+        update();
+    }
+    QSize sizeHint() const override
+    {
+        if (!labelled_)
+            return QToolButton::sizeHint();
+        const auto Hint = hint();
+        return {Side + (icon().isNull() ? 0 : IconPx + IconGap) + fontMetrics().horizontalAdvance(text()) +
+                    (Hint.isEmpty() ? 0 : HintGap + QFontMetrics(hintFont()).horizontalAdvance(Hint)) + Side,
+                ButtonSize};
+    }
+    QSize minimumSizeHint() const override
+    {
+        return sizeHint();
     }
 
   protected:
@@ -123,16 +151,40 @@ class OverlayButton final : public QToolButton
     }
     void paintEvent(QPaintEvent *Event) override
     {
-        QToolButton::paintEvent(Event);
-        const auto Hint = hint();
-        if (Hint.isEmpty())
+        if (!labelled_)
+        {
+            QToolButton::paintEvent(Event);
             return;
-        QPainter Painter(this);
-        Painter.setPen(isEnabled() ? QColor(0xa4, 0xac, 0xb6) : QColor(0x6c, 0x73, 0x7c));
-        Painter.drawText(rect().adjusted(0, 0, -12, 0), Qt::AlignRight | Qt::AlignVCenter, Hint);
+        }
+        QStylePainter Painter(this);
+        QStyleOptionToolButton Option;
+        initStyleOption(&Option);
+        Option.text.clear();
+        Option.icon = {};
+        Option.features = QStyleOptionToolButton::None;
+        Painter.drawComplexControl(QStyle::CC_ToolButton, Option);
+        auto Content = rect().adjusted(Side, 0, -Side, 0);
+        if (!icon().isNull())
+        {
+            icon().paint(&Painter, QRect(Content.left(), (height() - IconPx) / 2, IconPx, IconPx), Qt::AlignCenter,
+                         isEnabled() ? QIcon::Normal : QIcon::Disabled);
+            Content.setLeft(Content.left() + IconPx + IconGap);
+        }
+        Painter.setPen(isEnabled() ? QColor(0xf1, 0xf4, 0xf8) : QColor(0x8a, 0x92, 0x9c));
+        Painter.drawText(Content, Qt::AlignLeft | Qt::AlignVCenter, text());
+        if (const auto Hint = hint(); !Hint.isEmpty())
+        {
+            Painter.setFont(hintFont());
+            Painter.setPen(isEnabled() ? QColor(0xa4, 0xac, 0xb6) : QColor(0x6c, 0x73, 0x7c));
+            Painter.drawText(Content, Qt::AlignRight | Qt::AlignVCenter, Hint);
+        }
     }
 
   private:
+    QFont hintFont() const
+    {
+        return fm::style::pixelFont(font(), SmallPx, QFont::DemiBold);
+    }
     QString hint() const
     {
         if (!hint_.isEmpty())
@@ -145,26 +197,19 @@ class OverlayButton final : public QToolButton
         {
             if (Action->menu())
                 setPopupMode(QToolButton::InstantPopup);
-            if (Action->icon().cacheKey() != iconKey_)
+            if (const auto Source = glyph_.isNull() ? Action->icon() : glyph_; Source.cacheKey() != iconKey_)
             {
-                iconKey_ = Action->icon().cacheKey();
-                light_ = LightIcon(Action->icon());
+                iconKey_ = Source.cacheKey();
+                light_ = LightIcon(Source);
             }
             setIcon(light_);
         }
-        const auto Hint = hint();
-        const int Padding = Hint.isEmpty() ? 0 : fontMetrics().horizontalAdvance(Hint) + 18;
-        if (Padding != padding_)
-        {
-            padding_ = Padding;
-            setStyleSheet(Padding ? QStringLiteral("padding-right: %1px;").arg(Padding) : QString());
-        }
+        updateGeometry();
     }
     bool labelled_;
     QString hint_;
-    QIcon light_;
+    QIcon glyph_, light_;
     qint64 iconKey_ = 0;
-    int padding_ = 0;
 };
 QFrame *Separator(QWidget *Parent)
 {
@@ -184,9 +229,7 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     top_->setObjectName("imageFullscreenControls");
     top_->setAccessibleName(tr("전체 화면 도구"));
     top_->setStyleSheet(ImageReadingNavigator::OverlayStyleSheet(top_->objectName()) +
-                        QStringLiteral("#imageFullscreenControls QToolButton[overlayText=\"true\"] { padding: 0px 12px 0px 9px; }"
-                                       "#imageFullscreenControls QToolButton::menu-indicator { image: none; width: 0px; }"
-                                       "#imageFullscreenControls QToolButton#fullscreenExit { background: #303741; }"
+                        QStringLiteral("#imageFullscreenControls QToolButton#fullscreenExit { background: #303741; }"
                                        "#imageFullscreenControls QLabel#imageFullscreenItem { color: #a4acb6; }"
                                        "#imageFullscreenControls QFrame#imageFullscreenSeparator { background: rgba(255, 255, 255, 40); border: none; }"));
     top_->hide();
@@ -202,15 +245,8 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     Names->setSpacing(0);
     book_ = new QLabel(name_);
     book_->setObjectName("imageFullscreenBook");
-    QFont Bold = book_->font();
-    Bold.setWeight(QFont::DemiBold);
-    book_->setFont(Bold);
     item_ = new QLabel(name_);
     item_->setObjectName("imageFullscreenItem");
-    QFont Small = item_->font();
-    if (Small.pointSizeF() > 0)
-        Small.setPointSizeF(Small.pointSizeF() * .9);
-    item_->setFont(Small);
     Names->addWidget(book_);
     Names->addWidget(item_);
     Row->addWidget(name_);
@@ -237,6 +273,8 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     next_ = Next;
     Row->addWidget(previous_);
     Row->addWidget(next_);
+    stepLine_ = Separator(top_);
+    Row->addWidget(stepLine_);
     tools_ = new QHBoxLayout;
     tools_->setSpacing(6);
     Row->addLayout(tools_);
@@ -257,7 +295,7 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     const auto FullscreenKey = QKeySequence(hc::defaults::edit::Shortcut("image.fullscreen"), QKeySequence::PortableText).toString(QKeySequence::NativeText);
     auto *Exit = new OverlayButton(top_, true);
     Exit->setObjectName("fullscreenExit");
-    Exit->setIcon(ImageReadingNavigator::OverlayIcon("exitFullscreen"));
+    Exit->SetIcon(ImageReadingNavigator::OverlayIcon("exitFullscreen"));
     Exit->setText(tr("전체 화면 해제"));
     Exit->setToolTip(tr("전체 화면 해제 (%1 · Esc)").arg(FullscreenKey));
     Exit->setAccessibleName(Exit->text());
@@ -265,6 +303,20 @@ ImageFullscreen::ImageFullscreen(QWidget *Workspace, std::function<ImageReadingV
     connect(Exit, &QToolButton::clicked, this, &ImageFullscreen::Leave);
     exit_ = Exit;
     Row->addWidget(exit_);
+
+    // 막대는 화면 전체에서 떨어져 보므로 앱의 작은 글꼴과 상관없이 같은 크기로 쓴다.
+    const auto Fonts = [this]
+    {
+        const auto Base = QApplication::font();
+        top_->setFont(fm::style::pixelFont(Base, TextPx, QFont::DemiBold));
+        for (auto *Button : top_->findChildren<QToolButton *>())
+            Button->setFont(top_->font());
+        book_->setFont(fm::style::pixelFont(Base, NamePx, QFont::DemiBold));
+        item_->setFont(fm::style::pixelFont(Base, SmallPx, QFont::DemiBold));
+        exit_->update();
+    };
+    Fonts();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, Fonts);
 
     // The display toggles keep their object names and settings keys.
     const auto DisplayToggle = [this](const QString &Text, const char *Name, bool Checked)
@@ -468,6 +520,9 @@ void ImageFullscreen::begin()
         if (Child == top_ || Child == bottom_ || top_->isAncestorOf(Child))
             continue;
         if (Shown && Shown->status_ && Child->objectName() == "documentStatusRow")
+            continue;
+        // The bar opens this panel in full screen, tabs included.
+        if (qobject_cast<QTabBar *>(Child) && Child->parentWidget()->objectName() == "pdfSidebar")
             continue;
         if ((qobject_cast<QMenuBar *>(Child) || qobject_cast<QToolBar *>(Child) || qobject_cast<QTabBar *>(Child) ||
              Child->objectName() == "documentWindowChrome" || Child->objectName() == "documentStatusRow" ||
@@ -701,6 +756,7 @@ void ImageFullscreen::refresh()
         syncSurfaceTools(Shown->tools_);
         previous_->hide();
         next_->hide();
+        stepLine_->hide();
         leading_->setVisible(!Shown->tools_.isEmpty());
         trailing_->setVisible(true);
         // The document has its own status row or none; an image shown before must not leave its line here.
@@ -733,7 +789,8 @@ void ImageFullscreen::refresh()
     syncTools(Mode);
     previous_->setVisible(!Navigated);
     next_->setVisible(!Navigated);
-    // Separators only between groups that are present: name | tools or previous/next | ⋯ · exit.
+    // Separators only between groups that are present: name | previous/next | tools | ⋯ · exit.
+    stepLine_->setVisible(!Navigated && !toolButtons_.isEmpty());
     const bool Tools = !toolButtons_.isEmpty() || !Navigated;
     leading_->setVisible(Book && Tools);
     trailing_->setVisible(Book || Tools);
@@ -753,9 +810,11 @@ void ImageFullscreen::refresh()
     {
         // Status text from the document status bar items; the reader's position covers a single-page book.
         QStringList Parts;
+        if (const auto Caption = caption_ ? caption_() : QString(); !Caption.isEmpty())
+            Parts << Caption;
         // The window's own bar lives in its status row (hidden while full screen; its fields stay current).
         auto *Row = workspace_->findChild<QWidget *>("documentStatusRow");
-        if (auto *Bar = Row ? dynamic_cast<DocumentStatusBar *>(Row->findChild<QWidget *>("documentStatusBar")) : nullptr)
+        if (auto *Bar = Row && Parts.isEmpty() ? dynamic_cast<DocumentStatusBar *>(Row->findChild<QWidget *>("documentStatusBar")) : nullptr)
             for (const auto &Field : Bar->Fields())
                 if (!Field.text_.isEmpty())
                     Parts << Field.text_;
@@ -806,7 +865,9 @@ void ImageFullscreen::syncTools(int Mode)
     {
         const auto Name = Action->objectName();
         auto *Tool = new OverlayButton(top_, Name != "readingPageList" && Name != "readingBookmarkButton");
-        Tool->Bind(Action);
+        Tool->setFont(top_->font());
+        // 책의 쪽 목록은 아래 탐색 막대와 같은 격자 그림이다.
+        Tool->Bind(Action, Name == "readingPageList" ? ImageReadingNavigator::OverlayIcon("pages") : QIcon());
         tools_->addWidget(Tool);
         // Visibility is not part of the button state; a hidden action leaves the capsule on the next refresh.
         connect(Action, &QAction::changed, Tool, [this] { schedule(); });
@@ -818,7 +879,7 @@ void ImageFullscreen::syncSurfaceTools(const QList<Tool> &Tools)
 {
     QStringList Names;
     for (const auto &Item : Tools)
-        Names << Item.icon_ + '|' + Item.text_ + '|' + QString::number(quintptr(Item.menu_));
+        Names << (Item.separator_ ? QStringLiteral("-") : Item.icon_ + '|' + Item.text_ + '|' + QString::number(quintptr(Item.menu_)));
     if (Names != surfaceTools_)
     {
         surfaceTools_ = Names;
@@ -829,15 +890,34 @@ void ImageFullscreen::syncSurfaceTools(const QList<Tool> &Tools)
                 Old->hide();
                 Old->deleteLater();
             }
+        for (const auto &Old : std::exchange(dividers_, {}))
+            if (Old)
+            {
+                Old->hide();
+                Old->deleteLater();
+            }
         for (const auto &Item : Tools)
         {
-            auto *Action = new QAction(Item.icon_.isEmpty() ? QIcon() : ToolbarIcons::iconByName(Item.icon_), Item.text_, nullptr);
+            if (Item.separator_)
+            {
+                auto *Line = Separator(top_);
+                tools_->addWidget(Line);
+                Line->show();
+                dividers_ << Line;
+                // The buttons keep the index of their tool.
+                toolButtons_ << nullptr;
+                continue;
+            }
+            // The navigator's own glyphs win, so both capsules draw the same page and zoom icons.
+            const auto Glyph = Item.icon_.isEmpty() ? QIcon() : ImageReadingNavigator::OverlayIcon(Item.icon_);
+            auto *Action = new QAction(Item.icon_.isEmpty() || !Glyph.isNull() ? Glyph : ToolbarIcons::iconByName(Item.icon_), Item.text_, nullptr);
             Action->setCheckable(Item.checked_.has_value());
             Action->setToolTip(Item.text_);
             if (Item.menu_) Action->setMenu(Item.menu_);
             else connect(Action, &QAction::triggered, this, [this, Run = Item.run_] { Run(); schedule(); });
             auto *Button = new OverlayButton(top_, Item.labelled_);
             Action->setParent(Button);
+            Button->setFont(top_->font());
             Button->Bind(Action);
             tools_->addWidget(Button);
             toolButtons_ << Button;
@@ -849,6 +929,8 @@ void ImageFullscreen::syncSurfaceTools(const QList<Tool> &Tools)
 }
 void ImageFullscreen::place()
 {
+    // 이름이 방금 바뀌었으면 안쪽 배치부터 다시 재야 글자가 잘리지 않는다.
+    name_->layout()->activate();
     const auto Hint = top_->sizeHint();
     const int Width = qMin(Hint.width(), qMax(0, workspace_->width() - 16));
     // Centred; the glass sits GlassTop px below the screen edge inside the shadow margin.

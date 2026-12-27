@@ -359,7 +359,9 @@ void CSoloMode::syncPreviews()
 {
     for( auto* Panel : panels_ )
     {
-        if( auto* Quick = qobject_cast<CQuickView*>( view( Panel ) ) ) Quick->SetSolo( plan_.shape_ == Shape::Preview );
+        auto* Quick = qobject_cast<CQuickView*>( view( Panel ) );
+        if( Quick ) Quick->SetSolo( plan_.shape_ == Shape::Preview );
+        Panel->SetAlone( Quick && plan_.shape_ == Shape::Preview );
         Panel->SetBare( fullscreen_->Active() );
     }
 }

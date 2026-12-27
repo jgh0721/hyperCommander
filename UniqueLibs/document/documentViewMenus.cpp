@@ -740,8 +740,8 @@ namespace hc::document
             const auto Line = [Bar] { Bar->addSeparator()->setProperty("epubReaderItem", true); };
             Line();
             Tool("undo", tr("이전 위치"), [Reader] { Reader("back"); });
-            Tool("chevron-left", tr("이전 화면"), [Reader] { Reader("previous"); }, false);
-            Tool("chevron-right", tr("다음 화면"), [Reader] { Reader("next"); }, false);
+            Tool("chevron-left", tr("이전 화면"), [Reader] { Reader("previous"); }, false)->setObjectName("epubPrevious");
+            Tool("chevron-right", tr("다음 화면"), [Reader] { Reader("next"); }, false)->setObjectName("epubNext");
             Line();
             Tool("toc-toggle", tr("목차"), [Reader] { Reader("toggle-toc"); });
             Tool("search", tr("검색"), [Reader] { Reader("toggle-search"); });
@@ -751,7 +751,7 @@ namespace hc::document
             Tool("font", tr("읽기 설정"), [Reader] { Reader("toggle-settings"); });
             auto* Spacer = new QWidget(Bar); Spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
             Bar->addWidget(Spacer)->setProperty("epubReaderItem", true);
-            Tool("fullscreen", tr("전체 화면"), [this] { emit FullscreenRequested(); }, false);
+            Tool("fullscreen", tr("전체 화면"), [this] { emit FullscreenRequested(); }, false)->setObjectName("epubFullscreen");
             Bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         }
 
@@ -778,7 +778,7 @@ namespace hc::document
                 Mode->addSeparator();
                 Run(tr("영역 포커스 이동"), [Reader] { Reader("cycle-focus"); }, Key("epub.cycle-focus"));
                 Mode->addSeparator();
-                auto* Switch = Run(tr("편집 모드로 전환"), [this] { if (auto* Edit = findChild<QAction*>("epubEdit"); Edit && Edit->isEnabled()) { if (Edit->isCheckable()) Edit->setChecked(true); else Edit->trigger(); } });
+                auto* Switch = Run(tr("편집 모드로 전환"), [this] { if (auto* Edit = Part<QAction>("epubEdit"); Edit && Edit->isEnabled()) { if (Edit->isCheckable()) Edit->setChecked(true); else Edit->trigger(); } });
                 Switch->setEnabled(epubEditingAllowed_);
                 return;
             }
@@ -793,7 +793,7 @@ namespace hc::document
             Mode->addSeparator();
             Add(Editor("epubResourceFilter"));
             Mode->addSeparator();
-            Run(tr("읽기 모드로 전환"), [this] { if (auto* Read = findChild<QAction*>("epubRead")) Read->trigger(); });
+            Run(tr("읽기 모드로 전환"), [this] { if (auto* Read = Part<QAction>("epubRead")) Read->trigger(); });
         });
         Mode->addAction(QString());
 

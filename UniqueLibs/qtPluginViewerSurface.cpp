@@ -53,6 +53,7 @@ namespace
         std::function<void(quintptr)> closeRequested_;
         std::function<void(quintptr)> returnRequested_;
         std::function<void(quintptr)> interactionRequested_;
+        std::function<bool(QPoint, bool)> pressed_;
     protected:
         bool nativeEvent(const QByteArray& Type, void* Event, qintptr* Result) override
         {
@@ -60,6 +61,11 @@ namespace
             static const auto CloseMessage = RegisterWindowMessageW(WlxCloseMessage);
             static const auto ReturnMessage = RegisterWindowMessageW(WlxReturnMessage);
             static const auto InteractionMessage = RegisterWindowMessageW(WlxInteractionMessage);
+            // Handled before Qt sees it: Qt would capture the mouse and the release would not reach the viewer.
+            if (Type == "windows_generic_MSG" && pressed_ && (Message->message == WM_LBUTTONDOWN || Message->message == WM_RBUTTONDOWN)) {
+                POINT At{short(LOWORD(Message->lParam)), short(HIWORD(Message->lParam))};
+                if (ClientToScreen(Message->hwnd, &At) && pressed_(QPoint(At.x, At.y), Message->message == WM_RBUTTONDOWN)) { *Result = 0; return true; }
+            }
             if (Type == "windows_generic_MSG" && InteractionMessage && Message->message == InteractionMessage) {
                 if (interactionRequested_) interactionRequested_(Message->wParam);
                 *Result = 0; return true;
@@ -298,6 +304,7 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
     Anchor->interactionRequested_ = [this](quintptr Child) {
         if (session_ && session_->Details().child_ == QString::number(Child, 16)) interacted_ = true;
     };
+    Anchor->pressed_ = [this](QPoint Screen, bool Right) { return pressThrough(Screen, Right); };
     Anchor->returnRequested_ = [this](quintptr Child) {
         if (!session_ || session_->Details().child_ != QString::number(Child, 16)) return;
         const auto Id = session_->Snapshot().id_;
@@ -351,7 +358,7 @@ void QtPluginViewerSurface::Close()
     const bool Interacted = interacted_;
     // Ends a running notification before this surface lets go of the session.
     if (session_) session_->SetObserver({}); notified_.reset();
-    preview_ = interacted_ = false;
+    preview_ = interacted_ = false; if (pressed_) pressed_->stop();
     presentationTrace_.reset();
     lastSearch_.clear(); clipboardToken_.clear();
     timer_->stop(); ready_ = false; preparedSequence_ = 0;
@@ -362,6 +369,7 @@ void QtPluginViewerSurface::Close()
         static_cast<WlxAnchor*>(anchor_.data())->closeRequested_ = {};
         static_cast<WlxAnchor*>(anchor_.data())->returnRequested_ = {};
         static_cast<WlxAnchor*>(anchor_.data())->interactionRequested_ = {};
+        static_cast<WlxAnchor*>(anchor_.data())->pressed_ = {};
         anchor_->removeEventFilter(this); layout()->removeWidget(anchor_);
     }
     if (controller_) {
@@ -708,6 +716,26 @@ void QtPluginViewerSurface::EnterPreview()
     if (!preview_) return;
     interacted_ = true;
     if (session_ && ready_ && isVisible()) session_->Focus();
+}
+bool QtPluginViewerSurface::pressThrough(QPoint Screen, bool Right)
+{
+    // Only the built-in viewer is disabled until the user enters it. Every other child gets its own press.
+    if (!preview_ || !previewOptions_ || !session_ || !ready_ || !isVisible()
+        || !session_->Press(Screen.x(), Screen.y(), Right).HasValue()) return false;
+    interacted_ = true;
+    if (!pressed_) {
+        pressed_ = new QTimer(this); pressed_->setInterval(15);
+        connect(pressed_, &QTimer::timeout, this, [this] {
+            // Moving the keyboard during the press makes Qt in the viewer drop the click.
+            if (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) return;
+            pressed_->stop();
+            if (hasFocus()) EnterPreview(); else setFocus(Qt::MouseFocusReason);
+        });
+    }
+    // A context menu opens on the release, so the right button enters at once.
+    if (Right) { pressed_->stop(); if (hasFocus()) EnterPreview(); else setFocus(Qt::MouseFocusReason); }
+    else pressed_->start();
+    return true;
 }
 void QtPluginViewerSurface::LeavePreview()
 {

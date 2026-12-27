@@ -2,6 +2,7 @@
 #include "serviceModel.hpp"
 
 /// 고유 라이브러리
+#include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
 
 /// 외부 라이브러리
@@ -72,6 +73,9 @@ QHash<quint32, QStringList> ServiceListModel::ServicesByPid() const
 
 void ServiceListModel::Apply( std::vector<hc::system::ServiceStatusInfo> List )
 {
+    // 드라이버를 함께 보는지에 따라 이름 앞의 아이콘이 나타나거나 사라진다.
+    const bool Drivers = std::any_of( List.begin(), List.end(), []( const auto& Item ) { return Item.driver; } );
+    const bool IconsChanged = std::exchange( hasDrivers_, Drivers ) != Drivers;
     // 처음 채울 때는 한 번에 초기화한다. 행을 하나씩 넣으면 표가 행마다 다시 배치·정렬한다.
     if( rows_.isEmpty() )
     {
@@ -151,6 +155,7 @@ void ServiceListModel::Apply( std::vector<hc::system::ServiceStatusInfo> List )
         Added.append( QString::fromStdWString( rows_.last().status.name ) );
     }
     if( Changed || !Added.isEmpty() ) countsValid_ = false;
+    if( IconsChanged && !rows_.isEmpty() ) emit dataChanged( index( 0, Name ), index( int( rows_.size() ) - 1, Name ), { Qt::DecorationRole } );
     emit sigBatchFinished();
     if( !Added.isEmpty() )
         ReloadConfig( Added );
@@ -321,14 +326,18 @@ QVariant ServiceListModel::data( const QModelIndex& Index, int Role ) const
             if( IsProblem( Row ) ) return Colors[Token::Danger];
             switch( Row.status.state )
             {
-                case ServiceState::Running: return Colors[Token::Ok];
+                // 실행 중은 가장 흔한 상태라 보통 글자로 둔다. 색은 눈여겨볼 상태에만 쓴다.
+                case ServiceState::Running: return {};
                 case ServiceState::Paused:  return Colors[Token::Paused];
                 case ServiceState::Stopped: return Colors[Token::Fg3];
                 default:                    return Colors[Token::AccentFg];
             }
         }
+        case Qt::FontRole:
+            return Column == ImagePath ? QVariant( hc::theme::CodeFont() ) : QVariant();
         case Qt::DecorationRole:
-            if( Column != Name ) return {};
+            // 서비스만 볼 때는 아이콘이 모두 같아 뜻이 없다. 드라이버를 함께 볼 때만 둘을 가른다.
+            if( Column != Name || !hasDrivers_ ) return {};
             return QApplication::style()->standardIcon( Row.status.driver ? QStyle::SP_DriveHDIcon : QStyle::SP_ComputerIcon );
         case Qt::ToolTipRole:
             if( Column == State && IsProblem( Row ) ) return tr( "자동 시작 서비스가 오류로 중지되었습니다: %1" ).arg( Win32ErrorText( Row.status.win32ExitCode ) );

@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpRegistryDetailView.hpp"
-#include "detailClose.hpp"
+#include "detailParts.hpp"
 #include "HyperCommander/UIs/registryLinkPane.hpp"
 
 /// 모듈
@@ -17,7 +17,6 @@
 #include "commonLibs/system/registryEnvironment.hpp"
 /// 외부 라이브러리
 #include <fmwidgets/Label.h>
-#include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/ScrollPanel.h>
 #include <fmwidgets/ContentStack.h>
 /// 선언 헤더파일들
@@ -25,6 +24,7 @@
 #include <QVBoxLayout>
 #include <QStackedWidget>
 #include <QFileInfo>
+#include <QRegularExpression>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(lcRegistryDetail, "hc.ui.registryDetail")
@@ -33,30 +33,39 @@ using namespace hc::registry;
 CRegistryDetailView::CRegistryDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.registry.detail");
-    auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(12, 8, 12, 8);
-    const auto Label = [this](fm::ui::Label::TextRole Role = fm::ui::Label::Help) {
-        auto* Result = new fm::ui::Label({}, Role, this);
+    title_ = hc::ui::NewDetailTitle(this);
+    useListBackground();
+    auto* Layout = hc::ui::DetailBody(new QVBoxLayout(this), title_, this);
+    const auto Label = [this] {
+        auto* Result = new fm::ui::Label({}, fm::ui::Label::Help, this);
         Result->setTextFormat(Qt::PlainText); Result->setWordWrap(true); Result->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard); return Result;
     };
-    title_ = Label(fm::ui::Label::Heading); subtitle_ = Label(); notice_ = Label();
-    Layout->addLayout(hc::ui::DetailTitleRow(title_, this)); Layout->addWidget(subtitle_); Layout->addWidget(notice_); notice_->hide();
-    tabs_ = new fm::ui::SegmentedControl({tr("설명"), tr("연결"), tr("데이터"), tr("키 정보")}, this);
-    tabs_->setObjectName("hc.registry.detailTabs"); Layout->addWidget(tabs_);
-    pages_ = new QStackedWidget(this); Layout->addWidget(pages_, 1);
-    description_ = Label(); links_ = new RegistryLinkPane(this); keyInfo_ = Label();
+    subtitle_ = Label(); notice_ = Label();
+    Layout->addWidget(subtitle_); Layout->addWidget(notice_); subtitle_->hide(); notice_->hide();
+    tabs_ = hc::ui::NewDetailTabs(this); tabs_->setObjectName("hc.registry.detailTabs"); Layout->addWidget(tabs_, 1);
+    // 글 아래에 표를 놓는 쪽( 설명, 키 정보 )
+    const auto TextPage = [this](QLabel*& Text, QFormLayout*& Form) {
+        auto* Page = new QWidget(this); auto* Column = hc::ui::NewDetailPage(Page);
+        Text = hc::ui::NewDetailText(Page); Form = hc::ui::NewDetailForm();
+        Column->addWidget(Text); Column->addLayout(Form); Column->addStretch(1); return Page;
+    };
+    auto* DescriptionPage = TextPage(description_, facts_); auto* KeyPage = TextPage(keyInfo_, keyFacts_);
+    links_ = new RegistryLinkPane(this);
     links_->SetCacheDirectory(QDir(QFileInfo(hc::settings::AppSettings().FileName()).absolutePath()).filePath("registry-cache"));
     links_->SetNavigator([this](const RegistryLink& Link) { emit LinkRequested(Link); });
     editor_ = new RegistryValueEditor(this); policyEditor_ = new RegistryPolicyEditor(this);
     dataPages_ = new fm::ui::ContentStack(this); dataPages_->addWidget(editor_); dataPages_->addWidget(policyEditor_);
     connect(policyEditor_, &RegistryPolicyEditor::SaveRequested, this, &CRegistryDetailView::PolicySaveRequested);
     connect(policyEditor_, &RegistryPolicyEditor::CancelRequested, this, [this] { if (busy_) emit PolicyCancelRequested(); else Update(); });
-    for (QWidget* Page : std::initializer_list<QWidget*>{description_, links_, dataPages_, keyInfo_}) {
-        auto* Scroll = new fm::ui::ScrollPanel(pages_); Scroll->setContentWidget(Page); pages_->addWidget(Scroll);
-        if (auto* LabelPage = qobject_cast<QLabel*>(Page)) LabelPage->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    for (const auto& [Page, Text] : {std::pair<QWidget*, QString>{DescriptionPage, tr("설명")}, {links_, tr("연결")}, {dataPages_, tr("데이터")}, {KeyPage, tr("키 정보")}}) {
+        auto* Scroll = new fm::ui::ScrollPanel(tabs_); Scroll->setContentWidget(Page); tabs_->addTab(Scroll, Text);
     }
-    connect(tabs_, &fm::ui::SegmentedControl::currentIndexChanged, pages_, &QStackedWidget::setCurrentIndex);
-    connect(tabs_, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) { if (Index == 1) links_->Activate(); });
-    tabs_->setCurrentIndex(0);
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int Index) { if (Index == 1) links_->Activate(); });
+    auto* Actions = new QWidget(this); auto* Row = hc::ui::NewDetailActions(Actions); Layout->addWidget(Actions);
+    edit_ = hc::ui::AddDetailButton(Row, "hc.registry.detail.edit", tr("값 편집"), "F4");
+    export_ = hc::ui::AddDetailButton(Row, "hc.registry.detail.export", tr("내보내기"));
+    connect(edit_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.registry.edit"); });
+    connect(export_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.registry.export"); });
     connect(editor_, &RegistryValueEditor::CancelRequested, this, [this] { Update(); });
     connect(editor_, &RegistryValueEditor::SaveRequested, this, [this](const RegistryValue& Original, const RegistryValue& Draft) {
         if (location_ && !busy_) emit SaveRequested(*location_, Original, Draft);
@@ -85,6 +94,13 @@ CRegistryDetailView::CRegistryDetailView(QWidget* Parent) : CViewT(Parent)
     Update();
 }
 CRegistryView* CRegistryDetailView::Source() const { return source_; }
+void CRegistryDetailView::setSubtitle(const QString& Text) { subtitle_->setText(Text); subtitle_->setVisible(!Text.isEmpty()); }
+void CRegistryDetailView::showFacts(const QVector<QPair<QString, QString>>& Facts, const QVector<QPair<QString, QString>>& Key, const QString& KeyText)
+{
+    hc::ui::SetDetailRows(facts_, Facts); hc::ui::SetDetailRows(keyFacts_, Key);
+    if (keyInfo_->text() != KeyText) keyInfo_->setText(KeyText);
+    keyInfo_->setVisible(!KeyText.isEmpty());
+}
 void CRegistryDetailView::SetSource(CRegistryView* Source)
 {
     if (source_ == Source) return;
@@ -104,15 +120,17 @@ void CRegistryDetailView::Update()
         notice_->show(); return;
     }
     notice_->hide(); dataPages_->setCurrentWidget(editor_);
+    edit_->setEnabled(source_ && source_->CanExecuteCommand("hc.registry.edit"));
+    export_->setEnabled(source_ && source_->CanExecuteCommand("hc.registry.export"));
     const auto Index = source_ ? source_->CurrentSource() : QModelIndex();
     if (!Index.isValid()) {
-        shownId_.clear(); location_.reset(); title_->setText(tr("컴퓨터")); subtitle_->clear();
-        description_->setText(tr("레지스트리의 키 또는 값을 선택하세요.")); links_->SetMessage({}); keyInfo_->clear();
+        shownId_.clear(); location_.reset(); title_->setText(tr("컴퓨터")); setSubtitle({});
+        description_->setText(tr("레지스트리의 키 또는 값을 선택하세요.")); links_->SetMessage({}); showFacts({}, {});
         editor_->setEnabled(false); return;
     }
     if (const auto Policy = source_->CurrentPolicy()) {
         shownId_ = Index.data(RegistryTreeModel::IdRole).toString(); location_.reset();
-        title_->setText(Policy->policy.title); subtitle_->setText(RegistryPolicyDefinition::StateText(Policy->observation.state) + " · " + (Policy->machine ? tr("컴퓨터") : tr("사용자")));
+        title_->setText(Policy->policy.title); setSubtitle(RegistryPolicyDefinition::StateText(Policy->observation.state) + " · " + (Policy->machine ? tr("컴퓨터") : tr("사용자")));
         description_->setText(tr("그룹 정책 · ADMX") + "\n\n" + Policy->policy.explanation
             + "\n\n" + tr("지원 대상: %1\n정의: %2\n%3").arg(Policy->policy.supportedOn, Policy->policy.sourcePath, Policy->observation.diagnostic)
             + "\n" + (Policy->observation.local ? tr("로컬 Registry.pol에 대응 항목 있음 · 최종 적용 원본은 별도 확인이 필요합니다.") : tr("실제 값에서 발견 · 적용 원본은 알 수 없습니다.")));
@@ -121,15 +139,15 @@ void CRegistryDetailView::Update()
             Keys.append((Policy->machine ? "HKLM\\" : "HKCU\\") + I.key());
             for (const auto& Value : I->value.values) Keys.append("  " + (Value.name.isEmpty() ? tr("(기본값)") : Value.name));
         }
-        keyInfo_->setText(Keys.join('\n')); policyEditor_->SetPolicy(*Policy); dataPages_->setCurrentWidget(policyEditor_); return;
+        showFacts({}, {}, Keys.join('\n')); policyEditor_->SetPolicy(*Policy); dataPages_->setCurrentWidget(policyEditor_); return;
     }
     if ((source_->PoliciesShown() || source_->AutorunsShown() || source_->SearchShown()) && Index.data(RegistryResultModel::GroupRole).toBool()) {
-        shownId_.clear(); location_.reset(); title_->setText(Index.data().toString()); subtitle_->clear();
-        description_->setText(tr("아래 항목을 선택하세요.")); links_->SetMessage({}); keyInfo_->clear(); editor_->setEnabled(false); return;
+        shownId_.clear(); location_.reset(); title_->setText(Index.data().toString()); setSubtitle({});
+        description_->setText(tr("아래 항목을 선택하세요.")); links_->SetMessage({}); showFacts({}, {}); editor_->setEnabled(false); return;
     }
     if (const auto Record = source_->CurrentHistory()) {
         shownId_ = Record->plan.id; location_.reset(); title_->setText(tr("변경 기록"));
-        subtitle_->setText(Record->plan.createdUtc + " · " + Record->state);
+        setSubtitle(Record->plan.createdUtc + " · " + Record->state);
         QStringList Lines{tr("백업: %1").arg(Record->directory), tr("완료: %1 / %2단계").arg(Record->completed).arg(Record->plan.steps.size())};
         for (int Row = 0; Row < Record->plan.steps.size() && Row < 100; ++Row) {
             const auto& Step = Record->plan.steps[Row];
@@ -148,7 +166,7 @@ void CRegistryDetailView::Update()
         if (Record->plan.steps.size() > 100) Lines.append(tr("나머지 단계는 백업 파일에 보존되어 있습니다."));
         if (Record->inFlight >= 0 || Record->error) Lines.append(tr("복구 확인이 필요합니다 (오류 %1). 백업과 현재 값을 비교하세요.").arg(Record->error));
         description_->setText(Lines.join('\n')); links_->SetMessage(tr("변경 기록 항목에는 연결 정보가 없습니다."));
-        keyInfo_->setText(tr("기록 ID: %1\n백업: %2").arg(Record->plan.id, Record->directory)); editor_->setEnabled(false); return;
+        showFacts({}, {{tr("기록 ID"), Record->plan.id}, {tr("백업"), Record->directory}}); editor_->setEnabled(false); return;
     }
     const auto Location = RegistryLocation::Parse(Index.data(RegistryTreeModel::LocationRole).toString(), source_->SelectedRegistryView());
     if (!Location) return;
@@ -156,26 +174,48 @@ void CRegistryDetailView::Update()
     const bool Value = Index.data(RegistryTreeModel::KindRole).toInt() == int(RegistryTreeModel::Kind::Value);
     const auto Name = Index.data(RegistryTreeModel::ValueNameRole).toString();
     title_->setText(Value ? (Name.isEmpty() ? tr("(기본값)") : Name) : Index.data().toString());
-    subtitle_->setText(Location->Path() + (Location->view == View::Native64 ? tr(" · 64비트") : tr(" · 32비트")));
+    setSubtitle({});
     const auto Explanation = source_->Descriptions()->Find(*Location, Value ? std::optional<QString>(Name) : std::nullopt,
         Value ? std::optional<quint32>(Index.data(RegistryTreeModel::ValueTypeRole).toUInt()) : std::nullopt);
-    QString DescriptionText = Explanation.Known()
-        ? (Explanation.policyIndexes.isEmpty() ? tr("일반 설정 · 내장 카탈로그") : tr("그룹 정책 · ADMX")) + '\n' + Explanation.title + "\n\n" + Explanation.text
+    QString DescriptionText = Explanation.Known() ? (Explanation.text.isEmpty() ? Explanation.title : Explanation.text)
         : source_->Descriptions()->Loading() ? tr("설명을 불러오는 중…") : tr("알려진 설명이 없습니다.");
-    if (!Explanation.warnings.isEmpty()) DescriptionText += "\n\n" + Explanation.warnings.join('\n');
-    if (!Explanation.sources.isEmpty()) DescriptionText += "\n\n" + tr("설명 출처") + ":\n" + Explanation.sources.join('\n');
-    if (const auto Autorun = source_->CurrentAutorun()) DescriptionText = tr("자동 실행 · 보안") + '\n' + Autorun->category + '\n' + Autorun->status + '\n' + Autorun->publisher + '\n' + Autorun->warning + "\n\n" + DescriptionText;
+    if (const auto Autorun = source_->CurrentAutorun())
+        DescriptionText = QStringList{tr("자동 실행 · 보안"), Autorun->category, Autorun->status, Autorun->publisher, Autorun->warning}.filter(QRegularExpression("\\S")).join('\n')
+            + (Explanation.Known() ? "\n\n" + DescriptionText : QString());
     description_->setText(DescriptionText);
+    // 지금 값과 기본값에는 카탈로그가 아는 뜻을 함께 적는다.
+    const auto& Known = Explanation.builtin.metadata;
+    const auto Meaning = [&](const QString& Raw) {
+        for (const auto& Option : Known["options"].toArray())
+            if (const auto Item = Option.toObject(); !Raw.isEmpty() && Item["value"].toVariant().toString() == Raw && !Item["label"].toString().isEmpty())
+                return tr("%1 (%2)").arg(Raw, Item["label"].toString());
+        return Raw;
+    };
+    QString Current;
+    if (Value) {
+        const RegistryValue Raw{Name, Index.data(RegistryTreeModel::ValueTypeRole).toUInt(), Index.data(RegistryTreeModel::RawValueRole).toByteArray()};
+        const auto Number = RegistryValueCodec::DecodeNumber(Raw);
+        Current = Number ? Meaning(QString::number(Number.value)) : Meaning(RegistryTreeModel::ValuePreview(Raw));
+        if (Current.isEmpty()) Current = tr("(비어 있음)");
+    }
+    const auto Plain = [](const QJsonValue& Item) { return Item.isObject() ? Item.toObject()["value"].toVariant().toString() : Item.toVariant().toString(); };
+    const QString Bits = Location->view == View::Native64 ? tr("64비트") : tr("32비트");
+    QVector<QPair<QString, QString>> Facts{
+        {tr("형식"), Value ? RegistryTreeModel::ValueTypeLabel(Index.data(RegistryTreeModel::ValueTypeRole).toUInt()) : tr("키")},
+        {tr("지금 값"), Current}, {tr("기본값"), Meaning(Plain(Known["defaultRule"]))}, {tr("적용되는 때"), Plain(Known["effect"])},
+        {tr("위치"), Location->Path()}, {tr("주의"), Explanation.warnings.join('\n')}};
+    if (Explanation.Known()) Facts.append({tr("설명 출처"), (Explanation.policyIndexes.isEmpty() ? tr("일반 설정 · 내장 카탈로그") : tr("그룹 정책 · ADMX"))
+        + (Explanation.sources.isEmpty() ? QString() : "\n" + Explanation.sources.join('\n'))});
     links_->SetSelection(*Location, Value ? std::optional<RegistryValue>(RegistryValue{Name, Index.data(RegistryTreeModel::ValueTypeRole).toUInt(), Index.data(RegistryTreeModel::RawValueRole).toByteArray()}) : std::nullopt);
-    QString KeyText = tr("경로: %1\n보기: %2비트").arg(Location->Path()).arg(Location->view == View::Native64 ? 64 : 32);
+    QVector<QPair<QString, QString>> KeyFacts{{tr("경로"), Location->Path()}, {tr("보기"), Bits}};
     if (const auto* Entry = source_->Service()->Cached(*Location); Entry && Entry->loaded) {
         if (Entry->snapshot) {
             const auto& Info = Entry->snapshot.value.info;
-            KeyText += tr("\n하위 키: %1 · 값: %2\n링크 키: %3").arg(Info.subkeyCount).arg(Info.valueCount).arg(Info.link ? tr("예") : tr("아니오"));
-            if (Info.lastWrite) KeyText += tr("\n마지막 쓴 시각: %1").arg(hc::sys::FileTimeText(Info.lastWrite));
-        } else KeyText += tr("\n읽기 실패: %1").arg(hc::sys::Win32ErrorText(Entry->snapshot.error));
+            KeyFacts.append({{tr("하위 키"), QString::number(Info.subkeyCount)}, {tr("값"), QString::number(Info.valueCount)}, {tr("링크 키"), Info.link ? tr("예") : tr("아니오")}});
+            if (Info.lastWrite) KeyFacts.append({tr("마지막 쓴 시각"), hc::sys::FileTimeText(Info.lastWrite)});
+        } else KeyFacts.append({tr("읽기 실패"), hc::sys::Win32ErrorText(Entry->snapshot.error)});
     } else source_->Service()->Request(*Location);
-    keyInfo_->setText(KeyText); editor_->setEnabled(Value);
+    showFacts(Facts, KeyFacts); editor_->setEnabled(Value);
     if (Value) {
         RegistryValue Raw{Name, Index.data(RegistryTreeModel::ValueTypeRole).toUInt(), Index.data(RegistryTreeModel::RawValueRole).toByteArray()};
         editor_->SetValue(Raw, Name.compare("Path", Qt::CaseInsensitive) == 0 && (Raw.type == REG_SZ || Raw.type == REG_EXPAND_SZ));
@@ -189,7 +229,7 @@ bool CRegistryDetailView::RequestClose()
     editor_->Discard(); policyEditor_->Discard(); return true;
 }
 void CRegistryDetailView::CloseView() { if (source_) disconnect(source_, nullptr, this, nullptr); source_.clear(); }
-void CRegistryDetailView::EnsureKeyboardFocusOnView() const { if (pages_->currentIndex() == 2) { if (dataPages_->currentWidget() == policyEditor_) policyEditor_->setFocus(); else editor_->FocusEditor(); } else pages_->currentWidget()->setFocus(); }
+void CRegistryDetailView::EnsureKeyboardFocusOnView() const { if (tabs_->currentIndex() == 2) { if (dataPages_->currentWidget() == policyEditor_) policyEditor_->setFocus(); else editor_->FocusEditor(); } else tabs_->currentWidget()->setFocus(); }
 void CRegistryDetailView::ShowData(bool Focus) { tabs_->setCurrentIndex(2); if (Focus) EnsureKeyboardFocusOnView(); }
 void CRegistryDetailView::ShowDescription() { tabs_->setCurrentIndex(0); }
 void CRegistryDetailView::ShowLinks(bool Follow) { tabs_->setCurrentIndex(1); if (Follow) links_->Follow(); }

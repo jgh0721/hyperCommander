@@ -12,7 +12,8 @@ class EnvironmentModel final : public QAbstractItemModel
 public:
     enum Role { IdRole = Qt::UserRole + 610, GridSortRole, ProblemRole, NameRole, EntryRole, ScopeRole, MaskedRole };
     struct Row {
-        QString id_, name_, text_, description_, comparison_;
+        // check_ 은 폴더 목록에서 확인할 것, comparison_ 은 다른 환경과의 차이다. 둘은 같은 열에 보인다.
+        QString id_, name_, text_, description_, check_, comparison_;
         std::optional<Value> value_;
         std::optional<int> entry_;
         std::vector<Row> children_;
@@ -34,7 +35,10 @@ public:
     QVariant headerData(int Section, Qt::Orientation Orientation, int Role) const override;
     Qt::ItemFlags flags(const QModelIndex& Index) const override;
     static bool ListVariable(const std::wstring& Name);
+    // 값 열의 글꼴과 확인할 것이 있는 줄의 그림. 이 라이브러리는 화면 모듈을 쓰지 않으므로 보는 쪽이 정해 넣는다.
+    void SetAppearance(QVariant ValueFont, QVariant CheckIcon) { valueFont_ = std::move(ValueFont); checkIcon_ = std::move(CheckIcon); }
 private:
+    QVariant valueFont_, checkIcon_;
     std::vector<Row> rows_;
     QHash<QString, QString> descriptions_;
     QSet<QString> maskExceptions_;

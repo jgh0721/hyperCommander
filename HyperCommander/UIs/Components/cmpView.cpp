@@ -17,6 +17,7 @@
 #include "UIs/dlgOpts.hpp"
 #include "UniqueLibs/qtWorkspaceState.hpp"
 #include "UniqueLibs/renameSelection.hpp"
+#include "UniqueLibs/colorSchemeMgr.hpp"
 #include "UniqueLibs/quickFindHighlight.hpp"
 #include "UniqueLibs/commandUiConfig.hpp"
 #include "UniqueLibs/errorPresentation.hpp"
@@ -644,10 +645,14 @@ namespace {
 class SystemRecordPainter final : public QObject, public Qtitan::GridRecordPainter
 {
 public:
-    SystemRecordPainter(Qtitan::GridViewBase* View, int UnsupportedCellRole)
-        : QObject(View->grid()), view_(View), unsupportedCellRole_(UnsupportedCellRole)
+    SystemRecordPainter(Qtitan::GridViewBase* View, int UnsupportedCellRole, bool Navigation)
+        : QObject(View->grid()), view_(View), unsupportedCellRole_(UnsupportedCellRole), navigation_(Navigation)
     {
-        if (!unsupportedCellRole_) return;
+        if (!unsupportedCellRole_) {
+            // 첫 표시가 생기거나 마지막 표시가 풀리면 현재 줄의 바탕도 바뀐다.
+            connect(View, &Qtitan::GridViewBase::selectionChanged, View->grid()->viewport(), [View] { View->grid()->viewport()->update(); });
+            return;
+        }
         auto* Viewport = View->grid()->viewport();
         underline_ = new QWidget(Viewport);
         underline_->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -662,20 +667,33 @@ public:
         const auto& Colors = fm::style::themeColorsFor(Grid);
         const auto Geometry = RecordGeometry::make(Colors.design(), false, appearance_);
         const auto State = state(Value, Grid);
+        if (!unsupportedCellRole_) {
+            // 시스템 도구의 선택은 옅은 강조색이다. 글자색과 흐린 글자(중지된 서비스)를 그대로 읽는다.
+            // 표시한 줄이 없으면 명령은 현재 줄에 듣는다. 그 줄도 같은 색으로 알린다.
+            // 고르지 않은 줄에는 모델이 준 분류 색(프로세스의 종류)을 칠한다.
+            Painter.fillRect(Value.rect, Colors[fm::style::Token::Surface]);
+            const auto Kind = Value.index.data(Qt::BackgroundRole);
+            const auto* Marks = view_->selection();
+            const bool Target = State.marked || (view_->focusedRowIndex() == Value.rowIndex && (!Marks || Marks->isEmpty()));
+            const QColor Fill = Target ? Colors[State.active || navigation_ ? fm::style::Token::AccentSoft : fm::style::Token::SelIn]
+                : Kind.typeId() == QMetaType::QBrush ? Kind.value<QBrush>().color() : Kind.value<QColor>();
+            if (Fill.isValid()) Painter.fillRect(Value.rect, Fill);
+            return;
+        }
         paintRecordBackground(&Painter, Value.rect, Geometry, appearance_, State, Value.alternate, Colors);
-        if (!unsupportedCellRole_) return;
+        // 태그 목록의 선택도 옅은 강조색이다. 편집할 칸은 그 위에 흰 칸으로 뜬다.
         using fm::style::Token;
-        if (State.marked && State.active) Painter.fillRect(Value.rect, Colors[Token::InvSel]);
+        if (State.marked && State.active) Painter.fillRect(Value.rect, Colors[Token::AccentSoft]);
         int Left = Value.rect.left();
         for (auto* C = view_->getFirstColumn(); C; C = view_->getNextColumn(C)) {
             const QRect Cell(Left, Value.rect.top(), C->width(), Value.rect.height());
             Left += C->width();
             if (unsupported(Value, C)) {
-                auto Ink = Colors[State.active && State.marked ? Token::OnInvSel : Token::Fg];
+                auto Ink = Colors[Token::Fg];
                 Ink.setAlphaF(0.12);
                 Painter.fillRect(Cell, QBrush(Ink, Qt::BDiagPattern));
             } else if (State.cursor && State.active && C->index() == view_->focusedColumnIndex()) {
-                Painter.fillRect(Cell, State.marked ? Colors[Token::InvSel].darker(130) : Colors[Token::AccentSoft]);
+                Painter.fillRect(Cell, Colors[State.marked ? Token::Surface : Token::AccentSoft]);
             }
         }
     }
@@ -699,7 +717,7 @@ public:
         const auto* Column = view_->getColumn(view_->focusedColumnIndex());
         if (Column && Column->isVisible()) {
             const auto Missing = unsupported(Value, Column);
-            const auto Ink = !State.active ? Token::Fg3 : State.marked && !Missing ? Token::OnAccent : Token::Focus;
+            const auto Ink = State.active ? Token::Focus : Token::Fg3;
             Painter.setPen(QPen(Colors[Ink], 1, !State.active || Missing ? Qt::DashLine : Qt::SolidLine));
             const QRect Cell(Value.rect.left() + offset(Column), Value.rect.top(), Column->width(), Value.rect.height());
             Painter.drawRect(Cell.adjusted(1, 1, -2, -2));
@@ -732,10 +750,7 @@ private:
         // Header and rows have separate paint passes. Follow the actual header
         // hit rectangle on scroll, reorder and resize without intercepting input.
         auto* Grid = view_->grid();
-        const auto& Colors = fm::style::themeColorsFor(Grid);
-        using fm::style::Token;
         const bool Active = Grid->hasFocus() || Grid->isAncestorOf(QApplication::focusWidget());
-        view_->fileManagerOptions().selectedTextColor = Colors[Active ? Token::OnInvSel : Token::Fg];
         QRect Line;
         const auto* Column = view_->getColumn(view_->focusedColumnIndex());
         if (Active && Column && Column->isVisible()) {
@@ -765,19 +780,46 @@ private:
 
     Qtitan::GridViewBase* view_;
     int unsupportedCellRole_;
+    bool navigation_;
     QWidget* underline_ = nullptr;
     fm::filelist::ListAppearance appearance_;
 };
 }
 
-void CViewT::useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole)
+void CViewT::useListBackground()
 {
-    View->setRecordPainter(new SystemRecordPainter(View, UnsupportedCellRole));
+    const auto Apply = [this] {
+        auto Colors = palette();
+        Colors.setColor(QPalette::Window, fm::style::ThemeManager::instance().colors()[fm::style::Token::Surface]);
+        setPalette(Colors);
+    };
+    Apply();
+    setAutoFillBackground(true);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, Apply);
+}
+
+void CViewT::useFileRowFocus(Qtitan::GridViewBase* View, int UnsupportedCellRole, bool Navigation)
+{
+    View->setRecordPainter(new SystemRecordPainter(View, UnsupportedCellRole, Navigation));
     auto* Grid = View->grid();
     connect(qApp, &QApplication::focusChanged, Grid, [Grid](QWidget* Before, QWidget* After) {
         const auto Contains = [Grid](QWidget* Widget) { return Widget && (Grid == Widget || Grid->isAncestorOf(Widget)); };
         if (Contains(Before) != Contains(After)) Grid->viewport()->update();
     });
+}
+
+// 보통 = 30(Carbon 결정 6). 시스템 도구는 화면 글꼴로 그리므로 그 글꼴이 더 크면 글꼴 높이 + 4 가 이긴다.
+void CViewT::fitListRows(Qtitan::GridViewBase* View)
+{
+    auto Appearance = hc::ui::ReadFilePanelSettings(
+        hc::settings::AppSettings().Read(hc::settings::Section::General).toObject().value("filePanel").toObject()).appearance_;
+    const auto ListFont = TyStColorSchemeMgr::GetInstance()->Current().FileList_Font;
+    // 파일 목록(CGridView::applyPresentation)과 같은 계산: 픽셀 크기, 없으면 포인트 크기를 화면 DPI로 바꾼다.
+    Appearance.fontPx = QFontMetrics(ListFont).height() > 0
+        ? (ListFont.pixelSize() > 0 ? ListFont.pixelSize() : qRound(ListFont.pointSizeF() * View->grid()->logicalDpiY() / 72.0)) : 13;
+    const auto Geometry = fm::filelist::detail::RecordGeometry::make(fm::style::ThemeManager::instance().colors().design(), false, Appearance);
+    const int Height = std::max(Geometry.cellHeight(), QFontMetrics(View->grid()->font()).height() + 4);
+    if (View->options().cellHeight() != Height) View->options().setCellHeight(Height);
 }
 
 CViewT::CViewT( QWidget* Parent, Qt::WindowFlags f )
@@ -4551,7 +4593,8 @@ void CQuickView::refreshBar()
     static const QSet<QString> Kinds{"image", "text", "markdown", "rst", "epub", "pdf"};
     const bool Fullscreen = video_ ? !video_->IsAway() : Kinds.contains(Info.kind_);
     const auto Hint = Info.reading_ ? tr("%1을 누르면 쪽 넘기기") : !video_ && Fullscreen && Info.kind_ != "image" ? tr("%1으로 문서 안으로") : QString{};
-    if (std::exchange(modified_, Info.dirty_) != Info.dirty_ | std::exchange(canFullscreen_, Fullscreen) != Fullscreen
+    const bool Document = video_ ? false : Info.kind_.isEmpty() ? document_ : Info.kind_ != "image";
+    if (std::exchange(modified_, Info.dirty_) != Info.dirty_ | std::exchange(document_, Document) != Document | std::exchange(canFullscreen_, Fullscreen) != Fullscreen
         | std::exchange(title_, Name) != Name | std::exchange(enterHint_, Hint) != Hint) emit Changed();
 }
 
@@ -4719,12 +4762,25 @@ void CQuickView::updateForeignKeys()
     const auto Foreground = GetForegroundWindow();
     // A click into a child of another process inside the preview enters it as Tab does: the click reaches neither
     // HyperCommander nor the plugin host, and the EPUB reader takes no focus from it while HyperCommander is in front.
-    if (!entered_ && Root && Foreground && GetAncestor(Foreground, GA_ROOT) == Root
-        && ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) | GetAsyncKeyState(VK_MBUTTON)) & 0x8000)) {
+    // A drag that began elsewhere (files from the list, a splitter) only passes over it.
+    const auto Pressed = [](int Button) { return (GetAsyncKeyState(Button) & 0x8000) != 0; };
+    const bool Swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+    const bool Left = Pressed(Swapped ? VK_RBUTTON : VK_LBUTTON), Down = Left || Pressed(Swapped ? VK_LBUTTON : VK_RBUTTON) || Pressed(VK_MBUTTON);
+    const bool Began = !std::exchange(mouseDown_, Down) && Down;
+    if (entered_ || !Root) pressedInside_ = false;
+    else if (Began) {
         POINT Cursor{}; DWORD Process = 0;
         const auto Under = GetCursorPos(&Cursor) ? WindowFromPoint(Cursor) : nullptr;
-        if (Under && GetWindowThreadProcessId(Under, &Process) && Process != GetCurrentProcessId()
-            && GetAncestor(Under, GA_ROOT) == Root && rect().contains(mapFromGlobal(QCursor::pos()))) { EnsureKeyboardFocusOnView(); return; }
+        // The built-in viewer is disabled until the preview is entered: the press lands on the parent window kept for it.
+        const auto* Own = Under ? QWidget::find(reinterpret_cast<WId>(Under)) : nullptr;
+        pressedInside_ = Under && GetWindowThreadProcessId(Under, &Process)
+            && (Process != GetCurrentProcessId() || (Own && isAncestorOf(Own) && Own->objectName() == QLatin1String("hc.wlx.native-parent")))
+            && GetAncestor(Under, GA_ROOT) == Root && rect().contains(mapFromGlobal(QCursor::pos()));
+    }
+    // Moving the keyboard while the left button is down makes Qt in the plugin host drop the click on its button.
+    // A click that also activates HyperCommander enters once HyperCommander is in front.
+    if (pressedInside_ && !Left && Foreground && GetAncestor(Foreground, GA_ROOT) == Root) {
+        pressedInside_ = false; EnsureKeyboardFocusOnView(); return;
     }
     // The reader can make its own child the foreground window, so compare roots. Another application keeps its keys.
     bool Inside = false;
@@ -4744,7 +4800,7 @@ void CQuickView::updateForeignKeys()
     if (const bool Now = (Inside && entered_) || Own; std::exchange(inside_, Now) != Now) { refreshBar(); emit Changed(); }
     if (!Inside) { releaseForeignKeys(); for (auto& Key : foreignKeys_) Key.refused_ = false; return; }
     // Neither Tab, a click nor a key in the plugin's window: the preview took the keyboard itself.
-    if (!entered_ && !(surface_ && surface_->WasInteracted())) { emit ReturnFocusRequested(); return; }
+    if (!entered_ && !pressedInside_ && !(surface_ && surface_->WasInteracted())) { emit ReturnFocusRequested(); return; }
     // Ids below 0xC000 are the application's. The global shortcuts count up from 0x4000.
     static int Next = 0;
     for (auto& Key : foreignKeys_) {

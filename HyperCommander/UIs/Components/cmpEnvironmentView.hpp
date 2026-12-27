@@ -6,6 +6,7 @@
 #include "UniqueLibs/registry/registryHistoryModel.hpp"
 #include "commonLibs/system/processEnvironment.hpp"
 #include <QPointer>
+#include <array>
 class QSplitter;
 class QStandardItemModel;
 class QSortFilterProxyModel;
@@ -56,7 +57,7 @@ public:
     bool CanExecuteCommand(const QString& Command) const;
     QString PathText() const;
     QString SummaryText() const;
-    QString StatusLeft() const { return SummaryText(); }
+    QString StatusLeft() const;
     QString StatusRight() const;
     QJsonObject CaptureState() const;
     void RestoreState(const QJsonObject& State);
@@ -82,7 +83,7 @@ private:
     QStandardItemModel* scopeModel_;
     hc::registry::RegistryHistoryModel* historyModel_;
     Qtitan::TreeGrid* treeGrid_;
-    Qtitan::TreeGrid* itemsGrid_;
+    Qtitan::TreeGrid* itemsGrid_ = nullptr;
     Qtitan::TreeGrid* historyGrid_;
     Qtitan::GridTreeView* treeView_;
     Qtitan::GridTreeView* itemsView_;
@@ -104,4 +105,8 @@ private:
     QJsonObject pendingItems_;
     int historyPosition_ = -1;
     bool expanded_ = false, shown_ = true, active_ = false, syncing_ = false;
+    void fitColumns();
+    // 이름·값·설명·점검 열의 바라는 너비와 마지막으로 맞춘 너비. 둘이 어긋나면 사용자가 끌어 바꾼 것이다.
+    std::array<int, 4> columnWidths_{224, 0, 296, 280}, fittedWidths_{};
+    std::array<bool, 4> placedColumns_{};
 };

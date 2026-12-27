@@ -202,6 +202,7 @@ namespace hc::document
     }
     bool WorkspaceChromeController::visible(Part Which) const
     {
+        if (active_.bare_) return false;
         const auto* Key = PartKey(Which);
         const auto Override = settings_["viewOverrides"].toObject()[active_.viewId_].toObject()[Key].toString(hc::defaults::edit::WorkspaceValue("viewOverrideMode").toString());
         if (Override != "inherit") return Override == "show";

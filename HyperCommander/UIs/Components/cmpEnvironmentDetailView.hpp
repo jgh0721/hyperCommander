@@ -3,8 +3,10 @@
 #include "commonLibs/system/environmentTypes.hpp"
 #include <QPointer>
 class CEnvironmentView;
-class QStackedWidget;
-namespace fm::ui { class Label; class SegmentedControl; }
+class QFormLayout;
+class QLabel;
+class QTabWidget;
+namespace fm::ui { class Button; class Label; }
 namespace hc::environment { class EnvironmentValueEditor; }
 class CEnvironmentDetailView final : public CViewT
 {
@@ -28,13 +30,14 @@ signals:
 private:
     void updateExpansion();
     QPointer<CEnvironmentView> source_;
-    fm::ui::Label* title_;
+    QLabel* title_;
     fm::ui::Label* notice_;
-    fm::ui::Label* description_;
-    fm::ui::Label* stages_;
-    fm::ui::Label* origin_;
-    fm::ui::SegmentedControl* tabs_;
-    QStackedWidget* pages_;
+    QLabel* description_;
+    QFormLayout* facts_;
+    QLabel* stages_;
+    QLabel* origin_;
+    QTabWidget* tabs_;
+    fm::ui::Button* edit_;
     hc::environment::EnvironmentValueEditor* editor_;
     QString shownId_;
     bool busy_ = false;

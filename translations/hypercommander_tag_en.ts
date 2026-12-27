@@ -2859,6 +2859,18 @@ No audio in the %1 selected items</translation>
         <source>저장된 표지가 없습니다.</source>
         <translation>No cover stored.</translation>
     </message>
+    <message>
+        <source>선택 %1개</source>
+        <translation>%1 selected</translation>
+    </message>
+    <message>
+        <source>모든 필드</source>
+        <translation>All fields</translation>
+    </message>
+    <message>
+        <source>사용자 정의 필드 추가…</source>
+        <translation>Add custom field…</translation>
+    </message>
 </context>
 <context>
     <name>hc::tag::TagForm</name>
@@ -2957,6 +2969,14 @@ No audio in the %1 selected items</translation>
     <message>
         <source>변경 없음</source>
         <translation>No changes</translation>
+    </message>
+    <message>
+        <source>빼기</source>
+        <translation>Remove</translation>
+    </message>
+    <message>
+        <source>비어 있음</source>
+        <translation>Empty</translation>
     </message>
 </context>
 <context>
@@ -4217,6 +4237,10 @@ Same in %1 files</translation>
     <message>
         <source>표지 (*.jpg *.jpeg *.png)</source>
         <translation>Covers (*.jpg *.jpeg *.png)</translation>
+    </message>
+    <message>
+        <source>표지 %1장</source>
+        <translation>Covers: %1</translation>
     </message>
 </context>
 <context>

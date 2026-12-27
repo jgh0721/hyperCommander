@@ -115,6 +115,8 @@ namespace hc::document
                     } else {
                         auto* Label = new QLabel(this); Label->setTextFormat(Qt::PlainText);
                         Label->setAlignment(Qt::AlignVCenter | Qt::AlignLeft); items_[I] = Label;
+                        // 단추와 같은 여백이라야 앞 구분선에 글자가 붙지 않는다.
+                        Label->setIndent(DocumentStatusButton::Padding);
                     }
                     items_[I]->installEventFilter(this);
                 }
@@ -175,8 +177,14 @@ namespace hc::document
         {
             QPainter Painter(this); Painter.setPen(palette().color(QPalette::Mid));
             Painter.drawLine(0, 0, width(), 0);
-            for (auto* Item : items_) if (!Item->isHidden())
-                Painter.drawLine(Item->geometry().right(), Item->y() + 6, Item->geometry().right(), Item->geometry().bottom() - 6);
+            // 선은 이웃한 두 항목 사이에만 긋는다. 왼쪽 묶음의 끝과 오른쪽 끝에는 없다.
+            const QWidget* Before = nullptr;
+            for (const auto* Item : items_) {
+                if (Item->isHidden()) continue;
+                if (Before && Before->y() == Item->y() && Before->geometry().right() + 1 == Item->x())
+                    Painter.drawLine(Item->x() - 1, Item->y() + 6, Item->x() - 1, Item->geometry().bottom() - 6);
+                Before = Item;
+            }
         }
     private:
         void trigger(DocumentStatusButton* Control)

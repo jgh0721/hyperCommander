@@ -32,6 +32,8 @@ class ImageFullscreen final : public QObject
         std::function<void()> run_;
         std::optional<bool> checked_;
         QMenu *menu_ = nullptr;
+        // 단추 무리 사이의 세로줄. 다른 값은 쓰지 않는다.
+        bool separator_ = false;
     };
     struct Surface
     {
@@ -44,6 +46,11 @@ class ImageFullscreen final : public QObject
     };
     // 이미지가 아닌 문서면 값을 돌려준다.
     void SetSurface(std::function<std::optional<Surface>()> Surface);
+    // 이미지 한 장의 아래 줄. 빈 글이면 상태 표시줄의 칸을 그대로 잇는다.
+    void SetCaption(std::function<QString()> Caption)
+    {
+        caption_ = std::move(Caption);
+    }
     // 파일 관리자 안의 미리 보기. 창은 파일 관리자가 넓히고, 여기서는 둘레를 숨기고 막대를 보인다.
     // 들어가고 나오는 요청은 HostRequested 로 알리고 파일 관리자가 정한 대로 이 함수를 부른다.
     void SetHosted(bool Active, const QString &Key);
@@ -96,6 +103,7 @@ class ImageFullscreen final : public QObject
     std::function<ImageReadingView *()> reader_;
     std::function<void(int)> navigate_;
     std::function<std::optional<Surface>()> surface_;
+    std::function<QString()> caption_;
     bool hosted_ = false, floating_ = false;
     QTimer follow_;
     QPoint cursor_;
@@ -107,7 +115,7 @@ class ImageFullscreen final : public QObject
          hideCursor_ = true, remember_ = true, tracked_ = false, queued_ = false;
     bool imageControls_ = true;
     QList<QPointer<QWidget>> hidden_;
-    QWidget *top_, *name_, *leading_, *trailing_;
+    QWidget *top_, *name_, *leading_, *stepLine_, *trailing_;
     QLabel *book_, *item_, *bottom_, *hint_;
     // Names the way out for two seconds after the host made the preview full screen.
     QTimer hintTimer_;
@@ -117,6 +125,7 @@ class ImageFullscreen final : public QObject
     QAction *pinTopAction_, *pinBottomAction_, *cursorAction_, *rememberAction_;
     QList<QPointer<QAction>> toolActions_;
     QList<QPointer<QToolButton>> toolButtons_;
+    QList<QPointer<QWidget>> dividers_;
     QHash<QString, QPointer<QAction>> shared_;
     QPointer<ImageReadingView> bound_;
     QList<QMetaObject::Connection> bindings_;

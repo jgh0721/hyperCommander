@@ -181,9 +181,12 @@ namespace hc::tag
         keys_={"name"};
         if (KindOfList==Kind::Video) keys_+=QStringList{"tag.video.duration","work"};
         keys_+=FormKeys(KindOfList,false);
-        if (KindOfList==Kind::Audio) { keys_.removeAll("tag.albumArtist"); keys_.append("tag.rating"); }
+        // 곡을 훑을 때 견주는 재생 시간과 음량을 앞에 두고, 덜 보는 디스크·평점·형식은 뒤로 보낸다.
+        if (KindOfList==Kind::Audio) {
+            for (const auto* Key : {"tag.albumArtist","tag.disc"}) keys_.removeAll(Key);
+            keys_+=QStringList{"tag.duration","tag.replayGain.trackGain","tag.disc","tag.rating"};
+        }
         keys_.append("format");
-        if (KindOfList==Kind::Audio) keys_.append("tag.duration");
         defaults_=int(keys_.size());
         updateSupport();
         endResetModel();
@@ -374,7 +377,7 @@ namespace hc::tag
         if (O!=Qt::Horizontal || Role!=Qt::DisplayRole) return {};
         const auto Key=keys_.value(Section);
         if (Key=="work") return tr("작품");
-        return Key=="tag.track" ? QString("#") : Caption(Key);
+        return Caption(Key);
     }
     QVariant TagGridModel::data(const QModelIndex& Index,int Role) const
     {
@@ -413,7 +416,18 @@ namespace hc::tag
             if (S>=3600) return QString("%1:%2:%3").arg(S/3600).arg(S/60%60,2,10,QChar('0')).arg(S%60,2,10,QChar('0'));
             return QString("%1:%2").arg(S/60).arg(S%60,2,10,QChar('0'));
         }
-        return Strings(Values).join("; ");
+        const auto Text=Strings(Values).join("; ");
+        if (Role==Qt::EditRole) return Text;
+        if (Key=="tag.track" || Key=="tag.disc") {
+            const auto Total=Strings(R.Value(Key+"Total")).value(0);
+            return Total.isEmpty() ? Text : Text+" / "+Total;
+        }
+        if (Key.startsWith("tag.replayGain.") && Key.endsWith("Gain")) {
+            bool Ok=false;
+            const auto Gain=Strings(Values).value(0).toDouble(&Ok);
+            return Ok ? QString::number(Gain,'f',1).replace('-',QChar(0x2212))+" dB" : Text;
+        }
+        return Text;
     }
 
     QString TagRow::TagFormat() const

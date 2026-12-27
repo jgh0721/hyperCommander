@@ -13,6 +13,8 @@
 
 /// 모듈
 /// UIs
+#include "choiceButton.hpp"
+#include "detailParts.hpp"
 #include "treeBranchStyle.hpp"
 #include "registryLocationMenu.hpp"
 /// 기타 헤더파일
@@ -33,6 +35,10 @@
 #include <fmwidgets/FindBox.h>
 #include <fmwidgets/WrapCheckBox.h>
 #include <fmwidgets/ValueInputs.h>
+#include <fmwidgets/FlexLayout.h>
+#include <fmstyle/Glyphs.h>
+#include <fmstyle/StylePaint.h>
+#include <fmstyle/ThemeManager.h>
 #include <fmwidgets/FlowLayout.h>
 #include <fmwidgets/Menu.h>
 /// 선언 헤더파일들
@@ -73,6 +79,15 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_SYSTEM; setObjectName("hc.registry.view");
     service_ = new RegistryService({}, this); keys_ = new RegistryKeyTreeModel(service_, this); items_ = new RegistryItemsModel(service_, this);
+    // 데이터는 자릿수를 맞춰 읽으므로 코드 글꼴로 그린다. 키만 보이는 트리는 폴더로 그리고, 값과 섞인 목록은 형식 열이 둘을 가른다.
+    const auto Appearance = [this] {
+        items_->SetAppearance(hc::theme::CodeFont(), {});
+        keys_->SetAppearance({}, fm::style::glyphIcon(fm::style::Glyph::Folder, fm::style::ThemeManager::instance().colors()[fm::style::Token::Folder], 16));
+        for (auto* Grid : {treeGrid_, itemsGrid_}) if (Grid) Grid->viewport()->update();
+    };
+    Appearance();
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, Appearance);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, Appearance);
     rootProxy_ = new RegistryRootProxy(this); rootProxy_->setSourceModel(items_); rootProxy_->SetFlat(true);
     filterProxy_ = new RegistryFilterProxy(this); filterProxy_->setSourceModel(rootProxy_);
     navigation_ = new RegistryNavigation(service_, keys_, items_, this);
@@ -90,26 +105,27 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     auto* Outer = new QVBoxLayout(this); Outer->setContentsMargins(0, 4, 0, 0); Outer->setSpacing(4);
     headerScroll_ = new fm::ui::ScrollPanel(this); headerScroll_->setObjectName("hc.registry.headerScroll");
     headerContent_ = new QWidget; headerContent_->installEventFilter(this);
-    auto* Layout = new QVBoxLayout(headerContent_); Layout->setContentsMargins(0, 0, 0, 0); Layout->setSpacing(4);
+    auto* Layout = new QVBoxLayout(headerContent_); Layout->setContentsMargins(8, 0, 8, 0); Layout->setSpacing(8);
     headerScroll_->setContentWidget(headerContent_); Outer->addWidget(headerScroll_);
-    auto* Navigation = new QHBoxLayout; Navigation->setSpacing(3);
+    auto* Navigation = new QHBoxLayout; Navigation->setSpacing(8);
     const auto Button = [this, Navigation](const QString& Text, const QString& Name, auto Handler) {
         auto* Result = new fm::ui::Button(Text, this); Result->setCompact(true); Result->setObjectName(Name);
         connect(Result, &QPushButton::clicked, this, Handler); Navigation->addWidget(Result); return Result;
     };
     back_ = Button(QStringLiteral("←"), "hc.registry.back", [this] { Back(); });
     forward_ = Button(QStringLiteral("→"), "hc.registry.forward", [this] { Forward(); });
-    Button(QStringLiteral("↑"), "hc.registry.up", [this] { Up(); });
     Button(tr("트리"), "hc.registry.toggleTree", [this] { ToggleTree(); });
-    address_ = new fm::ui::BreadcrumbBar(this); address_->setObjectName("hc.registry.address"); Navigation->addWidget(address_, 1);
+    address_ = new fm::ui::BreadcrumbBar(this); address_->setObjectName("hc.registry.address"); address_->setFramed(true); Navigation->addWidget(address_, 1);
     address_->setSingleClickEdit(true); address_->setMiddleClickPaste(true);
     connect(address_, &fm::ui::BreadcrumbBar::pathEntered, this, [this](const QString& Path) { Navigate(Path); });
     connect(address_, &fm::ui::BreadcrumbBar::segmentClicked, this, [this](int Segment) {
-        const auto Parts = navigation_->Path().split('\\'); Navigate(Segment < 0 ? QString() : Parts.mid(0, Segment + 1).join('\\'));
+        // 첫 칸은 '컴퓨터'다. 한 단계 위로 가는 단추를 따로 두지 않아도 경로에서 바로 고른다.
+        const auto Parts = navigation_->Path().split('\\'); Navigate(Segment <= 0 ? QString() : Parts.mid(0, Segment).join('\\'));
     });
-    Button(QStringLiteral("☆"), "hc.registry.favorite", [this] { emit sigCommandRequested("hc.registry.favorite"); });
-    Layout->addLayout(Navigation);
-    auto* Bar = new fm::ui::FlowLayout(4, 4);
+    // 즐겨찾기에 넣고 빼는 일은 '즐겨찾기 · 알려진 위치' 메뉴에 있다. 상태는 이 단추가 계속 지닌다(RegistryLocationMenu).
+    Button(QStringLiteral("☆"), "hc.registry.favorite", [this] { emit sigCommandRequested("hc.registry.favorite"); })->hide();
+    Layout->addLayout(Navigation); Layout->addSpacing(8);
+    auto* Bar = new fm::ui::FlexLayout; Bar->setWrap(fm::ui::FlexLayout::Wrap::Wrap); Bar->setAlignItems(fm::ui::FlexLayout::Align::Center); Bar->setGap(8);
     auto* Modes = new fm::ui::SegmentedControl({tr("탐색"), tr("적용된 정책"), tr("자동 실행"), tr("변경 기록"), tr("찾기 결과")}, this);
     modes_ = Modes; Modes->setObjectName("hc.registry.modes"); Modes->setSegmentSize(fm::ui::SegmentedControl::Compact); Modes->setCurrentIndex(0);
     connect(Modes, &fm::ui::SegmentedControl::currentIndexChanged, this, [this](int Index) {
@@ -125,7 +141,8 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     Bar->addWidget(listMode_);
     filter_ = new fm::ui::FindBox(this); filter_->setObjectName("hc.registry.filter");
     filter_->setPlaceholderText(tr("이 목록에서 거르기")); filter_->setAccessibleName(tr("이 목록에서 거르기"));
-    filter_->setMinimumWidth(140); filter_->setMaximumWidth(280); Bar->addWidget(filter_);
+    // 남는 너비를 모두 거르기 칸에 준다.
+    filter_->setMinimumWidth(140); Bar->addWidget(filter_, 1, 1, 140);
     connect(filter_, &QLineEdit::textChanged, this, [this](const QString& Text) {
         if (searchMode_) { searchFilter_->setFilterFixedString(Text); expandSearchGroups(); emit sigSummaryChanged(); return; }
         if (autorunMode_) { autorunFilter_->setFilterFixedString(Text); QTimer::singleShot(0, this, &CRegistryView::expandAutorunGroups); emit sigSummaryChanged(); return; }
@@ -133,49 +150,53 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
         if (historyMode_) { historyFilter_->setFilterFixedString(Text); emit sigSummaryChanged(); return; }
         saveCursor(); filterProxy_->SetText(Text); restoreCursor(); emit sigSummaryChanged();
     });
+    // 바로 가기 메뉴에서 켠다. 켜져 있는 동안에는 항목이 왜 적은지 알 수 있도록 도구 줄에 나타난다.
     auto* Known = new fm::ui::WrapCheckBox(tr("설명 있는 항목만"), this); Known->setObjectName("hc.registry.knownOnly");
-    Bar->addWidget(Known);
-    connect(Known, &QCheckBox::toggled, this, [this](bool Checked) {
+    Bar->addWidget(Known); Known->hide();
+    connect(Known, &QCheckBox::toggled, this, [this, Known](bool Checked) {
+        Known->setVisible(Checked);
         if (policyFilter_) { policyFilter_->SetKnownOnly(Checked); QTimer::singleShot(0, this, &CRegistryView::expandPolicyGroups); }
         saveCursor(); filterProxy_->SetKnownOnly(Checked); restoreCursor(); emit sigSummaryChanged();
     });
     auto* HideMicrosoft = new fm::ui::WrapCheckBox(tr("Microsoft 서명 항목 숨기기"), this);
     HideMicrosoft->setObjectName("hc.registry.hideMicrosoft"); Bar->addWidget(HideMicrosoft); HideMicrosoft->hide();
     connect(HideMicrosoft, &QCheckBox::toggled, this, [this](bool Hide) { autorunFilter_->SetHideMicrosoft(Hide); QTimer::singleShot(0, this, &CRegistryView::expandAutorunGroups); });
-    bits_ = new fm::ui::ChoiceBox(this); bits_->setObjectName("hc.registry.bitView");
+    bits_ = new hc::ui::CChoiceButton(this); bits_->setObjectName("hc.registry.bitView");
     bits_->addItem(tr("64비트 보기"), int(View::Native64)); bits_->addItem(tr("32비트 보기 (WOW6432Node)"), int(View::Wow32));
-    bits_->setAccessibleName(tr("레지스트리 보기")); bits_->setMinimumContentsLength(18); Bar->addWidget(bits_);
-    connect(bits_, &QComboBox::currentIndexChanged, this, [this](int Index) { SetRegistryView(Index == 1 ? View::Wow32 : View::Native64); });
+    bits_->setAccessibleName(tr("레지스트리 보기")); Bar->addWidget(bits_, 0, 0);
+    bits_->changed_ = [this](int Index) { SetRegistryView(Index == 1 ? View::Wow32 : View::Native64); };
     Layout->addLayout(Bar);
     auto* Locations = new fm::ui::Button(tr("즐겨찾기 · 알려진 위치"), this);
     Locations->setCompact(true); Locations->setObjectName("hc.registry.knownLocations");
     const auto AlignControls = [=, this] {
-        const int Height = std::max({filter_->sizeHint().height(), Modes->sizeHint().height(), bits_->sizeHint().height(), Locations->sizeHint().height()});
-        for (auto* Control : std::initializer_list<QWidget*>{Modes, listMode_, filter_, Known, HideMicrosoft, bits_, Locations})
-            Control->setMinimumHeight(Height);
+        for (auto* Arrow : {back_, forward_}) Arrow->setFixedWidth(std::max(24, Arrow->sizeHint().height()));
+        filter_->setFont(fm::style::pixelFont(QApplication::font(), 15));
+        // 거르기 칸을 옆의 작은 단추와 같은 높이로 맞춘다.
+        const int Height = std::max({Modes->sizeHint().height(), bits_->sizeHint().height(), Locations->sizeHint().height()});
+        for (auto* Control : std::initializer_list<QWidget*>{Modes, listMode_, Known, HideMicrosoft, bits_, Locations}) Control->setMinimumHeight(Height);
+        filter_->setFixedHeight(std::max(Height, filter_->fontMetrics().height() + 4));
     };
-    AlignControls();
-    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, AlignControls);
-    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, AlignControls);
-    Bar->addWidget(Locations);
+    Bar->addWidget(Locations, 0, 0);
     const bool Elevated = hc::permissions::Elevated();
     permissionNotice_ = Elevated ? tr("관리자 권한으로 실행 중입니다.") : tr("표준 권한으로 실행 중입니다. HKLM과 다른 사용자 키의 변경은 저장할 때 관리자 도우미가 권한을 요청합니다.");
-    auto* NoticeRow = new QHBoxLayout;
-    notice_ = new fm::ui::Label(permissionNotice_, fm::ui::Label::Description, this);
+    auto* NoticeRow = new QHBoxLayout; NoticeRow->setSpacing(8);
+    notice_ = new fm::ui::Label(permissionNotice_, fm::ui::Label::Meta, this);
     notice_->setObjectName("hc.registry.notice"); notice_->setWordWrap(true); NoticeRow->addWidget(notice_, 1);
-    auto* Helper = new fm::ui::Button(tr("관리자 도우미 미리 시작"), this); Helper->setCompact(true); Helper->setEnabled(!Elevated);
+    auto* Helper = new fm::ui::Button(this); Helper->setCompact(true); Helper->setEnabled(!Elevated);
     Helper->setObjectName("hc.registry.adminHelper"); NoticeRow->addWidget(Helper);
     hc::sys::BindAdminButton(Helper);
     const auto UpdateAccess = [this, Elevated] {
         const auto Previous = permissionNotice_;
         permissionNotice_ = hc::sys::AdminStatus();
         if (!Elevated && !hc::sys::AdminSessionConnected())
-            permissionNotice_ += tr(" 시스템 키와 다른 사용자 키를 변경할 때 승인을 요청합니다.");
+            permissionNotice_ += tr(" HKLM과 다른 사용자 키를 바꿀 때는 관리자 도우미가 권한을 요청합니다.");
         if (notice_->text() == Previous) notice_->setText(permissionNotice_);
     };
     connect(&hc::sys::AdminEvents(), &hc::sys::AdminSessionEvents::sigStateChanged, this, UpdateAccess);
     UpdateAccess();
     Layout->addLayout(NoticeRow);
+    hc::ui::UseToolFont(headerContent_, AlignControls);
+    connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, AlignControls);
     splitter_ = new QSplitter(this); splitter_->setObjectName("hc.registry.splitter");
     treeGrid_ = new Qtitan::TreeGrid(splitter_); itemPages_ = new QStackedWidget(splitter_);
     itemsGrid_ = new Qtitan::TreeGrid(itemPages_); historyGrid_ = new Qtitan::TreeGrid(itemPages_);
@@ -250,6 +271,7 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
 #endif
     configureGrid(treeGrid_, treeView_, keys_, true); configureGrid(itemsGrid_, itemsView_, filterProxy_, false);
     splitter_->setStretchFactor(0, 0); splitter_->setStretchFactor(1, 1); splitter_->setSizes({200, 600}); Outer->addWidget(splitter_, 1);
+    connect(splitter_, &QSplitter::splitterMoved, this, [this] { treePlaced_ = true; fitColumns(); });
     connect(treeView_, &Qtitan::GridViewBase::focusRowChanged, this, [this] {
         if (syncing_ || modelBatchDepth_) return;
         const auto Row = treeView_->focusedRow(); const auto Key = keys_->Location(Row.isValid() ? Row.modelIndex(0) : QModelIndex());
@@ -307,13 +329,16 @@ void CRegistryView::configureGrid(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* 
     Options.setFocusFollowsMouse(false); Options.setKeepFocusedRow(true); Options.setShowWaitCursor(false);
     View->tableOptions().setRowsQuickSelection(false); View->tableOptions().setColumnsQuickCustomization(false);
     View->tableOptions().setColumnsQuickMenuVisible(false); View->setFileManagerMode(true);
-    useFileRowFocus(View);
+    useFileRowFocus(View, 0, Tree);
+    // 키 트리는 깊은 키까지 한눈에 보이도록 목록보다 촘촘하다.
+    if (Tree) View->options().setCellHeight(std::max(24, QFontMetrics(Grid->font()).height() + 4)); else fitListRows(View);
     for (int I = 0; I < Model->columnCount(); ++I) {
         auto* Column = static_cast<Qtitan::GridTableColumn*>(View->addColumn(I, Model->headerData(I, Qt::Horizontal).toString()));
         Column->setWidth(I == 0 ? 210 : 160); Column->setMinWidth(60); hc::ui::SetColumnAlignment(Column, Qt::AlignLeft | Qt::AlignVCenter);
         Column->dataBinding()->setSortRole(Qt::ItemDataRole(RegistryTreeModel::GridSortRole));
     }
-    auto* Style = new TreeBranchStyle(this); Grid->setStyle(Style);
+    // 키 트리는 폴더 그림과 들여쓰기로 깊이가 보이므로 연결선을 긋지 않는다.
+    auto* Style = new TreeBranchStyle(this); Style->lines_ = !Tree; Grid->setStyle(Style);
     Grid->viewport()->setFocusPolicy(Qt::StrongFocus); Grid->installEventFilter(this); Grid->viewport()->installEventFilter(this);
     for (auto* Action : View->actions()) { (void)Action->disconnect(); Action->setShortcut({}); }
 }
@@ -323,12 +348,13 @@ void CRegistryView::navigated()
     const auto Key = navigation_->Current();
     { const QSignalBlocker Block(bits_); bits_->setCurrentIndex(navigation_->SelectedView() == View::Wow32 ? 1 : 0); }
     rootProxy_->SetRoot(Key ? items_->Find(Key->Id()) : QModelIndex());
-    address_->setFullPath(navigation_->Path()); address_->setSegments(Key ? navigation_->Path().split('\\') : QStringList{tr("컴퓨터")});
+    address_->setFullPath(navigation_->Path()); address_->setSegments(QStringList{tr("컴퓨터")} + (Key ? navigation_->Path().split('\\') : QStringList{}));
     back_->setEnabled(navigation_->CanBack()); forward_->setEnabled(navigation_->CanForward());
     if (Key) {
         const auto Index = keys_->Find(Key->Id()); syncing_ = true;
         QModelIndexList Ancestors;
         for (auto Parent = Index.parent(); Parent.isValid(); Parent = Parent.parent()) Ancestors.prepend(Parent);
+        if (treeState_.cursor != Key->Id()) revealId_ = Key->Id();
         treeState_.cursor = Key->Id();
         for (const auto& Parent : Ancestors) {
             const auto Id = Parent.data(RegistryTreeModel::IdRole).toString();
@@ -584,7 +610,13 @@ void CRegistryView::CloseView() { if (search_) search_->Stop(); if (autoruns_) a
 void CRegistryView::SetShown(bool Shown) { if (shown_ == Shown) return; shown_ = Shown; if (!Shown) CloseView(); else { if (autorunMode_) autoruns_->SetActive(true); navigated(); Refresh(); } }
 void CRegistryView::SetPanelActive(bool Active) { address_->SetPaneActive(Active); }
 void CRegistryView::EnsureKeyboardFocusOnView() const { (searchMode_ ? searchGrid_ : autorunMode_ ? autorunGrid_ : policyMode_ ? policyGrid_ : historyMode_ ? historyGrid_ : itemsGrid_)->viewport()->setFocus(Qt::OtherFocusReason); }
-void CRegistryView::ApplyColorScheme(const TyColorScheme& ColorScheme) { CViewT::ApplyColorScheme(ColorScheme); update(); }
+void CRegistryView::ApplyColorScheme(const TyColorScheme& ColorScheme)
+{
+    CViewT::ApplyColorScheme(ColorScheme);
+    // 설정 저장(행 밀도 · 목록 글꼴)은 색 구성 변경으로 알려진다. 찾기 · 정책 목록은 처음 열 때 생긴다.
+    for (auto* View : {itemsView_, historyView_, searchView_, autorunView_, policyView_}) if (View) fitListRows(View);
+    update();
+}
 QModelIndex CRegistryView::CurrentSource() const
 {
     if (searchMode_) { const auto Row = searchView_->focusedRow(); return Row.isValid() ? searchFilter_->mapToSource(Row.modelIndex(0)) : QModelIndex(); }
@@ -619,8 +651,19 @@ bool CRegistryView::BeginRename()
 }
 void CRegistryView::FinishRename(const QString& Error) { (renameTree_ ? treeNameEditor_ : nameEditor_)->Finish(Error); }
 QString CRegistryView::PathText() const { return navigation_->Current() ? navigation_->Path() : tr("컴퓨터"); }
+QString CRegistryView::KeyName() const { return navigation_->Current() ? navigation_->Path().section('\\', -1) : QString(); }
 QString CRegistryView::SummaryText() const { if (searchMode_) return tr("찾기 결과 · %1개 · %2개 키 확인%3").arg(search_->Rows().size()).arg(search_->Status().scanned).arg(search_->Running() ? tr(" · 찾는 중…") : QString()); if (autorunMode_) return autoruns_->Loading() ? tr("자동 실행 · 불러오는 중…") : tr("자동 실행 · %1개 항목").arg(autorunView_->getRowCount()); if (policyMode_) return policies_->Loading() ? tr("적용된 정책 · 불러오는 중…") : tr("적용된 정책 · %1개 항목").arg(policyView_->getRowCount()); if (historyMode_) return tr("변경 기록 · %1개").arg(historyFilter_->rowCount()); return tr("레지스트리 · %1개 항목").arg(filterProxy_->rowCount()); }
-QString CRegistryView::StatusLeft() const { return SummaryText(); }
+QString CRegistryView::StatusLeft() const
+{
+    const auto Key = navigation_->Current();
+    if (searchMode_ || autorunMode_ || policyMode_ || historyMode_ || !Key) return SummaryText();
+    const auto* Cache = service_->Cached(*Key);
+    if (!Cache || !Cache->loaded || !Cache->snapshot) return SummaryText();
+    const auto Selected = itemsView_->selection() ? itemsView_->selection()->selectedRowIndexes().size() : 0;
+    auto Text = tr("키 %1 · 값 %2 · 선택 %3").arg(Cache->snapshot.value.keys.size()).arg(Cache->snapshot.value.values.size()).arg(Selected);
+    if (!filter_->text().isEmpty()) Text += tr(" · 일치 %1").arg(filterProxy_->rowCount());
+    return Text;
+}
 QString CRegistryView::StatusRight() const { return SelectedRegistryView() == View::Native64 ? tr("64비트 보기") : tr("32비트 보기"); }
 int CRegistryView::VisibleRowCount() const { return (searchMode_ ? searchView_ : searchMode_ ? searchView_ : autorunMode_ ? autorunView_ : policyMode_ ? policyView_ : historyMode_ ? historyView_ : itemsView_)->getRowCount(); }
 void CRegistryView::saveCursor()
@@ -644,7 +687,24 @@ void CRegistryView::restoreCursor()
     const bool TreeReady = treeState_.Restore(treeView_, [this](const QString& Id) { return keys_->Find(Id); });
     const bool ItemsReady = itemState_.Restore(itemsView_, [this](const QString& Id) { return filterProxy_->mapFromSource(rootProxy_->mapFromSource(items_->Find(Id))); });
     if (TreeReady && ItemsReady) retainState_ = false;
+    revealKey();
     updateWatched();
+}
+void CRegistryView::revealKey()
+{
+    // 주소나 즐겨찾기로 옮긴 키가 트리의 보이지 않는 곳에 있으면 거기까지 스크롤한다.
+    // 상위 키를 읽는 동안에는 줄이 없으므로 다음 묶음이 들어온 뒤 다시 본다. 줄의 자리는 배치가 끝나야 정해진다.
+    if (revealId_.isEmpty() || !treeView_->getRow(keys_->Find(revealId_)).isValid()) return;
+    QTimer::singleShot(0, this, [this, Id = std::exchange(revealId_, {})] {
+        const auto Index = keys_->Find(Id); const auto Row = treeView_->getRow(Index);
+        if (!Row.isValid()) return;
+        const auto Shown = treeGrid_->hitInfoAll();
+        const auto Area = treeGrid_->viewport()->rect();
+        if (std::ranges::any_of(Shown, [&](const auto& Hit) { return Hit.info() == Qtitan::GridHitInfo::Cell && Hit.row().rowIndex() == Row.rowIndex()
+            && Hit.rect().top() >= Area.top() && Hit.rect().bottom() <= Area.bottom(); })) return;
+        treeView_->scrollToIndex(Index, false);
+        treeState_.scroll = treeView_->verticalScrollBar()->value();
+    });
 }
 void CRegistryView::applySort()
 {
@@ -672,7 +732,7 @@ QJsonObject CRegistryView::CaptureState() const
 {
     auto State = navigation_->CaptureState(); State["kind"] = "registry"; State["flat"] = rootProxy_->Flat(); State["treeVisible"] = !treeGrid_->isHidden();
     State["showHistory"] = historyMode_; State["showPolicies"] = policyMode_; State["showAutoruns"] = autorunMode_; State["hideMicrosoft"] = findChild<QCheckBox*>("hc.registry.hideMicrosoft")->isChecked();
-    State["cursor"] = RegistryGridState::Capture(itemsView_).cursor; State["splitter"] = QString::fromLatin1(splitter_->saveState().toBase64());
+    State["cursor"] = RegistryGridState::Capture(itemsView_).cursor; State["splitter"] = QString::fromLatin1(splitter_->saveState().toBase64()); State["treePlaced"] = treePlaced_;
     State["items"] = (retainState_ ? itemState_ : RegistryGridState::Capture(itemsView_)).ToJson();
     State["keys"] = (retainState_ ? treeState_ : RegistryGridState::Capture(treeView_)).ToJson();
     State["filter"] = FilterText(); State["knownOnly"] = filterProxy_->KnownOnly();
@@ -694,7 +754,9 @@ void CRegistryView::RestoreState(const QJsonObject& State)
         if (Find.contains(Name)) findBar_->findChild<QCheckBox*>("hc.registry.find." + QString::fromLatin1(Name))->setChecked(Find[Name].toBool());
     findBar_->setVisible(Find["visible"].toBool());
     SetFlat(State["flat"].toBool(true)); treeGrid_->setVisible(State["treeVisible"].toBool(true));
-    splitter_->restoreState(QByteArray::fromBase64(State["splitter"].toString().toLatin1()));
+    // 예전 작업공간의 나눔선은 손대지 않은 기본 위치일 수 있다. 사용자가 옮겼다고 적힌 것만 되살린다.
+    treePlaced_ = State["treePlaced"].toBool();
+    if (treePlaced_) splitter_->restoreState(QByteArray::fromBase64(State["splitter"].toString().toLatin1()));
     itemState_ = RegistryGridState::FromJson(State["items"].toObject()); treeState_ = RegistryGridState::FromJson(State["keys"].toObject());
     if (itemState_.cursor.isEmpty()) itemState_.cursor = State["cursor"].toString();
     cursorId_ = itemState_.cursor; retainState_ = true;
@@ -721,8 +783,11 @@ void CRegistryView::fitColumns()
     if (autorunView_) for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(autorunView_->getColumnByModelColumn(I))->setWidth(Available * AutoWeights[I] / 100);
     const int HistoryWeights[]{20, 18, 34, 28};
     for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(historyView_->getColumnByModelColumn(I))->setWidth(Available * HistoryWeights[I] / 100);
-    const int Weights[]{27, 18, 30, 25};
-    for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(I))->setWidth(Available * Weights[I] / 100);
+    // 자리가 넉넉하면 이름·형식·데이터는 정한 너비로 두고 남는 너비를 설명에 준다.
+    const int Weights[]{27, 18, 30, 25}, Fixed[]{288, 120, 232};
+    const int Rest = Available + 24 - Fixed[0] - Fixed[1] - Fixed[2];
+    for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(I))
+        ->setWidth(Rest < 248 ? Available * Weights[I] / 100 : I < 3 ? Fixed[I] : Rest);
 }
 void CRegistryView::updateHeaderGeometry()
 {
@@ -735,7 +800,13 @@ void CRegistryView::updateHeaderGeometry()
     const int Height = std::min(Natural + 2, std::max(72, height() - 100));
     if (headerScroll_->height() != Height) headerScroll_->setFixedHeight(Height);
 }
-void CRegistryView::resizeEvent(QResizeEvent* Event) { CViewT::resizeEvent(Event); updateHeaderGeometry(); fitColumns(); }
+void CRegistryView::resizeEvent(QResizeEvent* Event)
+{
+    CViewT::resizeEvent(Event); updateHeaderGeometry();
+    // 사용자가 나눔선을 옮기기 전까지는 키 트리를 창 너비에 맞춰 넓힌다. 단독 모드에서는 깊은 키의 이름까지 보인다.
+    if (!treePlaced_ && !treeGrid_->isHidden()) { const int Tree = std::clamp(width() * 24 / 100, 200, 336); splitter_->setSizes({Tree, std::max(1, width() - Tree)}); }
+    fitColumns();
+}
 bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
 {
     if (Watched == headerContent_ && (Event->type() == QEvent::Resize || Event->type() == QEvent::LayoutRequest))
@@ -761,6 +832,11 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
             }
         };
         if (autorunMode_) Add(&Menu, "hc.registry.toggleAutorun");
+        if (!autorunMode_ && !historyMode_ && !searchMode_) {
+            auto* Known = findChild<QCheckBox*>("hc.registry.knownOnly");
+            auto* Item = Menu.addAction(Known->text()); Item->setCheckable(true); Item->setChecked(Known->isChecked());
+            connect(Item, &QAction::toggled, Known, &QCheckBox::setChecked); Menu.addSeparator();
+        }
         Add(&Menu, "hc.registry.open"); Add(&Menu, "hc.registry.edit"); Add(&Menu, "hc.registry.describe"); Add(&Menu, "hc.registry.follow");
         Menu.addSeparator(); Add(&Menu, "hc.registry.rename"); Add(&Menu, "hc.registry.newKey"); Add(&Menu, "hc.registry.newValue"); Add(&Menu, "hc.registry.delete");
         Menu.addSeparator(); auto* Copy = new fm::ui::Menu(tr("복사"), &Menu); Menu.addMenu(Copy);
@@ -769,7 +845,7 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
         Menu.addSeparator(); Add(&Menu, "hc.registry.undo"); Add(&Menu, "hc.registry.redo");
         Menu.exec(static_cast<QContextMenuEvent*>(Event)->globalPos()); return true;
     }
-    if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress) retainState_ = false;
+    if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress) { retainState_ = false; revealId_.clear(); }
     if (Event->type() == QEvent::MouseButtonRelease) QTimer::singleShot(0, this, [this] { saveCursor(); updateWatched(); });
     if (Event->type() == QEvent::FocusIn || Event->type() == QEvent::MouseButtonPress) {
         const bool InTree = Watched == treeGrid_ || Watched == treeGrid_->viewport();
@@ -920,6 +996,7 @@ void CRegistryView::setupSearch(QVBoxLayout* Layout)
     for (auto* Input : findBar_->findChildren<QWidget*>()) Input->installEventFilter(this);
     findTime_->setAccessibleName(tr("키 마지막 쓴 시각"));
     findTime_->setToolTip(tr("값별 시각이 아닌, 값이 속한 키의 마지막 쓴 시각으로 찾습니다."));
+    hc::ui::UseToolFont(findBar_);
     Layout->addWidget(findBar_); findBar_->hide();
 }
 void CRegistryView::OpenFind()

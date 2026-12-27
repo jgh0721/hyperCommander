@@ -9,6 +9,7 @@
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <algorithm>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(lcEnvironmentModel, "hc.environment.model")
@@ -83,15 +84,17 @@ void EnvironmentModel::SetProblems(const std::vector<PathEntry>& Entries, const 
     for (auto& Row : rows_) {
         if (!Row.value_ || !SameName(Row.value_->name_, Name)) continue;
         Row.problem_ = false;
-        for (auto& Child : Row.children_) { Child.problem_ = false; Child.description_.clear(); }
+        for (auto& Child : Row.children_) { Child.problem_ = false; Child.check_.clear(); }
         for (auto& Child : Row.children_) for (const auto& Entry : Entries) if (Child.entry_ && size_t(*Child.entry_) == Entry.index_ && Row.value_->scope_ == Entry.scope_) {
             Child.problem_ = !Entry.issues_.empty(); Row.problem_ |= Child.problem_;
-            QStringList Issues; const QStringList Labels{tr("없음"), tr("중복"), tr("가려짐"), tr("정의 안 된 변수"), tr("확장 순서"), tr("따옴표"), tr("빈 항목"), tr("누구나 쓰기"), tr("setx로 합친 흔적")};
+            QStringList Issues; const QStringList Labels{tr("없는 폴더"), tr("중복"), tr("가려짐"), tr("정의 안 된 변수"), tr("확장 순서"), tr("따옴표"), tr("빈 항목"), tr("누구나 쓰기"), tr("setx로 합친 흔적")};
             for (auto Issue : Entry.issues_) Issues.append(Labels.value(int(Issue)));
             if (Entry.probe_.status_ == ProbeStatus::Denied) Issues.append(tr("접근 거부"));
             if (Entry.probe_.status_ == ProbeStatus::Timeout) Issues.append(tr("확인 시간 초과"));
-            Child.description_ = Issues.join(" · ");
+            Child.check_ = Issues.join(" · ");
         }
+        const auto Count = std::count_if(Row.children_.begin(), Row.children_.end(), [](const auto& Child) { return Child.problem_; });
+        Row.check_ = Count ? tr("항목 %1개 중 %2개 확인 필요").arg(Row.children_.size()).arg(Count) : QString();
     }
     for (int I = 0; I < int(rows_.size()); ++I) {
         emit dataChanged(index(I, 0), index(I, 3));
@@ -133,14 +136,17 @@ QVariant EnvironmentModel::data(const QModelIndex& Index, int RoleValue) const
     if (RoleValue == EntryRole) return Row->entry_ ? QVariant(*Row->entry_) : QVariant();
     if (RoleValue == ScopeRole) return Row->value_ ? int(Row->value_->scope_) : -1;
     if (RoleValue == GridSortRole) return Index.internalId() ? QVariant(Index.row()) : Index.column() == 0 ? QVariant(Row->name_.compare("Path", Qt::CaseInsensitive) == 0 ? QString() : Row->name_.toCaseFolded()) : data(Index, Qt::DisplayRole);
-    if (RoleValue == Qt::ToolTipRole) return Row->masked_ ? tr("값이 가려져 있습니다.") : Row->description_;
+    if (RoleValue == Qt::ToolTipRole) return Row->masked_ ? tr("값이 가려져 있습니다.") : Index.column() == 3 && !Row->check_.isEmpty() ? Row->check_ : Row->description_;
+    if (RoleValue == Qt::FontRole) return Index.column() == 1 ? valueFont_ : QVariant();
+    if (RoleValue == Qt::DecorationRole) return Index.column() == 3 && !Row->check_.isEmpty() ? checkIcon_ : QVariant();
     if (RoleValue != Qt::DisplayRole) return {};
-    switch (Index.column()) { case 0: return Row->name_; case 1: return Row->text_; case 2: return Row->description_; case 3: return Row->comparison_; default: return {}; }
+    switch (Index.column()) { case 0: return Row->name_; case 1: return Row->text_; case 2: return Row->description_; case 3: return Row->check_.isEmpty() ? Row->comparison_ : Row->check_; default: return {}; }
 }
 QVariant EnvironmentModel::headerData(int Section, Qt::Orientation Orientation, int RoleValue) const
 {
     if (Orientation != Qt::Horizontal || RoleValue != Qt::DisplayRole) return {};
-    return QStringList{tr("이름"), tr("값"), tr("설명 · 점검"), tr("비교")}.value(Section);
+    const bool Compared = scope_ == EnvironmentViewScope::Process || scope_ == EnvironmentViewScope::Profile;
+    return QStringList{tr("이름"), tr("값"), tr("설명"), Compared ? tr("비교") : tr("점검")}.value(Section);
 }
 Qt::ItemFlags EnvironmentModel::flags(const QModelIndex& Index) const { return Item(Index) ? Qt::ItemIsEnabled | Qt::ItemIsSelectable : Qt::NoItemFlags; }
 }

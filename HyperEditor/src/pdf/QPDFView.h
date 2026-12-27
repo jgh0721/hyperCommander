@@ -100,6 +100,11 @@ public:
     void       setSidebarPosition(SidebarPos pos);
     SidebarPos sidebarPosition() const;
     void       SetFullscreen(bool Enabled);
+    // 전체 화면에서는 옆 칸을 닫은 채 시작하고, 막대의 단추로만 연다. 보통 화면의 옆 칸 설정은 바꾸지 않는다.
+    void       ShowFullscreenSidebar(bool Shown);
+    bool       FullscreenSidebarShown() const { return fullscreen_ && fullscreenSidebar_; }
+    // The last page on screen: the partner of the current page in a two-page spread.
+    int        LastVisiblePage() const;
 
     // ── 뷰 모드 ──
     void     setViewMode(ViewMode mode);
@@ -350,6 +355,7 @@ private:
     int         m_previousLocation = -1;
     SidebarPos  m_sidebarPos    = SidebarLeft;
     bool        fullscreen_     = false;
+    bool        fullscreenSidebar_ = false;
     bool        m_modified      = false;
     bool        m_annotationToolBarVisible = false;
     AnnotationTool m_annotationTool = AnnotationNone;

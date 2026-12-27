@@ -275,7 +275,8 @@ namespace hc::plugins
         bool closed_ = false, cancelled_ = false, commands_ = false, search_ = false, focus_ = false;
         std::optional<std::pair<std::uint32_t, std::uint32_t>> size_;
         QJsonObject textFont_;
-        std::optional<QJsonObject> inputBinding_;
+        std::optional<QJsonObject> inputBinding_, press_;
+        std::chrono::steady_clock::time_point pressedAt_;
         struct Command { std::uint64_t sequence_; int command_, parameter_; QString text_; QJsonObject document_; std::vector<HostedViewerSession::DocumentInput> inputs_; };
         std::deque<Command> queue_;
         std::uint64_t nextCommand_ = 1;
@@ -283,7 +284,7 @@ namespace hc::plugins
         // The following helpers without a lock expect mutex_ to be held.
         void publish() { if (observer_) observer_(); }
         bool working() const
-        { return stop_.stop_requested() || size_ || focus_ || inputBinding_ || !queue_.empty(); }
+        { return stop_.stop_requested() || size_ || focus_ || inputBinding_ || press_ || !queue_.empty(); }
         static bool Replaces(const Command& Item) { return Item.command_ == 7 && Item.parameter_ == 1; }
         bool replaced() const { return replaceable_ && std::any_of(queue_.begin(), queue_.end(), Replaces); }
         bool canReplace() const
@@ -368,6 +369,13 @@ namespace hc::plugins
         std::lock_guard Lock(state_->mutex_);
         if (state_->stop_.stop_requested() || state_->details_.idle_) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
         state_->focus_ = true; state_->wake(); return Unit{};
+    }
+    Result<Unit> HostedViewerSession::Press(int X, int Y, bool Right)
+    {
+        std::lock_guard Lock(state_->mutex_);
+        if (state_->stop_.stop_requested() || state_->details_.idle_) return Error{ErrorCategory::Cancelled, "viewer-closed", {"wlx"}};
+        state_->press_ = QJsonObject{{"press", Right ? "right" : "left"}, {"x", X}, {"y", Y}};
+        state_->pressedAt_ = std::chrono::steady_clock::now(); state_->wake(); return Unit{};
     }
     Result<Unit> HostedViewerSession::SetReturnKey(unsigned Key, unsigned Modifiers, unsigned ReturnMessage, unsigned InteractionMessage)
     {
@@ -1084,14 +1092,16 @@ namespace hc::plugins
                 WaitForWork();
                 std::optional<std::pair<std::uint32_t, std::uint32_t>> Resize;
                 QJsonObject TextFont;
-                std::optional<QJsonObject> InputBinding;
+                std::optional<QJsonObject> InputBinding, Press;
                 std::optional<HostedViewerSession::State::Command> Command; bool Focus = false;
                 {
                     std::lock_guard Lock(State->mutex_);
                     if (State->stop_.stop_requested()) break;
                     Resize = std::exchange(State->size_, {}); Focus = std::exchange(State->focus_, false);
                     if (Resize && Selected->approval_.reviewed_.format_ == PluginFormat::DopusViewer) TextFont = State->textFont_;
-                    InputBinding = std::exchange(State->inputBinding_, {});
+                    InputBinding = std::exchange(State->inputBinding_, {}); Press = std::exchange(State->press_, {});
+                    // A busy viewer must not act on a click the user has long forgotten.
+                    if (Press && std::chrono::steady_clock::now() - State->pressedAt_ > std::chrono::seconds(1)) Press.reset();
                     if (!State->queue_.empty()) { Command = State->queue_.front(); State->queue_.pop_front(); }
                 }
                 if (Command && Command->command_ == 8) {
@@ -1125,6 +1135,7 @@ namespace hc::plugins
                     if (!Result.HasValue()) return Result.Failure();
                 }
                 if (InputBinding) { auto Result = Host->ViewerCall(WireKind::ViewerFocus, *InputBinding, Calls); if (!Result.HasValue()) return Result.Failure(); }
+                if (Press) { auto Result = Host->ViewerCall(WireKind::ViewerFocus, *Press, Calls); if (!Result.HasValue()) return Result.Failure(); }
                 if (Focus) { auto Result = Host->ViewerCall(WireKind::ViewerFocus, {}, Calls); if (!Result.HasValue()) return Result.Failure(); }
                 if (Command && Document && (Command->command_ == 6 || Command->command_ == 7)) {
                     Result<QJsonObject> Result = QJsonObject{};

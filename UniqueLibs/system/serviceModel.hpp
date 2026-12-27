@@ -76,6 +76,7 @@ private:
     mutable std::array<int, 5> counts_{};
     mutable bool        countsValid_ = false;
     bool                configRunning_ = false, configPaused_ = false;
+    bool                hasDrivers_ = false;
     QStringList         pendingConfig_;
     QTimer              configNotice_;
 };

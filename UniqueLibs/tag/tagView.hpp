@@ -40,6 +40,7 @@ namespace hc::tag
         bool Save();
         void Revert();
         void RefreshForm() { if (active_) active_->Bind(selected_,true); }
+        void ShowArtwork() { updateArtwork(); }
         void ExtractArt(int Index=0);
         void ArtworkMenu();
         void BindForm(TagForm* Form);
@@ -94,6 +95,8 @@ namespace hc::tag
         void changeArt(int Index,bool Remove,const QString& Kind);
         void toolbar();
         void fitToolbar();
+        void fitSearch();
+        static constexpr int ToolGap=8;
         void fitColumns();
         void group(Qtitan::GridTableColumn* Column);
         void updateKinds();

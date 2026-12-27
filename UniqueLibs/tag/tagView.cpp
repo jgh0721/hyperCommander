@@ -106,7 +106,7 @@ namespace hc::tag
                 if (text_.isEmpty() || Item.name_.contains(text_,Qt::CaseInsensitive)) return true;
                 if (!Item.Media()) return false;
                 for (int I=1;I<sourceModel()->columnCount();++I)
-                    if (sourceModel()->index(Row,I).data().toString().contains(text_,Qt::CaseInsensitive)) return true;
+                    if (sourceModel()->index(Row,I).data(Qt::EditRole).toString().contains(text_,Qt::CaseInsensitive)) return true;
                 return false;
             }
         private:
@@ -282,24 +282,24 @@ namespace hc::tag
         strip_=new QWidget;
         strip_->setObjectName("tagToolbar");
         auto* Bar=new QHBoxLayout(strip_);
-        Bar->setContentsMargins(5,3,5,3);
-        Bar->setSpacing(2);
-        auto Add=[&](const QString& Text,glyph::Glyph Icon,auto Action) {
+        Bar->setContentsMargins(8,4,8,4);
+        Bar->setSpacing(ToolGap);
+        auto Add=[&](const QString& Text,auto Action) {
             auto* B=new Button(Text);
             B->setCompact(true);
-            B->setRole(Button::Subtle);
-            B->setGlyph(Icon);
             BindScreenFont(B,12);
             buttons_.append(B);
             Bar->addWidget(B);
             connect(B,&Button::clicked,this,Action);
         };
-        Add(tr("저장"),glyph::Save,[this]{Save();});
-        Add(tr("되돌리기"),glyph::Undo,&TagView::Revert);
-        Add(tr("파일 이름 → 태그"),glyph::Convert,[this]{emit transformRequested(0);});
-        Add(tr("태그 → 이름"),glyph::Convert,[this]{emit transformRequested(1);});
-        Add(tr("자동 번호"),glyph::Numbering,[this]{emit transformRequested(2);});
-        Add(tr("매칭"),glyph::Network,[this] {
+        Add(tr("저장"),[this]{Save();});
+        Add(tr("되돌리기"),&TagView::Revert);
+        // 이름과 태그를 서로 옮기는 일은 '⋯' 메뉴와 목록의 오른쪽 클릭 메뉴에서 한다.
+        Add(tr("파일 이름 → 태그"),[this]{emit transformRequested(0);});
+        Add(tr("태그 → 이름"),[this]{emit transformRequested(1);});
+        Add(tr("자동 번호"),[this]{emit transformRequested(2);});
+        for (int I=2;I<=4;++I) buttons_[I]->hide();
+        Add(tr("매칭"),[this] {
             if (!detail_) emit detailRequested(true);
             emit lookupRequested(VideoLookup());
         });
@@ -307,13 +307,16 @@ namespace hc::tag
         connect(this,&TagView::transformRequested,this,[this](int Action) {
             if (active_ && active_->Valid() && !saving_) TagTransformDialog::Run(this,Action);
         });
-        Bar->addStretch();
+        auto* Line=new QFrame;
+        Line->setFrameShape(QFrame::VLine);
+        Line->setFixedHeight(16);
+        Bar->addWidget(Line);
         kinds_=new QButtonGroup(this);
         const glyph::Glyph Icons[]={glyph::None,glyph::Audio,glyph::Image,glyph::Video,glyph::None};
         for (int K=0;K<=4;++K) {
-            auto* B=new ChipButton(QString{});
+            auto* B=new Button(QString{});
+            B->setCompact(true);
             B->setGlyph(Icons[K]);
-            B->setFilterStyle(true);
             BindScreenFont(B,12);
             B->setCheckable(true);
             kinds_->addButton(B,K);
@@ -326,16 +329,21 @@ namespace hc::tag
         search_->setObjectName("tagFilter");
         search_->setClearButtonEnabled(true);
         search_->setPlaceholderText(tr("필터"));
-        BindScreenFont(search_,12.5,QFont::Normal,26);
-        search_->setFixedWidth(128);
+        // 쓰지 않을 때는 옆의 단추만 한 크기로 두고, 누르거나 글이 있으면 넓힌다.
+        BindScreenFont(search_,12,QFont::Normal,24);
+        search_->installEventFilter(this);
+        fitSearch();
         connect(search_,&QLineEdit::textChanged,this,[this](const QString& Text) {
+            fitSearch();
             static_cast<KindFilter*>(proxy_)->Search(Text);
             Select({});
         });
         Bar->addWidget(search_);
+        Bar->addStretch();
         overflow_=new QToolButton;
         overflow_->setObjectName("tagMore");
         overflow_->setIcon(fm::style::glyphIcon(fm::style::Glyph::More,palette().color(QPalette::Text),16));
+        BindScreenFont(overflow_,12,QFont::Normal,24);
         overflow_->setPopupMode(QToolButton::InstantPopup);
         auto* Menu=new fm::ui::Menu(overflow_);
         overflow_->setMenu(Menu);
@@ -377,8 +385,10 @@ namespace hc::tag
         for (int K=0;K<=4;++K) {
             const int Count=model_->Count(Kind(K));
             auto* B=kinds_->button(K);
-            B->setText(Count ? Categories[K]+" "+QString::number(Count) : QString{});
-            if (!Count) B->hide();
+            // 한 종류뿐이면 '전체'와 같은 목록이므로 따로 보이지 않는다.
+            const bool Shown=Count && (!K || Count!=model_->Count(Kind::All));
+            B->setText(Shown ? Categories[K]+" "+QString::number(Count) : QString{});
+            if (!Shown) B->hide();
         }
         if (!kinds_->checkedButton() || kinds_->checkedButton()->text().isEmpty()) {
             kinds_->button(0)->setChecked(true);
@@ -391,19 +401,31 @@ namespace hc::tag
         return Targets(Kind::Audio).isEmpty() && (!Targets(Kind::Video).isEmpty() || model_->ColumnKind()==Kind::Video);
     }
 
+    void TagView::fitSearch()
+    {
+        const auto Metrics=search_->fontMetrics();
+        const bool Open=search_->hasFocus() || !search_->text().isEmpty();
+        // 글자가 말줄임되지 않도록 입력 칸의 안쪽 여백은 스타일이 정한 만큼 더한다.
+        const int Padding=search_->sizeHint().width()-17*Metrics.horizontalAdvance('x');
+        const int Width=Open ? 160 : Metrics.horizontalAdvance(search_->placeholderText())+qMax(20,Padding+2);
+        if (search_->width()==Width && search_->minimumWidth()==Width) return;
+        search_->setFixedWidth(Width);
+        if (layout_) fitToolbar();
+    }
+
     void TagView::fitToolbar()
     {
-        if (!strip_) return;
-        int Available=width()-layout_->sizeHint().width()-overflow_->sizeHint().width()-22;
+        if (!strip_ || !layout_) return;
+        int Available=width()-layout_->sizeHint().width()-overflow_->sizeHint().width()-2*ToolGap-17-ToolGap;
         auto* Lookup=strip_->findChild<QAbstractButton*>("tagLookupAction");
-        if (Lookup) Available-=Lookup->sizeHint().width()+2;
-        const bool Show=Available>=search_->width()+buttons_[0]->sizeHint().width()+buttons_[1]->sizeHint().width()+10;
+        if (Lookup) Available-=Lookup->sizeHint().width()+ToolGap;
+        const bool Show=Available>=search_->minimumWidth()+buttons_[0]->sizeHint().width()+buttons_[1]->sizeHint().width()+3*ToolGap;
         search_->setVisible(Show);
-        if (Show) Available-=search_->width()+2;
+        if (Show) Available-=search_->minimumWidth()+ToolGap;
         // Keep the active kind next to the filter before spending space on transformations.
         const auto Fit=[&](QAbstractButton* B) {
             if (B->text().isEmpty()) return;
-            const int Width=B->sizeHint().width()+2;
+            const int Width=B->sizeHint().width()+ToolGap;
             B->setVisible(Available>=Width);
             if (Available>=Width) Available-=Width;
         };
@@ -412,13 +434,13 @@ namespace hc::tag
         Fit(buttons_[1]);
         for (auto* B : buttons_) if (B->isCheckable() && B->isChecked()) Fit(B);
         for (auto* B : buttons_) if (B->isCheckable() && !B->isChecked()) Fit(B);
-        for (int I=2;I<buttons_.size();++I) if (!buttons_[I]->isCheckable() && buttons_[I]!=Lookup) Fit(buttons_[I]);
     }
 
     void TagView::fitColumns()
     {
         if (!view_ || closing_) return;
         const QFontMetrics Header(view_->options().columnFont());
+        Qtitan::GridTableColumn* Title=nullptr;
         view_->beginUpdate();
         for (int I=0;I<model_->columnCount();++I) {
             const auto Key=model_->Keys()[I];
@@ -436,8 +458,18 @@ namespace hc::tag
                     Width=qMax(Width,qMin(Max,Metrics.horizontalAdvance(At.data().toString())+(I ? 20 : 44)));
                 }
             }
+            if (Key=="tag.title") Title=C;
             C->setWidth(Width);
             defaults_[Key]=C->width();
+        }
+        // 넓은 자리에서 오른쪽이 비지 않도록 남는 너비를 제목에 준다. 사용자가 맞춘 너비는 건드리지 않는다.
+        if (Title && Title->isVisible() && !view_->groupColumnCount()) {
+            int Used=0;
+            for (auto* C=view_->getFirstColumn();C;C=view_->getNextColumn(C)) Used+=C->width();
+            if (const int Rest=grid_->viewport()->width()-Used-2;Rest>0) {
+                Title->setWidth(Title->width()+Rest);
+                defaults_["tag.title"]=Title->width();
+            }
         }
         view_->endUpdate();
     }
@@ -446,6 +478,7 @@ namespace hc::tag
     {
         CViewT::resizeEvent(Event);
         fitToolbar();
+        if (view_ && Event->oldSize().width()!=width() && !widths_.isActive()) widths_.start(60);
     }
 
     void TagView::filter(int K)
@@ -603,6 +636,12 @@ namespace hc::tag
             const auto Art=model_->Row(Rows.first()).Value("tag.artwork");
             if (!Art.isEmpty()) changeArt(0,false,std::get<meta::BinaryRef>(Art.first().value_).id_);
         });
+        connect(Form,&TagForm::removeCover,this,[this]{
+            const auto Rows=Targets(Kind::All,"tag.artwork");
+            if (Rows.isEmpty()) return;
+            const auto Art=model_->Row(Rows.first()).Value("tag.artwork");
+            if (!Art.isEmpty()) changeArt(0,true,std::get<meta::BinaryRef>(Art.first().value_).id_);
+        });
         connect(Form,&TagForm::edited,this,&TagView::updateButtons);
         Form->Bind(selected_,true);
     }
@@ -738,6 +777,7 @@ namespace hc::tag
             const int Height = QFontMetrics(Colors.headerFont_).height();
             Options.setColumnHeight(qMax(24, Height + 4));
             Options.setGroupRowHeight(Height + 12);
+            fitListRows(view_);
             fitColumns();
         }
     }
@@ -751,6 +791,10 @@ namespace hc::tag
     bool TagView::eventFilter(QObject* Watched,QEvent* Event)
     {
         if (!grid_) return CViewT::eventFilter(Watched,Event);
+        if (Watched==search_) {
+            if (Event->type()==QEvent::FocusIn || Event->type()==QEvent::FocusOut) QTimer::singleShot(0,this,&TagView::fitSearch);
+            return false;
+        }
         if (Watched==rename_) {
             if (Event->type()==QEvent::FocusOut && !submitting_) FinishRename(ui::InlineRenameResult::Cancelled);
             if (Event->type()!=QEvent::ShortcutOverride && Event->type()!=QEvent::KeyPress) return false;
@@ -843,7 +887,11 @@ namespace hc::tag
             auto* Repository=static_cast<Qtitan::GridDelegateAdapterEditorRepository*>(C->editorRepository());
             Repository->setDelegate(new RatingDelegate(Repository));
         }
-        hc::ui::SetColumnAlignment(C,Qt::AlignLeft|Qt::AlignVCenter);
+        // 자릿수를 견주는 값은 오른쪽에 맞춘다.
+        const auto Field=model_->Keys()[I];
+        const auto* Kind=Definition(Field);
+        const bool Numeric=Field!="tag.rating" && (Field.endsWith("duration") || (Kind && (Kind->type_==meta::Type::Integer || Kind->type_==meta::Type::Real)));
+        hc::ui::SetColumnAlignment(C,(Numeric ? Qt::AlignRight : Qt::AlignLeft)|Qt::AlignVCenter);
         C->dataBinding()->setSortRole(Qt::ItemDataRole(TagGridModel::SortRole));
         C->setMenuButtonVisible(false);
         C->setHidingEnabled(I!=0);
@@ -1499,7 +1547,7 @@ namespace hc::tag
         const auto Size=Reader.size();
         if (Size.isValid()) Reader.setScaledSize(Size.scaled(256,256,Qt::KeepAspectRatio));
         const auto Image=Reader.read();
-        auto Info=(Ref.id_.contains("back",Qt::CaseInsensitive) ? tr("뒤표지") : tr("앞표지"))+
+        auto Info=(active_->Pane() ? tr("표지 %1장").arg(Art.size()) : Ref.id_.contains("back",Qt::CaseInsensitive) ? tr("뒤표지") : tr("앞표지"))+
             tr(" · %1×%2").arg(Size.width()).arg(Size.height());
         if (Rows.size()>1) Info+=tr("\n%1개 파일 같음").arg(Rows.size());
         active_->DisplayArt(Image,Info,true);

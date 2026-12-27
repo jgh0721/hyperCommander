@@ -37,6 +37,7 @@
 #include <Scintilla.h>
 #include <QJsonArray>
 #include <algorithm>
+#include <array>
 #include "pdf/QPDFView.h"
 #include <QPointer>
 #include <QScrollArea>
@@ -55,6 +56,7 @@
 #include <QApplication>
 #include <QKeyEvent>
 #include <QEvent>
+#include <QIconEngine>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QPushButton>
@@ -224,7 +226,8 @@ namespace hc::document
         originalImageBytes_ = viewId_ == "image" ? Input.bytes_ : QByteArray{};
         originalImageHash_ = viewId_ == "image" ? Input.hash_ : QByteArray{};
         originalImagePath_ = viewId_ == "image" ? Input.path_ : QString{};
-        if(auto* EpubBar=findChild<QToolBar*>("epubEditToolbar"))delete EpubBar;
+        ReturnToolbar();
+        delete epubBar_.data();
         if(epubEditor_){delete epubEditor_;epubEditor_=nullptr;}
         if(auto* EditBar=findChild<QToolBar*>("imageEditToolbar"))delete EditBar;
         if(animation_){delete animation_;animation_=nullptr;}
@@ -248,7 +251,7 @@ namespace hc::document
         if(IsEpub()) {
             epubSourceHash_=Input.hash_;epubBytes_=Input.bytes_;epubPath_=Input.path_;
             {
-                auto* Bar=new QToolBar(tr("EPUB"),this);Bar->setObjectName("epubEditToolbar");Bar->setAccessibleName(tr("EPUB 도구모음"));Bar->setToolButtonStyle(Qt::ToolButtonTextOnly);layout()->addWidget(Bar);
+                auto* Bar=new QToolBar(tr("EPUB"),this);epubBar_=Bar;Bar->setObjectName("epubEditToolbar");Bar->setAccessibleName(tr("EPUB 도구모음"));Bar->setToolButtonStyle(Qt::ToolButtonTextOnly);layout()->addWidget(Bar);
                 auto* Edit=new QAction(tr("편집"),Bar);Edit->setObjectName("epubEdit");Edit->setCheckable(epubEditingAllowed_);Edit->setToolTip(epubEditingAllowed_?tr("읽기 전용 리더와 EPUB 편집 모드 전환"):tr("HyperEditor에서 EPUB 편집"));
                 if(epubEditingAllowed_) {
                     // 읽기 | 편집 segment; 편집 stays the toggle that the workspace drives.
@@ -292,13 +295,13 @@ namespace hc::document
                 });Restore->start();
             }
             contribution_={};contribution_.viewId_="epub";contribution_.menuTitle_=tr("EPUB(&B)");
-            buildEpubChrome(findChild<QToolBar*>("epubEditToolbar"));
+            buildEpubChrome(epubBar_);
             connect(epub_,&EpubProcessView::EscapeRequested,this,&DocumentViewPane::EscapeRequested);
             connect(epub_,&EpubProcessView::FullscreenRequested,this,&DocumentViewPane::FullscreenRequested);
             // Queued: the command may close this tab, and the view emits from its polling slot.
             connect(epub_,&EpubProcessView::HostCommandRequested,this,&DocumentViewPane::HostCommandRequested,Qt::QueuedConnection);
             connect(epub_,&EpubProcessView::ViewStateChanged,this,&DocumentViewPane::ViewStateChanged);
-            connect(epub_,&EpubProcessView::Loaded,this,[this]{if(auto* Edit=findChild<QAction*>("epubEdit"))Edit->setEnabled(true);if(isVisible() && !IsEpubEditing() && !previewKeepsPanelKeyboard())epub_->FocusInput();epub_->ReaderAction("context-menu",true);});
+            connect(epub_,&EpubProcessView::Loaded,this,[this]{if(auto* Edit=Part<QAction>("epubEdit"))Edit->setEnabled(true);if(isVisible() && !IsEpubEditing() && !previewKeepsPanelKeyboard())epub_->FocusInput();epub_->ReaderAction("context-menu",true);});
             // Reader right-click (plan 8.6): queued so the menu does not open inside the view's polling slot.
             connect(epub_,&EpubProcessView::ContextMenuRequested,this,[this](const QJsonObject& Request){
                 if(!epub_ || IsEpubEditing() || !epub_->isVisible())return;
@@ -459,7 +462,7 @@ namespace hc::document
             const auto OriginalActions=toolbar_->actions();
             if (Input.partialImage_)
                 toolbar_->addWidget(new QLabel(tr("손상된 JPEG의 일부만 표시됩니다."), toolbar_));
-            reading_=new ImageReadingView(this);reading_->hide();buildQualityPanel();
+            reading_=new ImageReadingView(this);reading_->hide();SetImageFullscreen(false);buildQualityPanel();
             // Reading context menu (plan 8.5): 쪽으로 이동… opens the page picker (a dialog in full screen), 전체 화면 toggles it.
             connect(reading_,&ImageReadingView::WorkspaceCommandRequested,this,[this](const QString& Id){if(!runQualityCommand(Id))emit WorkspaceCommandRequested(Id);});
             connect(reading_,&ImageReadingView::GoToRequested,this,[this]{emit StatusPickerRequested("page");});
@@ -619,6 +622,7 @@ namespace hc::document
     void DocumentViewPane::attachMarkdown(const QString& Path)
     {
         if(!text_ || markdown_)return;
+        ReturnToolbar();
         auto* SourceBar=toolbar_;layout()->removeWidget(SourceBar);SourceBar->hide();
         layout()->removeWidget(text_);markdown_=new MarkdownDocumentView(text_,Path,markdownEditing_,this);
         text_->setProperty("documentReadOnlySource",markdown_->IsHtmlReader());
@@ -632,10 +636,12 @@ namespace hc::document
         // 마크다운(M) replaces 텍스트(X); the text submenus join it for source editing.
         delete modeMenu_;modeMenu_=nullptr;contribution_.viewActions_.clear();buildMarkdownChrome();
         connect(markdown_,&MarkdownDocumentView::Changed,this,&DocumentViewPane::syncMarkdownChrome);
+        connect(markdown_,&MarkdownDocumentView::Changed,this,&DocumentViewPane::syncSplitTools);
     }
     void DocumentViewPane::detachMarkdown()
     {
         if(!text_ || !markdown_)return;
+        ReturnToolbar();
         auto* Markdown=std::exchange(markdown_,nullptr);auto* MarkdownBar=toolbar_;toolbar_=nullptr;
         layout()->removeWidget(MarkdownBar);layout()->removeWidget(Markdown);
         // The hidden text bar the Markdown view took its source tools from is replaced by a fresh one.
@@ -654,6 +660,7 @@ namespace hc::document
     void DocumentViewPane::attachRst(const QString& Path)
     {
         if(!text_ || rst_ || markdown_)return;
+        ReturnToolbar();
         auto* SourceBar=toolbar_;layout()->removeWidget(SourceBar);SourceBar->hide();
         layout()->removeWidget(text_);rst_=new RstDocumentView(text_,Path,markdownEditing_,this);
         toolbar_=rst_->Toolbar();static_cast<QVBoxLayout*>(layout())->insertWidget(0,toolbar_);layout()->addWidget(rst_);
@@ -667,10 +674,12 @@ namespace hc::document
         // reST(R) replaces 텍스트(X); the text submenus join it for source editing.
         delete modeMenu_;modeMenu_=nullptr;contribution_.viewActions_.clear();contribution_.editActions_.clear();buildRstChrome();
         connect(rst_,&RstDocumentView::Changed,this,&DocumentViewPane::syncRstChrome);
+        connect(rst_,&RstDocumentView::Changed,this,&DocumentViewPane::syncSplitTools);
     }
     void DocumentViewPane::detachRst()
     {
         if(!text_ || !rst_)return;
+        ReturnToolbar();
         auto* Rst=std::exchange(rst_,nullptr);auto* RstBar=toolbar_;toolbar_=nullptr;
         layout()->removeWidget(RstBar);layout()->removeWidget(Rst);
         for(auto* Bar:findChildren<QToolBar*>("viewToolbar",Qt::FindDirectChildrenOnly))delete Bar;
@@ -707,7 +716,7 @@ namespace hc::document
         emit ViewStateChanged();
     }
     void DocumentViewPane::updateEpubMode() {
-        auto* Bar=findChild<QToolBar*>("epubEditToolbar");if(!Bar)return;const bool Editing=IsEpubEditing();
+        auto* Bar=epubBar_.data();if(!Bar)return;const bool Editing=IsEpubEditing();
         if(auto* Read=Bar->findChild<QAction*>("epubRead")){const QSignalBlocker Block(Read);Read->setChecked(!Editing);}
         bool After=false;for(auto* Item:Bar->actions()){if(Item->objectName()=="epubEditSeparator")After=true;if(After)Item->setVisible(Editing);else if(Item->property("epubReaderItem").toBool())Item->setVisible(!Editing);}
         const auto Kind=Editing?DocumentViewKind::EpubEdit:DocumentViewKind::EpubRead;
@@ -720,7 +729,44 @@ namespace hc::document
             }
         }
     }
-    QToolBar* DocumentViewPane::PrimaryToolbar() const { if (video_) return video_->Toolbar(); return toolbar_ ? toolbar_ : findChild<QToolBar*>("epubEditToolbar"); }
+    QToolBar* DocumentViewPane::PrimaryToolbar() const { if (video_) return video_->Toolbar(); return toolbar_ ? toolbar_ : epubBar_.data(); }
+    void DocumentViewPane::ReturnToolbar()
+    {
+        auto* Bar = PrimaryToolbar();
+        // 동영상의 도구 줄은 언제나 그 화면 안에 있다.
+        if (!Bar || video_ || Bar->parentWidget() == this) return;
+        const bool Hidden = Bar->isHidden();
+        static_cast<QVBoxLayout*>(layout())->insertWidget(0, Bar);
+        // 작업 공간이 다음에 줄을 맞출 때 다시 밖으로 옮긴다.
+        Bar->setProperty("documentCommonLayout", QVariant());
+        Bar->setVisible(!Hidden);
+    }
+    bool DocumentViewPane::Owns(const QWidget* Widget) const
+    {
+        const auto* Bar = PrimaryToolbar();
+        return Widget && (Widget == this || isAncestorOf(Widget) || (Bar && (Bar == Widget || Bar->isAncestorOf(Widget))));
+    }
+    QString DocumentViewPane::ImageCaption(qint64 FileSize) const
+    {
+        if (!image_ || (reading_ && !reading_->isHidden())) return {};
+        QStringList Parts;
+        if (const auto Size = image_->ContentSize(); Size.isValid()) Parts << QStringLiteral("%1×%2 px").arg(Size.width()).arg(Size.height());
+        const QStringList Fits{tr("원본 크기"), tr("창에 맞춤"), tr("너비 맞춤"), tr("높이 맞춤"), tr("늘림")};
+        Parts << QString::number(image_->displayScalePercent(), 'f', 0) + " %" << Fits.value(int(image_->fitMode()));
+        const auto* Target = qualityTarget();
+        const auto Status = Target->QualityStatus();
+        // 지금 쓰는 표본 방식과 꺼 둔 기능은 적지 않는다. 자세한 값은 화질 패널에 있다.
+        Parts << tr("보기 품질: %1").arg(ImageFilterName(Status.filter_));
+        if (Status.upscale_ != ImageUpscaleState::Off) Parts << ImageUpscaleStatus(Status);
+        if (!Target->Adjustment().IsNeutral()) Parts << ImageAdjustmentStatus(Target->Adjustment());
+        if (animation_ && animation_->Supported() && animation_->CurrentFrame() >= 0)
+            Parts << (animation_->FrameCount() > 0 ? tr("프레임 %1 / %2").arg(animation_->CurrentFrame() + 1).arg(animation_->FrameCount()) : tr("프레임 %1").arg(animation_->CurrentFrame() + 1));
+        Parts << image_->imageFormatName();
+        if (FileSize > 0) Parts << QLocale().formattedDataSize(FileSize, 2, QLocale::DataSizeTraditionalFormat).replace("kB", "KB");
+        if (!image_->RenderError().isEmpty()) Parts << tr("⚠ 이미지 표시 실패");
+        Parts.removeAll(QString());
+        return Parts.join(QStringLiteral(" · "));
+    }
     bool DocumentViewPane::MarkdownSourceVisible()const{return markdown_ && markdown_->SourceVisible();}
     bool DocumentViewPane::PreviewSourceVisible()const{return markdown_?markdown_->SourceVisible():rst_ && rst_->SourceVisible();}
     QList<DocumentToolPanelItem> DocumentViewPane::TakeToolPanels()
@@ -738,6 +784,139 @@ namespace hc::document
     QWidget* DocumentViewPane::TakePreview(){return markdown_?markdown_->TakePreview():rst_?rst_->TakePreview():nullptr;}
     void DocumentViewPane::ReturnPreview(){if(markdown_)markdown_->ReturnPreview();else if(rst_)rst_->ReturnPreview();}
     bool DocumentViewPane::IsPreviewTaken()const{return (markdown_ && markdown_->IsPreviewTaken()) || (rst_ && rst_->IsPreviewTaken());}
+    void DocumentViewPane::SetImageFullscreen(bool Active)
+    {
+        if (image_) image_->SetDarkSurround(Active);
+        // 패널 안 빠른 보기에서도 책은 어둡게 둔다: 옆 여백이 밝으면 어두운 쪽이 눈에 부신다.
+        if (reading_) reading_->SetBackdrop(Active ? ImageReadingView::Backdrop::Dark
+            : property("hc.quickPreview").toBool() ? ImageReadingView::Backdrop::DarkBooks : ImageReadingView::Backdrop::Theme);
+    }
+    void DocumentViewPane::TrimPreviewToolbar()
+    {
+        auto* Bar = PrimaryToolbar();
+        if (!Bar) return;
+        const auto Is = [](const QAction* Action, const char* Name) {
+            // The icon key survives a theme refresh; an object name given later does not.
+            return Action->objectName() == QLatin1String(Name) || Action->property("mv.toolbarActionKey").toString() == QLatin1String(Name);
+        };
+        static constexpr std::array Drop{"text.readOnly", "markdown.refresh", "rst.rebuild", "pdf.searchPrev", "pdf.searchNext", "epubEdit", "epubRead", "epubFullscreen"};
+        // Markdown · reST 의 소스 도구는 텍스트에서 가져온 것이라 이름이 같다.
+        static constexpr std::array Source{"textToolbar.replace", "text.replaceBar", "textToolbar.wordWrap", "text.wordWrap", "textToolbar.whitespace", "text.whitespace", "textToolbar.minimap", "text.minimap"};
+        for (auto* Action : Bar->actions()) {
+            const auto Among = [&](const auto& Names) { return std::any_of(Names.begin(), Names.end(), [&](const char* Name) { return Is(Action, Name); }); };
+            if (Among(Drop) || (HasPreview() && Among(Source))) Bar->removeAction(Action);
+        }
+        // 스크롤 동기화와 배율은 나란히 볼 때만 보인다. 미리보기만 볼 때의 배율은 상태 줄에서 고른다.
+        // 숨긴 동작은 꺼진 동작이 되어 단축키도 막히므로, 도구 줄에는 대신하는 단추를 둔다.
+        splitTools_.clear();
+        if (markdown_) markdown_->SimplifyOutline(); else if (rst_) rst_->SimplifyOutline();
+        if (HasPreview()) {
+            const QAction* Last = nullptr;
+            for (auto* Action : Bar->actions()) {
+                const auto Name = Action->objectName();
+                const bool Zoom = Name.endsWith(QLatin1String(".zoomOut")) || Name.endsWith(QLatin1String(".zoomIn"));
+                if (Zoom || Name.endsWith(QLatin1String(".syncScroll"))) {
+                    auto* Stand = new QAction(Action->icon(), Action->text(), Bar);
+                    Stand->setToolTip(Action->toolTip()); Stand->setCheckable(Action->isCheckable()); Stand->setChecked(Action->isChecked());
+                    Stand->setProperty("documentIconName", Action->property("documentIconName"));
+                    connect(Stand, &QAction::triggered, Action, &QAction::trigger);
+                    connect(Action, &QAction::toggled, Stand, &QAction::setChecked);
+                    Stand->setProperty("hc.standsFor", QVariant::fromValue<QObject*>(Action));
+                    const auto* Button = qobject_cast<QToolButton*>(Bar->widgetForAction(Action));
+                    const auto Style = Button ? Button->toolButtonStyle() : Qt::ToolButtonIconOnly;
+                    Bar->insertAction(Action, Stand); Bar->removeAction(Action);
+                    if (auto* Made = qobject_cast<QToolButton*>(Bar->widgetForAction(Stand))) Made->setToolButtonStyle(Style);
+                    if (Zoom && Last && Last->isSeparator()) splitTools_.append(const_cast<QAction*>(Last));
+                    splitTools_.append(Stand); Last = Stand;
+                    continue;
+                }
+                Last = Action;
+            }
+        }
+        // A group that lost its buttons leaves no line behind.
+        const QAction* Before = nullptr;
+        for (auto* Action : Bar->actions()) {
+            if (Action->isSeparator() && (!Before || Before->isSeparator())) { Bar->removeAction(Action); continue; }
+            Before = Action;
+        }
+        if (Before && Before->isSeparator()) Bar->removeAction(const_cast<QAction*>(Before));
+        const auto Label = [&](std::initializer_list<const char*> Names, const QString& Text) {
+            for (auto* Action : Bar->actions()) if (std::any_of(Names.begin(), Names.end(), [&](const char* Name) { return Is(Action, Name); })) {
+                Action->setText(Text);
+                Action->setProperty("mv.toolbarActionTextBehavior", int(ToolbarIcons::TextBehavior::PreserveText));
+                if (auto* Button = qobject_cast<QToolButton*>(Bar->widgetForAction(Action))) Button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+            }
+        };
+        Label({"textToolbar.find", "text.find", "markdown.find", "rst.find"}, tr("찾기"));
+        Label({"pdf.toggleToc"}, tr("썸네일 · 목차 패널"));
+        Label({"pdf.toggleAnnotations"}, tr("주석 도구"));
+        Label({"epubPrevious"}, tr("이전 화면"));
+        Label({"epubNext"}, tr("다음 화면"));
+        if (auto* Field = Bar->findChild<QLineEdit*>("pdfSearchField")) {
+            Field->setFixedWidth(240);
+            Field->addAction(ToolbarIcons::iconByName("search"), QLineEdit::LeadingPosition)->setProperty("documentIconName", "search");
+        }
+    }
+    namespace
+    {
+        constexpr int PreviewIcon = 16, PreviewIconGap = 4;
+        // 가로로 긴 칸에서는 왼쪽 정사각형에만 그린다: 스타일은 글자를 그림 칸 바로 뒤에 둔다. 메뉴처럼 정사각형으로
+        // 그리는 곳에서는 원래 그림과 같다.
+        class LeadingIconEngine final : public QIconEngine
+        {
+        public:
+            explicit LeadingIconEngine(QIcon Source) : source_(std::move(Source)) {}
+            void paint(QPainter* Painter, const QRect& Rect, QIcon::Mode Mode, QIcon::State State) override
+            { source_.paint(Painter, QRect(Rect.topLeft(), QSize(qMin(Rect.width(), Rect.height()), Rect.height())), Qt::AlignCenter, Mode, State); }
+            QPixmap pixmap(const QSize& Size, QIcon::Mode Mode, QIcon::State State) override { return scaledPixmap(Size, Mode, State, 1); }
+            QPixmap scaledPixmap(const QSize& Size, QIcon::Mode Mode, QIcon::State State, qreal Scale) override
+            {
+                QPixmap Result(Size); Result.fill(Qt::transparent);
+                const int Side = qMin(Size.width(), Size.height());
+                auto Glyph = source_.pixmap(QSizeF(Side / Scale, Side / Scale).toSize(), Scale, Mode, State); Glyph.setDevicePixelRatio(1);
+                QPainter(&Result).drawPixmap((Side - Glyph.width()) / 2, (Size.height() - Glyph.height()) / 2, Glyph);
+                return Result;
+            }
+            QIconEngine* clone() const override { return new LeadingIconEngine(source_); }
+        private:
+            QIcon source_;
+        };
+    }
+    void DocumentViewPane::FitPreviewToolbar()
+    {
+        auto* Bar = PrimaryToolbar();
+        if (!Bar) return;
+        const auto Font = fm::style::pixelFont(font(), 12);
+        const int Control = qMax(24, QFontMetrics(Font).height() + 8);
+        // 단추의 그림 칸은 막대가 정한다. 글자 없는 단추의 그림은 이 칸의 가운데에 온다.
+        Bar->setIconSize(QSize(PreviewIcon + PreviewIconGap, PreviewIcon));
+        Bar->setProperty(fm::style::props::kToolBarItemSpacing, 4);
+        Bar->setFixedHeight(Control);
+        if (auto* Items = Bar->layout()) { Items->setSpacing(4); Items->setContentsMargins(0, 0, 0, 0); }
+        for (auto* Button : Bar->findChildren<QToolButton*>()) {
+            if (Button->objectName() == QLatin1String("qt_toolbar_ext_button") || qobject_cast<QLineEdit*>(Button->parentWidget())) continue;
+            const bool Labelled = Button->toolButtonStyle() == Qt::ToolButtonTextBesideIcon;
+            if (auto* Action = Button->defaultAction(); Labelled && Action && !Action->icon().isNull() && Action->property("hc.leadingIcon").toLongLong() != Action->icon().cacheKey()) {
+                Action->setIcon(QIcon(new LeadingIconEngine(Action->icon())));
+                Action->setProperty("hc.leadingIcon", Action->icon().cacheKey());
+            }
+            Button->setFont(Font);
+            Button->setFixedHeight(Control);
+            if (Button->toolButtonStyle() == Qt::ToolButtonIconOnly && !Button->menu()) Button->setFixedWidth(Control);
+        }
+        for (auto* Field : Bar->findChildren<QLineEdit*>()) Field->setFixedHeight(Control);
+        syncSplitTools();
+    }
+    void DocumentViewPane::syncSplitTools()
+    {
+        const bool Split = (markdown_ && markdown_->IsSplit()) || (rst_ && rst_->IsSplit());
+        for (const auto& Tool : splitTools_) {
+            if (!Tool) continue;
+            if (Tool->isVisible() != Split) Tool->setVisible(Split);
+            // 설정을 다시 읽을 때는 신호 없이 바뀐다.
+            if (auto* Source = qobject_cast<QAction*>(Tool->property("hc.standsFor").value<QObject*>()); Source && Tool->isCheckable()) Tool->setChecked(Source->isChecked());
+        }
+    }
     void DocumentViewPane::SetPreviewOnly(bool Enabled){if(markdown_)markdown_->SetPreviewOnly(Enabled);else if(rst_)rst_->SetPreviewOnly(Enabled);}
     QTreeView* DocumentViewPane::OutlineView()const{return markdown_?markdown_->OutlineView():rst_?rst_->OutlineView():nullptr;}
     bool DocumentViewPane::IsPreviewOnly()const{return markdown_?markdown_->IsPreviewOnly():rst_ && rst_->IsPreviewOnly();}
@@ -918,7 +1097,7 @@ namespace hc::document
             connect(epubEditor_,&EpubSourceEditor::EscapeRequested,this,&DocumentViewPane::EscapeRequested);connect(epubEditor_,&EpubSourceEditor::FullscreenRequested,this,&DocumentViewPane::FullscreenRequested);
             connect(epubEditor_,&EpubSourceEditor::HostCommandRequested,this,&DocumentViewPane::HostCommandRequested,Qt::QueuedConnection);
             // Editing commands join the EPUB toolbar after a marker; reader mode hides them.
-            if(auto* Bar=findChild<QToolBar*>("epubEditToolbar")) {
+            if(auto* Bar=epubBar_.data()) {
                 Bar->addSeparator()->setObjectName("epubEditSeparator");bool Spaced=false;
                 for(auto* Item:epubEditor_->ToolbarActions()) {
                     if(Item->isSeparator() && !Spaced){auto* Spacer=new QWidget(Bar);Spacer->setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Preferred);Bar->addWidget(Spacer);Spaced=true;continue;}
@@ -928,7 +1107,7 @@ namespace hc::document
             }
             epubEditor_->SetShortcutBindings(shortcutBindings_);
         }
-        if(auto* Action=findChild<QAction*>("epubEdit")){const QSignalBlocker Block(Action);Action->setChecked(true);}
+        if(auto* Action=Part<QAction>("epubEdit")){const QSignalBlocker Block(Action);Action->setChecked(true);}
         // Normalize native activation before hiding a focused foreign reader.
         // Otherwise Windows can select another child as the active window.
         const auto Root=GetAncestor(reinterpret_cast<HWND>(window()->winId()),GA_ROOT);
@@ -1313,6 +1492,7 @@ namespace hc::document
         // Actions are created before the workspace applies its palette. Refresh
         // normal/off glyphs too; a Light icon otherwise disappears on Dark.
         for(auto* Action:findChildren<QAction*>())ToolbarIcons::refreshAction(Action);
+        if(auto* Bar=PrimaryToolbar();Bar && Bar->parentWidget()!=this){for(auto* Action:Bar->findChildren<QAction*>())ToolbarIcons::refreshAction(Action);FitPreviewToolbar();}
         if (text_) {
             // Text preferences own the final font. Applying the product mono font
             // first performs an unnecessary layout (and an alias scan if absent).
@@ -1382,7 +1562,8 @@ namespace hc::document
             Pick("indent",text_->useTabs()?tr("탭 %1").arg(text_->tabWidth()):tr("공백 %1").arg(text_->tabWidth()),false);
             if(!text_->isReadOnly())Add("insert",Backend->Send(SCI_GETOVERTYPE)?tr("덮어쓰기"):tr("삽입"),false);
         } else if(pdf_) {
-            Pick("page",tr("쪽 %1 / %2").arg(pdf_->currentPage()+1).arg(pdf_->totalPageCount()));
+            const int First=pdf_->currentPage()+1,Last=pdf_->LastVisiblePage()+1;
+            Pick("page",tr("쪽 %1 / %2").arg(Last>First?QStringLiteral("%1–%2").arg(First).arg(Last):QString::number(First)).arg(pdf_->totalPageCount()));
             if(pdf_->totalSearchResultCount()>0)Add("search",tr("찾기 %1 / %2").arg(pdf_->currentSearchResultIndex()).arg(pdf_->totalSearchResultCount()));
             const auto Fit=pdf_->zoomMode();
             const auto FitText=Fit==QPDFView::FitWidth?tr("너비 맞춤"):Fit==QPDFView::FitHeight?tr("높이 맞춤"):Fit==QPDFView::FitPage?tr("쪽 맞춤"):QString{};
@@ -1392,7 +1573,9 @@ namespace hc::document
             Pick("pdfLayout",Layouts.value(int(pdf_->viewMode()))+(pdf_->viewMode()==QPDFView::TwoPageSpread?(pdf_->spreadReadingDirection()==QPDFView::RightToLeft?tr(" · 우 → 좌"):tr(" · 좌 → 우")):QString{}),false);
             Pick("rotation",tr("회전 %1°").arg(pdf_->viewRotation()),false);
             const auto PageSize=pdf_->CurrentPageSize();
-            if(PageSize.isValid())Add("pageSize",QString("%1 × %2 mm").arg(PageSize.width()*25.4/72,0,'f',1).arg(PageSize.height()*25.4/72,0,'f',1),false);
+            // 포인트로 적힌 A4 는 209.9 mm 가 된다. 정수에 가까우면 정수로 적는다.
+            const auto Length=[](double Points){const double Value=Points*25.4/72;return QString::number(Value,'f',qAbs(Value-qRound(Value))<.15?0:1);};
+            if(PageSize.isValid())Add("pageSize",tr("%1 × %2 mm").arg(Length(PageSize.width()),Length(PageSize.height())),false);
             Add("format","PDF",false);
         } else if(reading_&&!reading_->isHidden()) {
             const auto State=reading_->State();const bool Webtoon=State["mode"].toInt()==ImageReadingView::Webtoon;
@@ -1440,6 +1623,10 @@ namespace hc::document
         else if(epub_) {
             // Prototype: 1장 / 5장 (picker) · 장내 2 / 7화면 · 책 약 3 % · 장 제목 … 읽기 방식 · 단 (picker) · 글자 (picker) · EPUB.
             const auto State=currentEpub()->ViewState(); const auto Profile=State["profile"].toObject();
+            // 빠른 보기는 장 제목과 진행률만 앞에 둔다. 화면 수와 글자 크기는 읽기 설정에 있다.
+            const bool Brief=property("hc.quickPreview").toBool() && !State["chapterTitle"].toString().isEmpty() && State.contains("progress") && !State["readerBusy"].toBool();
+            if(Brief)Pick("chapter",QStringLiteral("%1 · %2 %").arg(State["chapterTitle"].toString()).arg(qRound(State["progress"].toDouble()*100)),true,false,{},tr("%1장 / %2장").arg(State["chapterIndex"].toInt()+1).arg(State["chapterCount"].toInt()));
+            else {
             if(State["chapterCount"].toInt()>0)Pick("chapter",tr("%1장 / %2장").arg(State["chapterIndex"].toInt()+1).arg(State["chapterCount"].toInt()));
             QString Where;
             if(State["readerBusy"].toBool())Where=tr("쪽 계산 중…");
@@ -1448,9 +1635,10 @@ namespace hc::document
             if(State.contains("progress"))Where+=(Where.isEmpty()?QString():QStringLiteral(" · "))+tr("책 약 %1 %").arg(qRound(State["progress"].toDouble()*100));
             Add("position",Where,true,{},tr("장내 화면은 현재 글꼴 · 창 크기 · 단 수 기준이고, 책 진행률은 장 위치로 추정합니다."));
             Add("chapterTitle",State["chapterTitle"].toString(),false);
+            }
             const QStringList Columns{tr("자동 단"),tr("1단"),tr("2단")};
             Pick("epubLayout",(Profile["layout"]=="paginated"?tr("가로 페이지"):tr("세로 스크롤"))+QStringLiteral(" · ")+Columns.value(Profile["columns"].toInt()),true,true,Profile["layout"]=="paginated"?tr("가로"):tr("세로"));
-            if(Profile["size"].toDouble()>0)Pick("font",tr("글자 %1 px").arg(Profile["size"].toDouble()),false);
+            if(!Brief && Profile["size"].toDouble()>0)Pick("font",tr("글자 %1 px").arg(Profile["size"].toDouble()),false);
             Add("format","EPUB",false);
             if(!State["readerMessage"].toString().isEmpty())Add("readerMessage",tr("⚠ 읽기 오류"),true,{},State["readerMessage"].toString());
         } else if(hwp_) Add("format",viewId_.toUpper());
@@ -1554,7 +1742,7 @@ namespace hc::document
         auto Error=[](const char* Code){return QJsonObject{{"error",Code}};};
         if(epub_) {
             if(Action=="epub.edit.begin")return editEpub(Request["locator"].toString(),Request["chapter"].toInt(-1))?QJsonObject{{"accepted",true}}:Error("epub-edit-unavailable");
-            if(Action=="epub.edit.source-visible" && epubEditor_){if(auto* Edit=findChild<QAction*>("epubEdit"))Edit->setChecked(Request["visible"].toBool(true));return {{"accepted",true}};}
+            if(Action=="epub.edit.source-visible" && epubEditor_){if(auto* Edit=Part<QAction>("epubEdit"))Edit->setChecked(Request["visible"].toBool(true));return {{"accepted",true}};}
             if(Action.startsWith("epub.edit."))return !IsEpubEditing()?Error("epub-reader-mode"):epubEditor_?epubEditor_->Execute(Request):Error("epub-edit-not-open");
             if(Action.startsWith("epub.reader."))return currentEpub()->ReaderAction(Action.mid(12),Request["value"])
                 ? QJsonObject{{"accepted",true}} : Error("epub-reader-not-ready");
@@ -1755,6 +1943,7 @@ namespace hc::document {void DocumentViewPane::Cancel(){if(canvas_)canvas_->Canc
 
 namespace hc::document {
 DocumentViewPane::~DocumentViewPane(){
+    ReturnToolbar();
     delete canvas_; canvas_ = nullptr;
     if(reading_)reading_->Cancel();
     if(image_)image_->CancelWork();

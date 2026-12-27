@@ -1217,6 +1217,7 @@ CRegistryView* CmpPanel::ShowRegistryView()
 
 void CmpPanel::applySystemTitle( int Index )
 {
+    const auto Notify = qScopeGuard( [ this ] { emit sigTitleChanged(); } );
     if (const auto* Detail = qobject_cast<const CRegistryDetailView*>(GetFocusView(Index))) {
         const auto Title = tr("레지스트리 상세");
         const auto Tip = Detail->Location() ? Detail->Location()->Path() : Title;
@@ -1236,7 +1237,10 @@ void CmpPanel::applySystemTitle( int Index )
         return;
     }
     if (const auto* Registry = RegistryView(Index)) {
-        if (ui.tabWidget->tabText(Index) != tr("레지스트리")) ui.tabWidget->setTabText(Index, tr("레지스트리"));
+        // 탭은 지금 키의 이름이다. 뿌리에서는 도구 이름을 쓴다.
+        const auto Key = Registry->KeyName();
+        const auto Title = Key.isEmpty() ? tr("레지스트리") : Key;
+        if (ui.tabWidget->tabText(Index) != Title) ui.tabWidget->setTabText(Index, Title);
         if (ui.tabWidget->tabToolTip(Index) != Registry->PathText()) ui.tabWidget->setTabToolTip(Index, Registry->PathText());
         return;
     }
@@ -1651,8 +1655,10 @@ CRegistryDetailView* CmpPanel::OpenRegistryDetailView(int TabIndex, CRegistryVie
 void CmpPanel::ShowLocationMenu()
 {
     emit sig_NotifyPanelActivated();
-    if( drive_ && drive_->menu() )
-        drive_->showMenu();
+    if( !drive_ || !drive_->menu() ) return;
+    // 레지스트리와 환경 변수에는 드라이브 단추가 없다. 탭 줄 아래에서 연다.
+    if( drive_->isVisible() ) drive_->showMenu();
+    else drive_->menu()->popup( tabs_->mapToGlobal( QPoint( tabs_->layout()->contentsMargins().left(), tabs_->height() ) ) );
 }
 
 // 다른 PC의 이름은 Windows처럼 대소문자를 가리지 않고, SSH 서버의 이름은 가린다.
@@ -2204,7 +2210,7 @@ void CmpPanel::setActivePanel(bool Active)
 
 void CmpPanel::updateActiveAppearance()
 {
-    if (tabs_) tabs_->setPaneActive(activePanel_);
+    if (tabs_) tabs_->setPaneActive(activePanel_ || alone_);
     if (path_) path_->SetPaneActive(activePanel_);
     syncRecycle();
 }
@@ -2441,6 +2447,10 @@ void CmpPanel::SetPaused(bool On)
     if (auto* Model = State ? static_cast<CFSModel*>(State->Model) : nullptr)
         Model->SetWatchEnabled(!On, On && Model->UsesDetailedDirectoryWatch());
 }
+void CmpPanel::SetAlone(bool On)
+{
+    if (std::exchange(alone_, On) != On) updateActiveAppearance();
+}
 void CmpPanel::SetBare(bool On)
 {
     if (std::exchange(bare_, On) == On) return;
@@ -2448,7 +2458,7 @@ void CmpPanel::SetBare(bool On)
     syncPanelChrome();
 }
 // 미리 보기는 제 도구 줄에 파일 정보를 보인다. 목록의 상태 줄은 목록이 보일 때만 쓴다. 단독 모드의 상세 칸도 목록이 아니다.
-// 태그 상세는 이 줄에 저장 상태를 적으므로 남긴다.
+// 태그 상세가 온라인 자료의 출처를 알려야 할 때만 이 줄을 남긴다. 저장 상태는 상세 칸 아래쪽에 있다.
 void CmpPanel::syncStatusRow()
 {
     if (!status_) return;
@@ -2456,7 +2466,7 @@ void CmpPanel::syncStatusRow()
     const bool Preview = State && qobject_cast<const CQuickView*>(State->QuickView);
     const bool Job = jobRow_ && !jobRowOwner_.isEmpty();
     if (jobRow_) jobRow_->setVisible(Job && !Preview && !bare_);
-    status_->setVisible(!Job && !Preview && !bare_ && (!detailPane_ || TagDetail()));
+    status_->setVisible(!Job && !Preview && !bare_ && (!detailPane_ || TagDetail() && !TagDetail()->StatusHint().isEmpty()));
 }
 
 void CmpPanel::updateNavigationProgress()
@@ -3300,11 +3310,22 @@ void CmpPanel::syncPanelChrome()
     applySystemTitle(CurrentTabIndex());
     auto* Bar = tabs_->tabBar(); QSignalBlocker Blocker(Bar);
     // 탭의 위치 종류 아이콘(시안3) — 경로 글자만 보고 정한다(UI 스레드에서 볼륨을 조회하지 않는다).
-    // 프로세스 · 서비스 · 레지스트리 · 환경 변수 보기는 파일 위치가 아니라 아이콘을 두지 않는다.
+    // 시스템 도구는 도구 메뉴와 같은 그림을 쓴다. 아직 열지 않은 탭도 열었을 때와 같은 그림이다.
+    const auto ToolIcon = [this](int Index) {
+        const auto& State = *vecTabStates[Index];
+        if (qobject_cast<const CQuickView*>(State.QuickView)) return QString{};
+        const auto Pending = pendingSystemKind(Index);
+        const auto* System = qobject_cast<const CSystemView*>(State.SystemView);
+        const char* Id = Pending == "registry" || qobject_cast<const CRegistryView*>(State.SystemView) || qobject_cast<const CRegistryDetailView*>(State.QuickView) ? "hc.system.registry.open"
+            : Pending == "environment" || qobject_cast<const CEnvironmentView*>(State.SystemView) || qobject_cast<const CEnvironmentDetailView*>(State.QuickView) ? "hc.navigate.systemEnvironment"
+            : Pending == "services" || (System && System->ViewKind() == CSystemView::Kind::Services) ? "hc.system.services.open"
+            : Pending == "processes" || System ? "hc.system.processes.open" : nullptr;
+        return Id ? hc::ui::MenuIconKey(QString::fromLatin1(Id)) : QString{};
+    };
     const auto TabGlyph = [this](int Index) {
         const auto& State = *vecTabStates[Index];
         if (const auto* Quick = qobject_cast<const CQuickView*>(State.QuickView); Quick && !Quick->Title().isEmpty())
-            return Quick->IsModified() ? fm::style::Glyph::File : fm::style::Glyph::Eye;
+            return Quick->IsModified() || Quick->IsDocument() ? fm::style::Glyph::File : fm::style::Glyph::Eye;
         if (Terminal(Index)) return fm::style::Glyph::Terminal;
         const auto Pending = pendingSystemKind(Index);
         if (State.tool_ || TagEditor(Index) || Pending == "tag") return fm::style::Glyph::Tag;
@@ -3339,7 +3360,8 @@ void CmpPanel::syncPanelChrome()
         if (Bar->tabText(Index) != TabText) Bar->setTabText(Index, TabText);
         if (Bar->tabToolTip(Index) != ui.tabWidget->tabToolTip(Index)) Bar->setTabToolTip(Index, ui.tabWidget->tabToolTip(Index));
         if (Bar->tabData(Index) != vecTabStates[Index]->workspace_.id_) Bar->setTabData(Index, vecTabStates[Index]->workspace_.id_);
-        tabs_->setTabGlyph(Index, TabGlyph(Index));
+        if (const auto Icon = ToolIcon(Index); Icon.isEmpty()) tabs_->setTabGlyph(Index, TabGlyph(Index));
+        else tabs_->setTabMenuIcon(Index, Icon);
         syncRemoteTab(Index);
         vecTabStates[Index]->Index = Index;
     }
@@ -3351,11 +3373,16 @@ void CmpPanel::syncPanelChrome()
     tabs_->setVisible(!TagDetail() && !detailPane_ && !bare_);
     if (DetailShown)
         if (auto* Close = State->QuickView->findChild<QWidget*>(hc::ui::DetailCloseName)) Close->setVisible(detailPane_);
+    if (auto* Tags = TagDetail()) Tags->SetPane(detailPane_);
     syncStatusRow();
     syncPluginHeader();
     if (syncTerminal()) { emit sigNavigationStateChanged(); return; }
-    ui.frmHDR->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown);
-    path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown && (DetailShown || (!RegistryView() && !EnvironmentView())));
+    // 레지스트리와 환경 변수는 자기 주소 줄이 있고, 프로세스와 서비스는 옮겨 다닐 경로가 없다. 같은 말을 두 줄에 쓰지 않는다.
+    const bool OwnAddress = !DetailShown && (RegistryView() || EnvironmentView());
+    const bool NoPath = !DetailShown && HasSystemToolView() && !TagEditor();
+    drive_->setMenuIcon(!DetailShown && qobject_cast<const CSystemView*>(State ? State->SystemView : nullptr) ? ToolIcon(CurrentTabIndex()) : QString{});
+    ui.frmHDR->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown && !OwnAddress);
+    path_->parentWidget()->setVisible(!TagDetail() && !IsToolTab() && !detailPane_ && !PreviewShown && !OwnAddress && !NoPath);
     if (IsToolTab()) {
         path_->setFullPath(ui.tabWidget->tabText(CurrentTabIndex()), false); viewMode_->hide(); historyButton_->setEnabled(false);
         emit sigNavigationStateChanged();
@@ -3781,6 +3808,7 @@ void CmpPanel::processPanelStatusText()
         return;
     }
     if (const auto* Detail=TagDetail(); Detail && Detail->Source()) {
+        if (detailPane_) syncStatusRow();
         if (status_) { status_->setLeftText(Detail->Formats()); status_->setRightText(Detail->StatusHint().isEmpty() ? tr("원본 값은 원본 탭에서 확인하세요.") : Detail->StatusHint()); }
         return;
     }

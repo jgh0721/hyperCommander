@@ -1,6 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentDetailView.hpp"
-#include "detailClose.hpp"
+#include "detailParts.hpp"
 
 /// 모듈
 /// UIs
@@ -16,12 +16,10 @@
 /// 공통 라이브러리
 /// 외부 라이브러리
 #include <fmwidgets/Label.h>
-#include <fmwidgets/SegmentedControl.h>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/ScrollPanel.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <QStackedWidget>
 #include <QVBoxLayout>
 #include <QLocale>
 
@@ -31,22 +29,25 @@ using namespace hc::environment;
 CEnvironmentDetailView::CEnvironmentDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.environment.detail");
-    auto* Layout = new QVBoxLayout(this);
-    title_ = new fm::ui::Label(tr("환경 변수"), fm::ui::Label::Heading, this); Layout->addLayout(hc::ui::DetailTitleRow(title_, this));
+    title_ = hc::ui::NewDetailTitle(this); title_->setText(tr("환경 변수"));
+    useListBackground();
+    auto* Layout = hc::ui::DetailBody(new QVBoxLayout(this), title_, this);
     notice_ = new fm::ui::Label({}, fm::ui::Label::Help, this); notice_->setWordWrap(true); Layout->addWidget(notice_); notice_->hide();
-    tabs_ = new fm::ui::SegmentedControl({tr("설명"), tr("값"), tr("적용"), tr("출처")}, this); tabs_->setObjectName("hc.environment.detailTabs"); Layout->addWidget(tabs_);
-    pages_ = new QStackedWidget(this); Layout->addWidget(pages_, 1);
-    const auto LabelPage = [this](fm::ui::Label*& Label) {
-        auto* Scroll = new fm::ui::ScrollPanel(this); auto* Content = new QWidget; auto* Body = new QVBoxLayout(Content);
-        Label = new fm::ui::Label({}, fm::ui::Label::Body, Content); Label->setWordWrap(true); Label->setTextFormat(Qt::PlainText); Label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-        Body->addWidget(Label); Body->addStretch(); Scroll->setContentWidget(Content); pages_->addWidget(Scroll);
+    tabs_ = hc::ui::NewDetailTabs(this); tabs_->setObjectName("hc.environment.detailTabs"); Layout->addWidget(tabs_, 1);
+    const auto TextPage = [this](const QString& Title, QLabel*& Text, QFormLayout** Form = nullptr) {
+        auto* Scroll = new fm::ui::ScrollPanel(this); auto* Content = new QWidget; auto* Body = hc::ui::NewDetailPage(Content);
+        Text = hc::ui::NewDetailText(Content); Body->addWidget(Text);
+        if (Form) { *Form = hc::ui::NewDetailForm(); Body->addLayout(*Form); }
+        Body->addStretch(1); Scroll->setContentWidget(Content); tabs_->addTab(Scroll, Title);
     };
-    LabelPage(description_);
-    editor_ = new EnvironmentValueEditor(this); pages_->addWidget(editor_);
-    LabelPage(stages_); LabelPage(origin_);
-    auto* Follow = new fm::ui::Button(tr("원본 따라가기"), this); Follow->setObjectName("hc.environment.detailFollow"); Layout->addWidget(Follow);
+    TextPage(tr("설명"), description_, &facts_);
+    editor_ = new EnvironmentValueEditor(this); tabs_->addTab(editor_, tr("값"));
+    TextPage(tr("적용"), stages_); TextPage(tr("출처"), origin_);
+    auto* Actions = new QWidget(this); auto* Row = hc::ui::NewDetailActions(Actions); Layout->addWidget(Actions);
+    edit_ = hc::ui::AddDetailButton(Row, "hc.environment.detail.edit", tr("값 편집"), "F4");
+    connect(edit_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.systemEnvironment.edit"); });
+    auto* Follow = hc::ui::AddDetailButton(Row, "hc.environment.detailFollow", tr("원본 따라가기"));
     connect(Follow, &QPushButton::clicked, this, &CEnvironmentDetailView::FollowRequested);
-    connect(tabs_, &fm::ui::SegmentedControl::currentIndexChanged, pages_, &QStackedWidget::setCurrentIndex);
     connect(editor_, &EnvironmentValueEditor::SaveRequested, this, &CEnvironmentDetailView::SaveRequested);
     connect(editor_, &EnvironmentValueEditor::CancelRequested, this, &CEnvironmentDetailView::Update);
     connect(editor_, &EnvironmentValueEditor::ExpansionRequested, this, [this] { updateExpansion(); });
@@ -69,10 +70,11 @@ CEnvironmentView* CEnvironmentDetailView::Source() const { return source_; }
 void CEnvironmentDetailView::Update()
 {
     if (!source_ || !source_->Session()) return;
+    edit_->setEnabled(source_->CanExecuteCommand("hc.systemEnvironment.edit"));
     const auto* Row = source_->Current();
     if (!Row || !Row->value_) {
         if (busy_ || editor_->IsModified()) return;
-        description_->clear(); stages_->clear(); origin_->clear(); editor_->setEnabled(false); title_->setText(tr("환경 변수"));
+        description_->clear(); hc::ui::ClearDetailRows(facts_); stages_->clear(); origin_->clear(); editor_->setEnabled(false); title_->setText(tr("환경 변수"));
         if (source_->Scope() == EnvironmentViewScope::History) if (const auto Record = source_->CurrentHistory()) {
             title_->setText(tr("변경 기록"));
             description_->setText(tr("상태: %1\n적용된 단계: %2 / %3\n오류 코드: %4").arg(Record->state).arg(Record->completed).arg(Record->plan.steps.size()).arg(Record->error));
@@ -105,8 +107,11 @@ void CEnvironmentDetailView::Update()
         else if (Option.isObject()) Known.append(Option.toObject()["value"].toString());
     }
     editor_->SetValue(Value, !Writable, Row->masked_, Known, Description.metadata["environmentEditor"].toObject()["folder"].toBool());
-    description_->setText(Description ? Description.title + "\n\n" + Description.text + "\n\n" + Description.warnings.join('\n')
+    description_->setText(Description ? (Description.text.isEmpty() ? Description.title : Description.text)
         : tr("이 변수의 설명이 카탈로그에 없습니다. 사용하는 프로그램의 문서를 확인하세요."));
+    const auto Where = EnvironmentLocation(Value.scope_ == Scope::System ? Scope::System : Scope::User);
+    hc::ui::SetDetailRows(facts_, {{tr("형식"), Value.type_ == ValueType::ExpandString ? "REG_EXPAND_SZ" : "REG_SZ"}, {tr("지금 값"), Row->text_},
+        {tr("점검"), Row->check_}, {tr("비교"), Row->comparison_}, {tr("위치"), Writable ? Where.Path() : source_->PathText()}, {tr("주의"), Description.warnings.join('\n')}});
     const auto& Snapshot = source_->Session()->Snapshot();
     QStringList Names; for (const auto& [Name, Effective] : Snapshot.merged_.values_) Names.append(QString::fromStdWString(Name)); editor_->SetVariableNames(Names);
     QStringList Lines;
@@ -181,7 +186,7 @@ bool CEnvironmentDetailView::RequestClose()
     editor_->Discard(); return true;
 }
 void CEnvironmentDetailView::CloseView() { if (source_) disconnect(source_, nullptr, this, nullptr); source_.clear(); }
-void CEnvironmentDetailView::EnsureKeyboardFocusOnView() const { if (pages_->currentIndex() == 1) editor_->FocusEditor(); else pages_->currentWidget()->setFocus(); }
+void CEnvironmentDetailView::EnsureKeyboardFocusOnView() const { if (tabs_->currentIndex() == 1) editor_->FocusEditor(); else tabs_->currentWidget()->setFocus(); }
 void CEnvironmentDetailView::ShowData(bool Focus) { tabs_->setCurrentIndex(1); if (Focus) EnsureKeyboardFocusOnView(); }
 void CEnvironmentDetailView::ShowDescription() { tabs_->setCurrentIndex(0); }
 void CEnvironmentDetailView::SetBusy(bool Busy) { busy_ = Busy; editor_->SetBusy(Busy); }

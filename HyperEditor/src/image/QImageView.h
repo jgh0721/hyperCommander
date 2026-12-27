@@ -143,6 +143,9 @@ public:
     QMenu* CreateContextMenu(QWidget* Parent = nullptr);
     // Check state of the edit mode item in the canvas menu; the host owns the toggle itself.
     void SetEditModeChecked(bool Checked);
+    // The surround of an image in full screen, the same in light and dark themes.
+    static constexpr QRgb DarkSurround = 0xff14171c;
+    void SetDarkSurround(bool Dark);
 
 signals:
     void ArchiveImageStepRequested(int Direction);

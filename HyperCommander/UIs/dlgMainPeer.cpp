@@ -35,6 +35,7 @@ void QMainUI::initializePeerCommandLine()
     for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) {
         connect(Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncPeerCommandLine);
         connect(Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncWindowTitle);
+        connect(Panel, &CmpPanel::sigTitleChanged, this, &QMainUI::syncWindowTitle);
     }
     RemotePanel::Sessions::Shared().Observe(this, [this](const QString& Key) {
         const auto* Panel = retrieveSrcPanel();
@@ -56,7 +57,7 @@ void QMainUI::syncWindowTitle()
     const auto* Panel = retrieveSrcPanel();
     // 미리 보기가 창을 모두 쓰면 보는 파일이 제목이다.
     const auto Preview = solo_ ? solo_->PreviewTitle() : QString();
-    const auto Place = !Preview.isEmpty() ? Preview : Panel ? Panel->PlaceText() : QString();
+    const auto Place = !Preview.isEmpty() ? Preview : Panel ? Panel->TitleText() : QString();
     const auto Name = QCoreApplication::applicationName();
     setWindowTitle(Place.isEmpty() ? Name : Place + " — " + Name);
 }

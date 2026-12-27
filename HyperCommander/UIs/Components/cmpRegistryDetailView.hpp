@@ -9,8 +9,11 @@
 #include <QPointer>
 
 class CRegistryView;
+class QFormLayout;
+class QLabel;
 class QStackedWidget;
-namespace fm::ui { class Label; class SegmentedControl; class Button; }
+class QTabWidget;
+namespace fm::ui { class Label; class Button; }
 namespace hc::registry { class RegistryValueEditor; class RegistryPolicyEditor; class RegistryLinkPane; }
 class CRegistryDetailView final : public CViewT
 {
@@ -43,14 +46,19 @@ signals:
 private:
     QPointer<CRegistryView> source_;
     std::optional<hc::registry::RegistryLocation> location_;
-    fm::ui::Label* title_;
+    void showFacts(const QVector<QPair<QString, QString>>& Facts, const QVector<QPair<QString, QString>>& Key, const QString& KeyText = {});
+    void setSubtitle(const QString& Text);
+    QLabel* title_;
     fm::ui::Label* subtitle_;
     fm::ui::Label* notice_;
-    fm::ui::Label* description_;
+    QLabel* description_;
+    QFormLayout* facts_;
     hc::registry::RegistryLinkPane* links_;
-    fm::ui::Label* keyInfo_;
-    fm::ui::SegmentedControl* tabs_;
-    QStackedWidget* pages_;
+    QLabel* keyInfo_;
+    QFormLayout* keyFacts_;
+    QTabWidget* tabs_;
+    fm::ui::Button* edit_;
+    fm::ui::Button* export_;
     QStackedWidget* dataPages_;
     hc::registry::RegistryPolicyEditor* policyEditor_;
     hc::registry::RegistryValueEditor* editor_;

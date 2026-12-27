@@ -104,6 +104,14 @@ RegistryDescription BuiltinRegistryCatalog::Find(const RegistryLocation& Locatio
         if (Rank == Best) { Result.ambiguous = true; continue; }
         Best = Rank; Result = {}; Result.id = Entry["id"].toString(); Result.title = Text(Entry["titleKey"].toString());
         Result.text = Text(Entry["descriptionKey"].toString()); Result.category = Entry["category"].toString(); Result.metadata = Entry;
+        // 값마다 붙은 이름도 고른 언어로 바꿔 함께 준다.
+        QJsonArray Options;
+        for (const auto& Option : Entry["options"].toArray()) {
+            auto Item = Option.toObject(); if (Item.isEmpty()) { Options.append(Option); continue; }
+            if (Item.contains("labelKey")) Item["label"] = Text(Item["labelKey"].toString());
+            Options.append(Item);
+        }
+        if (!Options.isEmpty()) Result.metadata["options"] = Options;
         for (const auto& Warning : Entry["warnings"].toArray()) Result.warnings.append(Text(Warning.toString()));
         for (const auto& Url : Entry["sourceUrls"].toArray()) Result.sourceUrls.append(Url.toString());
     }

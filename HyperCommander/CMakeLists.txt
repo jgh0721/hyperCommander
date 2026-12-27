@@ -128,7 +128,9 @@ set(PROJECT_UI_SRC
         UIs/Components/cmpRegistryView.hpp
         UIs/Components/cmpRegistryDetailView.cpp
         UIs/Components/cmpRegistryDetailView.hpp
+        UIs/Components/choiceButton.hpp
         UIs/Components/detailClose.hpp
+        UIs/Components/detailParts.hpp
         UIs/Components/registryNameOverlay.cpp
         UIs/Components/registryNameOverlay.hpp
         UIs/Components/registryGridState.cpp

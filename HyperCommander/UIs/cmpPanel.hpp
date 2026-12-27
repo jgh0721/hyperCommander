@@ -119,6 +119,8 @@ public:
     QString                         CurrentPath() const;
     // 보고 있는 위치를 사람이 읽는 이름으로 돌려준다. 터미널 탭이면 셸의 폴더다.
     QString                         PlaceText() const;
+    // 창 제목에 쓰는 이름은 탭 글자와 같다. 원격 위치와 터미널은 어느 컴퓨터인지 알 수 있게 위치를 모두 적는다.
+    QString                         TitleText() const;
     QString                         SearchScopePath() const;
     // The status line shows a job of this panel. Owner is the job; only it can take the line back (Line == nullptr).
     void                            ShowJobProgress(const QString& Owner, const hc::jobs::JobProgressLine* Line, std::function<void()> Stop = {});
@@ -191,6 +193,8 @@ public:
     void                            SetDetailPane(bool On);
     // 전체 화면에서는 보이는 화면 말고 탭 줄, 위치 줄, 상태 줄을 모두 접는다.
     void                            SetBare(bool On);
+    // 창에 이 패널의 화면만 보인다. 키 입력이 덮인 목록에 있어도 탭은 활성으로 그린다.
+    void                            SetAlone(bool On);
     // 단독 모드에서 숨은 동안 폴더 변경 확인을 쉰다. 다시 보이면 그 사이의 변화를 반영한다.
     void                            SetPaused(bool On);
     // 두 패널의 자리를 바꿨다. 이름과, 어느 쪽 패널인지 적은 글만 새 자리에 맞춘다. 탭과 목록은 건드리지 않는다.
@@ -271,6 +275,8 @@ signals:
     void                            sigTerminalFolderRequested(const QString& Path);
     void                            sigTerminalToggle();
     void                            sigTerminalChanged();
+    // 탭 이름이 바뀌었을 수 있다. 표본마다 오므로 받는 쪽은 가벼워야 한다.
+    void                            sigTitleChanged();
     // 보이는 화면이 바뀌었다(탭 전환, 미리 보기·상세·도구 열고 닫기). 같은 화면이어도 여러 번 올 수 있다.
     void                            sigContentChanged();
 
@@ -421,7 +427,7 @@ private:
     void addRecycleLocations(QMenu* Menu);
     QHash<QString, QString>        recycleText_;
     bool                           restoringTabs_ = false;
-    bool                           detailPane_ = false, bare_ = false, paused_ = false, wideColumns_ = false;
+    bool                           detailPane_ = false, bare_ = false, alone_ = false, paused_ = false, wideColumns_ = false;
     void                           syncStatusRow();
     bool                           restoringSystem_ = false;   // 작업공간 복원 중에는 패널 활성화를 바꾸지 않는다
 };

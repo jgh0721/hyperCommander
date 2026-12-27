@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QPlainTextEdit>
 #include <QMap>
+#include <QElapsedTimer>
 #include <QPointer>
 #include <memory>
 #include <variant>
@@ -177,6 +178,17 @@ namespace hc::document
         void syncToolHosts();
         bool toolAvailable(const QString& Kind) const;
         void syncToolViews();
+        // 빠른 보기의 도구 창 자리. 개요와 파일에서 찾기는 왼쪽 띠에 접어 두고, 개요 · 진단을 켜면 넓을 때는
+        // 문서 옆과 아래에 고정한다. 도구 창을 쓰지 않는 문서에서는 띠도 없다.
+        void syncPreviewTools();
+        bool previewToolsWide() const;
+        // 빠른 보기에서 활성 문서의 도구 줄이 놓이는 전체 너비의 줄.
+        QWidget* previewRow_ = nullptr;
+        // 고정 단추로 붙인 도구 창은 너비와 상관없이 그대로 둔다.
+        QSet<QString> previewPinned_;
+        bool previewWide_ = false;
+        // 찾기 띠를 마지막으로 맞춘 배치: 0 도구 창 없음, 1 왼쪽 띠, 2 개요를 붙여 띠를 비움. 그 뒤에 사용자가 연 찾기는 닫지 않는다.
+        int previewStrip_ = -1;
         void showTool(const QString& Kind, bool Show, bool Front = false);
         bool showDocumentMenu(fm::dock::DockWidget* Dock, const QPoint& Global);
         void fillToolMenu(QMenu* Menu);
@@ -308,6 +320,9 @@ namespace hc::document
         void setHostFullscreen(bool Active, const QString& Key);
         std::optional<ImageFullscreen::Surface> fullscreenSurface();
         bool hostFullscreen_ = false;
+        // 미리 보기에 처음 들어가게 한 클릭. 누른 단추나 입력 칸이 그 클릭과 포커스를 지킨다.
+        QWidget* clickedInput() const;
+        QPointer<QWidget> clicked_; QElapsedTimer clickedAt_; quint64 clickedStamp_ = 0;
         QJsonObject hostRequest_;
         QMenu* outlineMenu_ = nullptr;
         void toggleEpubFullscreen();

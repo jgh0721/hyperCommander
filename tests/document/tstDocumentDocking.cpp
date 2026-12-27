@@ -26,6 +26,7 @@
 #include <QJsonDocument>
 #include <QFile>
 #include <QFileDialog>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLabel>
@@ -33,6 +34,8 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -797,6 +800,87 @@ private slots:
         QTRY_VERIFY(!Tabs.tool("explorer")); QVERIFY(!Quick.Explorer());
         auto* Menu = Quick.findChild<QMenu*>("documentToolMenu"); QVERIFY(Menu); emit Menu->aboutToShow();
         QVERIFY(!Menu->findChild<QAction*>("view.tool.explorer"));
+    }
+    // 빠른 보기: 도구 줄은 전체 너비를 쓰고, 개요와 찾기는 왼쪽 띠에 접혀 있다. 개요를 켜면 넓을 때만 문서 옆에 붙는다.
+    void quickPreviewToolPlacement()
+    {
+        using fm::dock::SideBarLocation;
+        Profile Settings;
+        // 미리보기를 그리는 도우미 없이도 열리도록 소스로 연다.
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Settings.root_.path()), R"({"schemaVersion":2,"documentViews":{"markdown":{"viewerMode":"source"}}})"));
+        QVERIFY(Put(Settings.Path("a.txt"), "alpha\r\n"));
+        QVERIFY(Put(Settings.Path("guide.md"), "# Title\n\n## Part\n\ntext\n"));
+        QVERIFY(QImage(40, 30, QImage::Format_RGB32).save(Settings.Path("a.png")));
+        {
+            QPdfWriter Writer(Settings.Path("paper.pdf"));
+            QPainter Painter(&Writer);
+            Painter.drawText(200, 400, "synthetic");
+            Writer.newPage();
+        }
+        DocumentWorkspaceWidget Quick(Settings.Path("recovery"), true);
+        Quick.setProperty("hc.quickPreview", true);
+        Quick.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&Quick));
+        Quick.resize(1300, 700);
+        test::DocumentTabs Tabs(&Quick);
+        const auto Open = [&](const QString& Name) {
+            const auto Id = Quick.Handle({{"action", "openHost"}, {"path", Settings.Path(Name)}})["documentId"].toString();
+            return QTest::qWaitFor([&] { return Ready(Quick, Id) && Active(Quick) == Id; }, 20000);
+        };
+        const auto Pane = [&] { return Tabs.currentWidget() ? Tabs.currentWidget()->findChild<DocumentViewPane*>() ? Tabs.currentWidget()->findChild<DocumentViewPane*>()
+            : qobject_cast<DocumentViewPane*>(Tabs.currentWidget()) : nullptr; };
+        const auto OnLeft = [&](const char* Kind) { auto* Dock = Tabs.tool(QString::fromLatin1(Kind)); return Dock && !Dock->isClosed() && Dock->autoHideSide() == SideBarLocation::Left; };
+        const auto FullWidth = [&] {
+            auto* Bar = Pane() ? Pane()->PrimaryToolbar() : nullptr;
+            const auto* Row = Bar ? Bar->parentWidget() : nullptr;
+            return Bar && Bar->isVisible() && Row->parentWidget() == &Quick && Row->x() == 0 && Row->width() == Quick.width() && Bar->width() > Quick.width() - 24;
+        };
+        const auto Toggle = [&] { return Pane()->Part<QAction>("markdown.toggleToc"); };
+        QVERIFY(Open("paper.pdf"));
+        QTRY_VERIFY(FullWidth());
+        QTRY_VERIFY(Tabs.tool("outline")->isClosed() && Tabs.tool("search")->isClosed());
+        // 쪽 목록 옆에 칠하지 않은 띠가 없다.
+        auto* Sidebar = Pane()->findChild<QWidget*>("pdfSidebar"); auto* Canvas = Pane()->findChild<QWidget*>("canvasScrollArea");
+        QVERIFY(Sidebar && Canvas && Sidebar->isVisible());
+        QTRY_VERIFY2(Canvas->x() - Sidebar->geometry().right() <= 6, qPrintable(QString("%1 %2").arg(Sidebar->geometry().right()).arg(Canvas->x())));
+        const auto Shot = Quick.grab().toImage();
+        const auto At = Canvas->mapTo(&Quick, QPoint(-1, Canvas->height() - 8)) * Quick.devicePixelRatioF();
+        QVERIFY2(Shot.pixelColor(At).lightness() > 100, qPrintable(Shot.pixelColor(At).name()));
+        QVERIFY(Open("a.txt"));
+        QTRY_VERIFY(OnLeft("outline") && OnLeft("search"));
+        QTRY_VERIFY(FullWidth());
+        QVERIFY(Tabs.tool("problems")->isClosed());
+
+        QVERIFY2(Open("guide.md"), QJsonDocument(Quick.Snapshot()["documents"].toArray()).toJson());
+        QTRY_VERIFY(FullWidth());
+        QVERIFY(Toggle());
+        if (!Toggle()->isChecked()) Toggle()->trigger();
+        auto* Outline = Tabs.tool("outline");
+        QTRY_VERIFY(!Outline->isAutoHidden() && !Outline->isClosed());
+        QTRY_VERIFY2(qAbs(Outline->dockArea()->width() - 260) < 12, qPrintable(QString::number(Outline->dockArea()->width())));
+        QVERIFY(Outline->mapTo(&Quick, QPoint()).x() < Pane()->mapTo(&Quick, QPoint()).x());
+        QTRY_VERIFY(Tabs.tool("search")->isClosed());
+        // 좁아지면 띠로 접고, 넓어지면 다시 붙인다.
+        Quick.resize(800, 700);
+        QTRY_VERIFY(OnLeft("outline") && OnLeft("search"));
+        QTRY_VERIFY(FullWidth());
+        Quick.resize(1300, 700);
+        QTRY_VERIFY(!Outline->isAutoHidden());
+        // 끄거나 창의 닫기를 누르면 띠로 돌아가고 단추도 꺼진다.
+        Toggle()->trigger();
+        QTRY_VERIFY(OnLeft("outline"));
+        Toggle()->trigger();
+        QTRY_VERIFY(!Outline->isAutoHidden() && !Outline->isClosed());
+        Outline->requestClose();
+        QTRY_VERIFY(OnLeft("outline"));
+        QVERIFY(!Toggle()->isChecked());
+        // 그림에는 도구 창이 없다. 텍스트로 돌아오면 띠도 돌아온다.
+        QVERIFY(Open("a.png"));
+        QTRY_VERIFY(Outline->isClosed() && Tabs.tool("search")->isClosed());
+        QVERIFY(Open("a.txt"));
+        QTRY_VERIFY(OnLeft("outline") && OnLeft("search"));
+        QTRY_VERIFY(FullWidth());
+        QTRY_VERIFY_WITH_TIMEOUT(Quick.RequestClose(), 20000);
     }
     void workspaceStateRoundTrip()
     {

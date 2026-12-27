@@ -124,6 +124,9 @@ private:
     bool markdownPending_ = false;
     bool loadFailureReported_ = false;
     bool preview_ = false, interacted_ = false;
+    // The first press reaches the viewer; the keyboard follows once the left button is up.
+    bool pressThrough(QPoint Screen, bool Right);
+    QTimer* pressed_ = nullptr;
     std::optional<hc::plugins::PluginViewerOptions> previewOptions_;
     std::uint64_t preparedSequence_ = 0;
     std::uint64_t archiveCloseSequence_ = 0;

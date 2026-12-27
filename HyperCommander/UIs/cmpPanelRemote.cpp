@@ -410,6 +410,14 @@ QString CmpPanel::PlaceText() const
     return At ? RemotePanel::Label(*At, ConnectionProfiles(), true) : RemotePanel::Readable(Path);
 }
 
+QString CmpPanel::TitleText() const
+{
+    const int Index = CurrentTabIndex();
+    const auto Name = Index >= 0 ? ui.tabWidget->tabText(Index) : QString();
+    if (!Name.isEmpty() && !Terminal() && (SystemView(Index) || RegistryView(Index) || EnvironmentView(Index) || !RemotePanel::IsRemote(CurrentPath()))) return Name;
+    return PlaceText();
+}
+
 void CmpPanel::syncRemoteTab(int Index)
 {
     auto* Bar = tabs_->tabBar();
