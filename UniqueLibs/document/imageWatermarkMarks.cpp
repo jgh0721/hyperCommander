@@ -751,6 +751,89 @@ namespace hc::document::watermark
             double Ratio() const { return norm_ > 0 ? dot_/norm_ : 0; }
         };
 
+        bool Sparse(const QImage& Holes)
+        {
+            QRect Box;
+            int Count = 0;
+            for (int Y = 0; Y < Holes.height(); ++Y) {
+                const auto* Row = Holes.constScanLine(Y);
+                for (int X = 0; X < Holes.width(); ++X) if (Row[X]) { Box |= QRect(X,Y,1,1); ++Count; }
+            }
+            return Count*10 < Box.width()*Box.height()*7;
+        }
+
+        // JPEG은 색을 밝기보다 거칠게 담아 잉크 색이 획 밖으로 서너 화소 번진다. 밝기는 원화의 것이므로
+        // 둘레의 색에서 잉크 쪽으로 치우친 만큼만 되돌린다.
+        void Unstain(const Match& F, const QImage& Page, MarkRepair& Result, std::stop_token Stop)
+        {
+            constexpr int Spread = 4, R = 8;
+            const auto Area = F.area_.adjusted(-Spread,-Spread,Spread,Spread).intersected(Page.rect());
+            const auto Source = Page.copy(Area).convertToFormat(QImage::Format_RGBA8888);
+            if (Source.isNull()) throw std::bad_alloc();
+            const int W = Area.width(), H = Area.height();
+            const auto Shift = F.area_.topLeft()-Area.topLeft();
+            auto Strokes = Plane(Area.size());
+            double Ink[3]{}, Weight = 0;
+            for (int Y = 0; Y < F.area_.height(); ++Y) {
+                const auto* P = F.pattern_.constScanLine(Y);
+                for (int X = 0; X < F.area_.width(); ++X) {
+                    if (F.hole_.constScanLine(Y)[X] && Strokes.rect().contains(QPoint(X,Y)+Shift))
+                        Strokes.scanLine(Y+Shift.y())[X+Shift.x()] = 255;
+                    for (int C = 0; C < 3; ++C) Ink[C] += double(P[4*X+C])*P[4*X+3];
+                    Weight += P[4*X+3];
+                }
+            }
+            if (Weight <= 0) return;
+            const auto Light = [](const auto& V) { return .299*V[0]+.587*V[1]+.114*V[2]; };
+            for (auto& V : Ink) V /= Weight;
+            const double Level = Light(Ink);
+            double Square = 0;
+            for (auto& V : Ink) { V -= Level; Square += V*V; }
+            if (Square < 100) return;
+            const auto Near = Expand(Strokes,Spread,Spread);
+            struct Sum { double tint_[3]{}; int count_ = 0; };
+            std::vector<Sum> Total((W+1)*(H+1));
+            for (int Y = 0; Y < H; ++Y) {
+                if (Stop.stop_requested()) return;
+                Sum Line;
+                for (int X = 0; X < W; ++X) {
+                    const auto* V = Source.constScanLine(Y)+4*X;
+                    if (!Near.constScanLine(Y)[X]) {
+                        const double L = Light(V);
+                        for (int C = 0; C < 3; ++C) Line.tint_[C] += V[C]-L;
+                        ++Line.count_;
+                    }
+                    auto& Out = Total[(Y+1)*(W+1)+X+1];
+                    const auto& Above = Total[Y*(W+1)+X+1];
+                    for (int C = 0; C < 3; ++C) Out.tint_[C] = Above.tint_[C]+Line.tint_[C];
+                    Out.count_ = Above.count_+Line.count_;
+                }
+            }
+            if (Result.image_.isNull()) Result.image_ = Page.copy();
+            if (Result.image_.isNull()) throw std::bad_alloc();
+            for (int Y = 0; Y < H; ++Y) {
+                if (Stop.stop_requested()) return;
+                for (int X = 0; X < W; ++X) {
+                    if (!Near.constScanLine(Y)[X] || Strokes.constScanLine(Y)[X]) continue;
+                    const int A = std::max(0,Y-R)*(W+1), B = std::min(H,Y+R+1)*(W+1), L = std::max(0,X-R), N = std::min(W,X+R+1);
+                    const int Seen = Total[B+N].count_-Total[A+N].count_-Total[B+L].count_+Total[A+L].count_;
+                    if (Seen < 8) continue;
+                    const QPoint Pos = Area.topLeft()+QPoint(X,Y);
+                    const auto Old = Result.image_.pixelColor(Pos);
+                    const int V[] = {Old.red(),Old.green(),Old.blue()};
+                    const double Gray = Light(V);
+                    double Lean = 0;
+                    for (int C = 0; C < 3; ++C) {
+                        const double Base = (Total[B+N].tint_[C]-Total[A+N].tint_[C]-Total[B+L].tint_[C]+Total[A+L].tint_[C])/Seen;
+                        Lean += (V[C]-Gray-Base)*Ink[C]/Square;
+                    }
+                    Lean = std::clamp(Lean,0.,1.);
+                    if (Lean <= 0) continue;
+                    Result.image_.setPixelColor(Pos,QColor(Byte(V[0]-Lean*Ink[0]),Byte(V[1]-Lean*Ink[1]),Byte(V[2]-Lean*Ink[2]),Old.alpha()));
+                }
+            }
+        }
+
         void Restore(const Match& F, const Mark& M, const QImage& Page, MarkRepair& Result, std::stop_token Stop)
         {
             auto& Item = Result.items_[F.index_];
@@ -763,9 +846,12 @@ namespace hc::document::watermark
                 auto Missing = F.hole_;
                 QRect Window;
                 const auto Gray = RepairWindow(Page,F.area_,RGB,Window);
-                if (!F.strong_) Halo(Gray,Window,F.pattern_,Level ? QRgb(Level) : qRgb(255,255,255),Area,Missing,Stop);
+                const bool Strokes = M.solid_ && Sparse(F.hole_);
+                if (!F.strong_ && !Strokes) Halo(Gray,Window,F.pattern_,Level ? QRgb(Level) : qRgb(255,255,255),Area,Missing,Stop);
                 if (Stop.stop_requested()) return;
-                const auto Contacts = TextContacts(Gray,Page.width(),Area.topLeft()-Window.topLeft(),Missing,Stop);
+                // 획만 메울 때는 밑의 글자가 거의 그대로 남으므로 보호하느라 표식을 남기지 않는다.
+                const auto Contacts = Strokes ? QImage() : TextContacts(Gray,Page.width(),Area.topLeft()-Window.topLeft(),Missing,Stop);
+                if (Strokes) Unstain(F,Page,Result,Stop);
                 const auto Keep = ProtectText(Missing,Contacts,Stop);
                 Item.area_ = Area;
                 Item.state_ = Keep.isNull() ? State::Covered : State::Text;
@@ -910,5 +996,141 @@ namespace hc::document::watermark
             Restore(F,Marks[F.index_],Page,Result,Stop);
         }
         return Stop.stop_requested() ? MarkRepair{} : Result;
+    } catch (...) { return {}; }
+
+    std::optional<MarkHole> FindPasted(const QImage& Page, QSize Original, const Mark& M, std::stop_token Stop)
+    try {
+        constexpr int Near = 45, Vivid = 60, Few = 400;
+        struct Probe { int x_, y_; QRgb ink_; };
+        if (!Valid(M) || !Fits(Page.size()) || Page.depth() < 8) return {};
+        if (Original.isEmpty()) Original = Page.size();
+        const double Base = Scale(Original,M.page_,M.scaling_)*Page.width()/Original.width();
+        const int W = M.pattern_.width(), H = M.pattern_.height();
+        std::array<int,256> Alpha{};
+        for (int Y = 0; Y < H; ++Y)
+            for (int X = 0; X < W; ++X) ++Alpha[M.pattern_.constScanLine(Y)[4*X+3]];
+        // 배운 불투명도는 옅은 판의 것이다. 가장 짙은 5% 를 꽉 찬 잉크로 본다.
+        int Top = 255;
+        for (int N = 0, All = W*H-Alpha[0]; Top > 1 && (N += Alpha[Top]) < All/20; --Top) {}
+        const auto Colour = [](const uchar* P) { return std::max({P[0],P[1],P[2]})-std::min({P[0],P[1],P[2]}); };
+        QImage Ink(M.pattern_.size(),QImage::Format_RGBA8888);
+        if (Ink.isNull()) return {};
+        std::vector<Probe> Inside, Outside;
+        for (int Y = 0; Y < H; ++Y) {
+            const auto* P = M.pattern_.constScanLine(Y);
+            auto* Q = Ink.scanLine(Y);
+            for (int X = 0; X < W; ++X, P += 4, Q += 4) {
+                std::copy_n(P,3,Q);
+                Q[3] = uchar(std::min(255,P[3]*255/Top));
+                if (Q[3] > 150 && Colour(P) > Vivid) Inside.push_back({X,Y,qRgb(P[0],P[1],P[2])});
+            }
+        }
+        if (int(Inside.size()) < Few) return {};
+        const auto Input = Page.convertToFormat(QImage::Format_RGB32);
+        if (Input.isNull()) return {};
+        // 흑백 장은 여기서 끝난다.
+        const auto Row = [](const QImage& I, int Y) { return reinterpret_cast<const QRgb*>(I.constScanLine(Y)); };
+        qint64 Bright = 0;
+        for (int Y = 0; Y < Input.height(); Y += 4)
+            for (int X = 0; X < Input.width(); X += 4) {
+                const auto C = Row(Input,Y)[X];
+                Bright += std::max({qRed(C),qGreen(C),qBlue(C)})-std::min({qRed(C),qGreen(C),qBlue(C)}) > Vivid/2;
+            }
+        if (Bright*16 < Few/2) return {};
+        const auto Solid = [&](int X, int Y) { return X >= 0 && Y >= 0 && X < W && Y < H && Ink.constScanLine(Y)[4*X+3] > 60; };
+        for (const auto& P : Inside)
+            for (const auto D : {QPoint(5,0),QPoint(-5,0),QPoint(0,5),QPoint(0,-5)})
+                if (!Solid(P.x_+D.x(),P.y_+D.y()) && !Solid(P.x_+D.x()*3/5,P.y_+D.y()*3/5)) Outside.push_back({P.x_+D.x(),P.y_+D.y(),P.ink_});
+        // 이웃한 화소는 거의 같은 말을 하므로 흩어서 조금만 견준다.
+        const auto Thin = [](std::vector<Probe>& List, size_t Most) {
+            for (size_t I = 0, N = List.size(); I < std::min(Most,N); ++I) std::swap(List[I],List[I+(I*7919+104729)%(N-I)]);
+            List.resize(std::min(Most,List.size()));
+        };
+        Thin(Inside,192);
+        Thin(Outside,192);
+        if (Outside.size() < 48) return {};
+        const auto Same = [](QRgb A, QRgb B) {
+            return std::abs(qRed(A)-qRed(B)) < Near && std::abs(qGreen(A)-qGreen(B)) < Near && std::abs(qBlue(A)-qBlue(B)) < Near;
+        };
+        // 불투명도를 낮게 배운 만큼 잉크는 실제보다 진하다. 흰 종이 위의 모습은 그대로 두고 불투명도를 바꾼 색
+        const auto Ease = [](QRgb C, double Rate) {
+            const auto Part = [Rate](int V) { return qRound(255-(255-V)/Rate); };
+            return qRgb(Part(qRed(C)),Part(qGreen(C)),Part(qBlue(C)));
+        };
+        struct Place { int hits_ = 0; double scale_ = 0, rate_ = 1; int x_ = 0, y_ = 0; };
+        const auto Hits = [&](const QImage& Where, const std::vector<Probe>& List, size_t From, size_t To, double S, int X, int Y) {
+            int N = 0;
+            for (size_t I = From; I < std::min(To,List.size()); ++I) {
+                const int U = X+qRound(List[I].x_*S), V = Y+qRound(List[I].y_*S);
+                if (U >= 0 && V >= 0 && U < Where.width() && V < Where.height()) N += Same(Row(Where,V)[U],List[I].ink_);
+            }
+            return N;
+        };
+        // 줄인 그림에서 후보를 찾고 원본에서 자리를 다듬는다.
+        const int Shrink = std::clamp(int(std::min(W,H)*Base/40),1,4);
+        const auto Small = Shrink == 1 ? Input : Input.scaled(Input.width()/Shrink,Input.height()/Shrink,Qt::IgnoreAspectRatio,Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_RGB32);
+        if (Small.isNull()) return {};
+        Place Best;
+        std::vector<Probe> Used;
+        for (const double Rate : {1.,1.15,1.3}) {
+            auto Inks = Inside;
+            for (auto& P : Inks) P.ink_ = Ease(P.ink_,Rate);
+            Place Rough;
+            for (double S = .7*Base; S < 1.42*Base; S *= 1.035) {
+                const double Z = S/Shrink;
+                for (int Y = 0; Y < Small.height()-int(H*Z); ++Y) {
+                    if (Stop.stop_requested()) return {};
+                    for (int X = 0; X < Small.width()-int(W*Z); ++X) {
+                        int N = Hits(Small,Inks,0,8,Z,X,Y);
+                        if (N < 3 || (N += Hits(Small,Inks,8,32,Z,X,Y)) < 11) continue;
+                        N += Hits(Small,Inks,32,Inks.size(),Z,X,Y);
+                        if (N > Rough.hits_) Rough = {N,S,Rate,X*Shrink,Y*Shrink};
+                    }
+                }
+            }
+            if (!Rough.hits_) continue;
+            const int Reach = Shrink+3;
+            for (const double F : {.97,.98,.99,1.,1.01,1.02,1.03})
+                for (int Y = -Reach; Y <= Reach; ++Y)
+                    for (int X = -Reach; X <= Reach; ++X)
+                        if (const int N = Hits(Input,Inks,0,Inks.size(),Rough.scale_*F,Rough.x_+X,Rough.y_+Y); N > Best.hits_)
+                            Best = {N,Rough.scale_*F,Rate,Rough.x_+X,Rough.y_+Y};
+        }
+        if (!Best.hits_) return {};
+        for (auto& P : Outside) P.ink_ = Ease(P.ink_,Best.rate_);
+        const double In = double(Best.hits_)/Inside.size();
+        const double Out = double(Hits(Input,Outside,0,Outside.size(),Best.scale_,Best.x_,Best.y_))/Outside.size();
+        if (In < .5 || Out > In/2) return {};
+        const int Edge = std::max(4,qRound(5*Best.scale_)), Reach = std::max(8,qRound(12*Best.scale_));
+        const QRect Spot(Best.x_,Best.y_,std::max(1,qRound(W*Best.scale_)),std::max(1,qRound(H*Best.scale_)));
+        const auto Area = Spot.adjusted(-Reach-Edge,-Reach-Edge,Reach+Edge,Reach+Edge).intersected(Input.rect());
+        const auto Shape = Ink.scaled(Spot.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_RGBA8888);
+        if (Shape.isNull()) return {};
+        // 함께 찍힌 글자가 빠지는 등 판이 조금씩 다르므로 색이 맞는 화소만 덮는다.
+        auto Found = Plane(Area.size());
+        std::vector<std::pair<QPoint,QRgb>> Now, Next;
+        const auto Shift = Spot.topLeft()-Area.topLeft();
+        const auto Seen = [&](QPoint P) { return Row(Input,P.y()+Area.y())[P.x()+Area.x()]; };
+        for (int Y = 0; Y < Shape.height(); ++Y)
+            for (int X = 0; X < Shape.width(); ++X) {
+                const auto P = QPoint(X,Y)+Shift;
+                const auto* Q = Shape.constScanLine(Y)+4*X;
+                if (Q[3] < 128 || !Found.rect().contains(P)) continue;
+                const auto C = Ease(qRgb(Q[0],Q[1],Q[2]),Best.rate_);
+                if (!Same(Seen(P),C)) continue;
+                Found.scanLine(P.y())[P.x()] = 255;
+                if (Colour(Q) > Vivid) Now.push_back({P,C});
+            }
+        // 배울 때 다른 글자에 가려 모르는 끝부분은 이어진 같은 색으로 넓힌다.
+        for (int Step = 0; Step < Reach && !Now.empty(); ++Step, Now.swap(Next), Next.clear())
+            for (const auto& [P,C] : Now)
+                for (const auto D : {QPoint(1,0),QPoint(-1,0),QPoint(0,1),QPoint(0,-1)}) {
+                    const auto Q = P+D;
+                    if (!Found.rect().contains(Q) || Found.constScanLine(Q.y())[Q.x()] || !Same(Seen(Q),C)) continue;
+                    Found.scanLine(Q.y())[Q.x()] = 255;
+                    Next.push_back({Q,C});
+                }
+        return MarkHole{Area,Expand(Found,Edge,Edge)};
     } catch (...) { return {}; }
 }

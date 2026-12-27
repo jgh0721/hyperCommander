@@ -95,7 +95,30 @@ namespace hc::document::watermark::detail
             return RepeatedBadge() || ((seed_ >= 300 || strength_ >= .7) && ratio_ >= .4);
         }
     };
+    // 한 묶음을 표식의 근거로 삼는 가장 적은 장수
+    constexpr int MinimumGroup = 5;
+    // 같은 자리에 같은 획이 있는 장끼리 묶는다. 많은 칸에서 되풀이되는 묶음부터 돌려준다.
+    QList<QList<int>> GroupPages(const QList<MarkTrace>& Traces, std::stop_token Stop);
+    // 한 묶음에서 아는 표식을 지운 뒤에도 남는 표식만 배운다. 책에 인쇄된 것으로 보이면 돌려주지 않는다.
+    QList<Mark> LearnGroup(const QList<MarkSample>& Samples, const QList<Mark>& Known, std::stop_token Stop);
+    using Colors = std::vector<std::array<float,3>>;
+    Colors Average(const Colors& Source, QSize Size, int R);
+    // Old 대신 New 로 지우면 그 자리가 얼마나 거칠어지는지. 음수면 New 가 낫다.
+    double Rougher(const Mark& Old, const Mark& New, const QList<MarkSample>& Samples, QRect Area, std::stop_token Stop);
+    // 두 표식이 흰 종이에 남기는 색이 같은지. 로고는 같아도 그 위의 글자가 옮겨 찍힌 판은 다른 표식이다.
+    bool Alike(const Mark& A, const Mark& B);
+    // 여러 장의 같은 자리에 있어 함께 배워진 칸 테두리를 걷어 낸다. 표식이라 할 것이 남지 않으면 false.
+    bool ClearRules(Mark& M);
+    // 표본에서 M 을 지우고 똑같이 남는 획만큼 M 을 고친다. 자리는 Probe 로 잡는다. 표본이 모자라면 고치지 않는다.
+    bool Refine(Mark& M, const Mark& Probe, const QList<MarkSample>& Samples, std::stop_token Stop);
+    // 여러 장의 같은 자리에서 찾은 내장 로고. 이 표본으로 다듬었으면 samples_ 가 1 보다 크다.
+    QList<Mark> AdoptSites(const QList<MarkSample>& Samples, std::stop_token Stop);
+    // 배운 표식에 내장 로고가 아닌 잉크가 얼마나 섞였는지
+    double Foreign(const Mark& Learned, const Mark& Site);
+    // 두 표식이 같은 자리에 찍히는지
+    bool SamePlace(const Mark& A, const Mark& B);
     QImage GrayImage(const QImage& Source);
+    QImage Reduce(const QImage& Gray, QSize Size, std::stop_token Stop);
     QSizeF Reference(const std::vector<Sample>& Book);
     QList<Seed> Detect(const std::vector<Sample>& Book, QSize Page, std::stop_token Stop);
     // 투과율 18% 미만에서는 잡음이 다섯 배 넘게 커진다.
@@ -104,7 +127,7 @@ namespace hc::document::watermark::detail
     QImage GrowHoles(const QImage& Missing,const QImage& Limit);
     QImage Expand(const QImage& Mask, int X, int Y);
     QRgb Median(const QImage& Image, const QImage& Exclude, double* Scatter = nullptr);
-    struct Fitted { QImage pattern_, mask_, signal_, inside_; };
+    struct Fitted { QImage pattern_, mask_, signal_, inside_; bool ink_ = false; };
     std::vector<int> Kinds(const std::vector<QImage>& Stack, const QImage& White, const QImage& Mask, std::stop_token Stop);
     std::vector<QImage> Ordinary(const std::vector<QImage>& Stack,QRect Inside,std::stop_token Stop);
     QImage Silhouette(const QImage& D, const QImage& Mask);
@@ -119,6 +142,7 @@ namespace hc::document::watermark::detail
         double score_ = 0;
         QImage pattern_, mask_, hole_;
         bool strong_ = false;
+        double tint_ = -1; // 색차가 견본과 닮은 정도. 색이 없는 표식이면 음수.
     };
     QList<Match> Locate(const QImage& Page, QSize Original, const QList<Mark>& Marks, std::stop_token Stop);
 }

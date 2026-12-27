@@ -17,13 +17,49 @@
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QLineF>
+#include <QSet>
 #include <QUuid>
+#include <numeric>
 
 namespace hc::document::watermark
 {
     using namespace detail;
+    bool detail::Alike(const Mark& A, const Mark& B)
+    {
+        if (A.page_ != B.page_) return true;
+        const auto Corner = [](const Mark& M) { return (M.center_-QRectF(M.pattern_.rect()).center()).toPoint(); };
+        const QRect Ra(Corner(A),A.pattern_.size()), Rb(Corner(B),B.pattern_.size());
+        const auto At = [](const Mark& M, QPoint P, int C) {
+            if (!M.pattern_.rect().contains(P)) return 0;
+            const auto* V = M.pattern_.constScanLine(P.y())+4*P.x();
+            return V[3]*(255-V[C])/255;
+        };
+        const auto All = Ra|Rb;
+        int Ink = 0, Different = 0;
+        for (int Y = All.top(); Y <= All.bottom(); ++Y) {
+            for (int X = All.left(); X <= All.right(); ++X) {
+                int Most = 0, Change = 0;
+                for (int C = 0; C < 3; ++C) {
+                    const int U = At(A,QPoint(X,Y)-Ra.topLeft(),C), V = At(B,QPoint(X,Y)-Rb.topLeft(),C);
+                    Most = std::max({Most,U,V});
+                    Change = std::max(Change,std::abs(U-V));
+                }
+                Ink += Most > 24;
+                Different += Change > 24;
+            }
+        }
+        return Different < 40 || Different*50 < Ink;
+    }
+
     namespace
     {
+        // 글줄의 끝 글자는 몇 장만 보면 다른 획보다 늦게 드러난다. 줄처럼 납작한 후보만 좌우로 넓게 살핀다.
+        // 둥근 로고까지 넓히면 옆의 원화를 끌어들인다.
+        int Reach(QRect Area, QSize Page)
+        {
+            return Area.width()*10 >= Area.height()*13 && Area.height()*20 < Page.height() ? 2*Area.height() : 0;
+        }
+
         int Nearest(QPointF P, QSize Size)
         {
             double Best = 3;
@@ -36,6 +72,80 @@ namespace hc::document::watermark
             return Index;
         }
 
+        // 흰 종이에 찍혔을 때 가장 짙은 획도 회색에 머무는가
+        bool Faint(const Mark& M)
+        {
+            int Histogram[256]{}, Count = 0;
+            for (int Y = 0; Y < M.pattern_.height(); ++Y) {
+                const auto *P = M.pattern_.constScanLine(Y), *Use = M.mask_.constScanLine(Y);
+                for (int X = 0; X < M.pattern_.width(); ++X, P += 4) {
+                    if (!Use[X] || !P[3]) continue;
+                    ++Histogram[P[3]*(255-(299*P[0]+587*P[1]+114*P[2])/1000)/255];
+                    ++Count;
+                }
+            }
+            int Level = 255, Mass = 0;
+            while (Level > 0 && (Mass += Histogram[Level])*20 < Count) --Level;
+            return Count > 0 && Level < 140;
+        }
+
+        // 곧게 이어진 가는 선. 글자의 획이나 줄 맞춘 글자는 이만큼 길거나 고르지 않다.
+        struct Rule { int at_, from_, to_; float level_; };
+        std::vector<Rule> rules(const std::vector<float>& Ink, int Width, int Height, bool Upright, double Unit)
+        {
+            const int Apart = std::max(3,qRound(5*Unit)), Gap = std::max(2,qRound(6*Unit));
+            const int Across = Upright ? Width : Height, Along = Upright ? Height : Width;
+            const auto Whole = std::min(60*Unit,std::max(40*Unit,.9*Along));
+            const auto At = [&](int A, int B) { return Ink[Upright ? size_t(B)*Width+A : size_t(A)*Width+B]; };
+            const auto Side = [&](int A, int B) { return std::max(At(std::max(0,A-Apart),B),At(std::min(Across-1,A+Apart),B)); };
+            std::vector<uchar> Ridge(Ink.size());
+            for (int A = 0; A < Across; ++A)
+                for (int B = 0; B < Along; ++B) Ridge[size_t(A)*Along+B] = At(A,B)-Side(A,B) > std::max(10.f,.35f*At(A,B));
+            // 한 화소쯤 기울거나 끊어진 선도 하나로 본다.
+            const auto Seen = [&](int A, int B) {
+                for (int I = std::max(0,A-1); I <= std::min(Across-1,A+1); ++I) if (Ridge[size_t(I)*Along+B]) return true;
+                return false;
+            };
+            std::vector<Rule> Result;
+            for (int A = 0; A < Across; ++A)
+                for (int B = 0; B < Along;) {
+                    if (!Seen(A,B)) { ++B; continue; }
+                    int End = B, Count = 0;
+                    for (int I = B; I < Along && I-End <= Gap; ++I) if (Seen(A,I)) { End = I; ++Count; }
+                    const int Long = End-B+1;
+                    if (Long >= Whole && Count >= .7*Long) {
+                        std::vector<float> Level, Order;
+                        double Beside = 0;
+                        for (int I = B; I <= End; ++I) {
+                            float Most = 0;
+                            for (int K = std::max(0,A-1); K <= std::min(Across-1,A+1); ++K) Most = std::max(Most,At(K,I));
+                            Level.push_back(Most);
+                            Beside += Side(A,I)/Long;
+                        }
+                        Order = Level;
+                        std::nth_element(Order.begin(),Order.begin()+Order.size()/2,Order.end());
+                        const float Middle = Order[Order.size()/2];
+                        const auto Even = std::count_if(Level.begin(),Level.end(),[&](float V) { return std::abs(V-Middle) <= .35f*Middle; });
+                        // 줄 맞춘 작은 글자는 몇 화소마다 짙기가 오르내린다. 끊어진 선은 그보다 길게 이어진다.
+                        int Turns = 0;
+                        for (int I = 1; I < Long; ++I) Turns += (Level[I] > .5f*Middle) != (Level[I-1] > .5f*Middle);
+                        if (Even*10 >= Long*4 && Turns*10*Unit <= Long && Beside < .6*Middle) {
+                            Result.push_back({A,B,End,Middle});
+                            // 같은 줄에 토막 난 나머지도 그 선이다.
+                            for (int I = 0; I < Along; ++I) {
+                                if ((I >= B && I <= End) || !Seen(A,I)) continue;
+                                int Tail = I;
+                                while (Tail+1 < Along && Seen(A,Tail+1)) ++Tail;
+                                if (Tail-I >= 3) Result.push_back({A,I,Tail,Middle});
+                                I = Tail;
+                            }
+                        }
+                    }
+                    B = End+1;
+                }
+            return Result;
+        }
+
         std::optional<Mark> Solve(const std::vector<QImage>& Stack, const Seed& Candidate, QSize Page,
             int Samples, std::stop_token Stop)
         {
@@ -43,7 +153,8 @@ namespace hc::document::watermark
             const int W = Size.width(), H = Size.height();
             const auto Inner = Candidate.bounds_.translated(-Candidate.area_.topLeft());
             const int MarginSize = 8; // 표본에서 빠진 바깥 획까지 회귀할 여유
-            const auto Support = Inner.adjusted(-MarginSize,-MarginSize,MarginSize,MarginSize).intersected(QRect({},Size));
+            const int Side = std::max(MarginSize,Reach(Inner,Page));
+            const auto Support = Inner.adjusted(-Side,-MarginSize,Side,MarginSize).intersected(QRect({},Size));
             const auto Normal = Ordinary(Stack,Support,Stop);
             const int N = int(Normal.size());
             if (N < 4) return {};
@@ -117,11 +228,24 @@ namespace hc::document::watermark
             if (!Valid(M)) return {};
             CacheBody(M,Body(M.pattern_,M.pattern_.text(QStringLiteral("paper")).toUInt(),M.mask_));
             // 2~3자리 쪽 번호는 같은 첫 숫자가 반복되어도 제안만 한다.
-            M.printed_ = Candidate.printed_ || (Margin && Position.width() < Page.width()/18 &&
+            // 책에 인쇄된 것은 검은 잉크다. 옅은 회색의 큰 그림은 몇 화소씩 흔들리거나 일부 장에만 있어도 덧찍은 로고다.
+            // 한쪽 면에만 되풀이되는 회색은 접힌 자국일 수 있어 그대로 둔다.
+            const bool Printed = Candidate.printed_ && !(Candidate.parity_ >= .5 && std::min(Position.width(),Position.height()) >= Page.width()/12 && Faint(M));
+            M.printed_ = Printed || (Margin && Position.width() < Page.width()/18 &&
                 Position.height() < Page.height()/25 && std::abs(Position.center().x()-Page.width()/2) < Page.width()/8);
             M.kind_ = Margin ? Mark::Kind::Margin : Solid*2 > Count ? Mark::Kind::Opaque : Mark::Kind::Translucent;
             M.pages_ = int(Stack.size());
             M.samples_ = Samples;
+            if (FitResult.ink_) {
+                // 불투명한 잉크 밑에는 되살릴 것이 없다. 번진 가장자리까지 획만 골라 채운다.
+                M.solid_ = true;
+                auto Strokes = Plane(M.pattern_.size());
+                for (int Y = 0; Y < Strokes.height(); ++Y)
+                    for (int X = 0; X < Strokes.width(); ++X)
+                        if (M.pattern_.constScanLine(Y)[4*X+3] > 30) Strokes.scanLine(Y)[X] = 255;
+                M.hole_ = Expand(Strokes,1,1);
+                CacheBody(M,M.hole_);
+            }
             if (!Valid(M)) return {};
             // 좌표가 우연히 같은 두 원형을 구별하면서 다시 배워도 같은 식별자가 나오게 한다.
             const QByteArray Data(reinterpret_cast<const char*>(M.pattern_.constBits()), M.pattern_.sizeInBytes());
@@ -197,7 +321,8 @@ namespace hc::document::watermark
                     return M.page_ == Page && C.area_.contains(M.center_.toPoint());
                 })) continue;
                 {
-                    const int Pad = std::max(32,std::clamp(qRound(Page.width()*24./1100)+9,14,85));
+                    int Pad = std::max(32,std::clamp(qRound(Page.width()*24./1100)+9,14,85));
+                    if (const int Side = Reach(C.area_,Page)) Pad = std::max(Pad,Side+24);
                     C.bounds_ = Widen(Book,C,Page,Stop);
                     C.area_ = C.bounds_;
                     C.area_ = C.area_.adjusted(-Pad,-Pad,Pad,Pad).intersected(QRect({},Page));
@@ -277,6 +402,21 @@ namespace hc::document::watermark
 
     namespace
     {
+        // 로고 M 을 덮는 더 넓은 표식 B 에서 로고 바깥의 가장 넓은 자리. B 가 M 을 덮지 않으면 빈 자리.
+        QRect Outside(const Mark& B, const Mark& M)
+        {
+            const auto Size = QSizeF(M.pattern_.size())*Scale(B.page_,M.page_,M.scaling_);
+            const auto Inner = QRectF(Map(M.center_,B.page_,M.page_,M.anchor_,M.scaling_)-QRectF(QPointF(),Size).center(),Size).toAlignedRect();
+            const QRect Whole((B.center_-QRectF(B.pattern_.rect()).center()).toPoint(),B.pattern_.size());
+            const auto Shared = Whole.intersected(Inner);
+            if (Shared.width()*Shared.height() < .8*Inner.width()*Inner.height()) return {};
+            QRect Best;
+            for (const auto& Side : {QRect(Whole.topLeft(),QPoint(Whole.right(),Shared.top()-1)),QRect(QPoint(Whole.left(),Shared.bottom()+1),Whole.bottomRight()),
+                     QRect(Whole.topLeft(),QPoint(Shared.left()-1,Whole.bottom())),QRect(QPoint(Shared.right()+1,Whole.top()),Whole.bottomRight())})
+                if (Side.isValid() && Side.width()*Side.height() > Best.width()*Best.height()) Best = Side;
+            return Best;
+        }
+
         // 장마다 크기가 조금씩 다른 불투명한 글자는 평균이 흐려져 농도가 낮게 배워진다.
         // 표본에 풀어 보고 획이 그대로 남으면 그 표식은 되살릴 수 없다. 옅은 표식은
         // 획이 조금 남더라도 밑그림을 되살린 쪽이 낫다.
@@ -310,9 +450,107 @@ namespace hc::document::watermark
         }
     }
 
-    QList<Mark> LearnMarks(const QList<MarkSample>& Samples, const QList<Mark>& Known, std::stop_token Stop)
+    namespace
+    {
+        std::vector<float> Darkness(const Mark& M)
+        {
+            const int W = M.pattern_.width(), H = M.pattern_.height();
+            std::vector<float> Ink(size_t(W)*H);
+            for (int Y = 0; Y < H; ++Y) {
+                const auto *P = M.pattern_.constScanLine(Y), *Use = M.mask_.constScanLine(Y);
+                for (int X = 0; X < W; ++X, P += 4)
+                    if (Use[X]) Ink[size_t(Y)*W+X] = P[3]*(255-(299*P[0]+587*P[1]+114*P[2])/1000.f)/255;
+            }
+            return Ink;
+        }
+
+        // 표식에서 선을 걷어 낸다. Least 보다 옅은 선은 둔다. 걷어 낸 선이 없으면 false.
+        bool Unruled(Mark& M, float Least)
+        {
+            const int W = M.pattern_.width(), H = M.pattern_.height();
+            const double Unit = std::max(.5,std::min(M.page_.width(),M.page_.height())/900.);
+            bool Found = false;
+            for (const bool Upright : {true,false}) {
+                auto Lines = rules(Darkness(M),W,H,Upright,Unit);
+                std::erase_if(Lines,[&](const Rule& L) { return L.level_ < Least; });
+                if (Lines.empty()) continue;
+                Found = true;
+                const int Half = std::max(1,qRound(2*Unit)), Across = Upright ? W : H, Along = Upright ? H : W;
+                std::vector<uchar> Line(size_t(Across)*Along);
+                for (const auto& L : Lines)
+                    for (int A = std::max(0,L.at_-Half); A <= std::min(Across-1,L.at_+Half); ++A)
+                        std::fill(Line.begin()+size_t(A)*Along+L.from_,Line.begin()+size_t(A)*Along+L.to_+1,uchar(1));
+                const auto Pixel = [&](int A, int B) { return Upright ? QPoint(A,B) : QPoint(B,A); };
+                // 선 밑의 로고는 선 양옆의 값을 이어 메운다.
+                for (int B = 0; B < Along; ++B)
+                    for (int A = 0; A < Across; ++A) {
+                        if (!Line[size_t(A)*Along+B]) continue;
+                        int End = A;
+                        while (End+1 < Across && Line[size_t(End+1)*Along+B]) ++End;
+                        std::array<std::array<double,4>,2> Ends{};
+                        std::array<bool,2> Used{}, Hole{};
+                        for (const int Side : {0,1}) {
+                            const int From = Side ? End+1 : A-1;
+                            if (From < 0 || From >= Across) continue;
+                            const auto At = Pixel(From,B);
+                            const auto* P = M.pattern_.constScanLine(At.y())+4*At.x();
+                            Used[Side] = M.mask_.constScanLine(At.y())[At.x()];
+                            Hole[Side] = M.hole_.constScanLine(At.y())[At.x()];
+                            for (int C = 0; C < 4 && Used[Side]; ++C) Ends[Side][C] = C == 3 ? P[3] : P[C]*P[3]/255.;
+                        }
+                        for (int I = A; I <= End; ++I) {
+                            const auto At = Pixel(I,B);
+                            const double K = double(I-A+1)/(End-A+2);
+                            auto* P = M.pattern_.scanLine(At.y())+4*At.x();
+                            const double Alpha = Ends[0][3]*(1-K)+Ends[1][3]*K;
+                            const bool Keep = Alpha >= .5 && (Used[0] || Used[1]);
+                            for (int C = 0; C < 3; ++C) P[C] = Keep ? Byte((Ends[0][C]*(1-K)+Ends[1][C]*K)*255/Alpha) : 0;
+                            P[3] = Keep ? Byte(Alpha) : 0;
+                            M.mask_.scanLine(At.y())[At.x()] = Keep ? 255 : 0;
+                            M.hole_.scanLine(At.y())[At.x()] = Keep && Hole[0] && Hole[1] ? 255 : 0;
+                        }
+                        A = End;
+                    }
+            }
+            return Found;
+        }
+    }
+
+    bool detail::ClearRules(Mark& M)
+    {
+        // 선과 그 언저리를 뺀 나머지. 종이 결이나 번진 그늘만 남으면 획이 있는 표식이 아니다.
+        auto Rest = M;
+        if (!Unruled(Rest,0)) return true;
+        const int W = M.pattern_.width(), H = M.pattern_.height();
+        const auto Ink = Darkness(Rest);
+        std::vector<float> Levels;
+        int Strokes = 0;
+        for (int Y = 0; Y+1 < H; ++Y)
+            for (int X = 0; X+1 < W; ++X) {
+                const float V = Ink[size_t(Y)*W+X];
+                if (V >= 10) Levels.push_back(V);
+                Strokes += std::max(std::abs(Ink[size_t(Y)*W+X+1]-V),std::abs(Ink[size_t(Y+1)*W+X]-V)) >= 10;
+            }
+        if (Strokes*25 < W*H || Levels.empty()) return false;
+        // 글자를 두른 테두리는 글자만큼 짙다. 로고보다 훨씬 짙은 선만 만화의 칸 테두리다.
+        const auto Dark = Levels.begin()+Levels.size()*9/10;
+        std::nth_element(Levels.begin(),Dark,Levels.end());
+        if (!Unruled(M,2*(*Dark))) return true;
+        const auto Paper = M.pattern_.text(QStringLiteral("paper"));
+        CacheBody(M,M.solid_ ? M.hole_ : Body(M.pattern_,Paper.isEmpty() ? qRgb(255,255,255) : Paper.toUInt(),M.mask_));
+        return true;
+    }
+
+    QList<Mark> LearnMarks(const QList<MarkSample>& Samples, const QList<Mark>& Before, std::stop_token Stop)
     try {
         QList<Mark> Result;
+        // 이 표본에 찍힌 내장 로고도 전에 배운 표식처럼 견준다.
+        const auto Sites = Samples.size() >= 4 ? AdoptSites(Samples,Stop) : QList<Mark>{};
+        auto Known = Before;
+        for (const auto& Site : Sites) {
+            Known.removeIf([&](const Mark& M) { return M.id_ == Site.id_; });
+            Known.append(Site);
+        }
         for (bool Spread : {false,true}) {
             std::vector<Sample> Book;
             QList<const MarkSample*> Eligible;
@@ -359,8 +597,19 @@ namespace hc::document::watermark
                 LearnBook(Group,Result,Stop);
             }
         }
+        QList<Mark> Clear;
+        for (auto M : std::as_const(Result)) if (M.printed_ || ClearRules(M)) Clear.append(M);
+        Result = std::move(Clear);
         for (auto& M : Result) {
-            if (!Unsolved(M,Samples,Stop)) continue;
+            if (Stop.stop_requested()) return {};
+            if (!M.solid_ && !M.printed_) {
+                auto Better = M;
+                const QRect Area((M.center_-QRectF(M.pattern_.rect()).center()).toPoint(),M.pattern_.size());
+                QList<MarkSample> Same;
+                for (const auto& S : Samples.mid(0,24)) if (S.image_.size() == M.page_) Same.append(S);
+                if (Refine(Better,M,Samples,Stop) && ClearRules(Better) && Rougher(M,Better,Same,Area,Stop) < -.02) M = Better;
+            }
+            if (M.solid_ || !Unsolved(M,Samples,Stop)) continue;
             M.solid_ = true;
             // 글줄은 일부 글자만 배워졌을 수 있다. 줄 전체를 한 덩어리로 채워야 나머지가 본문 글자로 보호되지 않는다.
             QRect Box;
@@ -385,17 +634,59 @@ namespace hc::document::watermark
                     }
                 }
             }
-            for (int I = 0; I < Hits.size(); ++I) {
-                if (Hits[I] < 2) continue;
+            // 같은 자리에 글자만 옮겨 찍은 판이 둘일 수 있다. 가장 많이 맞은 판이 이름을 잇고, 다른 판은 따로 남긴다.
+            std::vector<int> Order(Hits.size());
+            std::iota(Order.begin(),Order.end(),0);
+            std::stable_sort(Order.begin(),Order.end(),[&](int A,int B) { return Hits[A] > Hits[B]; });
+            QSet<QString> Named;
+            for (const int I : Order) {
+                if (Hits[I] < 2) break;
                 auto M = Adjusted[I];
                 M.pages_ = Hits[I];
                 M.samples_ = int(std::min<qsizetype>(24,Samples.size()));
-                const auto It = std::find_if(Result.begin(), Result.end(), [&](const Mark& B) {
-                    return QLineF(B.center_,Map(M.center_,B.page_,M.page_,M.anchor_,M.scaling_)).length() <
-                        std::max(8.,B.pattern_.width()*.2);
-                });
-                if (It != Result.end()) It->id_ = M.id_;
-                else if (Result.size() < 6) Result.append(M);
+                // 종이가 회색이거나 여러 장에 같은 그림이 있으면 로고에 원화가 섞여 배워진다. 깨끗한 내장 로고로 바꾼다.
+                if (const auto Site = std::find_if(Sites.cbegin(),Sites.cend(),[&](const Mark& S) { return S.id_ == M.id_; }); Site != Sites.cend()) {
+                    const bool Refined = Site->samples_ > 1;
+                    bool Wider = false;
+                    Result.removeIf([&](const Mark& B) {
+                        if (Named.contains(B.id_)) return false;
+                        const auto Rest = Outside(B,M);
+                        if (!SamePlace(B,M) && Rest.isEmpty()) return false;
+                        if (!Refined) return SamePlace(B,M) && Foreign(B,M) > .25;
+                        // 로고에 다른 글자가 겹쳐 찍힌 책도 있다. 배운 표식이 로고 바깥도 거의 모든 장에서 지우면 그것을 쓴다.
+                        int Pages = 0, Cleaner = 0;
+                        if (Rest.width()*Rest.height() > .3*M.pattern_.width()*M.pattern_.height())
+                            for (const auto& S : Samples.mid(0,24)) {
+                                if (S.image_.size() != B.page_ || Stop.stop_requested()) continue;
+                                ++Pages;
+                                if (Rougher(M,B,{S},Rest,Stop) < -.02) ++Cleaner;
+                            }
+                        const bool Keep = Pages >= 4 && Cleaner*5 >= Pages*4;
+                        Wider |= Keep;
+                        return !Keep;
+                    });
+                    if (Wider) continue;
+                }
+                const auto It = std::find_if(Result.begin(), Result.end(), [&](const Mark& B) { return SamePlace(B,M); });
+                if (It != Result.end() && !Named.contains(It->id_)) {
+                    // 판이 섞인 표본에서 새로 배운 것보다 전에 배운 판이 장마다 더 잘 맞으면 그것을 계속 쓴다.
+                    // 같은 판이면 전에 더 넓은 표본에서 배운 것을 지금의 표본이 뚜렷이 나을 때만 바꾼다.
+                    int Old = 0, Fresh = 0;
+                    if (Alike(*It,M)) {
+                        const QRect Area((It->center_-QRectF(It->pattern_.rect()).center()).toPoint(),It->pattern_.size());
+                        QList<MarkSample> Same;
+                        for (const auto& S : Samples.mid(0,24)) if (S.image_.size() == It->page_) Same.append(S);
+                        Old = !M.printed_ && !It->printed_ && M.solid_ == It->solid_ && !Same.isEmpty() &&
+                            Rougher(M,*It,Same,Area,Stop) > -.05;
+                    } else
+                        for (const auto& S : Samples.mid(0,24))
+                            for (const auto& Best : RecognizeMarks(S,{*It,M},Stop)) ++(Best.id_ == M.id_ ? Old : Fresh);
+                    if (Old > Fresh) *It = M;
+                    else It->id_ = M.id_;
+                }
+                else if (Result.size() < 6 && (It == Result.end() || !Alike(*It,M))) Result.append(M);
+                else continue;
+                Named.insert(M.id_);
             }
         }
         return Stop.stop_requested() ? QList<Mark>{} : Result;

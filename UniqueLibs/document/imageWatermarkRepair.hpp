@@ -40,6 +40,7 @@ namespace hc::document::watermark
         bool scan_ = false;       // 정한 패턴이 없어도 찾는다.
         bool suggest_ = true;     // 사용자가 확인할 후보도 찾는다. 저장할 때는 쓸 곳이 없다.
         bool filling_ = false;    // 되살리지 못한 곳을 뒤이어 AI 로 채운다.
+        bool studied_ = false;    // 책이나 화의 표식을 모두 배웠다. 가까운 몇 장에서 어림한 로고로는 고치지 않는다.
         int policy_ = 0, strength_ = 90;
         Pattern rule_, scoped_, previous_; // 이 장 · 이번 화에 정한 패턴과, 이 화에서 앞서 찾은 로고
         QList<Pattern> profiles_;
@@ -47,6 +48,7 @@ namespace hc::document::watermark
         SourceSizes sizes_;
         QList<Mark> known_;
         QSet<QString> enabled_;   // known_ 가운데 고칠 표식
+        QSet<QString> refused_;   // 사용자가 끈 표식. 배우지 않은 내장 로고도 이 이름으로 끈다.
         // 사용자가 켜고 끈 것을 따르고, 고른 적이 없으면 인쇄된 표식만 남긴다.
         void Use(const QList<Mark>& Marks, const QHash<QString, bool>& Choices);
     };
@@ -81,7 +83,10 @@ namespace hc::document
             QSet<int> excluded_;
             QList<watermark::Mark> marks_;
             QHash<QString, bool> choices_;
+            bool whole_ = false;  // 책 전체를 읽을 수 있어 표식을 끝까지 배운다.
             bool learn_ = false;  // 이 책의 표식을 아직 다 배우지 않았다.
+            bool survey_ = false; // 몇 장에만 찍힌 표식을 찾으려고 책 전체를 훑은 적이 없다.
+            QHash<int, QStringList> lessons_; // 화마다 배우는 책에서 이미 배운 화의 첫 쪽과 그 표식
         };
         struct Page { QImage image_; QString error_, warning_; bool animated_ = false; };
         ImageWatermarkCleaner(std::shared_ptr<ImageBook> Book, Rules Values);
@@ -93,14 +98,18 @@ namespace hc::document
         std::optional<watermark::RepairTask> Gather(int Index, const Page& Source, bool Filling, std::stop_token Stop);
         watermark::RepairOutcome Repair(int Index, watermark::RepairTask Task, std::stop_token Stop);
         static int Chapter(const QList<int>& Starts, int Index);
+        // 이보다 짧은 책은 다 배워도 되풀이되는지 알기 어려워, 가까운 장끼리 견주는 기존 방식을 함께 쓴다.
+        static constexpr int StudyPages = 12;
     private:
         Page read(int Index, std::stop_token Stop);
+        QList<watermark::Mark> marks(int Index, std::stop_token Stop);
         const std::shared_ptr<ImageBook> book_;
-        const QList<int> starts_;
+        const QList<int> starts_, lessons_;
         const int count_;
         std::mutex reading_; // rules_ 와 cache_. 압축 파일은 어차피 한 번에 하나씩 읽는다.
         Rules rules_;
         std::map<int, Page> cache_;
+        std::map<int, QList<watermark::Mark>> learned_; // 화마다 따로 배운 표식. 다른 화의 판과 섞지 않는다.
         std::mutex stampMutex_;
         QHash<int, watermark::Pattern> stamps_;
     };

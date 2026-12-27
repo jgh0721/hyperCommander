@@ -57,6 +57,13 @@ class ImageWatermarkController final : public QObject
         QList<QRect> filled_;
     };
     void learn();
+    void survey();
+    void study();
+    void stopLearning();
+    bool studied(int First) const;
+    void renew(int First);
+    bool surveyedBefore() const;
+    bool adopt(const QList<Mark> &Found, bool Keep);
     void rememberUnrecognized(int Page);
     void readMarks();
     void saveMarks();
@@ -109,6 +116,15 @@ class ImageWatermarkController final : public QObject
     std::stop_source stop_, learningStop_, pageStop_;
     int workingPage_ = -1, learnedCount_ = 0;
     bool learning_ = false, independent_ = false, marksOk_ = true, showFills_ = false;
+    // 책 전체를 읽을 수 있는지, 이 책을 훑었는지, 훑는 중인지
+    bool whole_ = false, surveyed_ = false, surveying_ = false;
+    static constexpr int SurveyVersion = 2; // 훑는 방식이 바뀌면 올려 다시 훑게 한다.
+    // 여러 화를 묶은 책은 읽는 화와 그다음 화를 따로 배운다. 배우는 단위의 첫 쪽들, 배운 단위의 표식, 지금 배우는 단위
+    QList<int> lessons_;
+    QHash<int, QStringList> learned_;
+    int lesson_ = -1;
+    QSet<int> stale_; // 표식을 새로 배워 다시 고칠 쪽. 끝날 때까지는 전에 고친 그림을 보인다.
+    QJsonArray surveys_;
     QString marksPath_;
     QJsonObject markStore_;
     QHash<QString, QJsonObject> encoded_;

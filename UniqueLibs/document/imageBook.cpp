@@ -10,6 +10,7 @@
 #include "imageResolution.hpp"
 #include "imagePerformance.hpp"
 #include "imageZipRecovery.hpp"
+#include "comicCache.hpp"
 #include "pluginHost/imageArchiveTransport.hpp"
 #include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QJsonDocument>
@@ -875,68 +876,187 @@ bool CanSampleMarks(const ImageBook& Book)
         !storage::native::NetworkLocation({storage::LocatorKind::Local, Book.path_.toStdString()});
 }
 
-QList<watermark::MarkSample> ReadMarkSamples(const std::shared_ptr<ImageBook>& Book, std::stop_token Stop)
+bool CanSurveyMarks(const ImageBook& Book)
 {
-    QList<watermark::MarkSample> Samples;
-    if (!Book || Book->pages_.size() < 4 || !CanSampleMarks(*Book)) return Samples;
-    storage::OperationContext Context;
-    Context.stopToken_ = Stop;
-    Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    qint64 Budget = 96 * 1024 * 1024, Memory = 256 * 1024 * 1024;
-    const int Count = qMin(16, int(Book->pages_.size()));
-    for (int I = 0; I < Count && Budget > 0; ++I) {
-        if (Book->private_ || YieldToReader(*Book, Context)) break;
-        const int Index = int(I * (Book->pages_.size() - 1) / (Count - 1));
-        const auto& Page = Book->pages_.at(Index);
-        if (Page.entry_.encrypted_ || Page.recoveredMethod_ >= 0 || Page.subpage_) continue;
-        QByteArray Bytes;
-        if (Book->archive_) {
-            // 독자의 순차 읽기 위치와 암호 대화상자를 건드리지 않는다.
-            if (!Book->Unchanged() || Page.entry_.size_ > quint64(Budget)) continue;
-            auto Stream = Book->archive_->OpenReadSession(Book->path_.toUtf8().toStdString(), {Page.ordinal_}, Context);
-            if (!Stream.HasValue()) continue;
-            bool Complete = false;
-            while (Budget > 0 && !YieldToReader(*Book, Context)) {
-                const auto Limit = int(qMin<qint64>(65536, Budget));
-                auto Chunk = Stream.Value()->Read(Page.ordinal_, Limit, Context);
-                if (!Chunk.HasValue()) break;
-                const auto& Data = Chunk.Value().bytes_;
-                if (Data.size() > size_t(Limit)) return Samples;
-                Budget -= Data.size();
-                Bytes.append(reinterpret_cast<const char*>(Data.data()), qsizetype(Data.size()));
-                if (Chunk.Value().eof_) { Complete = true; break; }
-                if (Data.empty()) break;
-            }
-            if (!Complete) continue;
-        } else {
-            QFile File(Page.file_);
-            if (!File.open(QIODevice::ReadOnly) || File.size() > Budget || Revision(Page.file_) != Page.sourceRevision_) continue;
-            while (Budget > 0 && !File.atEnd() && !YieldToReader(*Book, Context)) {
-                auto Part = File.read(qMin<qint64>(65536, Budget));
-                if (Part.isEmpty()) break;
-                Budget -= Part.size();
-                Bytes += Part;
-            }
-            if (!File.atEnd() || File.error() != QFileDevice::NoError) continue;
-        }
-        if (Bytes.isEmpty() || YieldToReader(*Book, Context)) continue;
-        if (Bytes.startsWith(QByteArrayView("\xff\xd8", 2)) && !HasCompleteJpeg(Bytes)) continue;
+    if (CanSampleMarks(Book)) return true;
+    return Book.remote_ && !Book.private_ && !Book.frontBytes_ && Book.archive_ &&
+        QStringList{"zip", "cbz"}.contains(QFileInfo(Book.path_).suffix().toLower()) &&
+        ComicCacheLimit() > std::uint64_t(qMax<qint64>(0, QFileInfo(Book.path_).size()));
+}
+
+namespace
+{
+// 독자의 순차 읽기 위치와 암호 대화상자를 건드리지 않고 정한 장을 차례로 읽는다.
+class PageSampler
+{
+public:
+    PageSampler(std::shared_ptr<ImageBook> Book, QList<int> Pages, qint64 Budget, storage::OperationContext Context)
+        : book_(std::move(Book)), pages_(std::move(Pages)), budget_(Budget), context_(std::move(Context))
+    {
+        context_.contentCache_ = book_->CachePolicy();
+    }
+    bool Finished() const { return next_ >= pages_.size() || budget_ <= 0 || book_->private_ || context_.stopToken_.stop_requested(); }
+    void Extend(std::chrono::seconds Time) { context_.deadline_ = std::chrono::steady_clock::now() + Time; }
+    std::optional<watermark::MarkSample> Read()
+    {
+        const int At = next_++, Index = pages_.at(At);
+        const auto& Page = book_->pages_.at(Index);
+        if (YieldToReader(*book_, context_) || Page.entry_.encrypted_ || Page.recoveredMethod_ >= 0 || Page.subpage_) return {};
+        auto Bytes = book_->archive_ ? member(At, Page) : file(Page);
+        if (Bytes.isEmpty() || YieldToReader(*book_, context_)) return {};
+        if (Bytes.startsWith(QByteArrayView("\xff\xd8", 2)) && !HasCompleteJpeg(Bytes)) return {};
         QBuffer Buffer(&Bytes);
         Buffer.open(QIODevice::ReadOnly);
         QImageReader Reader(&Buffer);
         Reader.setAutoTransform(true);
         const auto Size = Reader.effectiveSize();
         if (!Size.isValid() || qint64(Size.width()) * Size.height() > 24000000 ||
-            (Reader.supportsAnimation() && Reader.imageCount() != 1)) continue;
+            (Reader.supportsAnimation() && Reader.imageCount() != 1)) return {};
         // 큰 장 하나로 나머지 표본의 자리가 모자라지 않게 한다.
         if (qint64(Size.width()) * Size.height() > 4000000)
             Reader.setScaledSize(Size.scaled(1500, 2000, Qt::KeepAspectRatio));
         auto Image = Reader.read();
-        if (Image.isNull() || Image.sizeInBytes() > Memory || Context.Check({"image-book"})) continue;
-        Memory -= Image.sizeInBytes();
-        Samples.append({Index, std::move(Image), Size});
+        if (Image.isNull() || context_.Check({"image-book"})) return {};
+        return watermark::MarkSample{Index, std::move(Image), Size};
+    }
+
+private:
+    QByteArray member(int At, const ImagePage& Page)
+    {
+        if (!book_->Unchanged() || Page.entry_.size_ > quint64(budget_)) { session_.reset(); return {}; }
+        if (!session_ || At > last_) {
+            // 장마다 압축을 다시 열지 않도록 이어지는 장을 묶는다.
+            std::vector<std::uint32_t> Ordinals{Page.ordinal_};
+            last_ = At;
+            for (int I = At + 1; I < pages_.size() && Ordinals.size() < 128; ++I) {
+                const auto& Next = book_->pages_.at(pages_.at(I));
+                if (Next.entry_.encrypted_ || Next.ordinal_ <= Ordinals.back()) break;
+                Ordinals.push_back(Next.ordinal_);
+                last_ = I;
+            }
+            auto Opened = book_->archive_->OpenReadSession(book_->path_.toUtf8().toStdString(), std::move(Ordinals), context_);
+            session_.reset();
+            if (!Opened.HasValue()) return {};
+            session_ = std::move(Opened.Value());
+        }
+        QByteArray Bytes;
+        while (budget_ > 0 && !YieldToReader(*book_, context_)) {
+            const auto Limit = int(qMin<qint64>(65536, budget_));
+            auto Chunk = session_->Read(Page.ordinal_, Limit, context_);
+            if (!Chunk.HasValue()) break;
+            const auto& Data = Chunk.Value().bytes_;
+            if (Data.size() > size_t(Limit)) { budget_ = 0; break; }
+            budget_ -= Data.size();
+            Bytes.append(reinterpret_cast<const char*>(Data.data()), qsizetype(Data.size()));
+            if (Chunk.Value().eof_) return Bytes;
+            if (Data.empty()) break;
+        }
+        session_.reset();
+        return {};
+    }
+    QByteArray file(const ImagePage& Page)
+    {
+        QFile File(Page.file_);
+        if (!File.open(QIODevice::ReadOnly) || File.size() > budget_ || Revision(Page.file_) != Page.sourceRevision_) return {};
+        QByteArray Bytes;
+        while (budget_ > 0 && !File.atEnd() && !YieldToReader(*book_, context_)) {
+            const auto Part = File.read(qMin<qint64>(65536, budget_));
+            if (Part.isEmpty()) break;
+            budget_ -= Part.size();
+            Bytes += Part;
+        }
+        return File.atEnd() && File.error() == QFileDevice::NoError ? Bytes : QByteArray();
+    }
+
+    std::shared_ptr<ImageBook> book_;
+    QList<int> pages_;
+    int next_ = 0, last_ = -1;
+    qint64 budget_;
+    storage::OperationContext context_;
+    std::unique_ptr<plugins::IArchiveReadSession> session_;
+};
+
+QList<watermark::MarkSample> SpreadSamples(const std::shared_ptr<ImageBook>& Book, const QList<int>& From, int Most,
+                                           std::stop_token Stop)
+{
+    QList<watermark::MarkSample> Samples;
+    const int Count = qMin(Most, int(From.size()));
+    if (Count < 2) return Samples;
+    QList<int> Pages;
+    for (int I = 0; I < Count; ++I) Pages.append(From.at(int(I * (From.size() - 1) / (Count - 1))));
+    storage::OperationContext Context;
+    Context.stopToken_ = Stop;
+    Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    qint64 Memory = 256 * 1024 * 1024;
+    for (PageSampler Reader(Book, std::move(Pages), 96 * 1024 * 1024, Context); !Reader.Finished();) {
+        auto Sample = Reader.Read();
+        if (!Sample || Sample->image_.sizeInBytes() > Memory) continue;
+        Memory -= Sample->image_.sizeInBytes();
+        Samples.append(std::move(*Sample));
     }
     return Samples;
+}
+}
+
+QList<watermark::MarkSample> ReadMarkSamples(const std::shared_ptr<ImageBook>& Book, std::stop_token Stop)
+{
+    if (!Book || Book->pages_.size() < 4 || !CanSurveyMarks(*Book)) return {};
+    QList<int> Pages(Book->pages_.size());
+    std::iota(Pages.begin(), Pages.end(), 0);
+    return SpreadSamples(Book, Pages, 16, Stop);
+}
+
+MarkSurvey SurveyMarks(const std::shared_ptr<ImageBook>& Book, const QList<watermark::Mark>& Known, std::stop_token Stop)
+{
+    MarkSurvey Result;
+    if (!Book || !CanSurveyMarks(*Book)) return Result;
+    // 아주 긴 합본은 앞쪽 600장만 본다. 드문 표식도 그 안에서 여러 번 되풀이된다.
+    QList<int> Pages(qMin<qsizetype>(600, Book->pages_.size()));
+    std::iota(Pages.begin(), Pages.end(), 0);
+    storage::OperationContext Context;
+    Context.stopToken_ = Stop;
+    QList<watermark::MarkTrace> Traces;
+    size_t Memory = 0;
+    PageSampler Reader(Book, std::move(Pages), qint64(1024) * 1024 * 1024, Context);
+    while (!Reader.Finished() && Memory < 128 * 1024 * 1024) {
+        Reader.Extend(std::chrono::seconds(20));
+        const auto Page = Reader.Read();
+        if (!Page) continue;
+        Traces.append(watermark::TracePage(*Page, Stop));
+        Memory += Traces.back().codes_.size();
+    }
+    Result.marks_ = watermark::LearnRare(Traces, Known, [&](const QList<int>& From, int Most) { return SpreadSamples(Book, From, Most, Stop); }, Stop);
+    Result.complete_ = !Book->private_ && !Stop.stop_requested();
+    return Result;
+}
+
+QList<int> MarkChapters(const ImageBook& Book)
+{
+    // 되풀이되는지 알 수 있을 만큼은 모은다. 짧은 화는 뒤의 화와 함께 배운다.
+    constexpr int Least = 12;
+    if (!CanSurveyMarks(Book)) return {};
+    QList<int> Starts;
+    for (const int Start : Book.chapterStarts_)
+        if (Starts.isEmpty()) Starts.append(0);
+        else if (Start - Starts.last() >= Least && Book.pages_.size() - Start >= Least) Starts.append(Start);
+    return Starts.size() > 1 ? Starts : QList<int>{};
+}
+
+MarkSurvey SurveyChapter(const std::shared_ptr<ImageBook>& Book, int First, const QList<watermark::Mark>& Known, std::stop_token Stop)
+{
+    MarkSurvey Result;
+    if (!Book) return Result;
+    const auto Starts = MarkChapters(*Book);
+    const auto At = Starts.indexOf(First);
+    if (At < 0) return Result;
+    const int End = At + 1 < Starts.size() ? Starts.at(At + 1) : int(Book->pages_.size());
+    QList<int> Pages(qMin(600, End - First));
+    std::iota(Pages.begin(), Pages.end(), First);
+    auto Found = watermark::LearnChapter(Pages, Known, [&](const QList<int>& From, int Most) { return SpreadSamples(Book, From, Most, Stop); }, Stop);
+    Result.marks_ = std::move(Found.marks_);
+    Result.origins_ = std::move(Found.origins_);
+    Result.complete_ = !Book->private_ && !Stop.stop_requested();
+    return Result;
 }
 
 ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context)

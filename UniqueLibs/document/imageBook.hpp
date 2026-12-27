@@ -85,6 +85,20 @@ storage::Result<ImagePageContent> ReadImagePage(const std::shared_ptr<ImageBook>
                                                 std::function<void(QSize)> Metadata = {}, QSize DisplayBounds = {});
 ImageReadingAnalysis CachedImageBookAnalysis(const ImageBook& Book, const QJsonObject& Cached);
 bool CanSampleMarks(const ImageBook& Book);
+// Whether every page may be read once behind the reader. An archive on a server needs room for its copy.
+bool CanSurveyMarks(const ImageBook& Book);
+struct MarkSurvey
+{
+    QList<watermark::Mark> marks_;
+    QHash<QString, QString> origins_; // see watermark::ChapterMarks
+    bool complete_ = false;
+};
+// Reads the whole book and learns the marks which only some of its pages carry.
+MarkSurvey SurveyMarks(const std::shared_ptr<ImageBook>& Book, const QList<watermark::Mark>& Known, std::stop_token Stop);
+// The first page of each run of chapters whose marks are learned together. Empty when the book is learned as a whole.
+QList<int> MarkChapters(const ImageBook& Book);
+// Reads the run which starts at the page First and learns its marks.
+MarkSurvey SurveyChapter(const std::shared_ptr<ImageBook>& Book, int First, const QList<watermark::Mark>& Known, std::stop_token Stop);
 QList<watermark::MarkSample> ReadMarkSamples(const std::shared_ptr<ImageBook>& Book, std::stop_token Stop);
 ImageReadingAnalysis InspectImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});
 void AnalyzeImageBook(const std::shared_ptr<ImageBook>& Book, storage::OperationContext Context = {});

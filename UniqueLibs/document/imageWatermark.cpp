@@ -23,9 +23,13 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QSaveFile>
+#include <QtMath>
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
+#include <mutex>
+#include <vector>
 
 #ifdef DECLARE_CMNLIBSV2_NAMESPACE
 DECLARE_CMNLIBSV2_NAMESPACE
@@ -299,13 +303,6 @@ QImage ToonInk(int Layout)
     return Masks[Layout];
 }
 
-QRect ToonArea(const ToonStrip &Strip, QSize Size)
-{
-    const double Scale = Size.width() / 700.;
-    return QRectF(Strip.left_ * Scale, Size.height() - Strip.bottomOffset_ * Scale,
-                  Strip.width_ * Scale, Strip.height_ * Scale).toRect();
-}
-
 // Compare local contrast at strokes in four different parts of the lettering.
 // Clipping keeps a few black borders from dominating the score on a busy page.
 int ToonScore(const QImage &Page, const QRect &Area, const QImage &Mask)
@@ -352,21 +349,238 @@ struct ToonMatch
     int score_ = 0;
 };
 
-ToonMatch LocateToon(const QImage &Page)
+// 견본을 소수 픽셀 자리와 크기로 놓은 모습. 한 픽셀만 어긋나도 지운 글자 둘레에 돋을새김 같은 윤곽이 남고,
+// 여러 번 나눠 늘리면 획이 흐려져 옅은 테두리가 남으므로 한 번에 옮긴다.
+ToonMatch PlaceToon(int Layout, QPointF At, double Scale)
+{
+    const auto Ink = ToonInk(Layout);
+    const QSize Size(qRound(Ink.width() * Scale), qRound(Ink.height() * Scale));
+    ToonMatch Out{QRect(At.toPoint(), Size), QImage(Size, QImage::Format_Grayscale8)};
+    if (Ink.isNull() || Out.ink_.isNull())
+        return {};
+    struct Tap { int from_; std::vector<float> weights_; };
+    const auto Taps = [Scale](int Count, int Limit, double Shift) {
+        std::vector<Tap> Result(Count);
+        // 줄일 때는 건너뛰는 화소가 없도록 폭을 넓힌다.
+        const double Rate = qMin(1., Scale), Radius = 2 / Rate;
+        for (int I = 0; I < Count; ++I)
+        {
+            const double Center = (I + .5 + Shift) / Scale - .5;
+            const int From = qMax(0, qCeil(Center - Radius)), To = qMin(Limit - 1, qFloor(Center + Radius));
+            auto &Item = Result[I];
+            Item.from_ = qMin(From, Limit - 1);
+            double Sum = 0;
+            for (int N = Item.from_; N <= To || Item.weights_.empty(); ++N)
+            {
+                const double X = qAbs(N - Center) * Rate;
+                const double V = X < 1 ? (1.5 * X - 2.5) * X * X + 1 : X < 2 ? ((2.5 - .5 * X) * X - 4) * X + 2 : 0;
+                Item.weights_.push_back(float(V));
+                Sum += V;
+            }
+            for (auto &V : Item.weights_)
+                V = Sum > .01 ? float(V / Sum) : 1.f / Item.weights_.size();
+        }
+        return Result;
+    };
+    const auto Across = Taps(Size.width(), Ink.width(), Out.area_.left() - At.x());
+    const auto Down = Taps(Size.height(), Ink.height(), Out.area_.top() - At.y());
+    std::vector<float> Rows(size_t(Size.width()) * Ink.height());
+    for (int Y = 0; Y < Ink.height(); ++Y)
+        for (int X = 0; X < Size.width(); ++X)
+        {
+            float Sum = 0;
+            for (size_t N = 0; N < Across[X].weights_.size(); ++N)
+                Sum += Across[X].weights_[N] * Ink.constScanLine(Y)[Across[X].from_ + N];
+            Rows[size_t(Y) * Size.width() + X] = Sum;
+        }
+    for (int Y = 0; Y < Size.height(); ++Y)
+        for (int X = 0; X < Size.width(); ++X)
+        {
+            float Sum = 0;
+            for (size_t N = 0; N < Down[Y].weights_.size(); ++N)
+                Sum += Down[Y].weights_[N] * Rows[(Down[Y].from_ + N) * Size.width() + X];
+            Out.ink_.scanLine(Y)[X] = uchar(qBound(0, qRound(Sum), 77));
+        }
+    return Out;
+}
+
+// 자리를 어림할 때 쓰는, 견본마다 크기를 조금씩 바꾼 굵은 윤곽. 한 책의 쪽은 폭이 거의 같으므로 만든 것을 다시 쓴다.
+struct ToonGuide
+{
+    struct Edge { int x_, y_, sign_; };
+    int layout_;
+    double size_;
+    QSize extent_;
+    std::vector<Edge> edges_;
+};
+std::shared_ptr<const std::vector<ToonGuide>> ToonGuides(int Width, int Step)
+{
+    static std::mutex Mutex;
+    static QHash<int, std::shared_ptr<const std::vector<ToonGuide>>> Known;
+    {
+        std::lock_guard Lock(Mutex);
+        if (const auto Found = Known.value(Width))
+            return Found;
+    }
+    auto Result = std::make_shared<std::vector<ToonGuide>>();
+    for (int I = 0; I < int(std::size(ToonStrips)); ++I)
+        for (const double Size : {.985, .9925, 1., 1.0075, 1.015})
+        {
+            const auto Ink = PlaceToon(I, {}, Width / 700. * Size).ink_;
+            std::vector<ToonGuide::Edge> Edges;
+            for (int Y = Step; Y < Ink.height() - Step; ++Y)
+            {
+                const auto *Row = Ink.constScanLine(Y), *Above = Ink.constScanLine(Y - Step), *Below = Ink.constScanLine(Y + Step);
+                for (int X = Step; X < Ink.width() - Step; ++X)
+                    if (const int E = 4 * Row[X] - Row[X - Step] - Row[X + Step] - Above[X] - Below[X]; qAbs(E) >= 88)
+                        Edges.push_back({X, Y, E > 0 ? 1 : -1});
+            }
+            // 어림에는 고르게 뽑은 일부면 충분하다.
+            const size_t Skip = qMax<size_t>(1, Edges.size() / 900);
+            ToonGuide Guide{I, Size, Ink.size(), {}};
+            for (size_t N = 0; N < Edges.size(); N += Skip)
+                Guide.edges_.push_back(Edges[N]);
+            Result->push_back(std::move(Guide));
+        }
+    std::lock_guard Lock(Mutex);
+    if (Known.size() >= 8)
+        Known.clear();
+    Known.insert(Width, Result);
+    return Result;
+}
+
+// 같은 문구라도 책에 따라 1~2 픽셀 옮겨지고 크기도 1% 안팎 다르다. 굵은 윤곽으로 자리를 찾은 뒤 소수 픽셀까지 맞춘다.
+ToonMatch FindToon(const QImage &Page)
 {
     ToonMatch Best;
-    if (Page.width() < 320 || Page.width() > 2100 || Page.height() < Page.width() || Page.height() > 2 * Page.width())
+    const double Unit = Page.width() / 700.;
+    const int Reach = qCeil(5 * Unit), Stride = qMax(1, qRound(Unit)), Coarse = qMax(1, qRound(3 * Unit));
+    // 견본이 놓일 수 있는 아래쪽만 밝기로 바꾼다.
+    const QRect Band = QRect(0, qMax(0, Page.height() - qCeil(41 * Unit) - Reach - Coarse - 1), Page.width(), Page.height())
+                           .intersected(Page.rect());
+    const auto Part = Page.copy(Band).convertToFormat(QImage::Format_RGB32);
+    if (Part.isNull())
         return Best;
+    const int W = Part.width(), H = Part.height();
+    // 이웃 넷보다 어두운 만큼. 검은 테두리 몇 개가 값을 좌우하지 않도록 자른다.
+    const auto Relief = [&](int Step) {
+        std::vector<short> Out(size_t(W) * H);
+        const auto At = [&](int X, int Y) { return qGreen(reinterpret_cast<const QRgb *>(Part.constScanLine(Y))[X]); };
+        for (int Y = Step; Y < H - Step; ++Y)
+            for (int X = Step; X < W - Step; ++X)
+                Out[size_t(Y) * W + X] = short(qBound(-90, At(X - Step, Y) + At(X + Step, Y) + At(X, Y - Step) + At(X, Y + Step) - 4 * At(X, Y), 90));
+        return Out;
+    };
+    const auto Wide = Relief(Coarse), Fine = Relief(Stride);
+    // 놓은 견본의 가는 윤곽이 그림과 얼마나 같은지
+    const auto Match = [&](const ToonMatch &Mark) {
+        const auto Area = Mark.area_.translated(0, -Band.top());
+        if (Mark.ink_.isNull() || !Part.rect().contains(Area))
+            return 0.;
+        double Same = 0, Own = 1;
+        for (int Y = Stride; Y < Area.height() - Stride; ++Y)
+        {
+            const auto *Row = Mark.ink_.constScanLine(Y), *Above = Mark.ink_.constScanLine(Y - Stride), *Below = Mark.ink_.constScanLine(Y + Stride);
+            const auto *Seen = Fine.data() + size_t(Area.top() + Y) * W + Area.left();
+            for (int X = Stride; X < Area.width() - Stride; ++X)
+            {
+                const int E = 4 * Row[X] - Row[X - Stride] - Row[X + Stride] - Above[X] - Below[X];
+                Same += E * Seen[X];
+                Own += E * E;
+            }
+        }
+        return Same / std::sqrt(Own);
+    };
+    const auto Guides = ToonGuides(Page.width(), Coarse);
+    double Top = 0;
     for (int I = 0; I < int(std::size(ToonStrips)); ++I)
     {
-        const auto Area = ToonArea(ToonStrips[I], Page.size());
-        const auto Ink = ToonInk(I).scaled(Area.size(), Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
-                             .convertToFormat(QImage::Format_Grayscale8);
-        const int Score = ToonScore(Page, Area, Ink);
-        if (Score > Best.score_)
-            Best = {Area, Ink, Score};
+        const auto &Strip = ToonStrips[I];
+        double Size = 1, Score = 0;
+        QPointF At;
+        const QPoint Home(qRound(Strip.left_ * Unit), qRound(Page.height() - Strip.bottomOffset_ * Unit) - Band.top());
+        for (const auto &Guide : *Guides)
+        {
+            if (Guide.layout_ != I || Guide.edges_.empty())
+                continue;
+            for (int DY = -Reach; DY <= Reach; DY += Stride)
+                for (int DX = -Reach; DX <= Reach; DX += Stride)
+                {
+                    const QRect Area(Home + QPoint(DX, DY), Guide.extent_);
+                    if (!Part.rect().contains(Area))
+                        continue;
+                    int Sum = 0;
+                    const auto *From = Wide.data() + size_t(Area.top()) * W + Area.left();
+                    for (const auto &E : Guide.edges_)
+                        Sum += E.sign_ * From[size_t(E.y_) * W + E.x_];
+                    if (const double Value = double(Sum) / Guide.edges_.size(); Value > Score)
+                    {
+                        Score = Value;
+                        Size = Guide.size_;
+                        At = Area.topLeft() + QPoint(0, Band.top());
+                    }
+                }
+        }
+        auto Mark = PlaceToon(I, At, Unit * Size);
+        if (!Score || !ToonScore(Page, Mark.area_, Mark.ink_))
+            continue;
+        double Fit = Match(Mark);
+        for (double Step = Stride; Step > .1; Step /= 2)
+            for (bool Moved = true; Moved;)
+            {
+                Moved = false;
+                const auto From = At;
+                const double Wider = Size;
+                const auto Try = [&](QPointF To, double S) {
+                    auto Next = PlaceToon(I, To, Unit * S);
+                    if (const double Value = Match(Next); Value > Fit * 1.0001)
+                    {
+                        Fit = Value;
+                        At = To;
+                        Size = S;
+                        Mark = std::move(Next);
+                        Moved = true;
+                    }
+                };
+                for (const auto By : {QPointF(Step, 0), QPointF(-Step, 0), QPointF(0, Step), QPointF(0, -Step)})
+                    Try(From + By, Wider);
+                // 크기는 가운데를 그대로 두고 바꾼다.
+                for (const double By : {2 * Step, -2 * Step})
+                {
+                    const double S = Wider + By / (Strip.width_ * Unit);
+                    if (S > .98 && S < 1.02)
+                        Try(From - QPointF(By / 2, By / 2 * Strip.height_ / Strip.width_), S);
+                }
+            }
+        Mark.score_ = ToonScore(Page, Mark.area_, Mark.ink_);
+        if (Mark.score_ && Fit > Top)
+        {
+            Top = Fit;
+            Best = std::move(Mark);
+        }
     }
     return Best;
+}
+
+// 한 쪽을 배우고 확인하고 지우는 동안 같은 자리를 여러 번 묻는다.
+ToonMatch LocateToon(const QImage &Page)
+{
+    if (Page.width() < 320 || Page.width() > 2100 || Page.height() < Page.width() || Page.height() > 2 * Page.width())
+        return {};
+    static std::mutex Mutex;
+    static QList<std::pair<qint64, ToonMatch>> Recent;
+    {
+        std::lock_guard Lock(Mutex);
+        for (const auto &[Key, Mark] : std::as_const(Recent))
+            if (Key == Page.cacheKey())
+                return Mark;
+    }
+    const auto Mark = FindToon(Page);
+    std::lock_guard Lock(Mutex);
+    Recent.prepend({Page.cacheKey(), Mark});
+    if (Recent.size() > 8)
+        Recent.removeLast();
+    return Mark;
 }
 
 Pattern LearnToon(const QList<QImage> &Samples)
@@ -396,25 +610,73 @@ void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength
     // On white, black ink darkens the paper by up to 77 levels. On black,
     // the backing adds about 33 levels between strokes. Invert both layers
     // together to keep the drawing visible through the lettering.
-    for (int Y = 0; Y < Mark.area_.height(); ++Y)
-    {
-        const int V = Mark.area_.top() + Y;
-        auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(V)) + Mark.area_.left();
-        const auto *Mask = Mark.ink_.constScanLine(Y);
-        for (int X = 0; X < Mark.area_.width(); ++X)
+    const auto &Area = Mark.area_;
+    const auto Ink = [&](int X, int Y) {
+        return Mark.ink_.constScanLine(qBound(0, Y - Area.top(), Area.height() - 1))[qBound(0, X - Area.left(), Area.width() - 1)];
+    };
+    const auto Undo = [](int C, int Mask, double Cover) {
+        const double Offset = Cover * 33 * (77 - Mask) / 77, Transmission = 255 - Cover * Mask - Offset;
+        return qBound(0, qRound(255. * (C - Offset) / Transmission), 255);
+    };
+    // 띠는 픽셀 중간에서 끝나기도 한다. 가장자리를 통째로 빼면 밝은 선이, 빼지 않으면 어두운 선이 남으므로
+    // 변마다 안쪽 한 줄과 바깥 한 줄에 걸친 길이를 바꿔 보며 둘레와 가장 잘 이어지는 값을 고른다.
+    const auto Extent = [&](QPoint From, QPoint Along, int Count, QPoint Outward) {
+        const auto Seen = [&](QPoint P) { return qGreen(reinterpret_cast<const QRgb *>(Out.constScanLine(P.y()))[P.x()]); };
+        const auto Last = From + Along * (Count - 1);
+        if (!Out.rect().contains(From + Outward * 2) || !Out.rect().contains(Last + Outward * 2))
+            return 1.;
+        double Best = 1, Least = 1e300;
+        for (const double Try : {1., .75, 1.25, .5, 1.5, .25, 1.75, 0., 2.})
         {
-            if (Protect.contains(Mark.area_.left() + X, V) || qAlpha(Row[X]) != 255)
+            double Cost = 0;
+            for (int I = 0; I < Count; ++I)
+            {
+                const auto Edge = From + Along * I, Outer = Edge + Outward, Inner = Edge - Outward;
+                const int Around = Seen(Outer + Outward), Inside = Undo(Seen(Inner), Ink(Inner.x(), Inner.y()), 1), Mask = Ink(Edge.x(), Edge.y());
+                const int A = Undo(Seen(Edge), Mask, qMin(1., Try)), B = Undo(Seen(Outer), Mask, qMax(0., Try - 1));
+                Cost += qMin(40., qAbs(A - (2 * Inside + Around) / 3.)) + qMin(40., qAbs(B - (Inside + 2 * Around) / 3.));
+            }
+            if (Cost < Least * .98)
+            {
+                Least = Cost;
+                Best = Try;
+            }
+        }
+        return Best;
+    };
+    const double Left = Extent(Area.topLeft() + QPoint(0, 2), {0, 1}, Area.height() - 4, {-1, 0});
+    const double Right = Extent(Area.topRight() + QPoint(0, 2), {0, 1}, Area.height() - 4, {1, 0});
+    const double Top = Extent(Area.topLeft() + QPoint(2, 0), {1, 0}, Area.width() - 4, {0, -1});
+    const double Bottom = Extent(Area.bottomLeft() + QPoint(2, 0), {1, 0}, Area.width() - 4, {0, 1});
+    const auto Covered = [](int At, int First, int Last, double Before, double After) {
+        return At < First ? qMax(0., Before - 1) : At == First ? qMin(1., Before) : At > Last ? qMax(0., After - 1) : At == Last ? qMin(1., After) : 1.;
+    };
+    const auto Whole = Area.adjusted(-1, -1, 1, 1).intersected(Out.rect());
+    for (int Y = Whole.top(); Y <= Whole.bottom(); ++Y)
+    {
+        auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(Y));
+        const double Down = Covered(Y, Area.top(), Area.bottom(), Top, Bottom);
+        for (int X = Whole.left(); X <= Whole.right(); ++X)
+        {
+            const double Cover = Down * Covered(X, Area.left(), Area.right(), Left, Right);
+            if (Cover <= 0 || Protect.contains(X, Y) || qAlpha(Row[X]) != 255)
                 continue;
-            const int Offset = qRound(33. * (77 - Mask[X]) / 77);
-            const int Transmission = 255 - Mask[X] - Offset;
-            auto RestoreChannel = [&](int C) {
-                const int Clean = qBound(0, qRound(255. * (C - Offset) / Transmission), 255);
-                return C + qRound((Clean - C) * Strength / 100.);
-            };
+            const int Mask = Ink(X, Y);
+            const auto RestoreChannel = [&](int C) { return C + qRound((Undo(C, Mask, Cover) - C) * Strength / 100.); };
             Row[X] = qRgb(RestoreChannel(qRed(Row[X])), RestoreChannel(qGreen(Row[X])), RestoreChannel(qBlue(Row[X])));
         }
     }
 }
+}
+
+Pattern FindFooter(const QImage &Image)
+{
+    const auto Mark = LocateToon(Image);
+    if (!Mark.score_)
+        return {};
+    auto Rule = Sample(Image, Mark.area_);
+    Rule.toon_ = true;
+    return Rule;
 }
 
 Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes)

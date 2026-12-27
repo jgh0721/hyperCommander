@@ -20,6 +20,7 @@
 #include <QColorSpace>
 #include <QPainter>
 #include <QTest>
+#include <array>
 #include <thread>
 
 using namespace hc::document::watermark;
@@ -90,6 +91,182 @@ namespace
             Result.append({I,Image,Image.size()});
         }
         return Result;
+    }
+
+    // 흰 몸통의 그림과 색 숫자, 그 아래의 붉은 글자
+    QImage Kitten(bool Letters = true)
+    {
+        QImage Ink({156,116},QImage::Format_ARGB32_Premultiplied);
+        Ink.fill(0);
+        QPainter Draw(&Ink);
+        Draw.setRenderHint(QPainter::Antialiasing);
+        Draw.setPen(QPen(QColor(150,120,120),2));
+        Draw.setBrush(QColor(250,248,248));
+        Draw.drawEllipse(92,6,54,44);
+        Draw.drawEllipse(100,46,42,22);
+        const QColor Color[] = {QColor(70,170,190),QColor(190,210,30)};
+        for (int G = 0; G < 4; ++G) {
+            Draw.setPen(QPen(Color[G%3 != 0],13,Qt::SolidLine,Qt::RoundCap));
+            if (G%3 == 0) Draw.drawLine(20+G*36,58,20+G*36,90);
+            else { Draw.drawArc(10+G*36,54,22,22,-60*16,220*16); Draw.drawLine(12+G*36,92,32+G*36,92); }
+        }
+        Draw.setPen(QPen(QColor(230,60,40),3));
+        for (int G = 0; Letters && G < 8; ++G) { Draw.drawLine(8+G*18,100,8+G*18,112); Draw.drawEllipse(12+G*18,101,8,9); }
+        Draw.end();
+        return Ink;
+    }
+
+    // 흰 몸통의 그림이 세 장에 두 장꼴로 옅게 찍힌 책. 표식 밑은 희거나 검거나 망점이다.
+    namespace night
+    {
+        constexpr int Count = 90;
+        constexpr QRect Place(262,842,156,116);
+        enum Ground { White, Black, Tone };
+        Ground Kind(int I) { return I%11 == 4 ? Black : I%9 == 5 ? Tone : White; }
+        bool Marked(int I) { return I%3 != 0; }
+        QImage Art(int I)
+        {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(QColor(60,60,60),3));
+            Pen.drawRect(16,150,660,640);
+            Pen.drawLine(20,190+I*5,651,192+I*3);
+            Pen.drawEllipse(QPoint(120+I*37%460,300+I*53%300),60+I*7%50,50+I*11%40);
+            if (Kind(I) == Black) Pen.fillRect(180+I%7,800,400,180,QColor(35,23,23));
+            else if (Kind(I) == Tone) {
+                Pen.fillRect(180,800,400,180,QColor(205,205,205));
+                for (int Y = 800; Y < 980; ++Y) for (int X = 180+Y%4/2*2; X < 580; X += 4) Pen.fillRect(X,Y,2,1,QColor(40,40,40));
+            } else {
+                Pen.drawLine(200+I%40,810,560-I%50,970);
+                Pen.drawEllipse(QPoint(250+I*29%180,880),30+I%20,24);
+            }
+            Pen.end();
+            return Image;
+        }
+        QImage Stamped(int I)
+        {
+            auto Image = Art(I);
+            if (!Marked(I)) return Image;
+            QPainter Pen(&Image);
+            Pen.setOpacity(.33);
+            Pen.drawImage(Place.topLeft(),Kitten());
+            Pen.end();
+            return Image;
+        }
+        const QList<MarkSample>& Book()
+        {
+            static const auto Pages = [] {
+                QList<MarkSample> Result;
+                for (int I = 0; I < Count; ++I) Result.append({I,Stamped(I),{700,980}});
+                return Result;
+            }();
+            return Pages;
+        }
+        // 고르게 뽑은 장에서 배운 뒤 책 전체를 훑는다. 첫 값이 처음 배운 표식이다.
+        const std::array<QList<Mark>,2>& Learned()
+        {
+            static const auto Marks = [] {
+                QList<MarkSample> Spread;
+                QList<MarkTrace> Traces;
+                for (const auto& Page : Book()) Traces.append(TracePage(Page,{}));
+                for (int I = 0; I < 16; ++I) Spread.append(Book()[I*(Count-1)/15]);
+                const auto First = LearnMarks(Spread,{},{});
+                return std::array{First,LearnRare(Traces,First,[&](const QList<int>& Pages, int Most) {
+                    QList<MarkSample> Result;
+                    const int N = qMin(Most,int(Pages.size()));
+                    for (int I = 0; I < N; ++I) Result.append(Book()[Pages[I*(Pages.size()-1)/qMax(1,N-1)]]);
+                    return Result;
+                },{})};
+            }();
+            return Marks;
+        }
+    }
+
+#include "UniqueLibs/document/imageWatermarkSites.inl"
+    // 내장 로고를 왼쪽 아래에 옅게 찍은 책. 칸 테두리와 쪽 번호의 앞자리는 여러 장에서 같은 자리에 있다.
+    namespace site
+    {
+        constexpr QSize Size(760,1080);
+        QImage Art(int I, int Paper)
+        {
+            QImage Image(Size,QImage::Format_RGB32);
+            Image.fill(qRgb(Paper,Paper,Paper));
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(QColor(40,40,40),3));
+            Pen.drawRect(60+I%2*40,40,640,I%3 ? 880 : 960);
+            Pen.drawLine(70,90+I*31,690,140+I*17);
+            Pen.drawEllipse(QPoint(170+I*47%420,300+I*83%420),50+I*13%70,40+I*7%50);
+            if (I%5 == 2) Pen.fillRect(I%2 ? 0 : 80,900,400,180,QColor(24,24,24));
+            else if (I%5 == 4) Pen.fillRect(0,880,300,200,QColor(150,150,150));
+            Pen.setPen(QPen(I%5 == 2 ? Qt::white : Qt::black,3));
+            if (I%2) {
+                Pen.drawLine(30,1000,30,1024);
+                Pen.drawEllipse(40+I*3%5,1000,12+I%4,24);
+            }
+            Pen.end();
+            return Image;
+        }
+        // 견본은 너비 900 인 장에서 잰 것이다.
+        QImage Stamped(int I, int Paper, double Scale, QRect* Place = nullptr, double Dense = 1)
+        {
+            auto Image = Art(I,Paper);
+            auto Ink = QImage::fromData(QByteArray::fromBase64(Sites[0].pattern_)).convertToFormat(QImage::Format_ARGB32);
+            for (int Y = 0; Dense != 1 && Y < Ink.height(); ++Y)
+                for (int X = 0; X < Ink.width(); ++X) {
+                    const auto C = Ink.pixel(X,Y);
+                    Ink.setPixel(X,Y,qRgba(qRed(C),qGreen(C),qBlue(C),std::min(255,qRound(qAlpha(C)*Dense))));
+                }
+            const double U = Image.width()/900.*Scale;
+            const QRectF Area(Sites[0].x_*U-Ink.width()*U/2,Image.height()-(1286-Sites[0].y_)*U-Ink.height()*U/2,Ink.width()*U,Ink.height()*U);
+            QPainter Pen(&Image);
+            Pen.setRenderHint(QPainter::SmoothPixmapTransform);
+            Pen.drawImage(Area,Ink);
+            Pen.end();
+            if (Place) *Place = Area.toRect().intersected(Image.rect());
+            return Image;
+        }
+    }
+
+#include "UniqueLibs/document/imageWatermarkPlates.inl"
+    // 구석에 옅게 얹은 판. 흑백으로 저장한 장에는 판도 흑백이다.
+    QImage Plated(const QImage& Art, bool Tinted, QRect* Place = nullptr)
+    {
+        const int Side = qRound(Plates[0].side_*Art.width());
+        const QRect Area(0,Art.height()-Side,Side,Side);
+        auto Image = Art;
+        QPainter Pen(&Image);
+        Pen.setOpacity(Plates[0].amount_);
+        Pen.drawImage(Area.topLeft(),QImage::fromData(QByteArray::fromBase64(Plates[0].picture_)).convertToFormat(QImage::Format_RGB32)
+            .scaled(Area.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(Tinted ? QImage::Format_RGB32 : QImage::Format_Grayscale8));
+        Pen.end();
+        if (Place) *Place = Area;
+        return Image;
+    }
+
+#include "UniqueLibs/document/imageWatermarkLogos.inl"
+    // 표에는 그림이 없다. 덮을 모양 안을 가장 가까운 점의 색으로 칠한 로고를 지어 쓴다.
+    QImage Emblem(const LogoData& Data)
+    {
+        const auto Raw = qUncompress(QByteArray::fromBase64(Data.probes_)), Bits = qUncompress(QByteArray::fromBase64(Data.hole_));
+        struct Dot { int x_, y_; QRgb color_; };
+        std::vector<Dot> Dots;
+        for (qsizetype I = 0; I+6 <= Raw.size(); I += 6) {
+            const auto* P = reinterpret_cast<const uchar*>(Raw.constData())+I;
+            const int U = qint8(P[4]), V = 2*qint8(P[5]);
+            const int Light = (std::max(std::abs(U),V)+std::min(255-std::abs(U),255+V))/2;
+            const auto Byte = [](int Value) { return std::clamp(Value,0,255); };
+            Dots.push_back({P[0]|P[1]<<8,P[2]|P[3]<<8,qRgb(Byte(Light+U),Byte(Light-U),Byte(Light-V))});
+        }
+        QImage Image(Data.width_,Data.height_,QImage::Format_ARGB32);
+        Image.fill(0);
+        for (int Y = 0; Y < Data.height_; ++Y)
+            for (int X = 0; X < Data.width_; ++X) {
+                if (!(Bits[Y*((Data.width_+7)/8)+X/8] & (0x80 >> X%8))) continue;
+                const auto Far = [&](const Dot& D) { return (D.x_-X)*(D.x_-X)+(D.y_-Y)*(D.y_-Y); };
+                Image.setPixel(X,Y,std::min_element(Dots.begin(),Dots.end(),[&](const Dot& A, const Dot& B) { return Far(A) < Far(B); })->color_);
+            }
+        return Image;
     }
 
     // 알맹이만 아는 원형이다. 왼쪽 끝을 상자에 붙여 상자 밖으로 나가는
@@ -720,6 +897,666 @@ private slots:
                     QVERIFY(qAlpha(Input.pixel(X,Y)) == qAlpha(Result.image_.pixel(X,Y)));
                 }
             }
+        }
+    }
+    void rareMarks()
+    {
+        // 로고는 모든 장에 있고, 다섯 장에 한 번은 글자가 옮겨 찍힌 판과 색 글줄이 함께 찍힌다.
+        constexpr int Count = 110;
+        const auto Rare = [](int I) { return I%5 == 2; };
+        const auto Art = [](int I) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(QColor(60,60,60),3));
+            Pen.drawRect(16,150,660,640);
+            Pen.drawLine(20,190+I*5,651,192+I*3);
+            Pen.drawEllipse(QPoint(120+I*37%460,300+I*53%300),60+I*7%50,50+I*11%40);
+            // 표식이 있는 귀퉁이까지 그림이 닿는 장
+            if (I%7 == 0) Pen.fillRect(400+I*13%60,0,300,130,QColor(38,30,28));
+            if (I%3 == 1) for (int L = 0; L < 9; ++L) Pen.drawLine(430+L*26+I%20,10,390+L*26+I%23,125);
+            if (I%4 == 1) Pen.drawLine(20+I,800,300,960-I/2);
+            Pen.end();
+            return Image;
+        };
+        const auto Word = [](QPainter& Pen, QPoint At, int Letters) {
+            for (int G = 0; G < Letters; ++G) {
+                const int X = At.x()+G*17, Y = At.y();
+                switch (G%4) {
+                case 0: Pen.drawLine(X,Y,X,Y+16); Pen.drawLine(X,Y+8,X+11,Y+8); break;
+                case 1: Pen.drawEllipse(X,Y+2,12,13); break;
+                case 2: Pen.drawLine(X,Y,X+11,Y+16); Pen.drawLine(X+11,Y,X,Y+16); break;
+                default: Pen.drawRect(X,Y+3,11,12); Pen.drawLine(X+5,Y,X+5,Y+16);
+                }
+            }
+        };
+        const auto Stamped = [&](int I) {
+            auto Image = Art(I);
+            QPainter Pen(&Image);
+            Pen.setRenderHint(QPainter::Antialiasing);
+            Pen.setPen(Qt::NoPen);
+            Pen.setBrush(QColor(120,120,120,70));
+            Pen.drawEllipse(QRect(20,820,150,130));
+            Pen.setBrush(Qt::NoBrush);
+            Pen.setPen(QPen(QColor(70,70,70,130),3));
+            Word(Pen,{36,900},7);
+            Word(Pen,{36,922},7);
+            Pen.setPen(QPen(QColor(0,150,40,120),3));
+            Word(Pen,Rare(I) ? QPoint(48,850) : QPoint(80,878),4);
+            if (Rare(I)) {
+                Pen.setPen(QPen(QColor(90,120,118),2));
+                Word(Pen,{450,40},11);
+            }
+            Pen.end();
+            return Image;
+        };
+        QList<MarkSample> Book;
+        QList<MarkTrace> Traces;
+        for (int I = 0; I < Count; ++I) {
+            Book.append({I,Stamped(I),{700,980}});
+            Traces.append(TracePage(Book.back(),{}));
+        }
+        QList<MarkSample> Spread;
+        for (int I = 0; I < 16; ++I) Spread.append(Book[I*(Count-1)/15]);
+        const auto First = LearnMarks(Spread,{},{});
+        QCOMPARE(First.size(),1);
+        const auto Groups = detail::GroupPages(Traces,{});
+        QVERIFY(std::any_of(Groups.cbegin(),Groups.cend(),[&](const auto& Group) {
+            return Group.size() >= 12 && std::all_of(Group.cbegin(),Group.cend(),Rare);
+        }));
+        const auto Read = [&](const QList<int>& Pages, int Most) {
+            QList<MarkSample> Result;
+            const int N = qMin(Most,int(Pages.size()));
+            for (int I = 0; I < N; ++I) Result.append(Book[Pages[I*(Pages.size()-1)/qMax(1,N-1)]]);
+            return Result;
+        };
+        const auto Merge = [](QList<Mark> Old, const QList<Mark>& New) {
+            for (const auto& M : New) { Old.removeIf([&](const Mark& K) { return K.id_ == M.id_; }); Old.append(M); }
+            return Old;
+        };
+        // 표본에 판이 섞여 있었으므로 흔한 판도 다시 배우되, 먼저 배운 표식의 이름을 잇는다.
+        const auto Marks = Merge(First,LearnRare(Traces,First,Read,{}));
+        QCOMPARE(Marks.size(),3);
+        QVERIFY(std::any_of(Marks.cbegin(),Marks.cend(),[&](const Mark& M) { return M.id_ == First.first().id_; }));
+        // 다시 훑어도 새로 배울 것이 없다.
+        QVERIFY(LearnRare(Traces,Marks,Read,{}).isEmpty());
+        const auto Line = std::find_if(Marks.cbegin(),Marks.cend(),[](const Mark& M) { return M.center_.y() < 200; });
+        QVERIFY(Line != Marks.cend() && Line->solid_ && !Line->printed_);
+        for (int I : {2,7,12,22,42,97,3,6,14}) {
+            const auto R = RepairMarks(Book[I].image_,{},Marks,{});
+            const auto Clean = Art(I);
+            const auto& Shown = R.image_.isNull() ? Book[I].image_ : R.image_;
+            int Left = 0;
+            for (int Y = 0; Y < 980; ++Y)
+                for (int X = 0; X < 700; ++X) {
+                    const auto A = Shown.pixel(X,Y), B = Clean.pixel(X,Y);
+                    if (std::max({std::abs(qRed(A)-qRed(B)),std::abs(qGreen(A)-qGreen(B)),std::abs(qBlue(A)-qBlue(B))}) > 40)
+                        Left += !InHole(R,{X,Y});
+                }
+            QVERIFY2(Left < 60,qPrintable(QString("page %1: %2 pixels").arg(I).arg(Left)));
+        }
+        // 다음 책에서도 이름을 서로 뺏거나 깨끗한 판을 섞인 판으로 바꾸지 않아야 표식이 불어나지 않는다.
+        const auto Next = Merge(Marks,LearnMarks(Spread,Marks,{}));
+        QCOMPARE(Next.size(),3);
+        QVERIFY(LearnRare(Traces,Next,Read,{}).isEmpty());
+    }
+    void darkPages()
+    {
+        // 흰 몸통의 그림은 흰 종이 위에서 거의 보이지 않는다. 몇 장 안 되는 어두운 장에서 불투명도를 맞춰야
+        // 검은 바탕과 망점에서도 흔적이 남지 않는다.
+        using namespace night;
+        const auto& Book = night::Book();
+        const auto& [First,Marks] = Learned();
+        QCOMPARE(First.size(),1);
+        QCOMPARE(Marks.size(),1);
+        QCOMPARE(Marks.first().id_,First.first().id_);
+        int Dark = 0;
+        for (int I = 0; I < Count; ++I) {
+            const auto R = RepairMarks(Book[I].image_,{},Marks,{});
+            QCOMPARE(R.items_.first().state_ != MarkRepair::State::Absent,Marked(I));
+            if (!Marked(I)) { QVERIFY(R.image_.isNull() && R.holes_.isEmpty()); continue; }
+            QVERIFY(!R.image_.isNull());
+            const auto Clean = Art(I);
+            double Sum = 0;
+            int Seen = 0, Bad = 0;
+            for (int Y = Place.top(); Y <= Place.bottom(); ++Y)
+                for (int X = Place.left(); X <= Place.right(); ++X) {
+                    if (InHole(R,{X,Y})) continue;
+                    const int Off = std::abs(qGray(R.image_.pixel(X,Y))-qGray(Clean.pixel(X,Y)));
+                    Sum += Off;
+                    Bad += Off > 24;
+                    ++Seen;
+                }
+            Dark += Kind(I) != White;
+            QVERIFY(Seen*10 > Place.width()*Place.height()*9);
+            QVERIFY2(Sum < 4*Seen && Bad*100 < Seen,qPrintable(QString("page %1 kind %2: mean %3, %4 pixels").arg(I).arg(Kind(I)).arg(Sum/Seen).arg(Bad)));
+        }
+        QVERIFY(Dark >= 8);
+    }
+    void colourOnNoise()
+    {
+        // 거친 망점은 밝기의 윤곽을 덮지만, 흑백 그림에는 없는 표식의 색은 덮지 못한다.
+        const auto Make = [](bool Rough, bool Stamped, int I) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(QColor(60,60,60),3));
+            Pen.drawRect(16,150,660,640);
+            Pen.drawLine(20,190+I*19,651,192+I*31);
+            if (Rough) {
+                quint32 Seed = 77+I;
+                for (int Y = 800; Y < 980; Y += 3)
+                    for (int X = 180; X < 580; X += 3) {
+                        Seed = Seed*1664525u+1013904223u;
+                        Pen.fillRect(X,Y,3,3,Seed>>31 ? Qt::white : Qt::black);
+                    }
+            }
+            if (Stamped) {
+                Pen.setRenderHint(QPainter::Antialiasing);
+                Pen.setOpacity(.2);
+                const QColor Color[] = {QColor(70,170,190),QColor(190,210,30),QColor(230,60,40)};
+                for (int G = 0; G < 6; ++G) {
+                    Pen.setPen(QPen(Color[G%3],9));
+                    G%2 ? Pen.drawEllipse(QRect(270+G*24,870,14,24)) : Pen.drawLine(278+G*24,866,274+G*24,898);
+                }
+            }
+            Pen.end();
+            return MarkSample{I,Image,{700,980}};
+        };
+        QList<MarkSample> Book;
+        for (int I = 0; I < 12; ++I) Book.append(Make(false,true,I));
+        const auto Marks = LearnMarks(Book,{},{});
+        QCOMPARE(Marks.size(),1);
+        for (int I = 20; I < 26; ++I) {
+            QVERIFY2(RepairMarks(Make(true,true,I).image_,{},Marks,{}).items_.first().state_ != MarkRepair::State::Absent,qPrintable(QString::number(I)));
+            const auto None = RepairMarks(Make(true,false,I).image_,{},Marks,{});
+            QVERIFY2(None.items_.first().state_ == MarkRepair::State::Absent && None.image_.isNull(),qPrintable(QString::number(I)));
+        }
+    }
+    void pastedOnCover()
+    {
+        // 본문에 옅게 찍은 그림을 표지에는 크기를 바꿔 불투명하게 붙인다. 한 장뿐이어도 배운 색으로 찾아 덮는다.
+        const auto& Marks = night::Learned()[1];
+        QCOMPARE(Marks.size(),1);
+        const auto Cover = [](int Kind) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            for (int Y = 0; Y < 980; ++Y)
+                for (int X = 0; X < 700; ++X) Image.setPixel(X,Y,X+Y/3 < 420 ? qRgb(190+X%40/4,225,235) : qRgb(245,215+Y%50/5,200));
+            QPainter Pen(&Image);
+            Pen.setRenderHint(QPainter::Antialiasing);
+            Pen.setPen(QPen(QColor(30,30,60),3));
+            for (int I = 0; I < 12; ++I) Pen.drawLine(40+I*55,300,160+I*41,700);
+            // 표식의 색을 넓게 칠한 그림은 표식이 아니다.
+            if (Kind == 1) for (int I = 0; I < 6; ++I) Pen.fillRect(60+I*100,360,100,260,I%2 ? QColor(70,170,190) : QColor(190,210,30));
+            Pen.setRenderHint(QPainter::SmoothPixmapTransform);
+            if (Kind == 2) Pen.drawImage(QRect(236,410,168,125),Kitten(false));
+            Pen.end();
+            return Image;
+        };
+        for (int Kind : {0,1}) QVERIFY2(!FindPasted(Cover(Kind),{},Marks.first(),{}),qPrintable(QString::number(Kind)));
+        QVERIFY(!FindPasted(night::Stamped(1),{},Marks.first(),{}));
+        const auto Plain = Cover(0), Pasted = Cover(2);
+        const auto Found = FindPasted(Pasted,{},Marks.first(),{});
+        QVERIFY(Found);
+        MarkRepair R;
+        R.holes_.append(*Found);
+        int Ink = 0, Left = 0, Hole = 0;
+        for (int Y = 0; Y < 980; ++Y)
+            for (int X = 0; X < 700; ++X) {
+                const auto A = Plain.pixel(X,Y), B = Pasted.pixel(X,Y);
+                const bool Changed = std::max({std::abs(qRed(A)-qRed(B)),std::abs(qGreen(A)-qGreen(B)),std::abs(qBlue(A)-qBlue(B))}) > 24;
+                const bool Covered = InHole(R,{X,Y});
+                Ink += Changed;
+                Left += Changed && !Covered;
+                Hole += Covered;
+            }
+        QVERIFY2(Left*100 < Ink && Hole < 3*Ink,qPrintable(QString("%1 of %2 left, hole %3").arg(Left).arg(Ink).arg(Hole)));
+    }
+    void buriedInk()
+    {
+        // 거의 검은 바탕에 찍힌 검은 글자는 밝기 차이가 작아도 제자리에서만 나타난다.
+        const auto Make = [](QColor Ground, bool Stamped, int I) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(QColor(60,60,60),3));
+            Pen.drawRect(16,150,660,640);
+            Pen.drawLine(20,190+I*19,651,192+I*31);
+            Pen.fillRect(12,0,300,110,Ground);
+            if (Stamped) {
+                Pen.setRenderHint(QPainter::Antialiasing);
+                Pen.setPen(QPen(Qt::black,3));
+                for (int G = 0; G < 6; ++G) G%2 ? Pen.drawEllipse(QRect(30+G*16,30,11,14)) : Pen.drawLine(34+G*16,26,31+G*16,46);
+            }
+            Pen.end();
+            return MarkSample{I,Image,{700,980}};
+        };
+        QList<MarkSample> Book;
+        for (int I = 0; I < 12; ++I) Book.append(Make(I%4 == 1 ? QColor(170,170,170) : QColor(Qt::white),true,I));
+        const auto Marks = LearnMarks(Book,{},{});
+        QCOMPARE(Marks.size(),1);
+        const QColor Night(35,23,23);
+        const auto Found = RepairMarks(Make(Night,true,20).image_,{},Marks,{});
+        QVERIFY(Found.items_.first().state_ != MarkRepair::State::Absent);
+        const auto None = RepairMarks(Make(Night,false,20).image_,{},Marks,{});
+        QVERIFY(None.items_.first().state_ == MarkRepair::State::Absent && None.image_.isNull() && None.holes_.isEmpty());
+    }
+    void foreignMarks()
+    {
+        // 저장본에는 다른 책의 표식도 있다. 이 책에 찍히지 않은 표식은 자리가 같아도 아무 근거가 되지 않는다.
+        enum Kind { Other, Stamp, Title };
+        const auto Make = [](Kind What, int Count) {
+            QList<MarkSample> Book;
+            for (int I = 0; I < Count; ++I) {
+                QImage Image(700,980,QImage::Format_RGB32);
+                Image.fill(Qt::white);
+                QPainter Pen(&Image);
+                Pen.setPen(QPen(QColor(60,60,60),3));
+                Pen.drawRect(16,150,660,640);
+                Pen.drawLine(20,190+I*7,651,192+I*5);
+                Pen.drawEllipse(QPoint(120+I*37%460,300+I*53%300),60+I*7%50,50+I*11%40);
+                if (What != Title && I%5 < 2) for (int L = 0; L < 9; ++L) Pen.drawLine(430+L*26+I%20,10,390+L*26+I%23,125);
+                Pen.setRenderHint(QPainter::Antialiasing);
+                Pen.setPen(QPen(What == Title ? QColor(Qt::black) : QColor(90,120,118),What == Title ? 3 : 2));
+                for (int G = 0; What == Other && G < 9; ++G) { Pen.drawEllipse(452+G*21,42,15,8); Pen.drawLine(452+G*21,55,467+G*21,49); }
+                if (What == Title ? I%3 != 0 : What == Stamp && I%7 == 1)
+                    for (int G = 0; G < 11; ++G) {
+                        const int X = 450+G*17;
+                        if (G%3 == 0) { Pen.drawLine(X,40,X,56); Pen.drawLine(X,48,X+11,48); }
+                        else if (G%3 == 1) Pen.drawEllipse(X,42,12,13);
+                        else { Pen.drawLine(X,40,X+11,56); Pen.drawLine(X+11,40,X,56); }
+                    }
+                Pen.end();
+                Book.append({I,Image,{700,980}});
+            }
+            return Book;
+        };
+        const auto Foreign = LearnMarks(Make(Other,16),{},{});
+        QCOMPARE(Foreign.size(),1);
+        const auto Survey = [&](const QList<MarkSample>& Book, const QList<Mark>& Known) {
+            QList<MarkTrace> Traces;
+            for (const auto& S : Book) Traces.append(TracePage(S,{}));
+            return LearnRare(Traces,Known,[&](const QList<int>& Pages, int Most) {
+                QList<MarkSample> Result;
+                const int N = qMin(Most,int(Pages.size()));
+                for (int I = 0; I < N; ++I) Result.append(Book[Pages[I*(Pages.size()-1)/qMax(1,N-1)]]);
+                return Result;
+            },{});
+        };
+        // 빈 여백에 인쇄된 제목은 그 자리에 다른 책의 표식이 있었어도 표식이 아니다.
+        const auto Printed = Make(Title,40);
+        QVERIFY(Survey(Printed,{}).isEmpty());
+        QVERIFY(Survey(Printed,Foreign).isEmpty());
+        // 이름을 이어받으면 다른 책의 표식이 저장본에서 사라지고, 켜고 끈 선택까지 넘어온다.
+        const auto New = Survey(Make(Stamp,80),Foreign);
+        QCOMPARE(New.size(),1);
+        QVERIFY(detail::SamePlace(New.first(),Foreign.first()));
+        QVERIFY(New.first().id_ != Foreign.first().id_);
+    }
+    void runningHeads()
+    {
+        // 짝수 쪽과 홀수 쪽에 따로 인쇄된 면주와, 화의 첫머리마다 빈자리에 놓인 제목은 표식이 아니다.
+        QList<MarkSample> Book;
+        QList<MarkTrace> Traces;
+        for (int I = 0; I < 40; ++I) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(Qt::black,3));
+            Pen.drawRect(16,130,660,700);
+            Pen.drawLine(20,190+I*9,651,192+I*7);
+            const int X = I%2 ? 40 : 480;
+            for (int G = 0; G < 8; ++G) G%2 ? Pen.drawEllipse(X+G*20,40,13,15) : Pen.drawLine(X+G*20,38,X+G*20+12,56);
+            Pen.end();
+            Book.append({I,Image,{700,980}});
+            Traces.append(TracePage(Book.back(),{}));
+        }
+        const auto Read = [&](const QList<int>& Pages, int Most) {
+            QList<MarkSample> Result;
+            for (int I : Pages.mid(0,Most)) Result.append(Book[I]);
+            return Result;
+        };
+        QVERIFY(LearnRare(Traces,{},Read,{}).isEmpty());
+        std::stop_source Source;
+        Source.request_stop();
+        QVERIFY(TracePage(Book.first(),Source.get_token()).cells_.empty());
+        QVERIFY(LearnRare(Traces,{},Read,Source.get_token()).isEmpty());
+    }
+    void flatGrayInLogo()
+    {
+        // 그림이 섞인 둘레의 중간값이 로고의 평평한 회색과 같아도 그 줄을 칸선으로 빼지 않는다.
+        QList<MarkSample> Book;
+        for (int I = 0; I < 6; ++I) {
+            QImage Image(700,980,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.setPen(QPen(Qt::black,3));
+            Pen.drawLine(20,190+I*19,651,192+I*31);
+            for (int X = 172; X < 270; ++X)
+                if (X%5 < 4) Pen.fillRect(X,872,1,3,X%5 < 3 ? QColor(218,218,218) : QColor(140,140,140));
+            Pen.setRenderHint(QPainter::Antialiasing);
+            Pen.setPen(Qt::NoPen);
+            Pen.setBrush(QColor(120,120,120,70));
+            Pen.drawRect(QRect(24,866,140,50));
+            Pen.setBrush(QColor(60,60,60,120));
+            for (int G = 0; G < 6; ++G) G%2 ? Pen.drawEllipse(QRect(32+G*21,882,14,20)) : Pen.drawRect(QRect(32+G*21,882,8,20));
+            Pen.end();
+            Book.append({I,Image,{700,980}});
+        }
+        const auto Marks = LearnMarks(Book,{},{});
+        QVERIFY(!Marks.isEmpty());
+        const auto R = RepairMarks(Book[2].image_,{},Marks,{});
+        QVERIFY(!R.image_.isNull());
+        for (int Y = 869; Y < 879; ++Y)
+            for (int X = 40; X < 150; ++X) QVERIFY2(InHole(R,{X,Y}) || qGray(R.image_.pixel(X,Y)) > 249,qPrintable(QString("%1,%2").arg(X).arg(Y)));
+    }
+    void knownSite_data()
+    {
+        QTest::addColumn<int>("Paper");
+        QTest::addColumn<double>("Scale");
+        QTest::addColumn<double>("Dense");
+        QTest::newRow("white") << 255 << 1. << 1.;
+        QTest::newRow("gray-large") << 216 << 1.13 << 1.;
+        QTest::newRow("small") << 246 << .81 << 1.;
+        QTest::newRow("dense") << 255 << 1. << 1.3;
+    }
+    void knownSite()
+    {
+        QFETCH(int,Paper);
+        QFETCH(double,Scale);
+        QFETCH(double,Dense);
+        QRect Place;
+        // 한 장만 보고도 찾고, 로고가 없는 장에서는 찾지 않는다.
+        int Seen = 0;
+        for (int I = 0; I < 10; ++I) {
+            const auto Found = SeekSites(site::Stamped(I,Paper,Scale,&Place,Dense),site::Size,true,{});
+            for (const auto& M : Found) {
+                QVERIFY2(M.id_.startsWith(QStringLiteral("logo:마나토끼")),qPrintable(M.id_));
+                QVERIFY(QLineF(M.center_,QRectF(Place).center()).length() < 4);
+                ++Seen;
+            }
+            QVERIFY(Found.size() < 2);
+            QVERIFY(SeekSites(site::Art(I,Paper),site::Size,true,{}).isEmpty());
+        }
+        QVERIFY2(Seen >= 7,qPrintable(QString::number(Seen)));
+        // 여러 장이 있으면 그 책에 맞게 다듬어 원화를 되살린다.
+        QList<MarkSample> Book;
+        for (int I = 0; I < 16; ++I) Book.append({I,site::Stamped(I,Paper,Scale,nullptr,Dense),site::Size});
+        const auto Marks = LearnMarks(Book,{},{});
+        QCOMPARE(std::count_if(Marks.cbegin(),Marks.cend(),[](const Mark& M) { return M.id_.startsWith(QStringLiteral("logo:")); }),1);
+        int Spotless = 0;
+        for (const auto& S : std::as_const(Book)) {
+            const auto Done = RepairMarks(S.image_,site::Size,Marks,{});
+            QVERIFY(!Done.image_.isNull());
+            const auto Clean = site::Art(S.page_,Paper);
+            double Left = 0, Before = 0;
+            int Digits = 0, Kept = 0;
+            for (int Y = Place.top(); Y <= Place.bottom(); ++Y)
+                for (int X = Place.left(); X <= Place.right(); ++X) {
+                    const int Want = qGray(Clean.pixel(X,Y)), Is = qGray(Done.image_.pixel(X,Y));
+                    Before += std::abs(qGray(S.image_.pixel(X,Y))-Want);
+                    Left += InHole(Done,{X,Y}) ? 0 : std::abs(Is-Want);
+                    if (S.page_%2 && S.page_%5 != 2 && Y > 1000 && Y < 1024 && X >= 29 && X <= 31) { ++Digits; Kept += Is < 110; }
+                }
+            // 견본보다 짙게 찍힌 책의 어두운 장에는 자국이 조금 더 남는다.
+            QVERIFY2(Left < (Dense == 1 ? .25 : .45)*Before,qPrintable(QString("%1: %2 / %3").arg(S.page_).arg(Left).arg(Before)));
+            Spotless += Left < .12*Before;
+            QVERIFY2(Kept*10 >= Digits*9,qPrintable(QString("%1: %2 / %3").arg(S.page_).arg(Kept).arg(Digits)));
+        }
+        QVERIFY2(Spotless >= 8,qPrintable(QString::number(Spotless)));
+    }
+    void otherLogo()
+    {
+        // 내장 로고가 드물게 섞인 책에서 없는 장까지 지우지 않는다.
+        QList<MarkSample> Book;
+        for (int I = 0; I < 16; ++I) Book.append({I,I%8 ? site::Art(I,255) : site::Stamped(I,255,1),site::Size});
+        const auto Marks = LearnMarks(Book,{},{});
+        for (const auto& S : std::as_const(Book)) {
+            if (S.page_%8 == 0) continue;
+            const auto Done = RepairMarks(S.image_,site::Size,Marks,{});
+            QVERIFY(Done.holes_.isEmpty());
+            QVERIFY(Done.image_.isNull() || Done.image_ == S.image_);
+        }
+        std::stop_source Source;
+        Source.request_stop();
+        QVERIFY(SeekSites(Book.first().image_,site::Size,true,Source.get_token()).isEmpty());
+    }
+    void cornerPlate_data()
+    {
+        QTest::addColumn<bool>("Tinted");
+        QTest::addColumn<QColor>("Paper");
+        QTest::newRow("gray") << false << QColor(255,255,255);
+        QTest::newRow("color") << true << QColor(255,255,255);
+        QTest::newRow("color-on-yellow") << true << QColor(236,206,120);
+        QTest::newRow("gray-on-blue") << false << QColor(120,170,226);
+    }
+    void cornerPlate()
+    {
+        QFETCH(bool,Tinted);
+        QFETCH(QColor,Paper);
+        for (int I = 0; I < 6; ++I) {
+            auto Clean = site::Art(I,255);
+            QPainter Pen(&Clean);
+            Pen.setCompositionMode(QPainter::CompositionMode_Multiply);
+            Pen.fillRect(Clean.rect(),Paper);
+            Pen.end();
+            QVERIFY(RepairPlates(Clean,{}).items_.isEmpty());
+            QRect Place;
+            const auto Page = Plated(Clean,Tinted,&Place);
+            const auto Done = RepairPlates(Page,{});
+            QCOMPARE(Done.items_.size(),1);
+            QVERIFY(Done.items_.first().state_ == MarkRepair::State::Restored && Done.holes_.isEmpty());
+            // 판의 색을 잘못 짚으면 되살린 자리에 색이 남거나 생긴다.
+            double Before = 0, After = 0;
+            for (int Y = Place.top(); Y <= Place.bottom(); ++Y)
+                for (int X = Place.left(); X <= Place.right(); ++X) {
+                    const auto Want = Clean.pixel(X,Y), Old = Page.pixel(X,Y), New = Done.image_.pixel(X,Y);
+                    for (const int Shift : {0,8,16}) {
+                        const auto Part = [Shift](QRgb C) { return int(C>>Shift & 255); };
+                        Before += std::abs(Part(Old)-Part(Want));
+                        After += std::abs(Part(New)-Part(Want));
+                    }
+                }
+            QVERIFY2(After < .12*Before,qPrintable(QString("%1: %2 / %3").arg(I).arg(After).arg(Before)));
+        }
+    }
+    void colorLogo_data()
+    {
+        QTest::addColumn<int>("Site");
+        QTest::addColumn<double>("Veil");
+        for (int I = 0; I < int(std::size(LogoTable)); ++I) {
+            QTest::addRow("%d",I) << I << .22;
+            if (LogoTable[I].radius_ <= 0) continue;
+            QTest::addRow("%d-faint",I) << I << .09;
+            QTest::addRow("%d-dark",I) << I << .44;
+        }
+    }
+    void colorLogo()
+    {
+        QFETCH(int,Site);
+        QFETCH(double,Veil);
+        const auto& Data = LogoTable[Site];
+        const auto Clean = site::Art(1,255);
+        QVERIFY(RepairLogos(Clean,{}).items_.isEmpty());
+        const double Unit = Data.unit_*Clean.width();
+        const QPointF At(300,700);
+        auto Page = Clean;
+        QPainter Pen(&Page);
+        Pen.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        Pen.setPen(Qt::NoPen);
+        Pen.setBrush(QColor(0,0,0,qRound(Veil*255)));
+        Pen.drawEllipse(At+QPointF(Data.discX_+.5,Data.discY_+.5)*Unit,Data.radius_*Unit,Data.radius_*Unit);
+        Pen.drawImage(QRectF(At,QSizeF(Data.width_,Data.height_)*Unit),Emblem(Data));
+        Pen.end();
+        const auto Done = RepairLogos(Page,{});
+        QCOMPARE(Done.items_.size(),1);
+        QCOMPARE(Done.items_.first().mark_,QStringLiteral("logo:")+QString::fromUtf8(Data.name_));
+        // 그림은 구멍이 모두 덮고, 뒤에 깔린 원은 되살린다. 구멍을 한 색으로 메웠으면 그것도 원화와 같아야 한다.
+        int Wrong = 0, Inside = 0;
+        for (int Y = 0; Y < Page.height(); ++Y)
+            for (int X = 0; X < Page.width(); ++X) {
+                if (Page.pixel(X,Y) == Clean.pixel(X,Y)) continue;
+                ++Inside;
+                Wrong += !InHole(Done,{X,Y}) && std::abs(qGray(Done.image_.pixel(X,Y))-qGray(Clean.pixel(X,Y))) > 12;
+            }
+        QVERIFY2(Wrong*50 < Inside,qPrintable(QString("%1 / %2").arg(Wrong).arg(Inside)));
+    }
+    void blankLogo_data()
+    {
+        QTest::addColumn<int>("Site");
+        QTest::addColumn<int>("Paper");
+        QTest::addColumn<int>("Scene"); // 0 빈 종이, 1 로고를 지나는 선, 2 두 색으로 갈린 종이
+        // 가로로 긴 판은 색이 왼쪽 그림에만 있다. 색 점만으로 그린 시험 그림으로는 오른쪽 끝의 자리까지 맞출 수 없어 뺀다.
+        for (int I = 0; I < int(std::size(LogoTable)); ++I)
+            if (LogoTable[I].width_ < 2*LogoTable[I].height_) QTest::addRow("white-%d",I) << I << 255 << 0;
+        QTest::newRow("gray") << 0 << 150 << 0;
+        QTest::newRow("line") << 0 << 255 << 1;
+        QTest::newRow("line-gray") << 3 << 170 << 1;
+        QTest::newRow("split") << 0 << 255 << 2;
+    }
+    void blankLogo()
+    {
+        // 빈 종이에 붙인 로고는 AI 를 부르지 않고 종이 색으로 메운다. 그림이 걸쳐 있으면 AI 에 맡긴다.
+        QFETCH(int,Site);
+        QFETCH(int,Paper);
+        QFETCH(int,Scene);
+        const auto& Data = LogoTable[Site];
+        QImage Page(site::Size,QImage::Format_RGB32);
+        Page.fill(qRgb(Paper,Paper,Paper));
+        const double Unit = Data.unit_*Page.width();
+        const QPointF At(300,700);
+        const auto Middle = At+QPointF(Data.width_,Data.height_)*Unit/2;
+        // 덮을 자리는 잉크보다 몇 화소 넓게 땄다.
+        const auto Whole = Emblem(Data);
+        auto Ink = Whole;
+        for (int Y = 0; Y < Ink.height(); ++Y)
+            for (int X = 0; X < Ink.width(); ++X)
+                for (const auto Step : {QPoint(3,0),QPoint(-3,0),QPoint(0,3),QPoint(0,-3)})
+                    if (const auto P = QPoint(X,Y)+Step; !Whole.rect().contains(P) || !qAlpha(Whole.pixel(P))) Ink.setPixel(X,Y,0);
+        QPainter Pen(&Page);
+        Pen.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        if (Scene == 1) {
+            Pen.setPen(QPen(Qt::black,3));
+            Pen.drawLine(Middle-QPointF(280,200),Middle+QPointF(280,200));
+        }
+        if (Scene == 2) Pen.fillRect(QRectF(0,0,Middle.x(),Page.height()),QColor(Paper-16,Paper-16,Paper-16));
+        Pen.setPen(Qt::NoPen);
+        Pen.setBrush(QColor(0,0,0,56));
+        Pen.drawEllipse(At+QPointF(Data.discX_+.5,Data.discY_+.5)*Unit,Data.radius_*Unit,Data.radius_*Unit);
+        Pen.drawImage(QRectF(At,QSizeF(Data.width_,Data.height_)*Unit),Ink);
+        Pen.end();
+        QByteArray Bytes;
+        QBuffer Buffer(&Bytes);
+        QVERIFY(Buffer.open(QIODevice::WriteOnly) && Page.save(&Buffer,"JPG",93));
+        const auto Seen = QImage::fromData(Bytes,"JPG").convertToFormat(QImage::Format_RGB32);
+        const auto Done = RepairLogos(Seen,{});
+        QCOMPARE(Done.items_.size(),1);
+        QCOMPARE(Done.holes_.size(),Scene ? 1 : 0);
+        QCOMPARE(Done.painted_.size(),Scene ? 0 : 1);
+        if (Scene) return;
+        QCOMPARE(Done.items_.first().state_,MarkRepair::State::Restored);
+        int Left = 0;
+        for (int Y = 0; Y < Page.height(); ++Y)
+            for (int X = 0; X < Page.width(); ++X) {
+                const auto C = Done.image_.pixel(X,Y);
+                Left += std::max({std::abs(qRed(C)-Paper),std::abs(qGreen(C)-Paper),std::abs(qBlue(C)-Paper)}) > 12;
+            }
+        QVERIFY2(Left <= 20,qPrintable(QString::number(Left)));
+    }
+    void beneathLogo()
+    {
+        // 색 로고를 붙인 장에도 그 책의 옅은 표식이 제자리에 찍혀 있다. 구멍 밖으로 비치는 만큼 되살린다.
+        QList<MarkSample> Book;
+        QRect Place;
+        for (int I = 0; I < 16; ++I) Book.append({I,site::Stamped(I,255,1,&Place),site::Size});
+        const auto Marks = LearnMarks(Book,{},{});
+        const auto Known = std::find_if(Marks.cbegin(),Marks.cend(),[](const Mark& M) { return M.id_.startsWith(QStringLiteral("logo:")); });
+        QVERIFY(Known != Marks.cend());
+        const QRect Core(Place.left()+Place.width()/3,Place.top()+Place.height()/4,Place.width()/2,Place.height()/2);
+        MarkHole Hole{Core,QImage(Core.size(),QImage::Format_Grayscale8)};
+        Hole.mask_.fill(255);
+        int Restored = 0;
+        for (const bool Marked : {false,true})
+            for (int I = 0; I < 16; ++I) {
+                const auto Clean = site::Art(I,255);
+                auto Page = Marked ? site::Stamped(I,255,1) : Clean;
+                QPainter Pen(&Page);
+                Pen.fillRect(Core,QColor(230,90,80));
+                Pen.end();
+                const auto Before = Page;
+                const auto Area = RepairBeneath(Page,site::Size,*Known,{Hole},{});
+                if (!Area) {
+                    QVERIFY(Page == Before);
+                    continue;
+                }
+                QVERIFY2(Marked,qPrintable(QString::number(I)));
+                ++Restored;
+                // 이미 메웠거나 AI 가 채울 자리는 건드리지 않는다.
+                QCOMPARE(Page.copy(Core),Before.copy(Core));
+                double Left = 0, All = 0;
+                const auto Rim = Core.adjusted(-3,-3,3,3);
+                for (int Y = Place.top(); Y <= Place.bottom(); ++Y)
+                    for (int X = Place.left(); X <= Place.right(); ++X) {
+                        if (Rim.contains(X,Y)) continue;
+                        const int Want = qGray(Clean.pixel(X,Y));
+                        All += std::abs(qGray(Before.pixel(X,Y))-Want);
+                        Left += std::abs(qGray(Page.pixel(X,Y))-Want);
+                    }
+                QVERIFY2(Left < .35*All,qPrintable(QString("%1: %2 / %3").arg(I).arg(Left).arg(All)));
+            }
+        QVERIFY2(Restored >= 12,qPrintable(QString::number(Restored)));
+        std::stop_source Source;
+        Source.request_stop();
+        auto Page = Book[0].image_;
+        QVERIFY(!RepairBeneath(Page,site::Size,*Known,{Hole},Source.get_token()) && Page == Book[0].image_);
+    }
+    void panelRules()
+    {
+        // 여러 장에서 같은 자리에 있는 칸 테두리는 표식이 아니다. 로고를 가로지르는 선은 걷어 내고 로고는 남긴다.
+        const auto Framed = [](const QImage& Ink) {
+            Mark M;
+            M.page_ = {900,1286};
+            M.id_ = QStringLiteral("framed");
+            M.center_ = {200,1100};
+            M.pattern_ = QImage(200,160,QImage::Format_RGBA8888);
+            M.pattern_.fill(0);
+            QPainter Pen(&M.pattern_);
+            if (!Ink.isNull()) Pen.drawImage(20,20,Ink);
+            Pen.fillRect(98,0,2,160,QColor(20,20,20,220));
+            Pen.fillRect(98,130,102,2,QColor(20,20,20,220));
+            Pen.end();
+            M.mask_ = M.pattern_.convertToFormat(QImage::Format_Alpha8);
+            M.mask_.reinterpretAsFormat(QImage::Format_Grayscale8);
+            M.hole_ = M.mask_;
+            return M;
+        };
+        auto Frame = Framed({});
+        QVERIFY(!detail::ClearRules(Frame));
+        auto Mixed = Framed(Stamp(Badge));
+        const auto Old = Mixed.pattern_;
+        QVERIFY(detail::ClearRules(Mixed));
+        for (int Y = 0; Y < 160; ++Y)
+            for (int X = 0; X < 200; ++X) {
+                const bool Line = (X >= 95 && X <= 102) || (X >= 95 && Y >= 127 && Y <= 134);
+                const int Alpha = qAlpha(Mixed.pattern_.pixel(X,Y));
+                if (!Line) QCOMPARE(Alpha,qAlpha(Old.pixel(X,Y)));
+                else if (Y < 18 || Y > 136) QVERIFY2(Alpha < 20,qPrintable(QString("%1,%2").arg(X).arg(Y)));
+            }
+        // 글자를 두른 테두리는 로고의 일부다. 가지런한 획도 선으로 보지 않는다.
+        for (const int Style : {Badge,Disk,Letters,Outline,Shadow,Scan}) {
+            auto M = Model(Style);
+            if (Style == Scan) {
+                QPainter Pen(&M.pattern_);
+                Pen.setPen(QPen(QColor(32,32,32,215),2));
+                Pen.drawRect(3,14,167,46);
+                Pen.end();
+                M.mask_ = M.pattern_.convertToFormat(QImage::Format_Alpha8);
+                M.mask_.reinterpretAsFormat(QImage::Format_Grayscale8);
+                M.hole_ = M.mask_;
+            }
+            const auto Pattern = M.pattern_;
+            QVERIFY(detail::ClearRules(M));
+            QVERIFY2(M.pattern_ == Pattern,qPrintable(QString::number(Style)));
         }
     }
     void persistence()

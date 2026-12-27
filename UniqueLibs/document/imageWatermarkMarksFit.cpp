@@ -161,6 +161,10 @@ namespace detail
                             Ref[C] = (Values[(N-1)/2]+Values[N/2])*.5f;
                         }
                         if (std::max({Paper[0]-Ref[0],Paper[1]-Ref[1],Paper[2]-Ref[2]}) <= 10) continue;
+                        // 띠가 고른 선일 때만 칸선이다. 그림이 섞인 띠의 중앙값은 로고의 평평한 회색과 우연히 같을 수 있다.
+                        int Even = 0;
+                        for (int B = Begin; B < Stop; ++B) Even += Difference(Ref,Data[At(B)].white_) < 12;
+                        if (Even*4 < N*3) continue;
                         int Count = 0;
                         for (int B = First; B <= Last; ++B) Count += Difference(Ref,Data[At(B)].white_) < 12;
                         if (Count*2 <= Last-First+1) continue;
@@ -413,6 +417,127 @@ namespace detail
             }
             return Log;
         }
+
+        // 흰 종이에서만 보면 불투명한 회색 글자와 반투명한 검은 글자가 같아 보인다. 한 색으로 찍힌
+        // 글자가 어두운 그림 위에서도 제 색이면 불투명한 잉크로 다시 푼다. 반투명으로 풀면 획이 희게 뒤집힌다.
+        void SolidInk(Fitted& Result, const std::vector<QImage>& Stack, const std::vector<Bounds>& Data,
+            QRect Inside, Color Paper, std::stop_token Stop)
+        {
+            const int W = Stack.front().width(), H = Stack.front().height();
+            std::vector<std::pair<float,int>> Strokes;
+            for (int Y = Inside.top(); Y <= Inside.bottom(); ++Y)
+                for (int X = Inside.left(); X <= Inside.right(); ++X)
+                    if (const float D = Luma(Paper)-Luma(Data[Y*W+X].white_); Result.mask_.constScanLine(Y)[X] && D > 16)
+                        Strokes.emplace_back(D,Y*W+X);
+            if (Strokes.size() < 60) return;
+            const size_t Top = std::max<size_t>(8,Strokes.size()/20);
+            std::nth_element(Strokes.begin(),Strokes.begin()+Top,Strokes.end(),std::greater{});
+            Color Ink{}, Axis{};
+            float Square = 0;
+            for (int C = 0; C < 3; ++C) {
+                for (size_t I = 0; I < Top; ++I) Ink[C] += Data[Strokes[I].second].white_[C]/Top;
+                Axis[C] = Paper[C]-Ink[C];
+                Square += Axis[C]*Axis[C];
+            }
+            if (Square < 60*60) return;
+            PlaneData Cover(W*H);
+            float Away = 0;
+            for (int Y = Inside.top(); Y <= Inside.bottom(); ++Y) {
+                for (int X = Inside.left(); X <= Inside.right(); ++X) {
+                    const int J = Y*W+X;
+                    if (!Result.mask_.constScanLine(Y)[X]) continue;
+                    float Dot = 0;
+                    for (int C = 0; C < 3; ++C) Dot += (Paper[C]-Data[J].white_[C])*Axis[C];
+                    Cover[J] = std::clamp(Dot/Square,0.f,1.f);
+                }
+            }
+            for (const auto& [D,J] : Strokes) {
+                Color Line;
+                for (int C = 0; C < 3; ++C) Line[C] = Paper[C]-Cover[J]*Axis[C];
+                Away += Difference(Line,Data[J].white_);
+            }
+            if (Away > 12*Strokes.size()) return;
+            // 이미 불투명으로 풀린 획은 그대로 둔다. 테두리가 다른 색인 로고를 한 색으로 뭉개지 않는다.
+            const auto Clearer = std::count_if(Strokes.begin(),Strokes.end(),[&](const auto& Item) {
+                const int J = Item.second;
+                return Cover[J] > .9f && Result.pattern_.constScanLine(J/W)[4*(J%W)+3] < HoleAlpha*255;
+            });
+            if (Clearer < 40 || Clearer*4 < std::ssize(Strokes)) return;
+            // 획 사이로 보이는 바탕의 평균과 비교한다. 어두운 바탕에 걸린 획만 두 설명을 가른다.
+            constexpr int R = 4;
+            double Clear = 0, Opaque = 0;
+            int Count = 0, Pages = 0;
+            // 가는 선은 바탕의 평균을 어둡게 하지 못한다. 획의 양쪽에 같은 선이 보이면 획 밑으로도 지나간다.
+            const auto Through = [&](const QImage& Image, int X, int Y, Color& Back) {
+                const auto Side = [&](int Dx, int Dy) -> const uchar* {
+                    for (int K = 1; K <= 7; ++K) {
+                        const int U = X+K*Dx, V = Y+K*Dy;
+                        if (U < 0 || V < 0 || U >= W || V >= H) break;
+                        if (Cover[V*W+U] < .04f) return Image.constScanLine(V)+4*U;
+                    }
+                    return nullptr;
+                };
+                for (const auto D : {QPoint(1,0),QPoint(0,1),QPoint(1,1),QPoint(1,-1)}) {
+                    const auto *A = Side(D.x(),D.y()), *B = Side(-D.x(),-D.y());
+                    if (!A || !B) continue;
+                    const Color One{float(A[0]),float(A[1]),float(A[2])}, Two{float(B[0]),float(B[1]),float(B[2])};
+                    if (std::max(Luma(One),Luma(Two)) > Luma(Paper)-90 || Difference(One,Two) > 40) continue;
+                    for (int C = 0; C < 3; ++C) Back[C] = (One[C]+Two[C])/2;
+                    return true;
+                }
+                return false;
+            };
+            struct Sum { float rgb_[3]{}; int count_ = 0; };
+            std::vector<Sum> Total((W+1)*(H+1));
+            for (const auto& Image : Stack) {
+                if (Stop.stop_requested()) return;
+                for (int Y = 0; Y < H; ++Y) {
+                    const auto* Row = Image.constScanLine(Y);
+                    Sum Line;
+                    for (int X = 0; X < W; ++X) {
+                        if (Cover[Y*W+X] < .04f) {
+                            for (int C = 0; C < 3; ++C) Line.rgb_[C] += Row[4*X+C];
+                            ++Line.count_;
+                        }
+                        auto& Out = Total[(Y+1)*(W+1)+X+1];
+                        const auto& Above = Total[Y*(W+1)+X+1];
+                        for (int C = 0; C < 3; ++C) Out.rgb_[C] = Above.rgb_[C]+Line.rgb_[C];
+                        Out.count_ = Above.count_+Line.count_;
+                    }
+                }
+                int Here = 0;
+                for (const auto& [D,J] : Strokes) {
+                    if (Cover[J] < .5f) continue;
+                    const int X = J%W, Y = J/W;
+                    const int A = std::max(0,Y-R)*(W+1), B = std::min(H,Y+R+1)*(W+1), L = std::max(0,X-R), N = std::min(W,X+R+1);
+                    const auto Box = [&](auto Value) { return Value(Total[B+N])-Value(Total[A+N])-Value(Total[B+L])+Value(Total[A+L]); };
+                    const int Seen = Box([](const Sum& S) { return S.count_; });
+                    Color Back = Paper;
+                    if (Seen >= 8) for (int C = 0; C < 3; ++C) Back[C] = Box([C](const Sum& S) { return S.rgb_[C]; })/Seen;
+                    if (Luma(Back) > Luma(Paper)-90 && !Through(Image,X,Y,Back)) continue;
+                    const auto* V = Image.constScanLine(Y)+4*X;
+                    const auto* P = Result.pattern_.constScanLine(Y)+4*X;
+                    const float T = 1-P[3]/255.f;
+                    for (int C = 0; C < 3; ++C) {
+                        Clear += std::abs(V[C]-(P[C]*P[3]/255.f+T*Back[C]));
+                        Opaque += std::abs(V[C]-(Ink[C]*Cover[J]+(1-Cover[J])*Back[C]));
+                    }
+                    ++Here;
+                }
+                Count += Here;
+                Pages += Here >= 12;
+            }
+            if (Count < 60 || Pages < 2 || Opaque > .7*Clear) return;
+            for (int Y = Inside.top(); Y <= Inside.bottom(); ++Y) {
+                auto* Row = Result.pattern_.scanLine(Y);
+                for (int X = Inside.left(); X <= Inside.right(); ++X) {
+                    if (!Result.mask_.constScanLine(Y)[X]) continue;
+                    for (int C = 0; C < 3; ++C) Row[4*X+C] = Byte(Ink[C]);
+                    Row[4*X+3] = Byte(255*Cover[Y*W+X]);
+                }
+            }
+            Result.ink_ = true;
+        }
     }
 
     std::vector<QImage> Ordinary(const std::vector<QImage>& Stack,QRect Inside,std::stop_token Stop)
@@ -539,6 +664,7 @@ namespace detail
                 Mask[X] = 255;
             }
         }
+        SolidInk(Result,Stack,Data,Inside,Paper,Stop);
         return Result;
     }
 }

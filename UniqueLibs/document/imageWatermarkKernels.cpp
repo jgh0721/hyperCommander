@@ -50,51 +50,6 @@ namespace detail
             return I < 0 ? -I : I < Size ? I : 2*Size-2-I;
         }
 
-        // 작은 글자의 기울기는 축소할 때 한 단계 차이에도 달라진다. 각 원본 화소가
-        // 출력 칸과 겹치는 면적으로 가중하고 두 축을 모두 계산한 뒤 한 번만 반올림한다.
-        QImage Reduce(const QImage& Gray, QSize Size, std::stop_token Stop)
-        {
-            if (Size == Gray.size()) return Gray;
-            if (Size.width() > Gray.width() || Size.height() > Gray.height())
-                return Gray.scaled(Size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
-            struct Tap { int from_, to_; float weight_; };
-            const auto Weights = [](int Before, int After) {
-                std::vector<Tap> List;
-                const double R = double(Before)/After;
-                for (int I = 0; I < After; ++I) {
-                    const double A = I*R, B = (I+1)*R;
-                    for (int J = int(A); J < std::min(Before,int(std::ceil(B))); ++J) {
-                        const double Cover = std::min(B,J+1.)-std::max(A,double(J));
-                        if (Cover > .001) List.push_back({J,I,float(Cover/R)});
-                    }
-                }
-                return List;
-            };
-            const auto X = Weights(Gray.width(),Size.width()), Y = Weights(Gray.height(),Size.height());
-            auto Out = Plane(Size);
-            const int W = Size.width();
-            std::vector<float> Temp(W), Row(W);
-            int Last = -1;
-            for (const auto& T : Y) {
-                if (Stop.stop_requested()) return {};
-                if (T.to_ != Last) {
-                    if (Last >= 0) {
-                        auto* D = Out.scanLine(Last);
-                        for (int I = 0; I < W; ++I) D[I] = uchar(std::nearbyint(Row[I]));
-                    }
-                    std::fill(Row.begin(),Row.end(),0.f);
-                    Last = T.to_;
-                }
-                const auto* Src = Gray.constScanLine(T.from_);
-                std::fill(Temp.begin(),Temp.end(),0.f);
-                for (const auto& U : X) Temp[U.to_] += Src[U.from_]*U.weight_;
-                for (int I = 0; I < W; ++I) Row[I] += Temp[I]*T.weight_;
-            }
-            auto* D = Out.scanLine(Last);
-            for (int I = 0; I < W; ++I) D[I] = uchar(std::nearbyint(Row[I]));
-            return Out;
-        }
-
         Field Direction(const QImage& Gray, QSize Size, std::stop_token Stop)
         {
             const auto Input = Reduce(Gray,Size,Stop);
@@ -422,6 +377,51 @@ namespace detail
                 Result.append(C);
             },Stop);
         }
+    }
+
+    // 작은 글자의 기울기는 축소할 때 한 단계 차이에도 달라진다. 각 원본 화소가
+    // 출력 칸과 겹치는 면적으로 가중하고 두 축을 모두 계산한 뒤 한 번만 반올림한다.
+    QImage Reduce(const QImage& Gray, QSize Size, std::stop_token Stop)
+    {
+        if (Size == Gray.size()) return Gray;
+        if (Size.width() > Gray.width() || Size.height() > Gray.height())
+            return Gray.scaled(Size,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+        struct Tap { int from_, to_; float weight_; };
+        const auto Weights = [](int Before, int After) {
+            std::vector<Tap> List;
+            const double R = double(Before)/After;
+            for (int I = 0; I < After; ++I) {
+                const double A = I*R, B = (I+1)*R;
+                for (int J = int(A); J < std::min(Before,int(std::ceil(B))); ++J) {
+                    const double Cover = std::min(B,J+1.)-std::max(A,double(J));
+                    if (Cover > .001) List.push_back({J,I,float(Cover/R)});
+                }
+            }
+            return List;
+        };
+        const auto X = Weights(Gray.width(),Size.width()), Y = Weights(Gray.height(),Size.height());
+        auto Out = Plane(Size);
+        const int W = Size.width();
+        std::vector<float> Temp(W), Row(W);
+        int Last = -1;
+        for (const auto& T : Y) {
+            if (Stop.stop_requested()) return {};
+            if (T.to_ != Last) {
+                if (Last >= 0) {
+                    auto* D = Out.scanLine(Last);
+                    for (int I = 0; I < W; ++I) D[I] = uchar(std::nearbyint(Row[I]));
+                }
+                std::fill(Row.begin(),Row.end(),0.f);
+                Last = T.to_;
+            }
+            const auto* Src = Gray.constScanLine(T.from_);
+            std::fill(Temp.begin(),Temp.end(),0.f);
+            for (const auto& U : X) Temp[U.to_] += Src[U.from_]*U.weight_;
+            for (int I = 0; I < W; ++I) Row[I] += Temp[I]*T.weight_;
+        }
+        auto* D = Out.scanLine(Last);
+        for (int I = 0; I < W; ++I) D[I] = uchar(std::nearbyint(Row[I]));
+        return Out;
     }
 
     QImage GrayImage(const QImage& Source)
@@ -983,9 +983,167 @@ namespace detail
         return Result;
     }
 
+    Colors Average(const Colors& Source, QSize Size, int R)
+    {
+        const int W = Size.width(), H = Size.height();
+        const float K = 1.f/(2*R+1);
+        Colors Temp(Source.size()), Out(Source.size());
+        const auto Slide = [&](const Colors& From, Colors& To, int N, int Lines, int Step, int Next) {
+            for (int L = 0; L < Lines; ++L) {
+                const auto At = [&](int I) -> const std::array<float,3>& { return From[L*Next+std::clamp(I,0,N-1)*Step]; };
+                double Sum[3]{};
+                for (int I = -R-1; I < R; ++I) for (int C = 0; C < 3; ++C) Sum[C] += At(I)[C];
+                for (int I = 0; I < N; ++I)
+                    for (int C = 0; C < 3; ++C) {
+                        Sum[C] += At(I+R)[C]-At(I-R-1)[C];
+                        To[L*Next+I*Step][C] = float(Sum[C]*K);
+                    }
+            }
+        };
+        Slide(Source,Temp,W,H,1,W);
+        Slide(Temp,Out,H,W,W,1);
+        return Out;
+    }
+
+    namespace
+    {
+        // 색 글자와 색 그림은 망점이나 어두운 바탕 위에서 밝기 윤곽이 묻힌다. 흑백 원화에는 색이 없고 컬러 원화의
+        // 색은 획 모양으로 되풀이되지 않으므로, 둘레의 색을 뺀 색차가 견본과 닮았는지로 가려낸다.
+        struct Tint
+        {
+            double slope_ = 0, match_ = 0, signal_ = 0;
+            bool Usable() const { return signal_ >= 3; }
+            bool Found() const { return Usable() && match_ >= .5 && slope_ >= .5 && slope_ <= 1.6; }
+        };
+        double Saturation(const QImage& Pattern)
+        {
+            double Ink = 0, Weight = 0;
+            for (int Y = 0; Y < Pattern.height(); ++Y) {
+                const auto* P = Pattern.constScanLine(Y);
+                for (int X = 0; X < Pattern.width(); ++X, P += 4) {
+                    Ink += P[3]*(std::max({P[0],P[1],P[2]})-std::min({P[0],P[1],P[2]}));
+                    Weight += P[3];
+                }
+            }
+            return Weight > 0 ? Ink/Weight : 0;
+        }
+        Tint MeasureTint(const QImage& Page, QRect Area, const QImage& Pattern, double Strength)
+        {
+            constexpr int R = 8;
+            const auto Split = [](const uchar* V) {
+                const float L = .299f*V[0]+.587f*V[1]+.114f*V[2];
+                return std::array<float,3>{V[0]-L,V[1]-L,V[2]-L};
+            };
+            if (Saturation(Pattern) < 10) return {};
+            const auto Around = Area.adjusted(-R-2,-R-2,R+2,R+2).intersected(Page.rect());
+            const auto Input = Page.copy(Around).convertToFormat(QImage::Format_RGBA8888);
+            if (Input.isNull()) throw std::bad_alloc();
+            const int W = Around.width(), H = Around.height();
+            Colors Seen(size_t(W)*H), Mark(size_t(W)*H);
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) Seen[Y*W+X] = Split(Input.constScanLine(Y)+4*X);
+            const auto Base = Average(Seen,Around.size(),R);
+            const auto Shift = Area.topLeft()-Around.topLeft();
+            for (int Y = std::max(0,-Shift.y()); Y < Area.height() && Y+Shift.y() < H; ++Y)
+                for (int X = std::max(0,-Shift.x()); X < Area.width() && X+Shift.x() < W; ++X) {
+                    const auto* P = Pattern.constScanLine(Y)+4*X;
+                    if (!P[3]) continue;
+                    const int J = (Y+Shift.y())*W+X+Shift.x();
+                    const auto Color = Split(P);
+                    for (int C = 0; C < 3; ++C) Mark[J][C] = float(std::min(1.,P[3]*Strength/255)*(Color[C]-Base[J][C]));
+                }
+            // JPEG은 색을 두 화소마다 담으므로 그만큼 흐린 값끼리 견준다.
+            for (auto* Data : {&Seen,&Mark}) {
+                *Data = Average(*Data,Around.size(),1);
+                const auto Wide = Average(*Data,Around.size(),R);
+                for (size_t J = 0; J < Wide.size(); ++J) for (int C = 0; C < 3; ++C) (*Data)[J][C] -= Wide[J][C];
+            }
+            double Both = 0, Own = 0, Other = 0;
+            int Count = 0;
+            for (size_t J = 0; J < Mark.size(); ++J) {
+                if (std::max({std::abs(Mark[J][0]),std::abs(Mark[J][1]),std::abs(Mark[J][2])}) <= 1.5f) continue;
+                ++Count;
+                for (int C = 0; C < 3; ++C) {
+                    Both += Mark[J][C]*Seen[J][C];
+                    Own += Mark[J][C]*Mark[J][C];
+                    Other += Seen[J][C]*Seen[J][C];
+                }
+            }
+            if (Count < 40) return {};
+            return {Both/Own,Both/std::sqrt(Own*Other+1e-6),std::sqrt(Own/Count)};
+        }
+
+        bool Smoother(const QImage& Page, const Match& A, const Match& B)
+        {
+            const auto Both = A.area_.intersected(B.area_);
+            if (Both.width()*Both.height()*2 < std::max(A.area_.width()*A.area_.height(),B.area_.width()*B.area_.height())) return false;
+            if (A.tint_ >= 0 && B.tint_ >= 0 && std::abs(A.tint_-B.tint_) > .15) return A.tint_ > B.tint_;
+            const auto Input = Page.copy(Both).convertToFormat(QImage::Format_RGBA8888);
+            if (Input.isNull()) throw std::bad_alloc();
+            const int W = Both.width(), H = Both.height();
+            const auto Pixel = [&](const Match& M,int X,int Y) {
+                return M.pattern_.constScanLine(Y+Both.y()-M.area_.y())+4*(X+Both.x()-M.area_.x());
+            };
+            // 밝기와 두 색차. 흑백 원화에 색 글자를 얹은 표식은 망점 위에서도 색차로 가려진다.
+            const auto Clean = [&](const Match& M,int X,int Y) {
+                const auto *P = Pixel(M,X,Y), *V = Input.constScanLine(Y)+4*X;
+                const float K = P[3]/255.f, T = std::max(.14f,1-K);
+                float C[3];
+                for (int I = 0; I < 3; ++I) C[I] = std::clamp((V[I]-P[I]*K)/T,0.f,255.f);
+                return std::array<float,3>{.299f*C[0]+.587f*C[1]+.114f*C[2],C[0]-C[1],C[2]-C[1]};
+            };
+            double Rough[2]{}, Tint[2]{};
+            int Count = 0;
+            for (int Y = 1; Y < H; ++Y) {
+                for (int X = 1; X < W; ++X) {
+                    const auto *P = Pixel(A,X,Y), *Q = Pixel(B,X,Y);
+                    if (std::max(P[3],Q[3]) > HoleAlpha*255) continue;
+                    int Change = 0;
+                    for (int C = 0; C < 3; ++C) Change = std::max(Change,std::abs(P[3]*(255-P[C])-Q[3]*(255-Q[C]))/255);
+                    if (Change < 16) continue;
+                    ++Count;
+                    int Side = 0;
+                    for (const auto* M : {&A,&B}) {
+                        const auto V = Clean(*M,X,Y), L = Clean(*M,X-1,Y), U = Clean(*M,X,Y-1);
+                        Rough[Side] += std::abs(V[0]-L[0])+std::abs(V[0]-U[0]);
+                        for (int C = 1; C < 3; ++C) Tint[Side] += std::abs(V[C]-L[C])+std::abs(V[C]-U[C]);
+                        ++Side;
+                    }
+                }
+            }
+            if (Count < 40) return false;
+            const auto Gap = [&](const double (&V)[2]) { return (V[0]-V[1])/(V[0]+V[1]+Count); };
+            return Gap(Rough)+2*Gap(Tint) < 0;
+        }
+    }
+
+    namespace
+    {
+        // 검은 바탕 위의 검은 글자처럼 거의 묻힌 표식은 세기가 약하게 나온다. 자리를 조금만 옮겨도 사라지는 세기라면
+        // 그림의 결과 우연히 닮은 것이 아니다.
+        bool Buried(const QImage& Page, QRect Here, const Outline& O, double Strength)
+        {
+            constexpr int Far = 14, Step = 7;
+            if (Strength < .2) return false;
+            const auto Wide = Here.adjusted(-Far,-Far,Far,Far).intersected(Page.rect());
+            const auto Input = Page.copy(Wide).convertToFormat(QImage::Format_RGBA8888);
+            if (Input.isNull()) throw std::bad_alloc();
+            const auto G = Gradients(Input);
+            int Count = 0;
+            for (int Y = -Far; Y <= Far; Y += Step)
+                for (int X = -Far; X <= Far; X += Step) {
+                    const auto Moved = Here.translated(X,Y);
+                    if ((!X && !Y) || !Wide.contains(Moved)) continue;
+                    if (std::abs(Measure(O,G,Wide.width(),Moved.topLeft()-Wide.topLeft()).strength_)*5 > Strength) return false;
+                    ++Count;
+                }
+            return Count >= 6;
+        }
+    }
+
     QList<Match> Locate(const QImage& Page, QSize Original, const QList<Mark>& Marks, std::stop_token Stop)
     {
-        QList<Match> Found;
+        QList<Match> Found, Close;
         if (Original.isEmpty()) Original = Page.size();
         if (!Fits(Page.size()) || !Fits(Original) || Stop.stop_requested()) return {};
         const double Rx = double(Page.width()) / Original.width(), Ry = double(Page.height()) / Original.height();
@@ -1049,18 +1207,29 @@ namespace detail
                 const auto Aligned = Predict(Pattern,Mask,Input,Here-Window.topLeft(),M.strength_,Stop);
                 Test = Measure(Aligned,G,Window.width(),Here-Window.topLeft(),&Holes);
             }
-            if (!Test.Verdict()) continue;
+            // 문턱에 조금 못 미친 판도 같은 자리의 다른 판과 견줄 때는 쓴다.
+            const auto Color = MeasureTint(Page,QRect(Here,Size),Pattern,M.strength_);
+            const bool Present = Test.Verdict() || Color.Found() || Buried(Page,QRect(Here,Size),O,Test.strength_);
+            if (!Present && Test.strength_ < .45) continue;
             Match Best;
             Best.index_ = I;
             Best.area_ = QRect(Here,Size);
-            Best.score_ = 1/(1+std::abs(Test.strength_-1)+.02*Test.remaining_);
+            Best.score_ = 1/(1+std::abs((Color.Found() && !Test.Verdict() ? Color.slope_ : Test.strength_)-1)+.02*Test.remaining_);
+            if (Color.Usable()) Best.tint_ = std::max(0.,Color.match_);
             Best.strong_ = Test.Verdict() == 2;
             Best.pattern_ = Pattern;
             Best.mask_ = Mask;
             Best.hole_ = Resize(Best.strong_ ? ReadBody(M) : M.hole_,Size);
-            Found.append(Best);
+            (Present ? Found : Close).append(Best);
         }
         std::stable_sort(Found.begin(), Found.end(), [](const Match& A, const Match& B) { return A.score_ > B.score_; });
+        // 로고는 같고 그 위의 글자만 옮겨 찍힌 두 판은 점수가 거의 같다. 서로 다른 화소만 풀어 보고 매끄러운 쪽을 남긴다.
+        for (auto& F : Found)
+            for (const auto& C : Close)
+                if (!F.strong_ && !C.strong_ && Smoother(Page,C,F)) F = C;
+        for (qsizetype I = 0; I+1 < Found.size(); ++I)
+            for (qsizetype J = I+1; J < Found.size(); ++J)
+                if (Found[I].strong_ == Found[J].strong_ && Smoother(Page,Found[J],Found[I])) Found.swapItemsAt(I,J);
         QList<Match> Result;
         for (const auto& F : Found) {
             // 같은 위치의 다른 판에 역계산을 두 번 하면 획이 음각으로 남는다.

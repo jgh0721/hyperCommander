@@ -45,6 +45,8 @@ QPoint SourcePoint(QRectF Placement, QRect Crop, QPointF Point);
 Pattern Sample(const QImage &Image, QRect Area);
 using SourceSizes = QHash<qint64, QSize>;
 Pattern LearnLettering(const QList<QImage> &Samples, const SourceSizes &Sizes = {});
+// 이 장에 찍힌 내장 문구. 한 장만 보므로 되풀이되는 문구인지는 부르는 쪽에서 확인한다.
+Pattern FindFooter(const QImage &Image);
 bool HasBadgeBands(const QImage &Image);
 Pattern LearnStamp(const QList<QImage> &Samples, std::stop_token Stop = {});
 Pattern Discover(const QList<QImage> &Samples, std::stop_token Stop = {});

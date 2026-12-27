@@ -17,10 +17,13 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QList>
+#include <QHash>
 #include <QPointF>
 #include <QString>
 #include <optional>
+#include <functional>
 #include <stop_token>
+#include <vector>
 
 namespace hc::document::watermark
 {
@@ -48,6 +51,36 @@ namespace hc::document::watermark
     QList<Mark> LearnMarks(const QList<MarkSample>& Samples, const QList<Mark>& Known, std::stop_token Stop);
     QList<Mark> RecognizeMarks(const MarkSample& Page, const QList<Mark>& Known, std::stop_token Stop);
 
+    // 여러 작품에서 되풀이된 사이트 로고를 이 장에서 찾아, 찍힌 크기와 자리에 맞춘 표식으로 돌려준다.
+    // Certain 이면 이 한 장만 보고도 믿을 만한 것만 돌려준다.
+    QList<Mark> SeekSites(const QImage& Page, QSize Original, bool Certain, std::stop_token Stop);
+
+    // 일부 장에만 찍힌 표식을 찾도록 장마다 남기는 작은 지문. 칸 번호와 그 칸의 윤곽을 줄인 값이다.
+    struct MarkTrace
+    {
+        static constexpr int Code = 64;
+        int page_ = -1;
+        QSize size_;
+        std::vector<quint16> cells_;
+        std::vector<qint8> codes_;
+        // 표식 밑이 어두운 장을 고르는 데 쓰는 작은 밝기 그림
+        static constexpr int ToneW = 64, ToneH = 96;
+        std::vector<uchar> tone_;
+    };
+    MarkTrace TracePage(const MarkSample& Page, std::stop_token Stop);
+    // 몇 장에 한 번만 찍힌 표식까지 배운다. Read 는 준 장 가운데 고르게 뽑아 읽는다.
+    // 아는 표식 대신 써야 하는 것은 그 이름을 이어받아 돌려준다.
+    using MarkReader = std::function<QList<MarkSample>(const QList<int>& Pages, int Most)>;
+    QList<Mark> LearnRare(const QList<MarkTrace>& Traces, const QList<Mark>& Known, const MarkReader& Read, std::stop_token Stop);
+    // 여러 화를 묶은 책은 화마다 다른 판이 찍혀 있어 책 전체의 표본으로는 어느 것도 다수가 되지 못한다. 한 화의 장만으로 배운다.
+    // 화마다 숫자만 다른 판은 아는 표식의 이름을 이어받지 않는다. 앞 화의 표식을 덮어쓰지 않고, 이어질 선택만 origins_ 에 남긴다.
+    struct ChapterMarks
+    {
+        QList<Mark> marks_;
+        QHash<QString, QString> origins_; // 새 이름 → 같은 자리에 있던 표식의 이름
+    };
+    ChapterMarks LearnChapter(const QList<int>& Pages, const QList<Mark>& Known, const MarkReader& Read, std::stop_token Stop);
+
     struct MarkHole { QRect area_; QImage mask_; };
     struct MarkRepair
     {
@@ -55,7 +88,20 @@ namespace hc::document::watermark
         struct Item { QString mark_; State state_; QRect area_; double residual_; };
         QImage image_; // 바뀐 화소가 없으면 원본을 공유할 수 있도록 비워 둔다.
         QList<MarkHole> holes_;
+        QList<MarkHole> painted_; // 바탕색으로 이미 메워 더 손대지 않을 자리
         QList<Item> items_;
     };
     MarkRepair RepairMarks(const QImage& Page, QSize Original, const QList<Mark>& Marks, std::stop_token Stop);
+    // 표지에는 본문에 옅게 찍은 색 그림을 다른 자리에 크기를 바꿔 불투명하게 붙이기도 한다. 되풀이되지 않아 따로 배울 수
+    // 없지만 배운 잉크의 색이 그대로 보이므로, 표식 안은 맞고 바로 밖은 맞지 않는 자리를 찾아 덮을 곳을 돌려준다.
+    std::optional<MarkHole> FindPasted(const QImage& Page, QSize Original, const Mark& M, std::stop_token Stop);
+    // 사이트는 화의 첫 장과 끝 장에만 짙은 색 로고를 붙인다. 한두 장뿐이라 책에서는 배울 수 없어 색 점과 덮을 모양을 내장한다.
+    // 뒤에 깔린 옅은 원 밑은 되살리고 불투명한 곳은 채울 구멍으로 돌려준다. 찾은 것은 items_ 에 "logo:이름" 으로 남는다.
+    MarkRepair RepairLogos(const QImage& Page, std::stop_token Stop);
+    // 색 로고가 붙은 장에도 그 책의 옅은 표식은 제자리에 찍혀 있다. 로고에 가려 알아보지 못하므로 정해진 자리에서 로고 밖에 비치는
+    // 만큼 맞는지 보고, 맞으면 구멍 밖을 되살려 그 자리를 돌려준다.
+    std::optional<QRect> RepairBeneath(QImage& Page, QSize Original, const Mark& M, const QList<MarkHole>& Holes, std::stop_token Stop);
+    // 어떤 사이트는 쪽마다 같은 그림을 너비의 일정한 비율로 구석에 옅게 얹는다. 그림과 얹은 양을 알면 밑의 만화를 계산으로
+    // 되돌릴 수 있으므로, 배우기 전인 첫 쪽이나 색이 다른 표지에서도 흔적 없이 지운다. items_ 의 이름은 위와 같다.
+    MarkRepair RepairPlates(const QImage& Page, std::stop_token Stop);
 }

@@ -1641,7 +1641,8 @@ add_test(NAME hc.document.image_upscale_runtime COMMAND hc_image_upscale_runtime
 set_tests_properties(hc.document.image_upscale_runtime PROPERTIES TIMEOUT 120)
 qt_add_executable(hc_image_watermark_marks_tests document/tstImageWatermarkMarks.cpp
     ../UniqueLibs/document/imageWatermarkMarks.cpp ../UniqueLibs/document/imageWatermarkMarksLearn.cpp
-    ../UniqueLibs/document/imageWatermarkMarksFit.cpp
+    ../UniqueLibs/document/imageWatermarkMarksFit.cpp ../UniqueLibs/document/imageWatermarkMarksGroup.cpp ../UniqueLibs/document/imageWatermarkLogos.cpp
+    ../UniqueLibs/document/imageWatermarkPlates.cpp ../UniqueLibs/document/imageWatermarkSites.cpp
     ../UniqueLibs/document/imageWatermarkKernels.cpp)
 target_include_directories(hc_image_watermark_marks_tests PRIVATE "${PROJECT_SOURCE_DIR}" imagePerformance)
 target_link_libraries(hc_image_watermark_marks_tests PRIVATE Qt6::Gui Qt6::Test)
@@ -1649,7 +1650,7 @@ target_compile_options(hc_image_watermark_marks_tests PRIVATE $<$<COMPILE_LANG_A
 hc_enable_qt_deployment(hc_image_watermark_marks_tests TEST PLUGINS)
 add_dependencies(hc_check hc_image_watermark_marks_tests)
 add_test(NAME hc.document.image_watermark_marks COMMAND hc_image_watermark_marks_tests -o "${CMAKE_BINARY_DIR}/image-watermark-marks-$<CONFIG>.txt,txt")
-set_tests_properties(hc.document.image_watermark_marks PROPERTIES TIMEOUT 60)
+set_tests_properties(hc.document.image_watermark_marks PROPERTIES TIMEOUT 120)
 qt_add_executable(hc_image_reading_tests document/tstImageReading.cpp)
 target_link_libraries(hc_image_reading_tests PRIVATE Qt6::ZlibPrivate hc_image_archive_broker hc_document_widgets Qt6::Test Qt6::Concurrent Qt6::GuiPrivate jxl)
 target_compile_options(hc_image_reading_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)

@@ -180,6 +180,9 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/imageWatermarkMarks.cpp ../UniqueLibs/document/imageWatermarkMarks.hpp
     ../UniqueLibs/document/imageWatermarkMarksLearn.cpp
     ../UniqueLibs/document/imageWatermarkMarksFit.cpp
+    ../UniqueLibs/document/imageWatermarkMarksGroup.cpp
+    ../UniqueLibs/document/imageWatermarkLogos.cpp
+    ../UniqueLibs/document/imageWatermarkPlates.cpp ../UniqueLibs/document/imageWatermarkSites.cpp
     ../UniqueLibs/document/imageWatermarkKernels.cpp ../UniqueLibs/document/imageWatermarkKernels.hpp
     ../UniqueLibs/document/imageWatermarkRepair.cpp ../UniqueLibs/document/imageWatermarkRepair.hpp
     ../UniqueLibs/document/imageReadingView.cpp ../UniqueLibs/document/imageReadingView.hpp
