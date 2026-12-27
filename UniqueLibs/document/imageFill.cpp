@@ -27,8 +27,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -312,6 +314,14 @@ namespace hc::document
         std::atomic<double> elapsed_ = 0;
         std::atomic_bool slow_ = false;
         bool processor_ = false, fresh_ = false;
+        // 화면은 업스케일러의 풀에서, 저장은 자기 스레드에서 채운다. 세션은 하나라 차례를 기다린다.
+        std::timed_mutex turn_;
+        std::unique_lock<std::timed_mutex> wait(std::stop_token Stop)
+        {
+            std::unique_lock Turn(turn_, std::defer_lock);
+            while (!Turn.try_lock_for(std::chrono::milliseconds(20))) Check(Stop);
+            return Turn;
+        }
 
         QString prepare(const ImageFillOptions& Options, std::stop_token Stop)
         {
@@ -362,6 +372,7 @@ namespace hc::document
     double ImageFiller::TileMilliseconds() const { return d_->elapsed_.load(); }
     QString ImageFiller::Prepare(const ImageFillOptions& Options, std::stop_token Stop) try
     {
+        const auto Turn = d_->wait(Stop);
         const auto Error = d_->prepare(Options, Stop);
         Check(Stop);
         return Error;
@@ -382,7 +393,8 @@ namespace hc::document
         Check(Stop);
         if (Tiles.empty()) return {Source};
         const auto BeforePrepare = Clock.nsecsElapsed();
-        if (const auto Error = Prepare(Options, Stop); !Error.isEmpty()) return {{}, Error};
+        auto Turn = d_->wait(Stop);
+        if (const auto Error = d_->prepare(Options, Stop); !Error.isEmpty()) return {{}, Error};
         qint64 Setup = Clock.nsecsElapsed() - BeforePrepare;
         std::vector<float> Image(3 * Plane);
         bool Retried = false;
@@ -405,7 +417,7 @@ namespace hc::document
                     if (Retried) onnx::Fail(Error, "LaMa");
                     Retried = true;
                     const auto Before = Clock.nsecsElapsed();
-                    if (const auto Reason = Prepare(Options, Stop); !Reason.isEmpty()) return {{}, Reason};
+                    if (const auto Reason = d_->prepare(Options, Stop); !Reason.isEmpty()) return {{}, Reason};
                     Setup += Clock.nsecsElapsed() - Before;
                 }
             }
@@ -415,6 +427,7 @@ namespace hc::document
                 Value = std::clamp(Value, 0.f, 1.f) * 255.f;
             }
         }
+        Turn.unlock();
         auto Output = Source.copy();
         if (Output.isNull()) throw std::bad_alloc();
         for (qsizetype I = 0; I < Holes.size(); ++I) {

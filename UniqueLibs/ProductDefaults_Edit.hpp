@@ -497,7 +497,7 @@ namespace hc::defaults::edit
     inline QJsonObject ImageExport()
     {
         return {{"range", "page"}, {"model", "anime4k"}, {"scale", 3}, {"size", "scale"}, {"width", 1920}, {"height", 1080}, {"percent", 200},
-            {"filter", "auto"}, {"adjust", true}, {"format", "png"}, {"quality", 92}, {"container", "files"},
+            {"watermark", false}, {"aiFill", true}, {"filter", "auto"}, {"adjust", true}, {"format", "png"}, {"quality", 92}, {"container", "files"},
             {"name", "{이름}_x{배율}"}, {"conflict", "number"}, {"folder", ""}};
     }
     inline QJsonValue ViewDefault(const QString& Key) { return QJsonValue::fromVariant(ViewValue(Key)); }

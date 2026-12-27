@@ -33,6 +33,7 @@
 #include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
@@ -153,6 +154,7 @@ namespace hc::document
             const QFileInfo Info(Input.pages_->path_);
             Input.title_ = Info.isDir() ? Info.fileName() : Info.completeBaseName();
             Folder = Info.isDir() ? Info.absoluteFilePath() : Info.absolutePath();
+            Input.cleaner_ = reading_->WatermarkCleaner(&Input.cleanerReason_);
         } else {
             const auto Path = readingPath_.isEmpty() ? originalImagePath_ : readingPath_;
             ImageExportSource Now;
@@ -179,7 +181,7 @@ namespace hc::document
         exportDialog_ = Dialog;
         connect(Dialog, &QDialog::finished, Dialog, &QObject::deleteLater);
         connect(Dialog, &ImageExportDialog::SceneRequested, this, &DocumentViewPane::pickScene);
-        connect(Dialog, &ImageExportDialog::ExportRequested, this, [this, Dialog, Adjustment, Title] { startExport(Dialog->Items(), Dialog->Options(), Adjustment, Title); });
+        connect(Dialog, &ImageExportDialog::ExportRequested, this, [this, Dialog, Adjustment, Title] { startExport(Dialog->Items(), Dialog->Options(), Adjustment, Title, Dialog->Cleaner()); });
         Dialog->open();
     }
     bool DocumentViewPane::PickingScene() const { return findChild<ImageSceneSelector*>("imageSceneSelector") != nullptr; }
@@ -188,7 +190,7 @@ namespace hc::document
         auto* Target = qualityTarget();
         if (!Target || !exportDialog_) return;
         const auto Options = exportDialog_->Options();
-        auto* Selector = new ImageSceneSelector(Target, Options.Enlarges() ? Options.scale_ : 1, {});
+        auto* Selector = new ImageSceneSelector(Target, Options.Enlarges() && Options.size_ != QLatin1String("original") ? Options.scale_ : 1, {});
         const auto Finish = [this, Selector, Target](bool Accepted) {
             QList<ImageScenePart> Parts;
             if (Accepted) {
@@ -206,11 +208,12 @@ namespace hc::document
         connect(Selector, &ImageSceneSelector::Accepted, this, [Finish] { Finish(true); });
         connect(Selector, &ImageSceneSelector::Cancelled, this, [Finish] { Finish(false); });
     }
-    void DocumentViewPane::startExport(const QList<ImageExportSource>& Items, const ImageExportOptions& Options, const ImageAdjustment& Adjustment, const QString& Title)
+    void DocumentViewPane::startExport(const QList<ImageExportSource>& Items, const ImageExportOptions& Options, const ImageAdjustment& Adjustment, const QString& Title,
+        const std::shared_ptr<ImageWatermarkCleaner>& Cleaner)
     {
         if (Items.isEmpty()) return;
         delete exportJob_;
-        auto* Job = new ImageExportJob(Items, Options, Adjustment, Title, this);
+        auto* Job = new ImageExportJob(Items, Options, Adjustment, Title, Cleaner, this);
         exportJob_ = Job;
         exportDone_ = false;
         exportToken_ = QStringLiteral("export:") + QUuid::createUuid().toString(QUuid::Id128);
@@ -253,7 +256,10 @@ namespace hc::document
         if (!Report.error_.isEmpty()) return tr("⚠ 저장 실패");
         if (!Report.failures_.isEmpty()) return tr("⚠ %1 저장, %2 실패").arg(Count(Report.saved_), Count(Report.failures_.size()));
         if (Report.cancelled_) return tr("저장 취소 · %1 저장함").arg(Count(Report.saved_));
-        if (!Report.warnings_.isEmpty()) return tr("⚠ %1 저장, %2 손상").arg(Count(Report.saved_), Count(Report.warnings_.size()));
+        if (!Report.warnings_.isEmpty()) {
+            const bool Damaged = std::all_of(Report.warnings_.cbegin(), Report.warnings_.cend(), [](const auto& Item) { return Item.error_ == QLatin1String("image-export-damaged"); });
+            return (Damaged ? tr("⚠ %1 저장, %2 손상") : tr("⚠ %1 저장, %2 확인 필요")).arg(Count(Report.saved_), Count(Report.warnings_.size()));
+        }
         if (Report.skipped_) return tr("%1 저장, %2 건너뜀").arg(Count(Report.saved_), Count(Report.skipped_));
         return tr("%1 저장함").arg(Count(Report.saved_));
     }
@@ -283,7 +289,8 @@ namespace hc::document
                     const auto Options = Pane->exportJob_->Options();
                     const auto Adjustment = Pane->exportJob_->Adjustment();
                     const auto Title = Pane->exportJob_->BookName();
-                    Pane->startExport(Items, Options, Adjustment, Title);
+                    const auto Cleaner = Pane->exportJob_->Cleaner();
+                    Pane->startExport(Items, Options, Adjustment, Title, Cleaner);
                 });
             Popup->AddAction(Popup->Root(), tr("알림 지우기"), {}, [Pane] { if (Pane && Pane->exportDone_) { delete Pane->exportJob_; emit Pane->ViewStateChanged(); } });
             Popup->ShowAbove();

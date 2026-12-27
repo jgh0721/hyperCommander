@@ -162,7 +162,7 @@ namespace hc::document
     QJsonObject ImageExportOptions::Json() const
     {
         return {{"model", model_}, {"scale", scale_}, {"size", size_}, {"width", width_}, {"height", height_}, {"percent", percent_},
-            {"filter", filter_}, {"adjust", adjust_}, {"format", format_}, {"quality", quality_}, {"container", container_},
+            {"watermark", watermark_}, {"aiFill", aiFill_}, {"filter", filter_}, {"adjust", adjust_}, {"format", format_}, {"quality", quality_}, {"container", container_},
             {"name", name_}, {"conflict", conflict_}, {"folder", folder_}};
     }
     ImageExportOptions ImageExportOptions::FromJson(const QJsonObject& Object)
@@ -176,9 +176,10 @@ namespace hc::document
         ImageExportOptions Result;
         Result.model_ = One("model", ImageUpscaler::Models() + QStringList{QStringLiteral("none")});
         Result.scale_ = std::clamp(Values["scale"].toInt(), 2, 4);
-        Result.size_ = One("size", {"scale", "width", "height", "box", "percent"});
+        Result.size_ = One("size", {"scale", "original", "width", "height", "box", "percent"});
         Result.width_ = Values["width"].toInt(); Result.height_ = Values["height"].toInt(); Result.percent_ = Values["percent"].toDouble();
         Result.filter_ = One("filter", {"auto", "lanczos3", "mitchellNetravali"});
+        Result.watermark_ = Values["watermark"].toBool(); Result.aiFill_ = Values["aiFill"].toBool();
         Result.adjust_ = Values["adjust"].toBool();
         Result.format_ = One("format", {"png", "jpeg", "webp"});
         Result.quality_ = std::clamp(Values["quality"].toInt(), 1, 100);
@@ -195,6 +196,8 @@ namespace hc::document
             const auto& Shown = ImageUpscaleSettings::Instance().Options();
             Stored = {{"model", Shown.model_}, {"scale", Shown.scale_}};
         }
+        // 아직 고른 적이 없으면 화면용 설정을 따른다.
+        if (!Stored.contains("aiFill")) Stored["aiFill"] = ImageUpscaleSettings::Instance().AiFill();
         return FromJson(Stored);
     }
     void ImageExportOptions::Store() const
@@ -207,7 +210,7 @@ namespace hc::document
         if (Source.isEmpty()) return {};
         const double Wide = double(width_) / Source.width(), High = double(height_) / Source.height();
         const double Ratio = size_ == QLatin1String("width") ? Wide : size_ == QLatin1String("height") ? High : size_ == QLatin1String("box") ? std::min(Wide, High)
-            : size_ == QLatin1String("percent") ? percent_ / 100 : Enlarges() ? scale_ : 1;
+            : size_ == QLatin1String("percent") ? percent_ / 100 : size_ != QLatin1String("original") && Enlarges() ? scale_ : 1;
         if (!(Ratio > 0) || Ratio * std::max(Source.width(), Source.height()) > 1e6) return {};
         return {std::max(1, qRound(Source.width() * Ratio)), std::max(1, qRound(Source.height() * Ratio))};
     }
@@ -295,13 +298,14 @@ namespace hc::document
         if (Parts.isEmpty()) return {};
         auto Result = Parts.front().source_;
         Result.name_ += Tr("_장면");
-        Result.read_ = [Parts](std::stop_token Stop) -> ImageExportRead {
+        for (const auto& Part : Parts) Result.parts_.push_back(Part.source_);
+        Result.join_ = [Parts](const std::function<ImageExportRead(int)>& Page, std::stop_token Stop) -> ImageExportRead {
             const auto Layout = LayoutScene(Parts);
             QImage Canvas;
             QString Warning;
             for (int Index = 0; Index < Parts.size(); ++Index) {
                 const auto& Part = Parts[Index];
-                const auto Read = Part.source_.read_(Stop);
+                const auto Read = Page(Index);
                 if (!Read.error_.isEmpty()) return Read;
                 if (Warning.isEmpty()) Warning = Read.warning_;
                 const auto Region = Part.region_.intersected(Read.image_.rect());
@@ -328,7 +332,80 @@ namespace hc::document
             }
             return {Canvas, {}, Warning};
         };
+        Result.read_ = [Parts, Join = Result.join_](std::stop_token Stop) { return Join([&](int Index) { return Parts[Index].source_.read_(Stop); }, Stop); };
         return Result;
+    }
+
+    ImageExportRepair::ImageExportRepair(ImageExportSource Source, std::shared_ptr<ImageWatermarkCleaner> Cleaner) : source_(std::move(Source)), cleaner_(std::move(Cleaner))
+    {
+        // 쪽 번호는 1부터 센다.
+        if (source_.parts_.empty()) parts_.push_back({source_.number_ - 1});
+        for (const auto& Page : source_.parts_) parts_.push_back({Page.number_ - 1});
+    }
+    void ImageExportRepair::Read(bool Filling, std::stop_token Stop)
+    {
+        cleaner_->Learn(Stop);
+        for (auto& Item : parts_) {
+            if (Stop.stop_requested()) { Item.read_.error_ = QStringLiteral("image-export-cancelled"); continue; }
+            const auto Page = cleaner_->Read(Item.index_, Stop);
+            Item.read_ = {Page.image_, Page.error_, Page.warning_};
+            if (Page.error_.isEmpty()) Item.task_ = cleaner_->Gather(Item.index_, Page, Filling, Stop);
+        }
+    }
+    void ImageExportRepair::Repair(std::stop_token Stop)
+    {
+        using State = watermark::MarkRepair::State;
+        for (auto& Item : parts_) {
+            if (!Item.task_ || Stop.stop_requested()) continue;
+            const bool Fixed = Item.task_->fixed_;
+            auto Task = std::exchange(Item.task_, std::nullopt); // 다 쓰면 이웃 쪽의 화소를 놓는다.
+            Item.outcome_ = cleaner_->Repair(Item.index_, std::move(*Task), Stop);
+            const auto& Done = Item.outcome_;
+            Item.result_ = Done.display_;
+            QRect Area;
+            if (!Done.display_.isNull() && (Fixed || Done.automatic_)) {
+                ++repaired_;
+                if (Done.automatic_) Area = Done.rule_.Map(Done.rule_.area_, Item.read_.image_.size());
+            }
+            for (const auto& Mark : Done.items_) {
+                if (Mark.state_ == State::Absent) continue;
+                ++(Mark.state_ == State::Covered ? covered_ : Mark.state_ == State::Text ? kept_ : repaired_);
+                if (Area.isEmpty()) Area = Mark.area_;
+            }
+            if (source_.parts_.empty()) area_ = Area;
+        }
+    }
+    bool ImageExportRepair::HasHoles() const
+    {
+        return std::any_of(parts_.cbegin(), parts_.cend(), [](const Part& Item) { return !Item.outcome_.holes_.isEmpty(); });
+    }
+    void ImageExportRepair::Fill(ImageFiller& Filler, const QString& Device, std::stop_token Stop)
+    {
+        using State = watermark::MarkRepair::State;
+        for (auto& Item : parts_) {
+            const auto& Holes = Item.outcome_.holes_;
+            if (Holes.isEmpty() || Stop.stop_requested()) continue;
+            const auto Done = Filler.Fill(Item.result_.isNull() ? Item.read_.image_ : Item.result_, Holes, {Device, true}, Stop);
+            if (!Done.error_.isEmpty()) { if (fillError_.isEmpty()) fillError_ = Done.error_; continue; }
+            if (!Done.tiles_ || Done.image_.isNull()) continue;
+            Item.result_ = Done.image_;
+            for (const auto& Mark : Item.outcome_.items_) {
+                if (std::none_of(Holes.cbegin(), Holes.cend(), [&](const auto& Hole) { return Hole.area_ == Mark.area_; })) continue;
+                if (Mark.state_ == State::Covered) { --covered_; ++repaired_; ++filled_; }
+                else if (Mark.state_ == State::Partial) ++filled_;
+            }
+        }
+    }
+    ImageExportRead ImageExportRepair::Original(std::stop_token Stop) const { return joined(false, Stop); }
+    ImageExportRead ImageExportRepair::Result(std::stop_token Stop) const { return joined(true, Stop); }
+    ImageExportRead ImageExportRepair::joined(bool Repaired, std::stop_token Stop) const
+    {
+        const auto Page = [&](int Index) {
+            auto Read = parts_[size_t(Index)].read_;
+            if (Repaired && !parts_[size_t(Index)].result_.isNull()) Read.image_ = parts_[size_t(Index)].result_;
+            return Read;
+        };
+        return source_.join_ ? source_.join_(Page, Stop) : Page(0);
     }
 
     QList<int> ParseImagePages(const QString& Text, int Count)
@@ -456,6 +533,7 @@ namespace hc::document
         if (Code == QLatin1String("image-export-memory") || Code == QLatin1String("image-upscale-memory")) return Tr("메모리가 모자랍니다.");
         if (Code == QLatin1String("image-export-internal")) return Tr("그림을 변환하지 못했습니다.");
         if (Code == QLatin1String("image-export-damaged")) return Tr("손상된 파일에서 읽을 수 있는 부분만 저장했습니다.");
+        if (Code == QLatin1String("image-export-fill")) return Tr("워터마크에 가려진 곳을 AI로 채우지 못하고 저장했습니다.");
         if (Code == QLatin1String("image-upscale-engine-missing")) return Tr("waifu2x 엔진을 열지 못했습니다. 설정의 이미지 뷰어에서 상태를 확인하십시오.");
         if (Code == QLatin1String("image-upscale-model-missing")) return Tr("waifu2x 모델 파일이 없습니다. HyperCommander를 다시 설치하십시오.");
         if (Code == QLatin1String("image-upscale-no-device")) return Tr("AI 업스케일을 계산할 장치가 없습니다.");
@@ -463,14 +541,17 @@ namespace hc::document
         return Tr("이미지를 읽지 못했습니다. (%1)").arg(Code);
     }
 
-    ImageExportJob::ImageExportJob(QList<ImageExportSource> Items, ImageExportOptions Options, ImageAdjustment Adjustment, QString BookName, QObject* Parent)
-        : QObject(Parent), items_(std::move(Items)), options_(std::move(Options)), adjustment_(Adjustment), bookName_(std::move(BookName)) {}
+    ImageExportJob::ImageExportJob(QList<ImageExportSource> Items, ImageExportOptions Options, ImageAdjustment Adjustment, QString BookName,
+        std::shared_ptr<ImageWatermarkCleaner> Cleaner, QObject* Parent)
+        : QObject(Parent), items_(std::move(Items)), options_(std::move(Options)), adjustment_(Adjustment), bookName_(std::move(BookName)),
+          cleaner_(options_.watermark_ ? std::move(Cleaner) : nullptr) {}
     ImageExportJob::~ImageExportJob() { thread_.reset(); }
     void ImageExportJob::Cancel() { if (thread_) thread_->request_stop(); }
-    void ImageExportJob::Start()
+    void ImageExportJob::Start(std::shared_ptr<ImageFiller> Filler)
     {
         if (thread_ || items_.isEmpty()) return;
         upscaler_ = ImageUpscaler::Shared();
+        if (cleaner_ && options_.NeedsFill()) filler_ = Filler ? std::move(Filler) : ImageFiller::Shared();
         // 책의 목록은 화면 스레드가 고칠 수 있으므로 시작하기 전에 모아 둔다.
         QSet<const ImageBook*> Books;
         for (const auto& Item : items_) {
@@ -545,22 +626,23 @@ namespace hc::document
         }
         PixelBudget Budget;
         int Written = 0; // CBZ 에서 다음에 쓸 차례
-        const auto Finish = [&](int Index, const QString& Error, bool Skip, bool Damaged) {
+        struct Outcome { QString error_; bool skip_ = false; QString warning_; };
+        const auto Finish = [&](int Index, const Outcome& Result) {
             std::lock_guard Lock(Mutex);
             Parts[size_t(Index)] = 1;
             ++Done;
             const auto Name = items_[Index].entry_.isEmpty() ? items_[Index].name_ : items_[Index].entry_;
-            if (Skip) ++Report.skipped_;
-            else if (!Error.isEmpty()) Report.failures_.append({Index, Name, Error});
+            if (Result.skip_) ++Report.skipped_;
+            else if (!Result.error_.isEmpty()) Report.failures_.append({Index, Name, Result.error_});
             else {
                 ++Report.saved_;
-                if (Damaged) Report.warnings_.append({Index, Name, QStringLiteral("image-export-damaged")});
+                if (!Result.warning_.isEmpty()) Report.warnings_.append({Index, Name, Result.warning_});
             }
             Tell(true);
         };
-        const auto Convert = [&](int Index, const QImage& Source) -> std::pair<QString, bool> {
+        const auto Convert = [&](int Index, QImage Source, const QString& Damage, ImageExportRepair* Repair) -> Outcome {
             const auto& Item = items_[Index];
-            if (const auto Problem = options_.Problem(Source.size()); !Problem.isEmpty()) return {Problem, false};
+            if (const auto Problem = options_.Problem(Source.size()); !Problem.isEmpty()) return {Problem};
             QString Path;
             if (!Archive) {
                 std::lock_guard Lock(Mutex);
@@ -571,23 +653,34 @@ namespace hc::document
             const int Scale = options_.Enlarges() ? options_.scale_ : 1;
             const auto Pixels = std::max(qint64(Source.width()) * Source.height() * Scale * Scale, qint64(Size.width()) * Size.height());
             QByteArray Bytes;
-            QString Error;
+            QString Error, Warning = Damage;
             {
                 const PixelBudget::Share Share(Budget, int(Pixels / 1'000'000) + 1);
+                if (Repair) {
+                    // 로고가 또렷해지기 전에 원래 화소에서 고친다.
+                    Repair->Repair(Halt.get_token());
+                    if (filler_) Repair->Fill(*filler_, options_.device_, Halt.get_token());
+                    if (Halt.stop_requested()) return {};
+                    if (!Repair->FillError().isEmpty()) Warning = QStringLiteral("image-export-fill");
+                    const auto Repaired = Repair->Result(Halt.get_token());
+                    if (!Repaired.error_.isEmpty()) return {Repaired.error_};
+                    Source = Repaired.image_;
+                }
+                const double Before = Repair ? .3 : .1;
                 const auto Rendered = RenderImageExport(*upscaler_, Source, options_, adjustment_, Halt.get_token(),
-                    [&](double Value) { std::lock_guard Lock(Mutex); Parts[size_t(Index)] = .1 + .7 * Value; Tell(false); });
+                    [&](double Value) { std::lock_guard Lock(Mutex); Parts[size_t(Index)] = Before + (.8 - Before) * Value; Tell(false); });
                 Error = Rendered.error_;
                 if (Error.isEmpty()) {
                     Bytes = EncodeImageExport(Rendered.image_, options_, Halt.get_token());
                     if (Bytes.isEmpty()) Error = QStringLiteral("image-export-encode");
                 }
             }
-            if (!Error.isEmpty() || Halt.stop_requested()) return {Error, false};
-            if (!Room(Bytes.size())) { Fail(QStringLiteral("image-export-space")); return {QStringLiteral("image-export-space"), false}; }
+            if (!Error.isEmpty() || Halt.stop_requested()) return {Error};
+            if (!Room(Bytes.size())) { Fail(QStringLiteral("image-export-space")); return {QStringLiteral("image-export-space")}; }
             if (Archive) {
                 std::unique_lock Lock(Mutex);
                 Turn.wait(Lock, [&] { return Written == Index || Halt.stop_requested(); });
-                if (Halt.stop_requested()) return {{}, false};
+                if (Halt.stop_requested()) return {};
                 // 폴더와 순서는 원본 책을 따른다. 형식만 바꾼 이름이 겹치면 번호를 붙인다.
                 const auto Entry = QDir::fromNativeSeparators(Item.entry_.isEmpty() ? Item.name_ : Item.entry_);
                 const auto Slash = Entry.lastIndexOf(QLatin1Char('/'));
@@ -595,41 +688,47 @@ namespace hc::document
                 auto Name = Parent + SafeName(Item.name_);
                 for (int Number = 2; Taken.contains(QLatin1Char('|') + Name.toLower()); ++Number) Name = Parent + SafeName(Item.name_) + QStringLiteral(" (%1)").arg(Number);
                 Taken.insert(QLatin1Char('|') + Name.toLower());
-                if (!Book->Add(Name + QLatin1Char('.') + options_.Suffix(), Bytes)) { Lock.unlock(); Fail(QStringLiteral("image-export-write")); return {QStringLiteral("image-export-write"), false}; }
-                return {{}, false};
+                if (!Book->Add(Name + QLatin1Char('.') + options_.Suffix(), Bytes)) { Lock.unlock(); Fail(QStringLiteral("image-export-write")); return {QStringLiteral("image-export-write")}; }
+                return {{}, false, Warning};
             }
             QSaveFile File(Path);
-            if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) return {QStringLiteral("image-export-write"), false};
+            if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit()) return {QStringLiteral("image-export-write")};
             std::lock_guard Lock(Mutex);
             Report.files_.append(Path);
-            return {{}, false};
+            return {{}, false, Warning};
         };
         const auto Work = [&] {
             QThread::currentThread()->setPriority(QThread::LowPriority);
             for (;;) {
                 int Index = 0;
                 ImageExportRead Read;
+                std::optional<ImageExportRepair> Repair;
                 {
                     std::lock_guard Lock(Reading);
                     if (Halt.stop_requested() || Next >= Total) return;
                     Index = Next++;
-                    try { Read = items_[Index].read_(Halt.get_token()); }
+                    try {
+                        if (cleaner_) {
+                            Repair.emplace(items_[Index], cleaner_);
+                            Repair->Read(filler_ != nullptr, Halt.get_token());
+                            Read = Repair->Original(Halt.get_token());
+                        } else Read = items_[Index].read_(Halt.get_token());
+                    }
                     catch (const std::bad_alloc&) { Read = {{}, QStringLiteral("image-export-memory")}; }
                     catch (...) { Read = {{}, QStringLiteral("image-export-read")}; }
                 }
                 if (Halt.stop_requested()) return;
                 { std::lock_guard Lock(Mutex); Parts[size_t(Index)] = .1; Tell(false); }
-                std::pair<QString, bool> Outcome{Read.error_, false};
+                Outcome Result{Read.error_};
                 if (Read.error_.isEmpty()) {
                     // 그림 하나를 담지 못한 것으로 프로그램 전체를 끝내지 않는다.
-                    try { Outcome = Convert(Index, Read.image_); }
-                    catch (const std::bad_alloc&) { Outcome = {QStringLiteral("image-export-memory"), false}; }
-                    catch (...) { Outcome = {QStringLiteral("image-export-internal"), false}; }
+                    try { Result = Convert(Index, std::move(Read.image_), Read.warning_.isEmpty() ? QString() : QStringLiteral("image-export-damaged"), Repair ? &*Repair : nullptr); }
+                    catch (const std::bad_alloc&) { Result = {QStringLiteral("image-export-memory")}; }
+                    catch (...) { Result = {QStringLiteral("image-export-internal")}; }
                 }
-                const auto& [Error, Skip] = Outcome;
                 if (Archive) { std::unique_lock Lock(Mutex); Turn.wait(Lock, [&] { return Written == Index || Halt.stop_requested(); }); if (Written == Index) ++Written; Lock.unlock(); Turn.notify_all(); }
                 if (Halt.stop_requested()) return;
-                Finish(Index, Error, Skip, !Read.warning_.isEmpty());
+                Finish(Index, Result);
             }
         };
         if (!Skipped && !Halt.stop_requested()) {
@@ -652,6 +751,6 @@ namespace hc::document
         for (auto* List : {&Report.failures_, &Report.warnings_})
             std::sort(List->begin(), List->end(), [](const auto& Left, const auto& Right) { return Left.item_ < Right.item_; });
         // 결과 알림이 떠 있는 동안 그래픽 메모리를 붙잡지 않는다.
-        QMetaObject::invokeMethod(this, [this, Report = std::move(Report)] { report_ = Report; upscaler_.reset(); emit Finished(); }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this, Report = std::move(Report)] { report_ = Report; filler_.reset(); upscaler_.reset(); emit Finished(); }, Qt::QueuedConnection);
     }
 }

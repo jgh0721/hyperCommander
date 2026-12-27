@@ -36,11 +36,13 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStorageInfo>
 #include <QVBoxLayout>
@@ -140,11 +142,12 @@ namespace hc::document
         connect(&refresh_, &QTimer::timeout, this, &ImageExportDialog::showPart);
         load(ImageExportOptions::Load());
         if (Options().NeedsEngine()) ImageUpscaleRuntime::Instance().Ensure();
+        if (Options().NeedsFill()) ImageUpscaleRuntime::EnsureAll(true);
         if (input_.pages_ == nullptr && !input_.file_.isEmpty()) listFolder();
         openPreviewSource();
         changed();
     }
-    ImageExportDialog::~ImageExportDialog() { stop_->request_stop(); }
+    ImageExportDialog::~ImageExportDialog() { stop_->request_stop(); repairStop_->request_stop(); }
     void ImageExportDialog::build()
     {
         auto* Layout = new QVBoxLayout(this);
@@ -226,6 +229,32 @@ namespace hc::document
         connect(Again, &QPushButton::clicked, this, [this] { hide(); emit SceneRequested(); });
         sceneRow_ = Row({}, {sceneText_, Again});
 
+        // 처리하는 차례대로 놓는다: 고친 뒤에 키운다.
+        if (input_.book_) {
+            const auto Check = [&](const QString& Name, const QString& Text, const QString& Label, const QString& Tip) {
+                auto* Field = new QCheckBox(Text, this);
+                Field->setObjectName(QStringLiteral("imageExport.") + Name);
+                Field->setAccessibleName(Label);
+                Field->setToolTip(Tip);
+                connect(Field, &QCheckBox::toggled, this, &ImageExportDialog::changed);
+                // 직접 골랐으면 지난번에 실패했어도 바로 다시 받는다.
+                connect(Field, &QCheckBox::clicked, this, [this] {
+                    follow_ = true;
+                    if (!Options().NeedsFill()) return;
+                    if (ImageFillEngineStatus().isEmpty()) return;
+                    ImageUpscaleRuntime::Instance().Retry();
+                    ImageUpscaleRuntime::FillModel().Retry();
+                });
+                return Field;
+            };
+            watermark_ = Check("watermark", tr("보정"), tr("워터마크 보정"), input_.cleaner_
+                ? tr("반복되는 로고와 번역·스캔 표기를 찾아 원래 색을 되살립니다. 업스케일하기 전에 고칩니다.") : input_.cleanerReason_);
+            watermark_->setEnabled(input_.cleaner_ != nullptr);
+            aiFill_ = Check("aiFill", tr("되살릴 수 없는 곳을 AI로 채우기"), tr("되살릴 수 없는 곳을 AI로 채우기"),
+                tr("만화용 LaMa 모델로 가려진 그림을 채웁니다. 이 컴퓨터에서만 처리하고 외부로 보내지 않습니다."));
+            Row(tr("워터마크"), {watermark_, aiFill_});
+        }
+
         model_ = Combo("model", tr("업스케일"), {});
         for (const auto& Model : ImageUpscaler::Models()) model_->addItem(ImageUpscaler::ModelName(Model), Model);
         model_->addItem(tr("AI 없이 필터만"), QStringLiteral("none"));
@@ -236,11 +265,16 @@ namespace hc::document
             // 엔진 없이 그린 미리 보기를 다시 그린다.
             if (ImageUpscaleRuntime::Instance().Current() == ImageUpscaleRuntime::State::Ready) changed(); else refresh();
         });
+        for (auto* Part : {&ImageUpscaleRuntime::Instance(), &ImageUpscaleRuntime::FillModel()})
+            connect(Part, &ImageUpscaleRuntime::Changed, this, [this] {
+                if (!Options().NeedsFill()) return;
+                if (ImageFillEngineStatus().isEmpty()) changed(); else refresh();
+            });
         scaleChoice_ = Segments("scale", tr("업스케일 정도"), {tr("2배"), tr("3배"), tr("4배")});
         connect(scaleChoice_, &fm::ui::SegmentedControl::currentIndexChanged, this, &ImageExportDialog::changed);
         Row(tr("업스케일"), {model_, scaleChoice_});
 
-        size_ = Combo("size", tr("저장 크기"), {{"scale", tr("키운 크기 그대로")}, {"width", tr("너비 지정")}, {"height", tr("높이 지정")},
+        size_ = Combo("size", tr("저장 크기"), {{"scale", tr("키운 크기 그대로")}, {"original", tr("원본 크기 (키운 뒤 줄이기)")}, {"width", tr("너비 지정")}, {"height", tr("높이 지정")},
             {"box", tr("너비 × 높이 안에 맞춤")}, {"percent", tr("원본의 비율로 지정")}});
         width_ = Number("width", tr("너비"), 1, 65500);
         height_ = Number("height", tr("높이"), 1, 65500);
@@ -306,6 +340,7 @@ namespace hc::document
         preview_->moved_ = [this](QPointF Pixels) {
             const auto Whole = Options().OutputSize(source_.size());
             if (Whole.isEmpty()) return;
+            follow_ = false;
             preview_->center_ = {std::clamp(preview_->center_.x() + Pixels.x() / Whole.width(), 0., 1.), std::clamp(preview_->center_.y() + Pixels.y() / Whole.height(), 0., 1.)};
             if (!refresh_.isActive()) refresh_.start(30);
         };
@@ -347,6 +382,10 @@ namespace hc::document
         scaleChoice_->setCurrentIndex(Options.scale_ - 2);
         width_->setValue(Options.width_); height_->setValue(Options.height_); percent_->setValue(Options.percent_); quality_->setValue(Options.quality_);
         adjust_->setChecked(Options.adjust_ && adjust_->isEnabled());
+        if (watermark_) {
+            watermark_->setChecked(Options.watermark_ && watermark_->isEnabled());
+            aiFill_->setChecked(Options.aiFill_);
+        }
         container_->setCurrentIndex(Options.container_ == QLatin1String("cbz") ? 1 : 0);
         name_->setText(Options.name_);
         // 고른 폴더가 아직 있으면 이어 쓰고, 아니면 원본 옆의 '변환' 폴더로 돌아간다.
@@ -425,6 +464,7 @@ namespace hc::document
         Values.width_ = width_->value(); Values.height_ = height_->value(); Values.percent_ = percent_->value();
         Values.filter_ = filter_->currentData().toString();
         Values.adjust_ = adjust_->isChecked();
+        if (watermark_) { Values.watermark_ = watermark_->isChecked(); Values.aiFill_ = aiFill_->isChecked(); }
         Values.format_ = format_->currentData().toString();
         Values.quality_ = quality_->value();
         // 장면은 이미지 파일로만 저장한다.
@@ -455,8 +495,16 @@ namespace hc::document
         if (range_ == Scene) sceneText_->setText(tr("고른 장면: 원본 %1").arg(Size(ImageSceneSize(scene_))));
         const int Count = range_ == Now ? int(input_.now_.size()) : range_ == Scene ? 1 : int(pages().size());
         pagesCount_->setText(Count ? (input_.book_ ? tr("%1쪽") : tr("%1개")).arg(Count) : QString());
+        if (aiFill_) aiFill_->setEnabled(Values.watermark_);
         scaleChoice_->setEnabled(Values.Enlarges());
-        size_->setItemText(0, Values.Enlarges() ? tr("키운 크기 그대로") : tr("원본 크기 그대로"));
+        // AI 로 키우지 않으면 앞의 두 가지가 같은 뜻이다. 하나만 보여 준다.
+        const bool Original = Values.size_ == QLatin1String("original");
+        for (const int Index : {0, 1}) {
+            const bool Shown = Values.Enlarges() || Original == (Index == 1);
+            size_->setItemText(Index, !Values.Enlarges() ? tr("원본 크기 그대로") : Index ? tr("원본 크기 (키운 뒤 줄이기)") : tr("키운 크기 그대로"));
+            if (auto* Model = qobject_cast<QStandardItemModel*>(size_->model())) Model->item(Index)->setEnabled(Shown);
+            if (auto* View = qobject_cast<QListView*>(size_->view())) View->setRowHidden(Index, !Shown);
+        }
         const bool Box = Values.size_ == QLatin1String("box");
         width_->setVisible(Box || Values.size_ == QLatin1String("width"));
         height_->setVisible(Box || Values.size_ == QLatin1String("height"));
@@ -470,6 +518,7 @@ namespace hc::document
         const auto First = Items();
         example_->setText(First.isEmpty() ? QString() : tr("예: %1").arg(Cbz ? Values.FileName(input_.title_, 1, 1, {}) + QStringLiteral(".cbz")
             : Values.FileName(First.front().name_, First.front().number_, Count, source_.size()) + QLatin1Char('.') + Values.Suffix()));
+        repairPreview();
         refresh();
         refresh_.start(120);
     }
@@ -488,16 +537,19 @@ namespace hc::document
             Lines << (!Values.Enlarges() ? tr("AI 계산 없음") : Known
                 ? tr("AI 계산 %1 (이 컴퓨터에서 잰 값)").arg(Duration(cost_ * Pixels.width() * Pixels.height() / 1e6 * Count)) : tr("AI 계산 시간을 재는 중…"));
         } else Lines << tr("그림을 읽는 중…") << QString() << QString();
+        if (watermark_) Lines << (Values.watermark_ && !source_.isNull() ? repairText_ : QString());
         facts_->setText(Lines.join(QLatin1Char('\n')));
         const auto Output = source_.isNull() ? QSize() : Values.OutputSize(source_.size());
         const bool Short = Error.isEmpty() && Values.Enlarges() && Output.width() > source_.width() * Values.scale_;
         // 받는 동안에는 저장만 막는다. 다 받으면 저절로 풀린다.
         const auto Engine = Values.NeedsEngine() ? ImageUpscaleEngineStatus() : QString();
+        const auto Fill = Values.NeedsFill() ? ImageFillEngineStatus() : QString();
         const auto Reason = ImageUpscaleRuntime::Instance().Error();
         warning_->setText(!Error.isEmpty() ? Error : !Engine.isEmpty() ? (Reason.isEmpty() ? Engine : tr("%1: %2").arg(Engine, Reason))
+            : !Fill.isEmpty() ? tr("%1. AI로 채우기를 끄면 바로 저장할 수 있습니다.").arg(Fill)
             : Short ? tr("모자란 크기는 필터로 더 키웁니다.") : QString());
-        warning_->setProperty("error", !Error.isEmpty() || !Reason.isEmpty());
-        save_->setEnabled(Error.isEmpty() && Engine.isEmpty() && Count > 0);
+        warning_->setProperty("error", !Error.isEmpty() || !Reason.isEmpty() || (!Fill.isEmpty() && !ImageUpscaleRuntime::FillModel().Error().isEmpty()));
+        save_->setEnabled(Error.isEmpty() && Engine.isEmpty() && Fill.isEmpty() && Count > 0);
     }
     void ImageExportDialog::openPreviewSource()
     {
@@ -505,7 +557,7 @@ namespace hc::document
         if (Item == sourceItem_) return;
         sourceItem_ = Item;
         source_ = {};
-        const auto Source = Item ? ImageSceneExportSource(scene_) : input_.now_.value(0);
+        const auto Source = previewItem();
         if (!Source.read_) return;
         const auto Generation = ++generation_;
         auto* Watcher = new QFutureWatcher<ImageExportRead>(this);
@@ -515,10 +567,78 @@ namespace hc::document
             if (Generation != generation_) return;
             source_ = Read.image_;
             preview_->center_ = {.5, .5};
+            follow_ = true;
             if (source_.isNull()) { preview_->Show({}, {}, tr("변환 뒤"), ImageExportErrorText(Read.error_)); sourceItem_ = -1; return; }
             changed();
         });
         Watcher->setFuture(QtConcurrent::run(ImageWorkerPool().get(), [Source, Stop = stop_] { return Source.read_(Stop->get_token()); }));
+    }
+    ImageExportSource ImageExportDialog::previewItem() const { return sourceItem_ == 1 ? ImageSceneExportSource(scene_) : input_.now_.value(0); }
+    void ImageExportDialog::repairPreview()
+    {
+        const auto Values = Options();
+        if (!Values.watermark_ || source_.isNull()) return;
+        const bool Filling = Values.aiFill_ && ImageFillEngineStatus().isEmpty();
+        // 껐다 켜거나 다른 값을 바꿔도 이미 고친 그림을 다시 쓴다.
+        const auto Key = QStringLiteral("%1 %2").arg(generation_).arg(Filling);
+        if (repairKey_ == Key) return;
+        repairKey_ = Key;
+        repairText_ = tr("워터마크를 찾는 중…");
+        repaired_ = {};
+        repairStop_->request_stop();
+        repairStop_ = std::make_shared<std::stop_source>();
+        const auto Repair = std::make_shared<ImageExportRepair>(previewItem(), input_.cleaner_);
+        auto* Watcher = new QFutureWatcher<QImage>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Repair, Key, Filling] {
+            const auto Image = Watcher->result();
+            DeleteCompletedImageWork(Watcher);
+            if (Key != repairKey_ || repairStop_->stop_requested()) return;
+            if (Image.isNull()) { repairText_ = tr("워터마크를 보정하지 못했습니다."); refresh(); return; }
+            const bool Holes = Filling && Repair->HasHoles();
+            showRepair(*Repair, Image, Holes);
+            if (Holes) fillPreview(Repair, Key);
+        });
+        Watcher->setFuture(QtConcurrent::run(ImageWorkerPool().get(), [Repair, Filling, Stop = repairStop_] {
+            // 미리 보기를 그리지 못한 것으로 프로그램 전체를 끝내지 않는다.
+            const auto Token = Stop->get_token();
+            try { Repair->Read(Filling, Token); Repair->Repair(Token); return Repair->Result(Token).image_; }
+            catch (...) { return QImage(); }
+        }));
+    }
+    void ImageExportDialog::fillPreview(const std::shared_ptr<ImageExportRepair>& Repair, const QString& Key)
+    {
+        if (!filler_) filler_ = ImageFiller::Shared();
+        auto* Watcher = new QFutureWatcher<QImage>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Repair, Key] {
+            const auto Image = Watcher->result();
+            DeleteCompletedImageWork(Watcher);
+            if (Key == repairKey_ && !repairStop_->stop_requested()) showRepair(*Repair, Image, false);
+        });
+        // 화면용 AI 계산과 차례로 돈다. 창이 사라져도 filler_ 가 이 풀을 기다린다.
+        Watcher->setFuture(QtConcurrent::run(upscaler_->Pool(), [Repair, Filler = filler_.get(), Device = Options().device_, Stop = repairStop_] {
+            try { Repair->Fill(*Filler, Device, Stop->get_token()); return Repair->Result(Stop->get_token()).image_; }
+            catch (...) { return QImage(); }
+        }));
+    }
+    void ImageExportDialog::showRepair(const ImageExportRepair& Repair, const QImage& Image, bool Filling)
+    {
+        // 채우다 그만두었으면 앞서 되살린 그림을 그대로 보여 준다.
+        if (Image.size() == source_.size()) repaired_ = Image;
+        const int Repaired = Repair.Repaired(), Filled = Repair.Filled();
+        QStringList Parts;
+        if (Repaired) Parts << (Filled ? tr("%1곳 보정(AI로 채움 %2곳)").arg(Repaired).arg(Filled) : tr("%1곳 보정").arg(Repaired));
+        if (Filling) Parts << tr("AI로 채우는 중…");
+        else if (Repair.Covered()) Parts << tr("가려진 %1곳은 그대로 둠").arg(Repair.Covered());
+        if (Repair.Kept()) Parts << tr("글자가 있는 %1곳은 일부 남김").arg(Repair.Kept());
+        if (!Filling && !Repair.FillError().isEmpty()) Parts << tr("AI로 채우지 못함");
+        const auto Place = range_ == Scene ? tr("이 장면") : tr("이 쪽");
+        repairText_ = Parts.isEmpty() ? tr("워터마크 · %1에는 보정할 것이 없음").arg(Place) : tr("워터마크 · %1").arg(Parts.join(QStringLiteral(" · ")));
+        if (follow_ && !Repair.Area().isEmpty()) {
+            const auto Center = QRectF(Repair.Area()).center();
+            preview_->center_ = {std::clamp(Center.x() / source_.width(), 0., 1.), std::clamp(Center.y() / source_.height(), 0., 1.)};
+        }
+        refresh();
+        refresh_.start(1);
     }
     void ImageExportDialog::showPart()
     {
@@ -535,8 +655,9 @@ namespace hc::document
             std::clamp(qRound(preview_->center_.y() * Output.height()) - Area.height() / 2, 0, Output.height() - Area.height())});
         const auto CostKey = Values.model_ + QString::number(Values.scale_);
         const bool Measure = Values.Enlarges() && costKey_ != CostKey;
-        const auto Name = Values.Enlarges() ? tr("변환 뒤 · %1 %2배").arg(ImageUpscaler::ModelName(Values.model_)).arg(Values.scale_) : tr("변환 뒤 · 필터만");
-        const auto Source = source_;
+        auto Name = Values.Enlarges() ? tr("변환 뒤 · %1 %2배").arg(ImageUpscaler::ModelName(Values.model_)).arg(Values.scale_) : tr("변환 뒤 · 필터만");
+        if (Values.Enlarges() && Values.size_ == QLatin1String("original")) Name += tr(" → 원본 크기");
+        const auto Source = source_, Shown = Values.watermark_ && !repaired_.isNull() ? repaired_ : source_;
         auto* Watcher = new QFutureWatcher<PreviewResult>(this);
         connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Name, CostKey, Measure, Source] {
             const auto Result = Watcher->result();
@@ -548,13 +669,13 @@ namespace hc::document
             if (preview_->property("again").toBool()) { preview_->setProperty("again", false); refresh_.start(1); }
         });
         // 다른 그림 작업과 같은 풀을 쓰되, 화면용 AI 계산 차례에 끼어들지 않도록 업스케일러의 풀에서 돈다.
-        Watcher->setFuture(QtConcurrent::run(upscaler_->Pool(), [Source, Area, Values, Output, Measure, Adjustment = input_.adjustment_, Stop = stop_, Upscaler = upscaler_.get()] {
+        Watcher->setFuture(QtConcurrent::run(upscaler_->Pool(), [Source, Shown, Area, Values, Output, Measure, Adjustment = input_.adjustment_, Stop = stop_, Upscaler = upscaler_.get()] {
             PreviewResult Result;
             ImageRenderRequest Request;
             Request.source_ = Source; Request.sourceRect_ = Source.rect(); Request.outputSize_ = Output; Request.tile_ = Area; Request.stop_ = Stop->get_token();
             Request.sourceToOutput_ = QTransform::fromScale(double(Output.width()) / Source.width(), double(Output.height()) / Source.height());
             Result.before_ = ResampleImage(Request).image_;
-            const auto After = RenderImageExportPart(*Upscaler, Source, Area, Values, Adjustment, Stop->get_token());
+            const auto After = RenderImageExportPart(*Upscaler, Shown, Area, Values, Adjustment, Stop->get_token());
             Result.after_ = After.image_; Result.error_ = After.error_;
             if (Measure && Result.error_.isEmpty()) {
                 // 준비가 끝난 엔진으로 한 칸을 재서 전체 시간을 어림한다.
@@ -582,6 +703,11 @@ namespace hc::document
         if (QDir::cleanPath(Values.folder_).compare(QDir::cleanPath(input_.folder_), Qt::CaseInsensitive) == 0) Stored.folder_.clear();
         // 이번에 고를 수 없던 값은 지난 선택을 지킨다.
         if (!adjust_->isEnabled()) Stored.adjust_ = ImageExportOptions::Load().adjust_;
+        if (!watermark_ || !watermark_->isEnabled()) {
+            const auto Before = ImageExportOptions::Load();
+            Stored.watermark_ = Before.watermark_;
+            Stored.aiFill_ = Before.aiFill_;
+        }
         if (!container_->isEnabled()) Stored.container_ = ImageExportOptions::Load().container_;
         if (!input_.private_) Stored.Store();
         emit ExportRequested();
@@ -590,6 +716,7 @@ namespace hc::document
     void ImageExportDialog::done(int Result)
     {
         stop_->request_stop();
+        repairStop_->request_stop();
         QDialog::done(Result);
     }
 }

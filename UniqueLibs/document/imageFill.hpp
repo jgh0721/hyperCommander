@@ -47,7 +47,8 @@ namespace hc::document
     class ImageFiller final
     {
     public:
-        // 뷰( 화면 스레드 )만 소유한다. 작업은 ImageUpscaler::Pool() 에서 업스케일과 차례로 돌린다.
+        // 뷰와 저장 작업( 화면 스레드 )만 소유한다. 화면에 쓸 그림은 ImageUpscaler::Pool() 에서 업스케일과 차례로 채운다.
+        // Fill 은 여러 스레드에서 불러도 된다. 한 번에 하나씩 계산한다.
         static std::shared_ptr<ImageFiller> Shared();
         // 시험에서 추론만 바꿔 끼운다. 512×512, RGB 세 평면과 마스크 한 평면, 입출력 모두 0~1.
         using Inference = std::function<void(std::span<const float>, std::span<const float>, std::span<float>)>;

@@ -79,6 +79,8 @@ namespace hc::document
     ImageUpscaleState ImageUpscaleErrorState(const QString& Error);
     // 'waifu2x 엔진을 받는 중 · 43%'. 준비되었으면 빈 글
     QString ImageUpscaleEngineStatus();
+    // 'AI 모델을 받는 중 · 43%'. AI 로 채울 준비가 되었으면 빈 글
+    QString ImageFillEngineStatus();
 
     // 화면에 나온 그림 하나( 만화는 현재 쪽 )의 상태.
     struct ImageQualityStatus

@@ -20,6 +20,7 @@ class QMenu;
 class QPainter;
 namespace hc::document
 {
+class ImageWatermarkCleaner;
 class ImageWatermarkController;
 class ImageFramePlayer;
 class ImageReadingNavigator;
@@ -119,6 +120,8 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     bool WatermarkToolVisible() const { return watermarkToolVisible_; }
     void SetWatermarkToolVisible(bool Visible);
     bool ReviewingWatermark() const;
+    // 변환해서 저장할 때 쓴다. 고칠 수 없는 책이면 비어 있고 Reason 에 까닭을 적는다.
+    std::shared_ptr<ImageWatermarkCleaner> WatermarkCleaner(QString *Reason = nullptr);
   signals:
     void Changed();
     void VolumeChanged(const QString &Path);

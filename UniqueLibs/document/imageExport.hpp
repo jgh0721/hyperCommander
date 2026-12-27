@@ -24,7 +24,9 @@
 #include <memory>
 #include <stop_token>
 #include <thread>
+#include <vector>
 #include "imageAdjustment.hpp"
+#include "imageWatermarkRepair.hpp"
 
 namespace hc::document
 {
@@ -35,9 +37,11 @@ namespace hc::document
     {
         QString model_;         // anime4k · waifu2x · none( AI 없이 필터만 )
         int scale_ = 3;
-        QString size_;          // scale( 키운 크기 그대로 ) · width · height · box · percent
+        QString size_;          // scale( 키운 크기 그대로 ) · original( 키운 뒤 원본 크기로 줄인다 ) · width · height · box · percent
         int width_ = 0, height_ = 0;
         double percent_ = 100;
+        bool watermark_ = false; // 만화 · 웹툰에서만 쓴다.
+        bool aiFill_ = true;     // 되살릴 수 없는 곳을 AI 로 채운다.
         QString filter_;        // auto · lanczos3 · mitchellNetravali
         bool adjust_ = true;
         QString format_;        // png · jpeg · webp
@@ -51,6 +55,8 @@ namespace hc::document
         bool Enlarges() const { return model_ != QLatin1String("none"); }
         // 따로 받는 엔진( ImageUpscaleRuntime )이 있어야 한다
         bool NeedsEngine() const { return model_ == QLatin1String("waifu2x"); }
+        // 만화용 LaMa 모델과 그 엔진이 있어야 한다
+        bool NeedsFill() const { return watermark_ && aiFill_; }
         QJsonObject Json() const;
         static ImageExportOptions FromJson(const QJsonObject& Object);
         static ImageExportOptions Load();
@@ -73,6 +79,9 @@ namespace hc::document
         int number_ = 0;  // 1부터 세는 쪽 번호
         std::function<ImageExportRead(std::stop_token)> read_;
         std::shared_ptr<ImageBook> book_; // 고르지 않은 쪽의 파일도 결과가 덮어쓰지 못하게 한다.
+        // 장면이면 걸친 쪽들과, 그 쪽들을 받아 장면 하나로 잇는 함수. 쪽을 고친 뒤에 이어야 워터마크를 쪽 전체에서 찾는다.
+        std::vector<ImageExportSource> parts_;
+        std::function<ImageExportRead(const std::function<ImageExportRead(int)>&, std::stop_token)> join_;
     };
     // 책의 한 쪽을 원본 크기로 읽는다.
     ImageExportSource ImageBookExportSource(const std::shared_ptr<ImageBook>& Book, int Page);
@@ -86,6 +95,42 @@ namespace hc::document
     ImageExportSource ImageSceneExportSource(const QList<ImageScenePart>& Parts);
     // 장면의 화소 수. 여러 쪽에 걸치면 가장 촘촘한 쪽의 배율로 맞춘다.
     QSize ImageSceneSize(const QList<ImageScenePart>& Parts);
+
+    // 그림 하나( 장면이면 걸친 쪽 모두 )의 워터마크 보정. 읽기는 차례로, 고치기는 나란히, 채우기는 장치 하나로 하도록 단계를 나눈다.
+    // 단계는 순서대로 부르되 저마다 다른 스레드여도 된다.
+    class ImageExportRepair final
+    {
+    public:
+        ImageExportRepair(ImageExportSource Source, std::shared_ptr<ImageWatermarkCleaner> Cleaner);
+        void Read(bool Filling, std::stop_token Stop);
+        void Repair(std::stop_token Stop);
+        bool HasHoles() const;
+        void Fill(ImageFiller& Filler, const QString& Device, std::stop_token Stop);
+        ImageExportRead Original(std::stop_token Stop) const;
+        ImageExportRead Result(std::stop_token Stop) const;
+        int Repaired() const { return repaired_; } // 고친 곳. 채운 곳도 센다.
+        int Filled() const { return filled_; }     // 그 가운데 AI 로 채운 곳
+        int Covered() const { return covered_; }   // 완전히 가려져 AI 로 채워야 하는 곳
+        int Kept() const { return kept_; }         // 밑에 글자가 있어 일부를 남긴 곳
+        QString FillError() const { return fillError_; }
+        QRect Area() const { return area_; }       // 처음 고친 곳. 장면이면 비어 있다.
+    private:
+        struct Part
+        {
+            int index_ = -1;
+            ImageExportRead read_;
+            std::optional<watermark::RepairTask> task_;
+            watermark::RepairOutcome outcome_;
+            QImage result_;
+        };
+        ImageExportRead joined(bool Repaired, std::stop_token Stop) const;
+        const ImageExportSource source_;
+        const std::shared_ptr<ImageWatermarkCleaner> cleaner_;
+        std::vector<Part> parts_;
+        int repaired_ = 0, filled_ = 0, covered_ = 0, kept_ = 0;
+        QString fillError_;
+        QRect area_;
+    };
 
     // '3-8, 12' ↔ 0부터 세는 쪽 번호. 잘못 적었으면 빈 목록.
     QList<int> ParseImagePages(const QString& Text, int Count);
@@ -104,7 +149,7 @@ namespace hc::document
     {
         int saved_ = 0, skipped_ = 0;
         QList<ImageExportFailure> failures_;
-        QList<ImageExportFailure> warnings_; // 저장했지만 원본이 손상돼 일부만 담긴 것
+        QList<ImageExportFailure> warnings_; // 저장했지만 원본이 손상돼 일부만 담겼거나 가려진 곳을 채우지 못한 것
         QStringList files_;
         QString error_;       // 저장 폴더에 쓸 수 없는 것처럼 전체를 멈춘 까닭
         bool cancelled_ = false;
@@ -114,14 +159,18 @@ namespace hc::document
     {
         Q_OBJECT
     public:
-        ImageExportJob(QList<ImageExportSource> Items, ImageExportOptions Options, ImageAdjustment Adjustment, QString BookName, QObject* Parent = nullptr);
+        // Cleaner 는 Options 가 워터마크 보정을 고른 때에만 쓴다.
+        ImageExportJob(QList<ImageExportSource> Items, ImageExportOptions Options, ImageAdjustment Adjustment, QString BookName,
+            std::shared_ptr<ImageWatermarkCleaner> Cleaner = {}, QObject* Parent = nullptr);
         ~ImageExportJob() override;
-        void Start();
+        // Filler 를 주지 않으면 화면과 같은 것을 쓴다.
+        void Start(std::shared_ptr<ImageFiller> Filler = {});
         void Cancel();
         const QList<ImageExportSource>& Items() const { return items_; }
         const ImageExportOptions& Options() const { return options_; }
         const ImageAdjustment& Adjustment() const { return adjustment_; }
         QString BookName() const { return bookName_; }
+        const std::shared_ptr<ImageWatermarkCleaner>& Cleaner() const { return cleaner_; }
         const ImageExportReport& Report() const { return report_; }
         int Count() const { return int(items_.size()); }
     signals:
@@ -134,9 +183,12 @@ namespace hc::document
         const ImageExportOptions options_;
         const ImageAdjustment adjustment_;
         const QString bookName_;
+        const std::shared_ptr<ImageWatermarkCleaner> cleaner_;
         QSet<QString> originals_; // 어떤 결과도 덮어쓰지 않을 파일
         ImageExportReport report_;
-        std::shared_ptr<ImageUpscaler> upscaler_; // 작업 스레드가 마지막 소유자가 되지 않게 붙잡는다.
+        // 작업 스레드가 마지막 소유자가 되지 않게 붙잡는다.
+        std::shared_ptr<ImageUpscaler> upscaler_;
+        std::shared_ptr<ImageFiller> filler_;
         std::unique_ptr<std::jthread> thread_;
     };
 }

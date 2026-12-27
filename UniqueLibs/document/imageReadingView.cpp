@@ -1978,6 +1978,7 @@ void ImageReadingView::SetWatermarkToolVisible(bool Visible)
     emit Changed();
 }
 bool ImageReadingView::ReviewingWatermark() const { return watermarks_->Reviewing(); }
+std::shared_ptr<ImageWatermarkCleaner> ImageReadingView::WatermarkCleaner(QString *Reason) { return watermarks_->Cleaner(Reason); }
 QMenu *ImageReadingView::WatermarkMenu(QWidget *Parent) { return watermarks_->Menu(Parent); }
 QString ImageReadingView::WatermarkStatus() const { return watermarks_->Status(true); }
 QString ImageReadingView::WatermarkLabel() const { return watermarks_->Label(); }

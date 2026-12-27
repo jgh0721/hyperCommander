@@ -996,7 +996,7 @@ DocumentSettingsDialog::DocumentSettingsDialog(QString Path, const QList<QAction
     RetryModel->setEnabled(Fill->isChecked());
     Note(MarkCard, tr("자동 찾기는 후보만 표시합니다. 반복 로고 포함은 로고와 번역·스캔 표기를 찾아 보정합니다. 지울 표식은 찾은 표식에서 고릅니다. 시크릿 읽기에서는 수동만 가능합니다."));
     Note(MarkCard, tr("AI로 채우기를 켜면 처음 실행할 때 만화용 LaMa 모델(약 207 MB)을 huggingface.co에서 받습니다. 내용을 확인한 뒤 사용자 폴더에 둡니다."));
-    Note(MarkCard, tr("AI 업스케일의 계산 장치를 함께 씁니다. 그림은 이 컴퓨터에서만 처리하고 외부로 보내지 않습니다. 원본과 변환해서 저장한 그림에는 보정을 적용하지 않습니다."));
+    Note(MarkCard, tr("AI 업스케일의 계산 장치를 함께 씁니다. 그림은 이 컴퓨터에서만 처리하고 외부로 보내지 않습니다. 원본 파일은 바꾸지 않습니다. 변환해서 저장할 때는 저장 창에서 고르면 보정한 그림으로 저장합니다."));
     Note(MarkCard,tr("현재 한 장은 선택한 이미지만 보정합니다. 이번 화에서 확인된 장은 나중에 여는 장도 같은 패턴이 확인되면 보정합니다."));
     ImagePage->addStretch();
     // 탐색기 · 워크스페이스(설계 8.2). 표시 설정은 탐색기 ‘더 보기’ 메뉴에서 바꾼 값과 같은 키다.

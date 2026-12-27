@@ -13,6 +13,7 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <functional>
+#include <memory>
 #include <optional>
 
 class QHBoxLayout;
@@ -44,6 +45,7 @@ namespace hc::document
     struct ImageAdjustment;
     struct ImageExportOptions;
     struct ImageExportSource;
+    class ImageWatermarkCleaner;
     class ImageFramePlayer;
     class PeerCanvas;
     class DocumentViewPane final : public QWidget
@@ -297,7 +299,8 @@ namespace hc::document
         // 변환해서 저장: 창 → 장면 고르기 → 작업. 작업은 다음 이미지로 넘어가도 이어지고 탭을 닫으면 멈춘다.
         void openExport();
         void pickScene();
-        void startExport(const QList<ImageExportSource>& Items, const ImageExportOptions& Options, const ImageAdjustment& Adjustment, const QString& Title);
+        void startExport(const QList<ImageExportSource>& Items, const ImageExportOptions& Options, const ImageAdjustment& Adjustment, const QString& Title,
+            const std::shared_ptr<ImageWatermarkCleaner>& Cleaner);
         QString exportStatus() const;
         QPointer<ImageExportDialog> exportDialog_;
         QPointer<ImageExportJob> exportJob_;

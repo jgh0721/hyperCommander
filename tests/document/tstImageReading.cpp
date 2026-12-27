@@ -65,6 +65,9 @@
 #include "UniqueLibs/document/imageQualityPanel.hpp"
 #include "UniqueLibs/document/imageWatermark.hpp"
 #include "UniqueLibs/document/imageWatermarkController.hpp"
+#include "UniqueLibs/document/imageExport.hpp"
+#include "UniqueLibs/document/imageExportDialog.hpp"
+#include "UniqueLibs/document/imageUpscaler.hpp"
 #include <QCheckBox>
 #include <QLockFile>
 #include "UniqueLibs/document/imageReadingNavigator.hpp"
@@ -206,6 +209,27 @@ QImage ReaderPage(int Page, const watermark::Mark &Mark, bool Logo = true)
 bool StoreReaderMark(const QString &Path, const watermark::Mark &Mark)
 {
     return watermark::Write(Path, {}, {{"version", 1}, {"marks", QJsonArray{Mark.Encode()}}}, true);
+}
+// 표식이 있던 자리의 밝기가 깨끗한 그림과 얼마나 다른가
+double MarkError(const QImage &Image, const QImage &Clean, const QRect &Area)
+{
+    double Sum = 0;
+    for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+        for (int X = Area.left(); X <= Area.right(); ++X) Sum += std::abs(qGray(Image.pixel(X, Y)) - qGray(Clean.pixel(X, Y)));
+    return Sum / (Area.width() * Area.height());
+}
+bool RunExport(ImageExportJob &Job, std::shared_ptr<ImageFiller> Filler = {})
+{
+    QSignalSpy Done(&Job, &ImageExportJob::Finished);
+    Job.Start(std::move(Filler));
+    return Done.count() || Done.wait(60000);
+}
+ImageExportOptions WatermarkExport(const QString &Folder, bool Fill)
+{
+    auto Options = ImageExportOptions::FromJson({{"model", "none"}, {"watermark", true}, {"aiFill", Fill}, {"adjust", false}, {"conflict", "overwrite"}});
+    Options.folder_ = Folder;
+    Options.name_ = QStringLiteral("{이름}");
+    return Options;
 }
 QImage StampPage(int Index, bool Marked = true)
 {
@@ -1076,6 +1100,333 @@ class ImageReadingTests : public QObject
         View.GoTo(0);
         QTRY_COMPARE(View.presentedPage_, 0);
         QTRY_VERIFY(View.WatermarkLabel().contains("AI로 채움"));
+    }
+    void watermarkExport()
+    {
+        QTemporaryDir Root, Config, Out;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(false);
+        QVERIFY(StoreReaderMark(Config.filePath("comic-watermark-marks-v1.json"), Mark));
+        for (int I = 0; I < 6; ++I) QVERIFY(ReaderPage(I, Mark).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.resize(550, 720);
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Single);
+        View.show();
+        auto *Controller = View.watermarks_;
+        QTRY_VERIFY_WITH_TIMEOUT(Controller->Version(0), 10000);
+        QTRY_VERIFY(!Controller->busy_ && !Controller->learning_);
+        Controller->state_.excluded_.insert(Controller->identity(2));
+        const auto Cleaner = View.WatermarkCleaner();
+        QVERIFY(Cleaner);
+        // 저장 창을 연 뒤에 바꾼 것은 이번 저장에 끼어들지 않는다.
+        Controller->state_.excluded_.insert(Controller->identity(3));
+        QList<ImageExportSource> Items;
+        for (int I = 0; I < 6; ++I) Items << ImageBookExportSource(Book.Value(), I);
+        auto Options = WatermarkExport(Out.path(), false);
+        ImageExportJob Job(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Job));
+        QCOMPARE(Job.Report().saved_, 6);
+        QVERIFY(Job.Report().warnings_.isEmpty());
+        const QRect Area(12, 8, 174, 78);
+        for (int I = 0; I < 6; ++I)
+        {
+            const auto Source = ReaderPage(I, Mark), Clean = ReaderPage(I, Mark, false);
+            const QImage Saved(Out.filePath(QString::number(I) + ".png"));
+            QCOMPARE(Saved.size(), Source.size());
+            QCOMPARE(MarkError(QImage(Root.filePath(QString::number(I) + ".png")), Source, Source.rect()), 0.); // 원본은 그대로
+            const double Before = MarkError(Source, Clean, Area), After = MarkError(Saved, Clean, Area);
+            if (I == 2) QCOMPARE(After, Before);
+            else QVERIFY2(After < Before * .4, qPrintable(QString("page %1: %2 -> %3").arg(I).arg(Before).arg(After)));
+        }
+        // 화면에 보이는 보정과 화소가 같다.
+        QTRY_VERIFY(Controller->Version(0));
+        const auto Shown = Controller->Source(0, View.CurrentImage());
+        QVERIFY(Shown.cacheKey() != View.CurrentImage().cacheKey());
+        QCOMPARE(MarkError(QImage(Out.filePath("0.png")), Shown, Shown.rect()), 0.);
+        // 두 쪽에 걸친 장면: 표식이 잘려 나가도 쪽 전체에서 찾아 고친 뒤 자른다.
+        const QList<ImageScenePart> Parts{{Items[0], QRect(40, 0, 300, 70), QRectF(0, 0, 300, 70)}, {Items[1], QRect(40, 20, 300, 60), QRectF(0, 70, 300, 60)}};
+        Options.folder_ = Out.filePath("scene");
+        ImageExportJob Scene({ImageSceneExportSource(Parts)}, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Scene));
+        QCOMPARE(Scene.Report().files_.size(), 1);
+        const QImage Joined(Scene.Report().files_.first());
+        QCOMPARE(Joined.size(), QSize(300, 130));
+        const auto Expected = [&](int Page) { return QImage(Out.filePath(QString::number(Page) + ".png")); };
+        QCOMPARE(MarkError(Joined.copy(0, 0, 300, 70), Expected(0).copy(40, 0, 300, 70), QRect(0, 0, 300, 70)), 0.);
+        QCOMPARE(MarkError(Joined.copy(0, 70, 300, 60), Expected(1).copy(40, 20, 300, 60), QRect(0, 0, 300, 60)), 0.);
+        // 고르지 않으면 원래 그림 그대로 저장한다.
+        Options.watermark_ = false;
+        Options.folder_ = Out.filePath("plain");
+        ImageExportJob Off(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Off));
+        QVERIFY(!Off.Cleaner());
+        QCOMPARE(MarkError(QImage(Out.filePath("plain/0.png")), ReaderPage(0, Mark), {QPoint(), Mark.page_}), 0.);
+        // 화면에서는 찾기만 해도 저장 창에서 고르면 고친다. 이 책의 보정을 해제했으면 까닭을 알린다.
+        Controller->policy_ = 1;
+        QVERIFY(View.WatermarkCleaner());
+        Controller->state_.blocked_ = true;
+        QString Reason;
+        QVERIFY(!View.WatermarkCleaner(&Reason));
+        QVERIFY(Reason.contains("해제"));
+    }
+    void watermarkExportPrivate()
+    {
+        QTemporaryDir Root;
+        for (int I = 0; I < 5; ++I) QVERIFY(ReaderPage(I, ReaderMark(false)).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.Load(Book.Value());
+        QString Reason;
+        QVERIFY(!View.WatermarkCleaner(&Reason));
+        QVERIFY(Reason.contains("시크릿"));
+    }
+    void watermarkExportFill()
+    {
+        QTemporaryDir Root, Config, Out;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(true);
+        for (int I = 0; I < 5; ++I) QVERIFY(ReaderPage(I, Mark).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageWatermarkCleaner::Rules Rules;
+        Rules.marks_ = {Mark};
+        const auto Cleaner = std::make_shared<ImageWatermarkCleaner>(Book.Value(), Rules);
+        QList<ImageExportSource> Items;
+        for (int I = 0; I < 5; ++I) Items << ImageBookExportSource(Book.Value(), I);
+        std::atomic_int Calls = 0, Inside = 0;
+        std::atomic_bool Fails = false, Overlap = false;
+        const auto Filler = std::make_shared<ImageFiller>([&](auto, auto, auto Output) {
+            ++Calls;
+            if (Inside.fetch_add(1)) Overlap = true;
+            QThread::msleep(20);
+            --Inside;
+            if (Fails) throw std::bad_alloc();
+            std::fill(Output.begin(), Output.end(), .65f);
+        });
+        auto Options = WatermarkExport(Out.filePath("fill"), true);
+        ImageExportJob Job(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Job, Filler));
+        QCOMPARE(Job.Report().saved_, 5);
+        QVERIFY(Job.Report().warnings_.isEmpty());
+        QVERIFY(Calls.load() >= 5);
+        QVERIFY(!Overlap.load()); // 여러 쪽을 나란히 고쳐도 장치는 한 번에 하나만 쓴다
+        const QRect Area(12, 8, 174, 78);
+        for (int I = 0; I < 5; ++I) QVERIFY(MarkError(QImage(Out.filePath(QString("fill/%1.png").arg(I))), ReaderPage(I, Mark), Area) > 3);
+        // 채우지 못하면 되살린 데까지만 저장하고 알린다.
+        Fails = true;
+        Options.folder_ = Out.filePath("failed");
+        ImageExportJob Failed(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Failed, Filler));
+        QCOMPARE(Failed.Report().saved_, 5);
+        QCOMPARE(Failed.Report().warnings_.size(), 5);
+        QCOMPARE(Failed.Report().warnings_.first().error_, QStringLiteral("image-export-fill"));
+        QVERIFY(ImageExportErrorText("image-export-fill").contains("AI"));
+        // 채우기를 끄면 모델을 부르지 않는다. CBZ 도 같은 길로 간다.
+        Calls = 0;
+        Options.aiFill_ = false;
+        Options.container_ = "cbz";
+        Options.folder_ = Out.filePath("cbz");
+        ImageExportJob Archive(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Archive, Filler));
+        QCOMPARE(Calls.load(), 0);
+        QCOMPARE(Archive.Report().saved_, 5);
+        QVERIFY(Archive.Report().warnings_.isEmpty());
+        // 채우다가 취소해도 곧 멈춘다.
+        Fails = false;
+        std::atomic_bool Started = false, Release = false;
+        const auto Slow = std::make_shared<ImageFiller>([&](auto, auto, auto Output) {
+            Started = true;
+            for (int I = 0; I < 1000 && !Release; ++I) QThread::msleep(5);
+            std::fill(Output.begin(), Output.end(), .65f);
+        });
+        Options = WatermarkExport(Out.filePath("cancelled"), true);
+        ImageExportJob Cancelled(Items, Options, {}, "book", Cleaner);
+        QSignalSpy Done(&Cancelled, &ImageExportJob::Finished);
+        Cancelled.Start(Slow);
+        QTRY_VERIFY(Started.load());
+        Cancelled.Cancel();
+        Release = true;
+        QVERIFY(Done.count() || Done.wait(5000));
+        QVERIFY(Cancelled.Report().cancelled_);
+        QCOMPARE(Cancelled.Report().saved_, 0);
+    }
+    void watermarkExportLearns()
+    {
+        // 화면이 표식을 배우기 전에 저장해도 책 전체에서 스스로 배운다. 배운 것은 저장소에 적지 않는다.
+        QTemporaryDir Root, Config, Out;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(false);
+        for (int I = 0; I < 16; ++I) QVERIFY(ReaderPage(I, Mark, I != 4).save(Root.filePath(QString("%1.png").arg(I, 2, 10, QChar('0')))));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageWatermarkCleaner::Rules Rules;
+        Rules.learn_ = true;
+        const auto Cleaner = std::make_shared<ImageWatermarkCleaner>(Book.Value(), Rules);
+        QList<ImageExportSource> Items;
+        for (const int Page : {0, 4, 7}) Items << ImageBookExportSource(Book.Value(), Page);
+        ImageExportJob Job(Items, WatermarkExport(Out.path(), false), {}, "book", Cleaner);
+        QVERIFY(RunExport(Job));
+        QCOMPARE(Job.Report().saved_, 3);
+        const QRect Area(12, 8, 174, 78);
+        for (const int Page : {0, 7})
+        {
+            const auto Clean = ReaderPage(Page, Mark, false);
+            const double Before = MarkError(ReaderPage(Page, Mark), Clean, Area);
+            const double After = MarkError(QImage(Out.filePath(QString("%1.png").arg(Page, 2, 10, QChar('0')))), Clean, Area);
+            QVERIFY2(After < Before * .4, qPrintable(QString("page %1: %2 -> %3").arg(Page).arg(Before).arg(After)));
+        }
+        QCOMPARE(MarkError(QImage(Out.filePath("04.png")), ReaderPage(4, Mark, false), {QPoint(), Mark.page_}), 0.);
+        QVERIFY(QDir(Config.path()).entryList({"comic-watermark*"}, QDir::Files).isEmpty());
+    }
+    void watermarkExportRepeatedStamp()
+    {
+        // 배운 표식이 없어도 가까운 쪽끼리 견주는 기존 방식을 그대로 쓴다. 화의 첫 장은 저절로 고치지 않는다.
+        QTemporaryDir Root, Out;
+        for (int I = 0; I < 6; ++I) QVERIFY(StampPage(I).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        const auto Cleaner = std::make_shared<ImageWatermarkCleaner>(Book.Value(), ImageWatermarkCleaner::Rules{});
+        QList<ImageExportSource> Items;
+        for (const int Page : {0, 3}) Items << ImageBookExportSource(Book.Value(), Page);
+        ImageExportJob Job(Items, WatermarkExport(Out.path(), false), {}, "book", Cleaner);
+        QVERIFY(RunExport(Job));
+        QCOMPARE(MarkError(QImage(Out.filePath("0.png")), StampPage(0), {0, 0, 500, 720}), 0.);
+        const QRect Area(0, 620, 100, 100);
+        const double Before = MarkError(StampPage(3), StampPage(3, false), Area), After = MarkError(QImage(Out.filePath("3.png")), StampPage(3, false), Area);
+        QVERIFY2(After < Before * .5, qPrintable(QString("%1 -> %2").arg(Before).arg(After)));
+        // 허용한 프로필만 쓰기로 했으면 반복 로고는 건드리지 않는다.
+        ImageWatermarkCleaner::Rules Allowed;
+        Allowed.policy_ = 2;
+        ImageExportJob Strict(Items, WatermarkExport(Out.filePath("allowed"), false), {}, "book", std::make_shared<ImageWatermarkCleaner>(Book.Value(), Allowed));
+        QVERIFY(RunExport(Strict));
+        QCOMPARE(MarkError(QImage(Out.filePath("allowed/3.png")), StampPage(3), {0, 0, 500, 720}), 0.);
+        // 사용자가 쪽에 정한 패턴은 첫 장이어도 따른다.
+        ImageWatermarkCleaner::Rules Fixed;
+        Fixed.policy_ = 0;
+        QList<QImage> Samples;
+        for (int I = 0; I < 6; ++I) Samples << StampPage(I);
+        Fixed.pages_[0] = watermark::LearnStamp(Samples, {});
+        QVERIFY(Fixed.pages_[0].transmission_ || Fixed.pages_[0].badge_);
+        Fixed.pages_[0].strength_ = 90;
+        ImageExportJob Manual(Items, WatermarkExport(Out.filePath("manual"), false), {}, "book", std::make_shared<ImageWatermarkCleaner>(Book.Value(), Fixed));
+        QVERIFY(RunExport(Manual));
+        QVERIFY(MarkError(QImage(Out.filePath("manual/0.png")), StampPage(0, false), Area) < MarkError(StampPage(0), StampPage(0, false), Area) * .5);
+        QCOMPARE(MarkError(QImage(Out.filePath("manual/3.png")), StampPage(3), {0, 0, 500, 720}), 0.);
+    }
+    void watermarkExportDialog()
+    {
+        QTemporaryDir Root, Config, Out;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        const auto Restore = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Mark = ReaderMark(false);
+        for (int I = 0; I < 6; ++I) QVERIFY(ReaderPage(I, Mark, I != 5).save(Root.filePath(QString::number(I) + ".png")));
+        const auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageWatermarkCleaner::Rules Rules;
+        Rules.marks_ = {Mark};
+        const auto Drain = qScopeGuard([] { ImageUpscaler::Shared()->Pool()->waitForDone(); });
+        const auto Input = [&](int Page, bool Allowed) {
+            ImageExportInput Result;
+            Result.book_ = true;
+            Result.title_ = "book";
+            Result.pages_ = Book.Value();
+            Result.current_ = Page;
+            Result.now_ = {ImageBookExportSource(Book.Value(), Page)};
+            Result.folder_ = Out.path();
+            if (Allowed) Result.cleaner_ = std::make_shared<ImageWatermarkCleaner>(Book.Value(), Rules);
+            else Result.cleanerReason_ = "까닭";
+            return Result;
+        };
+        {
+            auto Stored = ImageExportOptions::FromJson({{"model", "none"}});
+            Stored.Store();
+            ImageExportDialog Dialog(Input(1, true), nullptr);
+            Dialog.show();
+            auto *Watermark = Dialog.findChild<QCheckBox *>("imageExport.watermark");
+            auto *Fill = Dialog.findChild<QCheckBox *>("imageExport.aiFill");
+            auto *Facts = Dialog.findChild<QLabel *>("imageExport.facts");
+            auto *Warning = Dialog.findChild<QLabel *>("imageExport.warning");
+            auto *Preview = Dialog.findChild<QWidget *>("imageExport.preview");
+            QVERIFY(Watermark && Fill && Facts && Warning && Preview);
+            QVERIFY(Watermark->isEnabled() && !Watermark->isChecked() && !Fill->isEnabled() && Fill->isChecked());
+            QTRY_VERIFY(Facts->text().contains("480 × 640") && !Preview->property("busy").toBool());
+            QVERIFY(!Facts->text().contains("워터마크"));
+            const auto Side = [&](int Index) {
+                const auto Image = Preview->grab().toImage();
+                return Image.copy(Index * Image.width() / 2, 0, Image.width() / 2, Image.height() - 40);
+            };
+            auto *Save = [&] { for (auto *Button : Dialog.findChildren<QPushButton *>()) if (Button->text().startsWith("저장(")) return Button; return static_cast<QPushButton *>(nullptr); }();
+            QVERIFY(Save && Save->isEnabled());
+            // 모델이 없으면 저장을 막고, 채우기를 끄면 바로 풀린다고 알린다.
+            Watermark->click();
+            QVERIFY(Fill->isEnabled());
+            if (ImageUpscaleRuntime::FillModel().Current() != ImageUpscaleRuntime::State::Ready)
+            {
+                QVERIFY(!Save->isEnabled());
+                QVERIFY(Warning->text().contains("AI로 채우기를 끄면"));
+                Fill->click();
+                QVERIFY(Save->isEnabled() && Warning->text().isEmpty());
+            }
+            QTRY_VERIFY2_WITH_TIMEOUT(Facts->text().contains("워터마크 · 1곳 보정"), qPrintable(Facts->text()), 10000);
+            QTRY_VERIFY(!Preview->property("busy").toBool());
+            // '지금' 칸은 원본, '변환 뒤' 칸은 고친 그림이다. 표식이 있는 자리로 저절로 옮겨 간다.
+            QTRY_VERIFY(Side(0) != Side(1));
+            Watermark->click();
+            QTRY_VERIFY(!Facts->text().contains("워터마크"));
+            Watermark->click();
+            QVERIFY(Facts->text().contains("워터마크 · 1곳 보정")); // 다시 켜면 앞서 고친 그림을 바로 쓴다
+            Dialog.findChild<QLineEdit *>("imageExport.folder")->setText(Out.path());
+            Save->click();
+            QVERIFY(!Dialog.isVisible());
+            QVERIFY(Dialog.Options().watermark_ && Dialog.Cleaner());
+        }
+        QVERIFY(ImageExportOptions::Load().watermark_);
+        const bool Fill = ImageExportOptions::Load().aiFill_;
+        {
+            // 표식이 없는 쪽
+            ImageExportDialog Dialog(Input(5, true), nullptr);
+            Dialog.show();
+            auto *Facts = Dialog.findChild<QLabel *>("imageExport.facts");
+            QVERIFY(Dialog.findChild<QCheckBox *>("imageExport.watermark")->isChecked());
+            QTRY_VERIFY2_WITH_TIMEOUT(Facts->text().contains("이 쪽에는 보정할 것이 없음"), qPrintable(Facts->text()), 10000);
+        }
+        {
+            // 고칠 수 없는 책: 까닭을 보이고, 지난 선택은 지킨다.
+            ImageExportDialog Dialog(Input(1, false), nullptr);
+            Dialog.show();
+            auto *Watermark = Dialog.findChild<QCheckBox *>("imageExport.watermark");
+            QVERIFY(!Watermark->isEnabled() && !Watermark->isChecked());
+            QCOMPARE(Watermark->toolTip(), QStringLiteral("까닭"));
+            QVERIFY(!Dialog.Options().watermark_);
+            Dialog.findChild<QLineEdit *>("imageExport.folder")->setText(Out.path());
+            auto *Save = [&] { for (auto *Button : Dialog.findChildren<QPushButton *>()) if (Button->text().startsWith("저장(")) return Button; return static_cast<QPushButton *>(nullptr); }();
+            QTRY_VERIFY(Save->isEnabled());
+            Save->click();
+        }
+        QVERIFY(ImageExportOptions::Load().watermark_);
+        QCOMPARE(ImageExportOptions::Load().aiFill_, Fill);
+        // 고치는 동안 창을 닫아도 된다.
+        for (int I = 0; I < 5; ++I)
+        {
+            ImageExportDialog Dialog(Input(I, true), nullptr);
+            Dialog.show();
+            QTest::qWait(I * 15);
+        }
+        AppSettings Settings;
+        Settings.remove("imageView/export");
+        Settings.sync();
     }
     void watermarkCancelAndSkip()
     {
@@ -2014,6 +2365,74 @@ class ImageReadingTests : public QObject
             QVERIFY(Controller->Source(Page, Original).save(Out.filePath(QString("%1-after.png").arg(Page))));
             QVERIFY(View.grab().save(Out.filePath(QString("%1-view.png").arg(Page))));
         }
+    }
+    void optionalExportBook()
+    {
+        // 실제 책과 실제 모델로 저장 창을 띄우고 저장한다. HC_IMAGE_UPSCALE_RUNTIME_DIR 에 엔진과 LaMa 모델이 있어야 채운다.
+        const auto Path = qEnvironmentVariable("HC_MARK_BOOK");
+        const QDir Out(qEnvironmentVariable("HC_MARK_OUT"));
+        if (Path.isEmpty() || !Out.exists() || Out.path() == ".")
+            QSKIP("Set HC_MARK_BOOK to a read-only book with a repeated mark and HC_MARK_OUT to a folder for the pictures");
+        const auto Device = qgetenv("HC_IMAGE_UPSCALE_DEVICE");
+        qunsetenv("HC_IMAGE_UPSCALE_DEVICE");
+        QTemporaryDir Config;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Config.path());
+        ImageUpscaleSettings::Instance().Reload();
+        const auto Restore = qScopeGuard([&] {
+            qputenv("HC_IMAGE_UPSCALE_DEVICE", Device);
+            qApp->setProperty("documentViewsConfigDir", Previous);
+            ImageUpscaleSettings::Instance().Reload();
+        });
+        const auto Drain = qScopeGuard([] { ImageUpscaler::Shared()->Pool()->waitForDone(); });
+        ImageUpscaleRuntime::EnsureAll(true);
+        const auto Book = OpenImageBook(Path, {}, false);
+        QVERIFY(Book.HasValue());
+        const bool Filling = ImageFillEngineStatus().isEmpty();
+        auto Options = ImageExportOptions::FromJson({{"model", qEnvironmentVariable("HC_EXPORT_MODEL", "waifu2x")}, {"scale", 3}, {"size", "original"},
+            {"watermark", true}, {"aiFill", Filling}});
+        Options.Store();
+        qInfo() << "Fill ready" << Filling << "pages" << Book.Value()->pages_.size();
+        ImageWatermarkCleaner::Rules Rules;
+        Rules.learn_ = true;
+        const auto Cleaner = std::make_shared<ImageWatermarkCleaner>(Book.Value(), Rules);
+        QList<ImageExportSource> Items;
+        QElapsedTimer Timer;
+        for (const auto &Text : qEnvironmentVariable("HC_MARK_PAGES", "0").split(','))
+        {
+            const int Page = Text.toInt();
+            if (Page < 0 || Page >= Book.Value()->pages_.size()) continue;
+            ImageExportInput Input;
+            Input.book_ = true;
+            Input.title_ = "book";
+            Input.pages_ = Book.Value();
+            Input.current_ = Page;
+            Input.now_ = {ImageBookExportSource(Book.Value(), Page)};
+            Input.folder_ = Out.path();
+            Input.cleaner_ = Cleaner;
+            Items << Input.now_;
+            Timer.start();
+            ImageExportDialog Dialog(Input, nullptr);
+            Dialog.show();
+            auto *Facts = Dialog.findChild<QLabel *>("imageExport.facts");
+            auto *Preview = Dialog.findChild<QWidget *>("imageExport.preview");
+            QTRY_VERIFY_WITH_TIMEOUT(Facts->text().contains("워터마크 · ") && !Facts->text().contains("채우는 중"), 60000);
+            const auto Repaired = Timer.elapsed();
+            QTest::qWait(50);
+            QTRY_VERIFY_WITH_TIMEOUT(!Preview->property("busy").toBool() && Facts->text().contains("잰 값"), 60000);
+            QTest::qWait(200);
+            qInfo().noquote() << "Page" << Page << "repaired" << Repaired << "ms, shown" << Timer.elapsed() << "ms |" << Facts->text().replace('\n', " | ");
+            QVERIFY(Dialog.grab().save(Out.filePath(QString("%1-dialog.png").arg(Page))));
+            QVERIFY(ReadImagePage(Book.Value(), Page).Value().image_.save(Out.filePath(QString("%1-before.png").arg(Page))));
+        }
+        Options.folder_ = Out.path();
+        Options.name_ = "{번호}-saved";
+        Options.conflict_ = "overwrite";
+        Timer.restart();
+        ImageExportJob Job(Items, Options, {}, "book", Cleaner);
+        QVERIFY(RunExport(Job));
+        qInfo() << "Saved" << Job.Report().saved_ << "warnings" << Job.Report().warnings_.size() << "failures" << Job.Report().failures_.size() << Timer.elapsed() << "ms";
+        QCOMPARE(Job.Report().saved_, int(Items.size()));
     }
     void optionalWatermarkBenchmark()
     {

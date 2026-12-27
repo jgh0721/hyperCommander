@@ -1,8 +1,6 @@
 ﻿#pragma once
 
-#include "imageWatermark.hpp"
-#include "imageWatermarkMarks.hpp"
-#include "imageFill.hpp"
+#include "imageWatermarkRepair.hpp"
 #include <QElapsedTimer>
 #include <QCache>
 #include <QPointer>
@@ -33,6 +31,8 @@ class ImageWatermarkController final : public QObject
     QString Label() const;
     QString Status(bool Detail = false) const;
     bool Reviewing() const { return draftPage_ >= 0; }
+    // 지금의 규칙으로 저장할 그림을 고칠 도구. 고칠 수 없으면 비어 있고 Reason 에 까닭을 적는다.
+    std::shared_ptr<ImageWatermarkCleaner> Cleaner(QString *Reason = nullptr);
     QImage Source(int Page, const QImage &Original) const;
     qint64 Version(int Page) const;
 
@@ -63,7 +63,6 @@ class ImageWatermarkController final : public QObject
     void manageMarks();
     void fillChanged();
     bool fillReady() const;
-    bool enabled(const Mark &Item) const;
     QString fillStatus() const;
     QList<int> workPages(QSet<int> &Visible) const;
     bool fits(int Page, qsizetype Bytes) const;

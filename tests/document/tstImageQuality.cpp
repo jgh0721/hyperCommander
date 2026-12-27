@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QPainter>
@@ -407,6 +408,11 @@ private slots:
         Options.size_ = "width"; Options.width_ = 1600; QCOMPARE(Options.OutputSize(Page), QSize(1600, 2400));
         Options.size_ = "height"; Options.height_ = 600; QCOMPARE(Options.OutputSize(Page), QSize(400, 600));
         Options.size_ = "box"; Options.width_ = 1000; Options.height_ = 1000; QCOMPARE(Options.OutputSize(Page), QSize(667, 1000));
+        Options.size_ = "original"; QCOMPARE(Options.OutputSize(Page), Page); QVERIFY(Options.Enlarges());
+        QCOMPARE(Options.FileName("001", 7, 48, Page), QStringLiteral("001_x1"));
+        QCOMPARE(ImageExportOptions::FromJson(Options.Json()).size_, QStringLiteral("original"));
+        QVERIFY(!Options.NeedsFill()); Options.watermark_ = true; QVERIFY(Options.NeedsFill()); Options.aiFill_ = false; QVERIFY(!Options.NeedsFill());
+        QCOMPARE(ImageExportOptions::FromJson(Options.Json()).Json(), Options.Json());
         Options.size_ = "percent"; Options.percent_ = 150; QCOMPARE(Options.OutputSize(Page), QSize(1200, 1800));
         QCOMPARE(Options.FileName("001", 7, 48, Page), QStringLiteral("001_x1.5"));
         Options.name_ = "{번호} {이름}:?"; QCOMPARE(Options.FileName("a", 7, 48, Page), QStringLiteral("007 a__"));
@@ -428,6 +434,7 @@ private slots:
         QTest::newRow("filter") << "none" << "percent";
         QTest::newRow("ai-scale") << "anime4k" << "scale";
         QTest::newRow("ai-width") << "anime4k" << "width";
+        QTest::newRow("ai-original") << "anime4k" << "original";
     }
     void previewIsTheSavedPicture()
     {
@@ -441,13 +448,61 @@ private slots:
         const auto Whole = RenderImageExport(*Upscaler, Source, Options, Adjustment, {});
         QVERIFY2(Whole.error_.isEmpty(), qPrintable(Whole.error_));
         QCOMPARE(Whole.image_.size(), Options.OutputSize(Source.size()));
-        const QRect Area(60, 40, 210, 130);
+        const auto Area = QRect(60, 40, 210, 130).intersected({QPoint(), Whole.image_.size()});
         const auto Part = RenderImageExportPart(*Upscaler, Source, Area, Options, Adjustment, {});
         QVERIFY2(Part.error_.isEmpty(), qPrintable(Part.error_));
         QCOMPARE(Part.image_.size(), Area.size());
         QVERIFY(Largest(Part.image_, Whole.image_.copy(Area)) <= 1);
         Options.adjust_ = false;
         QVERIFY(Largest(RenderImageExport(*Upscaler, Source, Options, Adjustment, {}).image_, Whole.image_) > 5);
+    }
+    void originalSizeGoesThroughTheEngine()
+    {
+        // 원본 크기로 저장해도 AI 가 키운 화소를 줄인 것이어야 한다. AI 를 쓰지 않으면 원본 그대로다.
+        const auto Source = Drawing({220, 160});
+        const auto Upscaler = ImageUpscaler::Shared();
+        auto Options = ImageExportOptions::FromJson({{"model", "none"}, {"size", "original"}, {"adjust", false}});
+        const auto Same = RenderImageExport(*Upscaler, Source, Options, {}, {});
+        QCOMPARE(Same.image_.size(), Source.size()); QCOMPARE(Largest(Same.image_, Source), 0);
+        if (ImageUpscaler::Devices().isEmpty()) QSKIP("No graphics device");
+        Options.model_ = "anime4k"; Options.scale_ = 3;
+        const auto Small = RenderImageExport(*Upscaler, Source, Options, {}, {});
+        QVERIFY2(Small.error_.isEmpty(), qPrintable(Small.error_));
+        QCOMPARE(Small.image_.size(), Source.size());
+        QVERIFY(Largest(Small.image_, Source) > 3);
+        QVERIFY(Average(Small.image_, Source) < 12); // 같은 그림이다
+    }
+    void originalSizeIsOfferedOnce()
+    {
+        // 키우지 않으면 '키운 크기'와 '원본 크기'가 같은 뜻이므로 하나만 보인다. 고른 값은 바뀌지 않는다.
+        ImageExportInput Input;
+        Input.title_ = "그림"; Input.folder_ = QDir::tempPath();
+        Input.now_ << FromImage(Drawing({90, 60}), "그림");
+        ImageExportDialog Dialog(Input, nullptr);
+        Dialog.show();
+        auto* Model = Dialog.findChild<QComboBox*>("imageExport.model"); auto* Size = Dialog.findChild<QComboBox*>("imageExport.size");
+        auto* Facts = Dialog.findChild<QLabel*>("imageExport.facts"); QVERIFY(Model && Size && Facts);
+        QVERIFY(!Dialog.findChild<QCheckBox*>("imageExport.watermark")); // 만화 · 웹툰에만 있다
+        const auto Offered = [&] {
+            const auto* View = qobject_cast<QListView*>(Size->view());
+            QStringList Result;
+            for (int Row = 0; Row < Size->count(); ++Row)
+                if (!View->isRowHidden(Row) && (Size->model()->flags(Size->model()->index(Row, 0)) & Qt::ItemIsEnabled)) Result << Size->itemText(Row);
+            return Result.mid(0, Result.size() - 4); // 뒤의 넷은 늘 같다
+        };
+        for (const auto* Id : {"original", "scale"}) {
+            Model->setCurrentIndex(Model->findData("anime4k"));
+            QCOMPARE(Offered(), (QStringList{"키운 크기 그대로", "원본 크기 (키운 뒤 줄이기)"}));
+            Size->setCurrentIndex(Size->findData(QLatin1String(Id)));
+            QTRY_VERIFY(Facts->text().contains(QLatin1String(Id) == QLatin1String("original") ? "저장 90 × 60" : "저장 270 × 180"));
+            Model->setCurrentIndex(Model->findData("none"));
+            QCOMPARE(Offered(), QStringList{"원본 크기 그대로"});
+            QCOMPARE(Dialog.Options().size_, QLatin1String(Id)); QCOMPARE(Size->currentText(), QStringLiteral("원본 크기 그대로"));
+            QTRY_VERIFY(Facts->text().contains("저장 90 × 60"));
+        }
+        Model->setCurrentIndex(Model->findData("anime4k")); Size->setCurrentIndex(Size->findData("original"));
+        QTRY_VERIFY(!Dialog.findChild<QWidget*>("imageExport.preview")->property("busy").toBool());
+        Shot(&Dialog, "export-original");
     }
     void exportFilesAndConflicts()
     {

@@ -103,6 +103,19 @@ namespace hc::document
         }
         return Tr("waifu2x 엔진이 없음");
     }
+    QString ImageFillEngineStatus()
+    {
+        using State = ImageUpscaleRuntime::State;
+        const auto& Model = ImageUpscaleRuntime::FillModel();
+        const auto& Engine = ImageUpscaleRuntime::Instance();
+        if (Model.Current() == State::Ready && Engine.Current() == State::Ready) return {};
+        if (Model.Current() == State::Downloading)
+            return Model.Percent() < 0 ? Tr("AI 모델을 받는 중") : Tr("AI 모델을 받는 중 · %1%").arg(Model.Percent());
+        if (Engine.Current() == State::Downloading) return Tr("AI 엔진을 받는 중");
+        for (const auto* Part : {&Model, &Engine})
+            if (Part->Current() == State::Failed) return Tr("AI를 쓸 수 없음 · %1").arg(Part->Error());
+        return Model.Current() != State::Ready ? Tr("AI를 쓸 수 없음 · 모델 없음") : Tr("AI를 쓸 수 없음 · 엔진 없음");
+    }
     QString ImageFilterName(const QString& Id)
     {
         if (Id.isEmpty() || Id == QLatin1String("auto")) return Tr("자동");
