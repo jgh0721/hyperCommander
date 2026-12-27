@@ -8,6 +8,8 @@
 #include "../captureBoard.hpp"
 /// 공통 라이브러리
 #include "commonLibs/remote/pair/pair.hpp"
+#include "commonLibs/remote/pair/identity.hpp"
+#include "commonLibs/remote/admin/approval.hpp"
 #include "commonLibs/remote/peer/update.hpp"
 #include "commonLibs/remote/client/client.hpp"
 /// 외부 라이브러리
@@ -16,6 +18,8 @@
 /// 플랫폼/프레임워크 헤더파일
 #include <QtWidgets>
 #include <QTest>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <qt_windows.h>
 
 using namespace hc::remote;
@@ -122,7 +126,7 @@ int main(int Argc, char** Argv)
     Other.tasks_.clear();
     VERIFY(Capture(Other, "Empty") && Tree->topLevelItemCount() == 0);
     VERIFY(VisibleLabel(Tree, "등록한 PC가 없습니다."));
-    VERIFY(VisibleLabel(Tree, "연결 코드를 만들어 다른 PC의 PC 추가 창에 입력하세요."));
+    VERIFY(VisibleLabel(Tree, "연결 코드를 만든 뒤 다른 PC에서 위치 메뉴(Alt+F1) › PC 추가를 열어 입력하세요."));
     Other.peers_ << S.peers_.first();
     Other.address_.clear();
     VERIFY(Capture(Other, "One"));
@@ -161,6 +165,7 @@ int main(int Argc, char** Argv)
     QTest::keyClick(Scope, Qt::Key_Down);
     VERIFY(Count == 2 && First != Text);
     VERIFY(Save(Code.get(), "Code"));
+    VERIFY(Code->findChild<QWidget*>("hc.dialog.header")->property("subtitle") == "다른 PC에서 위치 메뉴(Alt+F1) › PC 추가를 열어 입력하세요");
     VERIFY(qobject_cast<QPushButton*>(Code->focusWidget()) && !Scope->hasFocus());
     auto* Display = VisibleLabel(Code.get(), Text);
     VERIFY(Display && Display->font().bold());
@@ -183,6 +188,51 @@ int main(int Argc, char** Argv)
     VERIFY(qAbs(Middle(Fields.last()) - Middle(Address) - 48) <= 1);
     Add->reject();
     VERIFY(Fields.first()->text().isEmpty());
+    // The window names the step that failed, in full, whichever address was typed.
+    auto Refused = [&](const QString& Where, quint16 Port, const QString& Expected, const QString& Name) {
+        std::unique_ptr<QDialog> Failed(questions::AddComputer(&Page, std::make_shared<Client>(Profile.path()), {}));
+        Failed->show();
+        auto Lines = Failed->findChildren<QLineEdit*>();
+        auto* Hint = Failed->findChild<QLabel*>("hc.peer.add.hint");
+        QTest::keyClicks(Lines[0], QString::fromLatin1(pair::Code::Generate(0, Port).Display().View()));
+        for (auto* Button : Failed->findChildren<QPushButton*>()) if (Button->text() == "직접 입력") Button->click();
+        QTest::keyClicks(Lines[1], Where);
+        for (auto* Button : Failed->findChildren<QPushButton*>()) if (Button->text() == "등록하고 연결(&O)") Button->click();
+        const bool Told = QTest::qWaitFor([&] { return Hint->text().startsWith("등록하지 못했습니다. "); }, 20000);
+        if (!Told || !Hint->text().contains(Expected)) {
+            qCritical() << Name << Hint->text();
+            return false;
+        }
+        const auto Needed = Hint->fontMetrics().boundingRect(QRect(0, 0, Hint->width(), 1000), Qt::TextWordWrap, Hint->text()).height();
+        auto* Footer = Failed->findChild<QWidget*>("hc.dialog.footer");
+        const auto Bottom = Hint->mapTo(Failed.get(), QPoint(0, Hint->height())).y();
+        const auto Color = Hint->palette().color(QPalette::WindowText);
+        const bool Saved = Save(Failed.get(), Name);
+        if (Saved && Hint->height() >= Needed && Bottom <= Footer->y() && Color == Theme.colors()[fm::style::Token::Danger]) return true;
+        qCritical() << Name << Saved << Hint->size() << Needed << Bottom << Footer->geometry() << Failed->size() << Color;
+        return false;
+    };
+    VERIFY(Refused("bad..name", 42022, "‘bad..name’ 주소를 찾을 수 없습니다.", "AddName"));
+    QTcpServer Local;
+    VERIFY(Local.listen(QHostAddress::LocalHost, 0));
+    QObject::connect(&Local, &QTcpServer::newConnection, &Local, [&] {
+        while (auto* To = Local.nextPendingConnection()) {
+            To->write("HC-LOCAL-ONLY\r\n");
+            To->disconnectFromHost();
+        }
+    });
+    VERIFY(Refused("127.0.0.1", Local.serverPort(), "그 PC가 같은 네트워크의 접속만 받고 있습니다.", "AddRefused"));
+    const auto Port = Local.serverPort();
+    Local.close();
+    VERIFY(Refused("127.0.0.1", Port, "‘127.0.0.1’에서 응답이 없습니다.", "AddOffline"));
+    {
+        Client Last(Profile.path());
+        Last.Submit({"shutdown"}).result_.waitForFinished();
+    }
+    if (const auto Own = pair::Identity::Load(Profile.path())) {
+        admin::SigningKey Key;
+        if (Key.Open(QString::fromLatin1(Own->public_.id_.toHex()), false)) Key.Remove();
+    }
     bool Remembered = false;
     std::unique_ptr<QDialog> Original(questions::Original(&Page, "작업실 PC", "D:\\프로젝트\\납품\\발표 자료.pptx",
         146'000'000ULL, true, [&](bool On) { Remembered = On; }));

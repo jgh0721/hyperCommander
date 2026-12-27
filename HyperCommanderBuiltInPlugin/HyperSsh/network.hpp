@@ -58,7 +58,9 @@ namespace
         return DWORD(
             std::min<ULONGLONG>(End > Now ? End - Now : 0, C->remaining ? std::max(0, C->remaining(C->context)) : INFINITE));
     }
-    bool dial(Socket &Out, const std::string &Host, unsigned Port, std::string &Address, const HcSshCallbacks *C)
+    // Found tells a wrong name from a server that does not answer.
+    bool dial(Socket &Out, const std::string &Host, unsigned Port, std::string &Address, const HcSshCallbacks *C,
+              bool *Found = nullptr)
     {
         auto End = GetTickCount64() + 15000;
         std::unique_ptr<Resolution, void (*)(Resolution *)> R(new Resolution, [](Resolution *P) { P->drop(); });
@@ -99,6 +101,8 @@ namespace
         for (auto I = R->list_; I; I = I->ai_next)
             if (I->ai_family == AF_INET || I->ai_family == AF_INET6)
                 V[I->ai_family == AF_INET].push_back(I);
+        if (Found)
+            *Found = !V[0].empty() || !V[1].empty();
         struct Attempt : Socket
         {
             PADDRINFOEXW info_;

@@ -196,7 +196,7 @@ struct Accept::Page
         auto* Lines = new QVBoxLayout(noPeers_);
         Lines->setContentsMargins(0, 0, 0, 0);
         Lines->addWidget(label(tr("등록한 PC가 없습니다.")), 0, Qt::AlignCenter);
-        auto* Hint = label(tr("연결 코드를 만들어 다른 PC의 PC 추가 창에 입력하세요."), 15, Token::Fg3);
+        auto* Hint = label(tr("연결 코드를 만든 뒤 다른 PC에서 위치 메뉴(Alt+F1) › PC 추가를 열어 입력하세요."), 15, Token::Fg3);
         Hint->setForegroundRole(QPalette::WindowText);
         Hint->setWordWrap(true);
         Hint->setAlignment(Qt::AlignCenter);

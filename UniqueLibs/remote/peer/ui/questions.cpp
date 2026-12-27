@@ -19,6 +19,34 @@ QString endpoint(QString Address, quint16 Port)
     return Address.isEmpty() ? QObject::tr("주소 직접 입력") : Address + ":" + QString::number(Port);
 }
 
+// 어느 단계에서 멈췄는지와 다음에 할 일. 모르는 코드는 그대로 보여 준다.
+QString reason(const QString& Code, const QString& Host)
+{
+    if (Code == "peer.name")
+        return QObject::tr("‘%1’ 주소를 찾을 수 없습니다. 이름을 확인하거나 IP 주소를 입력하세요.").arg(Host);
+    if (Code == "peer.offline" || Code == "link.timeout")
+        return QObject::tr("‘%1’에서 응답이 없습니다. 그 PC의 HyperCommander가 켜져 있고 다른 PC의 접속을 허용했는지 확인하세요.").arg(Host);
+    if (Code == "peer.refused")
+        return QObject::tr("그 PC가 같은 네트워크의 접속만 받고 있습니다. 그 PC의 설정 › 접속 허용에서 ‘인터넷에서 접속 허용’을 켜세요.");
+    if (Code == "peer.dropped")
+        return QObject::tr("그 PC가 연결을 바로 끊었습니다. 1분 뒤에 다시 하세요.");
+    if (Code == "peer.version")
+        return QObject::tr("‘%1’에서 다른 프로그램이나 맞지 않는 버전이 응답했습니다. 포트와 두 PC의 HyperCommander 버전을 확인하세요.").arg(Host);
+    if (Code == "peer.self")
+        return QObject::tr("이 PC의 주소입니다. 연결할 다른 PC의 주소를 입력하세요.");
+    if (Code == "peer.expired")
+        return QObject::tr("시간이 지났거나 이미 사용한 연결 코드입니다. 그 PC에서 새 코드를 만드세요.");
+    if (Code == "peer.code")
+        return QObject::tr("그 PC에 지금 표시된 연결 코드와 다릅니다. 코드를 다시 확인하거나 새로 만드세요.");
+    if (Code == "peer.revoked")
+        return QObject::tr("그 PC가 등록을 마치지 못했습니다. 새 코드를 만들어 다시 하세요.");
+    if (Code == "peer.identity" || Code == "peer.storage")
+        return QObject::tr("이 PC의 등록 정보를 읽거나 저장할 수 없습니다. HyperCommander 폴더의 쓰기 권한과 pc.identity 파일을 확인하세요.");
+    if (Code == "peer.engine" || Code == "link.failed")
+        return QObject::tr("연결에 쓰는 프로그램을 시작할 수 없습니다. HyperCommander를 다시 설치하세요.");
+    return QObject::tr("주소와 연결 코드를 확인하세요. (%1)").arg(Code);
+}
+
 QGridLayout* form(QDialog* D)
 {
     auto* Grid = new QGridLayout;
@@ -54,7 +82,7 @@ QDialog* IssueCode(QWidget* Owner, Model* Host)
     auto* Help = label(QObject::tr("코드에 이 PC의 주소가 들어 있습니다. 코드를 아는 사람은 이 PC를 등록할 수 있으니 직접 쓰는 PC에만 입력하세요."), 12, Token::Fg3);
     Help->setWordWrap(true);
     Grid->addWidget(Help, 2, 1);
-    auto* Footer = frame(D, QObject::tr("다른 PC의 ‘PC 추가’ 창에 입력하세요"), glyph::Key, 416);
+    auto* Footer = frame(D, QObject::tr("다른 PC에서 위치 메뉴(Alt+F1) › PC 추가를 열어 입력하세요"), glyph::Key, 416);
     auto* Copy = action(Footer, QObject::tr("코드 복사"), false, true);
     auto* New = action(Footer, QObject::tr("새 코드(&N)"));
     auto* Close = action(Footer, QObject::tr("닫기(&C)"), true);
@@ -159,7 +187,19 @@ QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::fu
     Checks->addWidget(Show);
     Grid->addLayout(Checks, 3, 1);
     auto* Hint = label(QObject::tr("같은 네트워크에 있으면 이 주소를 쓰지 않고 바로 연결합니다."), 12, Token::Fg3);
+    Hint->setObjectName("hc.peer.add.hint");
+    Hint->setWordWrap(true);
     Grid->addWidget(Hint, 4, 1);
+    auto Tell = [=](const QString& Text, Token Tone) {
+        auto Palette = Hint->palette();
+        Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(Hint)[Tone]);
+        Hint->setPalette(Palette);
+        Hint->setText(Text);
+        // 두 줄이 넘는 이유가 잘리지 않게 창을 늘린다. 안쪽 배치부터 계산해야 새 높이가 창까지 전해진다.
+        for (auto* W = Hint->parentWidget(); W; W = W == D ? nullptr : W->parentWidget())
+            if (W->layout()) W->layout()->activate();
+        D->resize(D->width(), qMax(D->height(), D->heightForWidth(D->width())));
+    };
     auto* Footer = frame(D, QObject::tr("연결할 PC에서 설정 › 접속 허용 › 연결 코드 만들기를 누르세요"), glyph::PlusSmall, 416);
     auto* Cancel = action(Footer, QObject::tr("취소(&C)"));
     auto* Ok = action(Footer, QObject::tr("등록하고 연결(&O)"), true);
@@ -183,10 +223,11 @@ QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::fu
         auto T = Connection->Submit({"peer.pair", {}, 0, 30000, {{1, Code->text().toLatin1()},
             {2, Manual->isHidden() ? QString() : Manual->text()}, {3, Name->text()}, {4, Auto->isChecked()}, {5, Show->isChecked()}}});
         D->setProperty("ticket", T.id_);
+        D->setProperty("host", Manual->isHidden() ? Address->text() : Manual->text().trimmed());
         Code->setText({});
         Ok->setEnabled(false);
         for (int I = 0; I < Grid->count(); ++I) if (auto* W = Grid->itemAt(I)->widget()) W->setEnabled(false);
-        Hint->setText(QObject::tr("등록하는 중…"));
+        Tell(QObject::tr("등록하는 중…"), Token::Fg3);
         Watch->setFuture(T.result_);
     });
     QObject::connect(Watch, &QFutureWatcher<Frame>::finished, D, [=] {
@@ -200,7 +241,9 @@ QDialog* AddComputer(QWidget* Owner, std::shared_ptr<Client> Connection, std::fu
             return;
         }
         for (int I = 0; I < Grid->count(); ++I) if (auto* W = Grid->itemAt(I)->widget()) W->setEnabled(true);
-        Hint->setText(QObject::tr("등록하지 못했습니다. 주소와 연결 코드를 확인하세요."));
+        const auto Failure = Error::Parse(R.Fields());
+        Tell(QObject::tr("등록하지 못했습니다. %1").arg(reason(Failure ? Failure->code_ : QString(), D->property("host").toString())),
+            Token::Danger);
         Code->setFocus();
     });
     QObject::connect(Cancel, &QPushButton::clicked, D, &QDialog::reject);

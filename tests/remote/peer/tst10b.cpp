@@ -44,6 +44,7 @@
 #include "transferChecks.hpp"
 #include "indexChecks.hpp"
 #include "registrationChecks.hpp"
+#include "reasonChecks.hpp"
 #include "shellChecks.hpp"
 #include "UniqueLibs/remote/peer/compare/compare.hpp"
 #include "commonLibs/remote/peer/compare/compare.hpp"
@@ -145,6 +146,8 @@ int run(bool Unit)
     auto Args = QCoreApplication::arguments();
     if (Args.value(1) == "gateway") return hc::remote::test::gatewayChecks();
     if (Args.value(1) == "register") return hc::remote::test::registrationChecks(Host.priv_, Host.pub_);
+    if (Args.value(1) == "reason") return hc::remote::test::reasonChecks(Host.priv_, Host.pub_);
+    if (Args.value(1) == "foreign") return hc::remote::test::foreignChecks(Args.value(2));
     if (Args.value(1) == "shell")
         return hc::remote::test::shellChecks(Host.priv_, Host.pub_, User.priv_, User.pub_, Args.value(2) != "denied");
     auto ServerOnly = Args.value(1) == "vm-server";

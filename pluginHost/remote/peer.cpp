@@ -6,6 +6,7 @@
 #include "../peer/peer.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperSsh/api.h"
 #include "HyperCommanderBuiltInPlugin/HyperSsh/network.hpp"
+#include "greeting.hpp"
 /// 공통 라이브러리
 #include "commonLibs/remote/ipc/pipe.hpp"
 #include "commonLibs/remote/storage/computers.hpp"
@@ -190,25 +191,11 @@ struct Link::State
         C.wake = cancel_.value_;
         std::string Ip;
         if (!dial(S, Pc->host_.toStdString(), Pc->port_, Ip, &C)) return false;
-        // A local-network denial arrives before SSH. This hint never grants
-        // access and never causes us to trust or replace a host key.
-        WSAPOLLFD Poll{S.fd_, POLLRDNORM, 0};
-        QDeadlineTimer Deadline(8000);
-        while (!Deadline.hasExpired() && !C.cancelled(this)) {
-            int Ready = WSAPoll(&Poll, 1, 100);
-            if (Ready < 0) return false;
-            if (!Ready) continue;
-            char Prefix[16]{};
-            int N = recv(S.fd_, Prefix, sizeof Prefix, MSG_PEEK);
-            if (N <= 0) return false;
-            if (Prefix[0] == 'H') {
-                if (N < 13 && !(Poll.revents & POLLHUP)) { Sleep(5); continue; }
-                if (!memcmp(Prefix, "HC-LOCAL-ONLY", 13)) failure_ = "peer.refused";
-                return false;
-            }
-            break;
+        if (const auto Hello = Greet(S.fd_, C); Hello != Greeting::Ready) {
+            if (Hello == Greeting::Refused) failure_ = "peer.refused";
+            return false;
         }
-        if (Deadline.hasExpired() || C.cancelled(this)) return false;
+        if (C.cancelled(this)) return false;
         u_long Blocking = 0;
         if (ioctlsocket(S.fd_, FIONBIO, &Blocking)) return false;
         // Let libssh queue a full channel window without serializing each

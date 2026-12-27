@@ -6,6 +6,7 @@
 #include "../peer/peer.hpp"
 #include "HyperCommanderBuiltInPlugin/HyperSsh/api.h"
 #include "HyperCommanderBuiltInPlugin/HyperSsh/network.hpp"
+#include "greeting.hpp"
 /// 공통 라이브러리
 #include "commonLibs/remote/pair/identity.hpp"
 #include "commonLibs/remote/admin/approval.hpp"
@@ -41,7 +42,11 @@ std::optional<pair::Identity> identity(const QString& Config, const HcPeerApi& A
 {
     QLockFile Lock(QDir(Config).filePath("pc.identity.lock"));
     if (!Lock.tryLock(2000)) return {};
-    if (QFile::exists(QDir(Config).filePath("pc.identity"))) return pair::Identity::Load(Config);
+    if (QFile::exists(QDir(Config).filePath("pc.identity"))) {
+        auto Own = pair::Identity::Load(Config);
+        // One made on another PC never opens here. This PC gets its own instead.
+        if (Own || !pair::SetAsideForeign(Config)) return Own;
+    }
     pair::Identity Result;
     auto& Self = Result.public_;
     Self.id_ = QUuid::createUuid().toRfc4122();
@@ -65,16 +70,24 @@ struct Attempt
     pair::Code code_;
     pair::Peer self_;
     pair::Initiator initiator_;
+    // Why the exchange ends if it goes no further than the last step reached.
+    QString failure_ = "peer.version";
     static int Exchange(void* User, int Event, int, const char* Session, int Length, const char* Host,
         const char* Input, int Size, char* Output, int Capacity)
     {
         auto& A = *static_cast<Attempt*>(User);
         QByteArray Bytes;
         if (Event == HcClientStart) {
+            if (A.self_.host_ == Host) {
+                A.failure_ = "peer.self";
+                return -1;
+            }
+            A.failure_ = "peer.expired";
             QByteArray Random(32, 0);
             for (auto& C : Random) C = char(QRandomGenerator::system()->generate());
             Bytes = A.initiator_.Start(std::move(A.code_), A.self_, Random, QByteArray(Session, Length), Host, GetTickCount64());
         } else if (Event == HcClientConfirm) {
+            A.failure_ = "peer.code";
             const QByteArray Encoded(Input, Size);
             auto Data = QByteArray::fromBase64(Encoded, QByteArray::AbortOnBase64DecodingErrors);
             if (Data.isEmpty() || Data.toBase64() != Encoded) return -1;
@@ -142,7 +155,8 @@ bool announce(const HcPeerApi& Api, void* Session, Work& W)
     return Reply && Reply->kind_ == Kind::Response && Reply->request_ == 1;
 }
 
-bool connect(const HcPeerApi& Api, Work& W, const Computer& Pc, const QByteArray& Secret, Attempt* Pair)
+// Empty on success. Otherwise it names the step that failed.
+QString connect(const HcPeerApi& Api, Work& W, const Computer& Pc, const QByteArray& Secret, Attempt* Pair)
 {
     Socket S;
     HcSshCallbacks C{};
@@ -152,16 +166,24 @@ bool connect(const HcPeerApi& Api, Work& W, const Computer& Pc, const QByteArray
     std::stop_callback Cancel(W.cancel_.get_token(), [&] { SetEvent(S.event_); });
     C.wake = S.event_;
     std::string Ip;
-    if (!dial(S, Pc.host_.toStdString(), Pc.port_, Ip, &C) || W.Cancelled()) return false;
+    bool Found = false;
+    if (!dial(S, Pc.host_.toStdString(), Pc.port_, Ip, &C, &Found) || W.Cancelled())
+        return Found ? "peer.offline" : "peer.name";
+    switch (Greet(S.fd_, C)) {
+    case Greeting::Ready: break;
+    case Greeting::Refused: return "peer.refused";
+    case Greeting::Closed: return "peer.dropped";
+    case Greeting::Silent: return "peer.version";
+    }
     u_long Blocking = 0;
-    if (ioctlsocket(S.fd_, FIONBIO, &Blocking)) return false;
+    if (ioctlsocket(S.fd_, FIONBIO, &Blocking)) return "peer.offline";
     auto Fd = std::exchange(S.fd_, INVALID_SOCKET);
     auto Session = Pair ? Api.connect(Fd, nullptr, nullptr, nullptr, Attempt::Exchange, Pair)
         : Api.connect(Fd, Pc.pin_.constData(), Pc.user_.toHex().constData(), Secret.constData(), nullptr, nullptr);
-    if (!Session) return false;
+    if (!Session) return Pair ? Pair->failure_ : Api.connectError() == HcRevoked ? "peer.revoked" : "peer.offline";
     bool Ok = W.request_.op_ != "peer.notify" || announce(Api, Session, W);
     Api.release(Session);
-    return Ok && !W.Cancelled();
+    return Ok && !W.Cancelled() ? QString() : "peer.offline";
 }
 }
 
@@ -170,7 +192,7 @@ void Register(const QString& Config, Work& W)
     auto& R = W.request_;
     if (!R.id_.isEmpty() || W.Cancelled()) return W.Fail("peer.invalid");
     auto Api = Engine();
-    if (!Api) return W.Fail("peer.version");
+    if (!Api) return W.Fail("peer.engine");
     auto Keys = identity(Config, *Api);
     if (!Keys) return W.Fail("peer.identity");
     if (R.op_ == "peer.initialize" && R.args_.isEmpty()) return W.Reply({{1, Keys->public_.id_}});
@@ -181,7 +203,7 @@ void Register(const QString& Config, Work& W)
         if (Host.isNull() || Host.isMulticast() || Port < 1 || Port > 65535 || Local < 1 || Local > 65535 ||
             Pin.isEmpty() || Pin.contains('\0')) return W.Fail("peer.invalid");
         Computer Pc{{}, {}, Host.toString(), quint16(Port), Pin, Keys->public_.id_};
-        if (!connect(*Api, W, Pc, Keys->notify_, nullptr)) return W.Fail("peer.offline");
+        if (!connect(*Api, W, Pc, Keys->notify_, nullptr).isEmpty()) return W.Fail("peer.offline");
         return W.Reply({});
     }
     if (R.op_ != "peer.pair" || R.args_.size() != 5 || !R.args_.value(1).isByteArray() ||
@@ -209,16 +231,16 @@ void Register(const QString& Config, Work& W)
     QByteArray Secret;
     auto Wipe = qScopeGuard([&] { Frame::Wipe(Secret); });
     if (!generate(*Api, A.self_.user_, Secret)) return W.Fail("peer.identity");
-    connect(*Api, W, Pc, Secret, &A);
+    const auto Failure = connect(*Api, W, Pc, Secret, &A);
     auto Remote = A.initiator_.Verified();
-    if (!Remote || W.Cancelled()) return W.Fail("peer.pair-failed");
+    if (!Remote || W.Cancelled()) return W.Fail(Failure.isEmpty() ? "peer.offline" : Failure);
     Pc.pin_ = Remote->host_;
     Pc.notify_ = Remote->notify_;
     Pc.id_ = QUuid::fromRfc4122(Remote->id_).toString(QUuid::WithoutBraces);
     if (Pc.name_.isEmpty()) Pc.name_ = Remote->name_;
     // A verified handshake alone is not a registration. The second
     // transport must authenticate with the newly minted private key.
-    if (!connect(*Api, W, Pc, Secret, nullptr)) return W.Fail("peer.revoked");
+    if (!connect(*Api, W, Pc, Secret, nullptr).isEmpty()) return W.Fail("peer.revoked");
     if (!SaveComputer(Config, Pc, Secret)) return W.Fail("peer.storage");
     W.Reply({{1, Pc.id_}});
 }

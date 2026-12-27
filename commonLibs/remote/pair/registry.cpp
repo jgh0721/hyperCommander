@@ -62,16 +62,55 @@ bool replacePrivate(const QString& Path, const QByteArray& Data)
     return false;
 }
 
-QByteArray protect(QByteArray Bytes, bool Save)
+QByteArray protect(QByteArray Bytes, bool Save, DWORD* Error = nullptr)
 {
     DATA_BLOB Input{DWORD(Bytes.size()), reinterpret_cast<BYTE*>(Bytes.data())}, Output{};
     if (!(Save ? CryptProtectData(&Input, L"HC-Pair/v1", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &Output)
-        : CryptUnprotectData(&Input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &Output))) return {};
+        : CryptUnprotectData(&Input, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &Output))) {
+        if (Error) *Error = GetLastError();
+        return {};
+    }
     QByteArray Result(reinterpret_cast<const char*>(Output.pbData), Output.cbData);
     SecureZeroMemory(Output.pbData, Output.cbData);
     LocalFree(Output.pbData);
     return Result;
 }
+
+// A damaged or busy file is not foreign. It stays where it is.
+bool foreign(const QString& Path)
+{
+    QFile File(Path);
+    if (!File.open(QIODevice::ReadOnly) || File.size() > (8 << 20)) return false;
+    DWORD Error = ERROR_SUCCESS;
+    auto Plain = protect(File.readAll(), false, &Error);
+    SecureZeroMemory(Plain.data(), Plain.size());
+    return Error == DWORD(NTE_BAD_KEY_STATE);
+}
+
+bool setAside(const QString& Path)
+{
+    const auto From = Path.toStdWString();
+    for (int N = 1; N < 100; ++N) {
+        const auto To = From + L".other-pc" + (N > 1 ? L"-" + std::to_wstring(N) : L"");
+        if (MoveFileExW(From.c_str(), To.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    }
+    return false;
+}
+}
+
+bool Foreign(const QString& Directory)
+{
+    return !Directory.isEmpty() && foreign(QDir(Directory).filePath("pc.identity"));
+}
+
+bool SetAsideForeign(const QString& Directory)
+{
+    const QDir Folder(Directory);
+    const auto Own = Folder.filePath("pc.identity"), Settings = Folder.filePath("peer.ini");
+    if (!Foreign(Directory)) return false;
+    // The identity goes last, so an interrupted change is found again.
+    return (!QFile::exists(Settings) || setAside(Settings)) && setAside(Own);
 }
 
 Identity::~Identity()
@@ -106,6 +145,12 @@ std::optional<Identity> Identity::Load(const QString& Directory)
 
 Registry::Registry(QString File) : file_(std::move(File))
 {
+    // Nobody registered with another PC may enter this one, so the list is empty.
+    // The file of that PC makes way when the first PC registers here.
+    if (foreign(file_)) {
+        foreign_ = valid_ = true;
+        return;
+    }
     QFile Input(file_);
     if (!Input.exists()) {
         valid_ = true;
@@ -140,7 +185,9 @@ bool Registry::save(const QList<Pending>& Next)
     QCborArray Values{"HC-Pair/v1"};
     for (const auto& R : Next) Values.append(encode(R));
     auto Bytes = protect(QCborValue(Values).toCbor(), true);
-    if (Bytes.isEmpty() || Bytes.size() > (8 << 20) || !replacePrivate(file_, Bytes)) return false;
+    if (Bytes.isEmpty() || Bytes.size() > (8 << 20) || (foreign_ && !setAside(file_))) return false;
+    foreign_ = false;
+    if (!replacePrivate(file_, Bytes)) return false;
     records_ = Next;
     return true;
 }

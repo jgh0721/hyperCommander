@@ -53,6 +53,7 @@ namespace hc::remote
                                                          {"hc_remote_3c_tests.exe", "hc"},
                                                          {"hc_remote_5c_tests.exe", "hc"},
                                                          {"hc_remote_7_tests.exe", "compare"},
+                                                         {"hc_remote_9c_tests.exe", "hc"},
                                                          {"hc_remote_10b_tests.exe", "hc"},
                                                          {"hc_remote_10c_tests.exe", "hc"},
                                                          {"hc_remote_probe.exe", "hc"},

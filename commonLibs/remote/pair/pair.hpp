@@ -140,6 +140,6 @@ private:
     QList<Pending> records_;
     QHash<QByteArray, std::stop_source> watchers_;
     mutable std::mutex lock_;
-    bool valid_ = false;
+    bool valid_ = false, foreign_ = false; // foreign_: another PC wrote the file
 };
 }

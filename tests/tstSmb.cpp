@@ -122,6 +122,8 @@
 #include "solFavoriteDirMgr.hpp"
 #include "UIs/menuBarSettingsPage.hpp"
 #include "remote/settingsCapture.hpp"
+#include "UniqueLibs/remote/peer/host/model.hpp"
+#include "commonLibs/remote/pair/identity.hpp"
 #include "video/settingsCapture.hpp"
 #include "remote/loopback.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
@@ -10117,6 +10119,49 @@ private slots:
         for (const auto* Id : {"hc.file.copy", "hc.viewer.open", "hc.clipboard.copy", "hc.selection.all"}) QVERIFY2(!R::ChangesFiles(Id), Id);
     }
 
+    // A folder copied from another PC starts closed. Its files stay until the user changes something here.
+    void remotePeerForeignUi()
+    {
+        using namespace hc::remote;
+        QTemporaryDir Folder;
+        QVERIFY(Folder.isValid());
+        const auto Read = [&](const char* Name) {
+            QFile File(Folder.filePath(Name));
+            return File.open(QIODevice::ReadOnly) ? File.readAll() : QByteArray();
+        };
+        const auto Write = [&](const char* Name, const QByteArray& Bytes) {
+            QFile File(Folder.filePath(Name));
+            return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size();
+        };
+        QVERIFY((pair::Identity{{QByteArray(16, 'o'), "PC", "host", "user", "notify", "admin"}, "host key", "notify key"}).Save(Folder.path()));
+        QVERIFY(!pair::Foreign(Folder.path()));
+        // Windows finds its key by the name inside the file. No key here has this one.
+        auto Blob = Read("pc.identity");
+        QVERIFY(Blob.size() > 40);
+        Blob[30] = char(Blob[30] ^ 0xff);
+        const QByteArray Allowed = "[General]\r\nenabled=true\r\ninternet=true\r\nport=42099\r\n";
+        QVERIFY(Write("pc.identity", Blob) && Write("peer.allow", Blob) && Write("peer.ini", Allowed));
+        auto Jobs = std::make_shared<hc::operations::FileJobService>(hc::operations::FileJobService::Events(),
+            Folder.filePath("jobs"), false, false, 2);
+        QObject Owner;
+        peer::StartHost(&Owner, Folder.path(), hc::settings::AppSettings(), Jobs);
+        auto* Ui = peer::Current();
+        QVERIFY(Ui && Ui->apply_);
+        QVERIFY(Ui->state_.settings_ == peer::Settings{});
+        QTest::qWait(500);
+        QVERIFY(!Ui->state_.listening_ && Ui->state_.message_.isEmpty());
+        QVERIFY(Read("pc.identity") == Blob && Read("peer.allow") == Blob && Read("peer.ini") == Allowed);
+        QVERIFY(QDir(Folder.path()).entryList({"*.other-pc*"}).isEmpty());
+        // Any setting saved here belongs to this PC. It must not mix with those of the other one.
+        auto Next = Ui->state_.settings_;
+        Next.login_ = false;
+        Ui->apply_(Next, {});
+        QTRY_VERIFY(!Ui->state_.settings_.login_);
+        QVERIFY(Read("pc.identity.other-pc") == Blob && Read("peer.ini.other-pc") == Allowed && Read("peer.allow") == Blob);
+        QVERIFY(!QFile::exists(Folder.filePath("pc.identity")));
+        const auto Saved = Read("peer.ini");
+        QVERIFY2(Saved.contains("enabled=false") && Saved.contains("internet=false") && Saved.contains("port=42022"), Saved.constData());
+    }
     void remotePeerCrossUi_data()
     {
         QTest::addColumn<QString>("Route");

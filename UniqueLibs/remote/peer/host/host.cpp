@@ -192,6 +192,10 @@ public:
                 state_.message_ = tr("방화벽 규칙을 변경하지 못했습니다.");
             }
         }
+        {
+            QLockFile Guard(config_ + "/pc.identity.lock");
+            if (Guard.tryLock(2000)) pair::SetAsideForeign(config_);
+        }
         QSettings S(config_ + "/peer.ini", QSettings::IniFormat);
         S.setValue("enabled", Value.enabled_);
         S.setValue("internet", Value.internet_);
@@ -631,6 +635,8 @@ void StartHost(QObject* Parent, const QString& Directory, settings::Repository& 
     auto Lock = std::make_shared<QLockFile>(Directory + "/peer.owner");
     if (!Lock->tryLock(0)) return;
     Ui->state_.settings_ = read(Directory);
+    // A folder copied from another PC must not open this one with that PC's settings.
+    if (Ui->state_.settings_.enabled_ && pair::Foreign(Directory)) Ui->state_.settings_ = {};
     Ui->refresh_ = [Ui, Directory, &Repository, Jobs, Lock] {
         if (!Ui->apply_) activate(Ui, Directory, Repository, Jobs, Lock);
         else Ui->checkRules_();
