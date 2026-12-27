@@ -419,6 +419,7 @@ struct Browse::State
     Lookup find_;
     ArchiveCursor archive_;
     Members members_;
+    std::shared_ptr<Vault> vault_;
     std::mutex mutex_;
     QHash<QByteArray, std::shared_ptr<Session>> sessions_;
 
@@ -467,7 +468,7 @@ struct Browse::State
             else if (archive_) {
                 auto Hops = At->hops_;
                 if (M.value(5).toBool()) Hops << QString();
-                L->cursor_ = archive_(L->held_, Hops, Context);
+                L->cursor_ = archive_(Who, Auth, L->held_, Hops, Context);
                 if (Stop.stop_requested()) return failed(Id, "cancel", ErrorCategory::Cancelled);
             }
             if (!L->cursor_) return failed(Id, "permission.unsupported", ErrorCategory::Unsupported);
@@ -694,7 +695,7 @@ struct Browse::State
                 File->uri_ = Text;
                 File->pin_ = std::move(*Pinned);
                 storage::Locator Member;
-                File->reader_ = members_(File->pin_, Member);
+                File->reader_ = members_(Who, *Auth, File->pin_, Member);
                 if (!File->reader_) return failed(Id, "permission.unsupported", ErrorCategory::Unsupported);
                 auto Item = File->reader_->Resolve(Member, C).get();
                 if (!Item.HasValue()) return nativeFailure(Id, Item.Failure());
@@ -712,15 +713,21 @@ struct Browse::State
                 S.members_.insert(Key, File);
             }
             std::lock_guard Guard(File->mutex_);
+            // A stream that failed stays failed. The next request opens a new one, for example with the password it asked for.
+            const auto Drop = [&](const storage::Error& Reason) {
+                std::lock_guard Lock(S.mutex_);
+                if (S.members_.value(Key) == File) S.members_.remove(Key);
+                return nativeFailure(Id, Reason);
+            };
             if (File->pin_.stop_.stop_requested() || token(File->pin_.Expected()) != M.value(5).toByteArray())
                 return ioFailure(Id, ERROR_REVISION_MISMATCH);
             if (quint64(Offset) != File->position_) {
                 auto Seek = File->stream_->Seek(Offset, C).get();
-                if (!Seek.HasValue()) return nativeFailure(Id, Seek.Failure());
+                if (!Seek.HasValue()) return Drop(Seek.Failure());
                 File->position_ = Offset;
             }
             auto Read = File->stream_->Read(size_t(Count), C).get();
-            if (!Read.HasValue()) return nativeFailure(Id, Read.Failure());
+            if (!Read.HasValue()) return Drop(Read.Failure());
             const auto& Data = Read.Value().bytes_;
             if (Data.empty() || Data.size() > Count || File->pin_.stop_.stop_requested()) return ioFailure(Id, ERROR_REVISION_MISMATCH);
             File->position_ += Data.size();
@@ -732,6 +739,18 @@ struct Browse::State
         }
         if (!At || !At->hops_.isEmpty()) return failed(Id, "peer.scope", ErrorCategory::AccessDenied);
         if (Op == "fs.watch") return failed(Id, "watch.unavailable", ErrorCategory::Unavailable);
+        if (Op == "fs.unlock") {
+            // Whether the password fits is known only when the archive is read again.
+            const auto Bytes = M.value(2).toByteArray();
+            if (!vault_) return failed(Id, "permission.unsupported", ErrorCategory::Unsupported);
+            if (M.size() != 2 || !M.value(2).isByteArray() || Bytes.size() > 4 * 4096 || Bytes.contains('\0'))
+                return failed(Id, "protocol.version", ErrorCategory::InvalidRequest);
+            auto Archive = Auth->Resolve(Who, *At, Intent::Pin, &Code);
+            if (!Archive) return ioFailure(Id, Code);
+            if (Archive->directory_) return failed(Id, "file.directory", ErrorCategory::InvalidRequest);
+            vault_->Keep(Who.session_, Archive->actual_, storage::Password(Bytes.toStdString()));
+            return ok(Id);
+        }
         auto Epoch = QString::number(Who.generation_);
         if (Op == "fs.stat") {
             auto Item = Auth->Resolve(Who, *At, Intent::Inspect, &Code);
@@ -910,10 +929,11 @@ Browse::Browse(Lookup Find, ArchiveCursor Archive) : state_(std::make_shared<Sta
 }
 
 void Browse::SetMembers(Members Open) { state_->members_ = std::move(Open); }
+void Browse::SetVault(std::shared_ptr<Vault> Keys) { state_->vault_ = std::move(Keys); }
 
 void Browse::Bind(Options& Config)
 {
-    Config.features_ << "fs.list" << "fs.stat" << "fs.watch" << "fs.read" << "fs.hash" << "fs.write" << "fs.rename" << "fs.attrs";
+    Config.features_ << "fs.list" << "fs.stat" << "fs.unlock" << "fs.watch" << "fs.read" << "fs.hash" << "fs.write" << "fs.rename" << "fs.attrs";
     Config.drive_ = [](const Principal&, const Request& R) {
         if (R.op_ == "job.submit") return QStringLiteral("jobs");
         auto Uri = R.args_.value(1).toString();
@@ -946,6 +966,7 @@ void Browse::Bind(Options& Config)
     };
     Config.closed_ = [S = state_, Previous = Config.closed_](const Principal& Who) {
         if (Previous) Previous(Who);
+        if (S->vault_) S->vault_->Close(Who.session_);
         std::lock_guard Guard(S->mutex_);
         S->sessions_.remove(Who.session_);
     };

@@ -157,7 +157,7 @@ namespace hc::ui
             : Kind == InteractionKind::Rename ? Request.reason_ == "destination-reserved"
                 ? tr("다른 작업이 이 경로를 사용 중입니다. 다른 이름을 선택하거나 작업이 끝난 뒤 다시 입력하세요.")
                 : tr("사용할 이름이 이미 있습니다. 다른 이름을 지정하세요.")
-            : Password ? tr("압축 파일의 암호를 입력하세요.")
+            : Password ? tr("압축 파일의 비밀번호를 입력하세요.")
             : Kind == InteractionKind::DeleteConfirmation ? Request.reason_ == "confirm-recycle-delete" ? tr("선택한 항목을 휴지통으로 이동하시겠습니까?") : tr("선택한 항목을 삭제하시겠습니까?")
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("읽기 전용 항목의 삭제를 허용하시겠습니까?")
             : Kind == InteractionKind::Elevation ? has(InteractionChoice::CopyOnly) ? tr("대상에 저장했지만 원본을 제거하지 못했습니다.") : Request.reason_ == "win32:5" ? tr("Windows에서 파일 접근을 거부했습니다.") : tr("작업을 완료하지 못했습니다.")
@@ -167,7 +167,7 @@ namespace hc::ui
             : Kind == InteractionKind::Overwrite ? tr("원본과 기존 대상을 확인하고 처리 방법을 선택하세요.")
             : Kind == InteractionKind::DeleteConfirmation ? Request.reason_ == "confirm-recycle-delete" ? tr("Windows 휴지통으로 이동합니다.") : tr("휴지통으로 이동하지 않습니다. 이미 삭제한 항목은 취소로 복원되지 않습니다.")
             : Kind == InteractionKind::ReadOnlyRemoval ? tr("삭제 허용은 현재 항목만 처리합니다. 건너뛰면 항목을 남겨두고 계속합니다.")
-            : Password ? Request.passwordAttempt_ > 1 ? tr("암호가 맞지 않습니다. 다시 입력하거나 저장된 암호를 선택하세요.") : tr("입력한 암호는 작업 기록에 표시하지 않습니다.")
+            : Password ? Request.passwordAttempt_ > 1 ? tr("비밀번호가 맞지 않습니다. 다시 입력하거나 저장된 비밀번호를 선택하세요.") : tr("입력한 비밀번호는 작업 기록에 표시하지 않습니다.")
             : Kind == InteractionKind::RetryFailure && Request.reason_.starts_with("file-in-use:") ? tr("다른 프로그램에서 항목을 사용하고 있습니다. 파일을 닫은 뒤 다시 시도하세요.")
             : Kind == InteractionKind::RetryFailure && Request.reason_.starts_with("delete-failure:") ? FileOperationErrorText(Request.reason_.substr(15))
                 + (Request.reason_ == "delete-failure:win32:5" ? tr("\n파일을 사용 중이거나 삭제 대기 중일 때도 이 오류가 발생할 수 있습니다. 파일 사용 정보를 확인한 뒤 다시 시도하세요.") : QString{}) + tr("\n건너뛰면 해당 항목을 남겨두고 나머지 삭제를 계속합니다. 모두 건너뛰기는 현재 삭제 작업의 후속 오류에도 적용됩니다.")
@@ -181,7 +181,7 @@ namespace hc::ui
             if (has(InteractionChoice::RenameIncoming))
                 messageText_ += tr("둘 다 남기면 복원한 항목의 이름이 ‘%1’처럼 됩니다.").arg(originalName_.left(Split) + " (2)" + originalName_.mid(Split));
         }
-        setWindowTitle(Operation + (Kind == InteractionKind::Overwrite || Kind == InteractionKind::Rename ? tr(" · 이름 충돌") : Password ? tr(" · 암호 입력") : tr(" · 응답 필요")));
+        setWindowTitle(Operation + (Kind == InteractionKind::Overwrite || Kind == InteractionKind::Rename ? tr(" · 이름 충돌") : Password ? tr(" · 비밀번호 입력") : tr(" · 응답 필요")));
         QString ErrorDetails;
         std::optional<hc::ui::ErrorScreen> ErrorScreen;
         if (Kind == InteractionKind::Elevation || Kind == InteractionKind::RetryFailure) {
@@ -224,13 +224,13 @@ namespace hc::ui
         if (snapshot_.progress_.plannedItems_ && Kind == InteractionKind::DeleteConfirmation) {
             auto* Count = new QLabel(tr("선택한 항목 %1개").arg(*snapshot_.progress_.plannedItems_), content_); body_->addWidget(Count);
         }
-        auto* NameLabel = new QLabel(Password ? tr("암호(&P)") : tr("새 이름(&N)"), content_);
-        editor_ = new QLineEdit(content_); editor_->setObjectName("hc.jobs.newName"); editor_->setAccessibleName(Password ? tr("압축 파일 암호") : tr("충돌한 항목의 새 이름")); NameLabel->setBuddy(editor_);
+        auto* NameLabel = new QLabel(Password ? tr("비밀번호(&P)") : tr("새 이름(&N)"), content_);
+        editor_ = new QLineEdit(content_); editor_->setObjectName("hc.jobs.newName"); editor_->setAccessibleName(Password ? tr("압축 파일 비밀번호") : tr("충돌한 항목의 새 이름")); NameLabel->setBuddy(editor_);
         editor_->setEchoMode(Password ? QLineEdit::Password : QLineEdit::Normal); editor_->setMaxLength(Password ? 4096 : 255);
         NameLabel->setVisible(Password); editor_->setVisible(Password); body_->addWidget(NameLabel); body_->addWidget(editor_);
         NameLabel->setObjectName("hc.jobs.newNameLabel");
         if (Password) {
-            auto* Show = new QCheckBox(tr("암호 표시(&V)"), content_); Show->setObjectName("hc.jobs.showPassword"); body_->addWidget(Show);
+            auto* Show = new QCheckBox(tr("비밀번호 표시(&V)"), content_); Show->setObjectName("hc.jobs.showPassword"); body_->addWidget(Show);
             connect(Show, &QCheckBox::toggled, this, [this](bool Checked) { editor_->setEchoMode(Checked ? QLineEdit::Normal : QLineEdit::Password); });
         }
         validation_ = new QLabel(content_); validation_->setObjectName("hc.jobs.interaction.error"); validation_->setTextFormat(Qt::PlainText); validation_->setWordWrap(true); validation_->hide(); body_->addWidget(validation_);
@@ -383,7 +383,7 @@ namespace hc::ui
             auto* ConfirmButton = Add(Primary, InteractionChoice::Confirm, Confirm);
             if (Kind == InteractionKind::Password) {
                 apply_ = ConfirmButton;
-                if (savedPasswords_) addButton(Primary, tr("저장된 암호(&D)..."), "hc.jobs.savedPasswords", savedPasswords_);
+                if (savedPasswords_) addButton(Primary, tr("저장된 비밀번호(&D)..."), "hc.jobs.savedPasswords", savedPasswords_);
             }
             // 휴지통 복원: 새 이름을 붙여 둘 다 남기는 쪽이 안전하므로 맨 앞에 두고 기본 단추로 쓴다.
             if (KeepBoth) Add(Primary, InteractionChoice::RenameIncoming, tr("둘 다 남기기(&B)"));

@@ -123,6 +123,7 @@ namespace hc::operations
             Step.interaction_ = InteractionRequest{{}, InteractionKind::Password, "provider-password-required", {InteractionChoice::Confirm, InteractionChoice::Cancel}};
             Step.interaction_->source_ = pending_->prompt_->subject_;
             Step.interaction_->passwordAttempt_ = pending_->prompt_->attempt_;
+            Step.interaction_->passwordLeaves_ = pending_->prompt_->leaves_;
             return Step;
         }
         void stop()

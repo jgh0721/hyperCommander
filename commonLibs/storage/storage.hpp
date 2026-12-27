@@ -147,6 +147,8 @@ namespace hc::storage
         int type_ = 0;
         unsigned capacity_ = 0;
         std::string title_, text_, initial_, plugin_;
+        // The answer goes to another computer. Passwords saved here are not offered on their own.
+        bool leaves_ = false;
     };
     struct ProviderInteractionReply
     {
@@ -290,6 +292,8 @@ namespace hc::storage
         // Mutation planners leave this false even when requesting fresh data.
         bool allowUnavailableChildMetadata_ = false;
         PasswordPrompt passwordPrompt_;
+        // The password asked for goes to another computer, as ProviderInteractionRequest::leaves_ says for a job.
+        bool passwordLeaves_ = false;
         WorkloadPolicy workload_;
         InteractionPrompt interactionPrompt_;
         // Scheduler/UI bridges return a promise-backed future immediately.

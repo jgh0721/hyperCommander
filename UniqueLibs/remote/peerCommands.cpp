@@ -38,8 +38,8 @@ namespace hc::remote::panel
             return Denied;
         if (At.kind_ != storage::LocatorKind::Archive)
             return {};
-        // 압축 파일 하나의 항목은 그 PC가 지운다. 압축 속 압축은 받아 온 사본이라 고쳐도 그 PC에 남지 않는다.
-        return (Command == "hc.file.delete" || Command == "hc.file.move") && At.nesting_.size() == 1 ? QString()
+        // 압축 파일 하나의 항목은 그 PC가 넣고 지운다. 압축 속 압축은 받아 온 사본이라 고쳐도 그 PC에 남지 않는다.
+        return (Command == "hc.file.delete" || Command == "hc.file.move" || Command == "hc.clipboard.paste") && At.nesting_.size() == 1 ? QString()
             : QObject::tr("다른 PC의 압축 파일 안에서는 이 명령을 쓸 수 없습니다. 압축을 푼 뒤 바꾸세요.");
     }
 

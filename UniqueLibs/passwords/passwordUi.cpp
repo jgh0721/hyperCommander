@@ -72,6 +72,19 @@ namespace hc::passwords
             QObject::connect(Dialog, &QDialog::finished, Parent, [Finished] { Finished(); });
             Dialog->setWindowModality(Qt::WindowModal); Dialog->open();
         }
+        bool elsewhere(const QString& Archive) { return Archive.startsWith("hc://") || Archive.startsWith("sftp://"); }
+        QString cacheKey(const std::string& Archive)
+        {
+            const auto Name = QString::fromStdString(Archive);
+            return elsewhere(Name) ? Name : QDir::cleanPath(QFileInfo(Name).absoluteFilePath()).toCaseFolded();
+        }
+        QString location(const QString& Archive)
+        {
+            if (!elsewhere(Archive)) return QDir::toNativeSeparators(Archive);
+            if (ArchiveLocation) return ArchiveLocation(Archive);
+            const auto Path = QString::fromUtf8(QByteArray::fromPercentEncoding(Archive.section('/', 3).toUtf8()));
+            return Archive.startsWith("hc://") ? QDir::toNativeSeparators(Path) : "/" + Path;
+        }
         struct Remembered
         {
             QString archive_;
@@ -85,9 +98,11 @@ namespace hc::passwords
             RuntimeStore().ReloadIfChanged(); auto& Cache = memory();
             Cache.removeIf([](const Remembered& Value) { return !Value.session_ && Value.stop_.stop_requested(); });
             QVector<QByteArray> Result;
-            if (QFileInfo(QString::fromStdString(Archive)).size() <= 0) return Result;
-            const auto Path = QDir::cleanPath(QFileInfo(QString::fromStdString(Archive)).absoluteFilePath()).toCaseFolded();
+            if (!elsewhere(QString::fromStdString(Archive)) && QFileInfo(QString::fromStdString(Archive)).size() <= 0) return Result;
+            const auto Path = cacheKey(Archive);
             for (const auto& Value : Cache) if (Value.archive_ == Path && (Value.session_ || Value.stop_ == Context.stopToken_)) Result.append(Value.protectedValue_);
+            // Saved passwords never go to another computer unless the user picks one.
+            if (Context.passwordLeaves_) return Result;
             const auto& Store = RuntimeStore();
             if (!Store.Locked() && Store.Automatic()) for (const auto& Entry : Store.Entries()) if (Entry.plugin_.isEmpty() && Entry.automatic_ && Result.size() < 101) Result.append(Entry.protectedValue_);
             return Result;
@@ -462,9 +477,10 @@ namespace hc::passwords
         setObjectName("hc.archive.password"); setWindowTitle(tr("압축 파일 비밀번호"));
         auto* Rows = dialogRows(*this); Rows->setSpacing(12);
         auto* Title = new QLabel(Attempt > 1 ? tr("비밀번호를 다시 입력하세요") : tr("비밀번호를 입력하세요"), this); auto Font = Title->font(); Font.setBold(true); Title->setFont(Font); Rows->addWidget(Title);
-        auto* File = new QLabel(QFileInfo(archive_).fileName(), this); File->setTextFormat(Qt::PlainText); File->setWordWrap(true); Rows->addWidget(File);
-        auto* Path = new QLabel(this); Path->setTextFormat(Qt::PlainText); Path->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        Path->setText(QDir::toNativeSeparators(archive_)); Path->setWordWrap(true); Path->setMaximumWidth(520); Rows->addWidget(Path);
+        const auto Location = location(archive_); const QFileInfo Name(QDir::fromNativeSeparators(Location));
+        auto* File = new QLabel(Name.fileName(), this); File->setObjectName("hc.archive.passwordFile"); File->setTextFormat(Qt::PlainText); File->setWordWrap(true); Rows->addWidget(File);
+        auto* Path = new QLabel(this); Path->setObjectName("hc.archive.passwordPath"); Path->setTextFormat(Qt::PlainText); Path->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        Path->setText(Location); Path->setWordWrap(true); Path->setMaximumWidth(520); Rows->addWidget(Path);
         auto* Form = new QFormLayout; saved_ = new QComboBox(this); saved_->setObjectName("hc.archive.savedPassword"); Form->addRow(tr("저장된 비밀번호(&S)"), saved_);
         value_ = secretInput(this, "hc.archive.passwordValue"); Form->addRow(tr("비밀번호(&P)"), value_); Rows->addLayout(Form);
         unlock_ = new QPushButton(tr("저장소 잠금 해제…"), this); Rows->addWidget(unlock_);
@@ -472,7 +488,7 @@ namespace hc::passwords
         int Index = 0; for (const auto& Text : {tr("이번 작업에만 사용(&T)"), tr("이번 실행 동안 기억(&R)"), tr("비밀번호 관리자에 저장(&V)")}) {
             auto* Radio = new QRadioButton(Text, this); Radio->setObjectName("hc.archive.passwordScope" + QString::number(Index)); scope_->addButton(Radio, Index++); Rows->addWidget(Radio);
         }
-        scope_->button(0)->setChecked(true); name_ = new QLineEdit(this); name_->setObjectName("hc.archive.passwordName"); name_->setPlaceholderText(tr("저장할 이름")); name_->setText(QFileInfo(archive_).completeBaseName()); name_->setMaxLength(100); name_->hide(); Rows->addWidget(name_);
+        scope_->button(0)->setChecked(true); name_ = new QLineEdit(this); name_->setObjectName("hc.archive.passwordName"); name_->setPlaceholderText(tr("저장할 이름")); name_->setText(Name.completeBaseName()); name_->setMaxLength(100); name_->hide(); Rows->addWidget(name_);
         auto* Manage = new QPushButton(tr("비밀번호 관리(&M)…"), this); Manage->setObjectName("hc.archive.managePasswords"); Manage->setFlat(true); Rows->addWidget(Manage, 0, Qt::AlignLeft);
         error_ = new QLabel(this); error_->setObjectName("hc.archive.passwordError"); error_->setWordWrap(true); error_->hide(); Rows->addWidget(error_);
         if (Attempt > 1) { error_->setText(tr("비밀번호가 맞지 않습니다. 다시 입력하거나 다른 항목을 선택하세요.")); error_->show(); }
@@ -525,7 +541,7 @@ namespace hc::passwords
         using namespace hc::storage;
         if (const auto Stop = Context.Check({"passwords"})) return *Stop;
         if (Context.workload_.IsAutomatic()) return Error{ErrorCategory::AccessDenied, "archive-password-required", {"passwords"}};
-        const auto Path = QDir::cleanPath(QFileInfo(QString::fromStdString(Archive)).absoluteFilePath()).toCaseFolded();
+        const auto Path = cacheKey(Archive);
         auto& Cache = memory(); const auto Candidates = candidates(Archive, Context);
         if (auto Value = candidateValue(Candidates, Attempt)) return std::move(*Value);
         if (Attempt > unsigned(Candidates.size()) + 3)
@@ -553,7 +569,7 @@ namespace hc::passwords
         const hc::storage::OperationContext& Context)
     {
         if (Password.isEmpty() || !Context.stopToken_.stop_possible() || Context.stopToken_.stop_requested()) return;
-        const auto Path = QDir::cleanPath(QFileInfo(QString::fromStdString(Archive)).absoluteFilePath()).toCaseFolded();
+        const auto Path = cacheKey(Archive);
         auto Bytes = Password.toUtf8(); auto ClearBytes = qScopeGuard([&] { SecureZeroMemory(Bytes.data(), size_t(Bytes.size())); });
         auto& Cache = memory();
         Cache.removeIf([&](const Remembered& Value) { return Value.archive_ == Path && !Value.session_ && Value.stop_ == Context.stopToken_; });

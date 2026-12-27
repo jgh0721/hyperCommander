@@ -23,6 +23,7 @@
 #include "UniqueLibs/remote/peerCommands.hpp"
 #include "commonLibs/remote/storage/computers.hpp"
 #include "remote/peer/panelBench.hpp"
+#include "UniqueLibs/remote/linkFailure.hpp"
 #include "UniqueLibs/scratchSession.hpp"
 #include "UniqueLibs/media/mediaDialog.hpp"
 #include "UniqueLibs/media/mediaJob.hpp"
@@ -611,7 +612,7 @@ private slots:
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"remotePeerCrossUi", "remoteArchiveIntoUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
+            const QStringList Allowed{"remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "hyperSearchHcUi"
@@ -8961,6 +8962,7 @@ private slots:
         std::deque<Locator> Folders{Root};
         while (!Folders.empty()) {
             auto Cursor = Reader->Enumerate(Folders.front(), Context).get();
+            if (!Cursor.HasValue() && Secret != "wrong") qWarning() << "not listed" << File << Cursor.Failure().code_.c_str();
             Folders.pop_front();
             for (bool End = !Cursor.HasValue(); !End;) {
                 auto Page = Cursor.Value()->Next(256, Context).get();
@@ -8983,7 +8985,7 @@ private slots:
         }
         return Found;
     }
-    static bool pack(const QString& File, const QString& Folder, const QStringList& Names, const QString& Secret = {})
+    static bool pack(const QString& File, const QString& Folder, const QStringList& Names, const QString& Secret = {}, bool Hidden = false)
     {
         using namespace hc::storage;
         hc::plugins::ArchiveUpdate Create;
@@ -8993,11 +8995,10 @@ private slots:
         Create.creation_ = hc::plugins::ArchiveCreationOptions{1, true};
         Create.encrypt_ = !Secret.isEmpty();
         if (Create.encrypt_) {
-            // The names stay readable, as another PC does not list an archive that hides them.
             hc::plugins::SevenZipCreateSettings Contents;
             Contents.level_ = 1;
             Contents.encrypt_ = true;
-            Contents.encryptHeaders_ = false;
+            Contents.encryptHeaders_ = Hidden;
             Create.creation_->advanced_ = Contents;
         }
         OperationContext Context;
@@ -9213,6 +9214,530 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(User::Sorted(Other) != Shown || Action == "replace", 12000);
         if (Gone && !Inner) QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Panel).contains(Name), 12000);
         if (Moves && Inner) QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Panel).contains("base.txt"), 12000);
+    }
+
+    void archivePasteUi_data()
+    {
+        QTest::addColumn<QString>("Into");
+        QTest::addColumn<QString>("From");
+        QTest::addColumn<QString>("Action");
+        const auto Row = [](const char* Into, const char* From, const char* Action) {
+            QTest::addRow("%s-%s-%s", Into, From, Action) << QString(Into) << QString(From) << QString(Action);
+        };
+        // 압축 파일 H: 내 PC, R: 작업실 PC. 원본 P: 내 PC, R: 작업실 PC, B: 노트북, S: SFTP 서버, Z: 내 PC의 다른 압축 파일, I: 같은 압축 파일
+        for (const auto Into : {"H", "R"}) {
+            for (const auto From : {"P", "R", "B", "S"})
+                for (const auto Action : {"paste", "cut", "drop", "dropMove"}) Row(Into, From, Action);
+            for (const auto Action : {"menu", "outside", "sub", "up", "skip", "replace", "many", "twice", "self"}) Row(Into, "P", Action);
+            Row(Into, "Z", "paste");
+            Row(Into, "I", "inner");
+            Row(Into, "R", "located");
+        }
+        Row("H", "P", "cab");
+        Row("R", "P", "readonly");
+    }
+
+    // The clipboard and drag and drop into an open archive: of this PC and of another one.
+    void archivePasteUi()
+    {
+        QFETCH(QString, Into);
+        QFETCH(QString, From);
+        QFETCH(QString, Action);
+        using namespace hc::remote;
+        using namespace hc::operations;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto& Scheduler = Bridge->FileJobs()->Scheduler();
+        hc::remote::test::PeerDisk A, B;
+        hc::remote::test::PeerPc Shop, Laptop;
+        hc::remote::test::Server Server;
+        auto& Settings = hc::settings::AppSettings();
+        const auto Previous = Settings.Object();
+        const auto Id = profiles::NewId(), Second = profiles::NewId();
+        const auto Restore = qScopeGuard([&] {
+            Bridge->CancelClipboard();
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            Sessions.recent_.clear();
+            Settings.Replace(Previous);
+            Settings.Commit();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+            peer::ForgetComputer(hc::settings::Paths().directory_, Second);
+        });
+        const bool Here = Into == "H", Members = From == "Z", Mine = From == "P" || Members, Linux = From == "S", Inner = From == "I";
+        const bool Moves = QStringList{"cut", "dropMove", "skip", "replace"}.contains(Action);
+        const bool Deep = Action == "sub" || Action == "menu" || Inner;
+        const auto Name = tr("자료 #1.txt"), Same = tr("겹침.txt"), Folder = tr("모음"), Archive = Action == "cab" ? tr("묶음.cab") : tr("묶음.7z");
+        const auto Body = QByteArray("sample\0body", 11);
+        const QString Host = Here ? "here/" : "D/대상/";
+        const auto Target = A.At(Host + Archive);
+        QVERIFY(A.File("seed/base.txt", "base") && A.File("seed/폴더/old.txt", "old") && A.File("seed/" + Same, "before") && A.Folder(Host));
+        if (Action == "cab") {
+            // This format is read only here. The tool takes no Unicode name.
+            QCOMPARE(QProcess::execute("makecab.exe", {"/V0", QDir::toNativeSeparators(A.At("seed/base.txt")), QDir::toNativeSeparators(A.At("made.cab"))}), 0);
+            QVERIFY(QFile::rename(A.At("made.cab"), Target));
+        } else QVERIFY(pack(Target, A.At("seed"), {"base.txt", "폴더/old.txt", Same}));
+        const auto& Disk = From == "B" ? B : A;
+        const QString Place = Mine ? "local/" : "D/원본/";
+        QStringList Wanted{Name, Folder};
+        if (Action == "skip" || Action == "replace") Wanted << Same;
+        QVERIFY(Disk.File(Place + Name, Body) && Disk.File(Place + Folder + "/안/깊은 곳.txt", "deep") && Disk.File(Place + Folder + "/b.txt", "b"));
+        QVERIFY(Disk.File(Place + Same, "after"));
+        if (Action == "many") for (int N = 0; N < 2100; ++N) QVERIFY(A.File(QString("local/많음/%1.dat").arg(N, 4, 10, QChar('0')), QByteArray::number(N)));
+        if (Members) QVERIFY(pack(Disk.At("local/원본.7z"), Disk.At(Place), {Name, Folder + "/안/깊은 곳.txt", Folder + "/b.txt"}));
+        const auto Before = packed(Target);
+        QCOMPARE(Before.value("base.txt"), QByteArray("base"));
+        if (!Here || From == "R") {
+            auto Config = A.Config(Id, tr("작업실 PC"));
+            if (Action == "readonly") Config["manage"] = false;
+            QVERIFY(Shop.Start(Config));
+        }
+        if (From == "B") QVERIFY(Laptop.Start(B.Config(Second, tr("노트북"))));
+        User Me(main_, Bridge);
+        const auto Native = [&](const QString& Path) { return QDir::toNativeSeparators(A.At(Path)); };
+        const auto Container = Here ? Native("here") : tr("작업실 PC D:\\대상");
+        QTimer Login;
+        if (Linux) {
+            Server.key_ = A.At("host.key");
+            QVERIFY(Server.Start("design"));
+            auto Item = profiles::NewItem(tr("빌드 서버"), "127.0.0.1", "dev");
+            Item["port"] = Server.port_;
+            Item["auth"] = QJsonArray{QJsonObject{{"kind", "password"}}};
+            auto Profiles = profiles::Defaults();
+            Profiles["items"] = QJsonArray{Item};
+            QVERIFY(Settings.Put(hc::settings::Section::Connections, Profiles) && Settings.Commit());
+            connect(&Login, &QTimer::timeout, this, [&] {
+                for (auto* Window : QApplication::topLevelWidgets()) {
+                    auto* Ask = qobject_cast<QDialog*>(Window);
+                    if (!Ask || !Ask->isVisible()) continue;
+                    if (Ask->objectName() == "host.unknown") Ask->accept();
+                    else if (Ask->objectName() == "auth.required") {
+                        QTest::keyClicks(Ask->findChild<QLineEdit*>("remote.input"), "fixture-password");
+                        Ask->accept();
+                    }
+                }
+            });
+            Login.start(15);
+            const auto Photos = "sftp://" + Item["id"].toString() + "/photos";
+            const auto Go = [&] {
+                Panel->ChangeCurrentPath(Photos, {});
+                return QTest::qWaitFor([&] { return User::Idle(Panel, Photos); }, 15000);
+            };
+            QVERIFY(Go());
+            const auto Route = R::Sessions::Shared().Route(*R::ParsePath(Photos), Profiles);
+            QVERIFY(Route.HasValue());
+            auto& Writer = *Route.Value().writer_;
+            const auto Put = [&](const hc::storage::Locator& At, const QByteArray& Bytes) {
+                auto Out = Writer.BeginWrite(At, {}, {});
+                return Out.HasValue() && Out.Value()->Append(std::as_bytes(std::span(Bytes.constData(), size_t(Bytes.size()))), {}).HasValue()
+                    && Out.Value()->Commit({}).HasValue();
+            };
+            const auto Base = *R::ParsePath(Photos), Top = *Child(Base, Folder.toUtf8()), Low = *Child(Top, tr("안").toUtf8());
+            QVERIFY(Put(*Child(Base, Name.toUtf8()), Body) && Writer.MakeDirectory(Top, {}).HasValue() && Writer.MakeDirectory(Low, {}).HasValue()
+                && Put(*Child(Top, "b.txt"), "b") && Put(*Child(Low, tr("깊은 곳.txt").toUtf8()), "deep"));
+            QVERIFY(Bridge->ExecuteCommand("hc.navigate.refresh"));
+            QTRY_VERIFY_WITH_TIMEOUT(User::Idle(Panel, Photos) && User::Names(Panel).contains(Name) && User::Names(Panel).contains(Folder), 15000);
+        } else QVERIFY(User::Go(Panel, Action == "self" || Inner ? Container : Action == "many" ? Native("local/많음") : Mine ? Native("local")
+            : From == "B" ? tr("노트북 D:\\원본") : tr("작업실 PC D:\\원본")));
+        if (Members || Inner) QVERIFY(User::Enter(Panel, Inner ? Archive : tr("원본.7z")));
+        QVERIFY(User::Go(Other, Container) && User::Enter(Other, Archive));
+        Login.stop();
+        if (Inner) {
+            Wanted = QStringList{"base.txt"};
+            QVERIFY(User::Enter(Other, tr("폴더")));
+        }
+        auto* View = static_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex()));
+        auto* Grid = View->findChild<Qtitan::Grid*>();
+        QVERIFY(Grid);
+        // What stops the user is said in a window. Nothing else may open.
+        QStringList Told;
+        QTimer Reader;
+        connect(&Reader, &QTimer::timeout, this, [&] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* One = qobject_cast<QDialog*>(Window); One && One->isVisible() && One->isModal() && !One->objectName().startsWith("hc.jobs")) {
+                    QString Text = One->windowTitle();
+                    for (auto* Label : One->findChildren<QLabel*>()) Text += '\n' + Label->text();
+                    Told << Text;
+                    One->reject();
+                }
+        });
+        Reader.start(20);
+        const auto Copy = [&](const QStringList& Names, bool Cut) {
+            const bool Taken = User::Select(Panel, Names, true) && Me.Run(Cut ? "hc.clipboard.cut" : "hc.clipboard.copy")
+                && QTest::qWaitFor([&] { return Bridge->HasFileClipboard(); }, 5000);
+            emit Other->sig_NotifyPanelActivated();
+            return Taken;
+        };
+        const auto Point = [&](const QString& On) {
+            for (const auto& Hit : Grid->hitInfoAll()) {
+                if (Hit.info() != Qtitan::GridHitInfo::Cell || Hit.modelIndex().column() != 0) continue;
+                auto At = Hit.modelIndex();
+                while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(At.model())) At = Proxy->mapToSource(At);
+                if (User::Model(Other)->GetName(At) == On) return Hit.rect().center();
+            }
+            return QPoint(-1, -1);
+        };
+        // Files of this PC arrive as from the shell. Items of another PC have no native drag offscreen.
+        QString Shown;
+        const auto Drop = [&](const QStringList& Names, const QString& On, bool Move) {
+            if (!Mine) {
+                std::vector<OperationSource> Sources;
+                QStringList Paths;
+                for (const auto& One : Names) {
+                    Sources.push_back(User::Dragged(Panel, One).at(0));
+                    Paths << R::Path(Sources.back().entry_.locator_);
+                }
+                Bridge->DropFiles(Paths, View->FileDropDirectory(User::Row(Other, On), false), Move ? Qt::MoveAction : Qt::CopyAction, Sources);
+                return true;
+            }
+            const auto Where = Point(On);
+            if (Where.x() < 0) return false;
+            QMimeData Mime;
+            QList<QUrl> Urls;
+            for (const auto& One : Names) Urls << QUrl::fromLocalFile(Action == "self" ? Target : A.At(Place + One));
+            Mime.setUrls(Urls);
+            const auto All = Qt::CopyAction | Qt::MoveAction | Qt::LinkAction;
+            QDragEnterEvent Enter(Where, All, &Mime, Move ? Qt::RightButton : Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(Grid->viewport(), &Enter);
+            if (Enter.dropAction() != Qt::CopyAction) return false;
+            if (Move) QTimer::singleShot(0, View, [&] {
+                auto* Menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!Menu || Menu->objectName() != "hc.fileDropMenu") return;
+                Shown = Menu->findChild<QLabel*>("hc.fileDropDestination")->toolTip();
+                for (auto* Item : Menu->actions()) {
+                    if (!Item->data().isValid()) continue;
+                    // A shortcut cannot live in an archive.
+                    if (Item->data().toInt() == int(Qt::LinkAction) && Item->isEnabled()) Shown.clear();
+                    if (Item->data().toInt() == int(Qt::MoveAction)) Menu->setActiveAction(Item);
+                }
+                QTest::keyClick(Menu, Qt::Key_Return);
+            });
+            QDropEvent Event(Where, All, &Mime, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(Grid->viewport(), &Event);
+            return Event.isAccepted();
+        };
+        const auto Paste = [&] { return Bridge->Action("hc.clipboard.paste")->isEnabled(); };
+        const auto Jobs = Scheduler.Snapshots().size();
+        if (Action == "cab" || Action == "readonly") {
+            QVERIFY(Copy({Name}, false));
+            QTest::qWait(600);
+            QVERIFY(!Paste());
+            QVERIFY(View->FileDropDirectory({}, false).isEmpty() && !Drop({Name}, "base.txt", false));
+            ContextMenuProbe Probe;
+            QTRY_VERIFY(Bridge->Action("hc.file.contextMenu")->isEnabled());
+            QVERIFY(Bridge->ExecuteCommand("hc.file.contextMenu", View->ViewIndex(User::Row(Other, ".."))));
+            QTRY_COMPARE(Probe.opened_, 1);
+            QVERIFY(!Probe.enabled_.value("hc.fileContext.hc.clipboard.paste", true));
+            const auto Reason = Probe.tips_.value("hc.fileContext.hc.clipboard.paste");
+            qInfo().noquote() << "paste is off:" << Reason;
+            QVERIFY(Action == "readonly" ? Reason.contains(tr("읽기만 허용")) : !Reason.isEmpty() && Reason != tr("이 위치에는 붙여넣을 수 없습니다."));
+            QCOMPARE(Scheduler.Snapshots().size(), Jobs);
+            QCOMPARE(packed(Target), Before);
+            return;
+        }
+        if (Action == "self") {
+            // An archive never goes into itself.
+            QVERIFY(Copy({Archive}, false));
+            QTRY_VERIFY(Paste());
+            Bridge->ExecuteCommand("hc.clipboard.paste");
+            QTest::qWait(800);
+            if (Here) QVERIFY(!Drop({Archive}, "base.txt", false));
+            QTest::qWait(300);
+            QCOMPARE(Scheduler.Snapshots().size(), Jobs);
+            QCOMPARE(packed(Target), Before);
+            return;
+        }
+        // The parent row of the first level is the folder that holds the archive.
+        if (!Inner) QCOMPARE(View->FileDropDirectory(User::Row(Other, ".."), false), Here ? A.At("here") : R::Path(*R::PcPath(Container)));
+        if (Action == "skip") Me.choice_ = InteractionChoice::Skip;
+        if (Action == "replace") Me.choice_ = InteractionChoice::Replace;
+        int Expected = 1;
+        if (Action == "drop" || Action == "dropMove" || Action == "sub") {
+            QTRY_VERIFY(Point("base.txt").x() >= 0);
+            QVERIFY(Drop(Wanted, Action == "sub" ? tr("폴더") : QString("base.txt"), Moves));
+            if (Moves && Mine) QCOMPARE(Shown, Here ? Native("here/묶음.7z") : tr("작업실 PC D:\\대상\\묶음.7z!\\"));
+        } else if (Action == "up") {
+            QVERIFY(User::Enter(Other, tr("폴더")));
+            QTRY_VERIFY(Point("..").x() >= 0);
+            QVERIFY(Drop(Wanted, "..", false));
+        } else if (Action == "twice") {
+            // The second drop waits for the first one, which changes the same archive.
+            QTRY_VERIFY(Point("base.txt").x() >= 0);
+            QVERIFY(Drop({Name}, "base.txt", false) && Drop({Folder}, "base.txt", false));
+            Expected = 2;
+        } else {
+            if (Action == "outside" || Action == "located") {
+                auto* Copied = new QMimeData;
+                if (Action == "outside") {
+                    Copied->setUrls({QUrl::fromLocalFile(A.At(Place + Name)), QUrl::fromLocalFile(A.At(Place + Folder))});
+                } else {
+                    const auto At = "hc://" + Id + "/D:/" + QString::fromLatin1(tr("원본").toUtf8().toPercentEncoding()) + '/';
+                    QVERIFY(A.File("local/셋.txt", "three"));
+                    Copied->setData(LocationMime, EncodeLocations({At + QString::fromLatin1(Name.toUtf8().toPercentEncoding()),
+                        At + QString::fromLatin1(Folder.toUtf8().toPercentEncoding()), A.At("local/셋.txt")}));
+                    Expected = 2;
+                }
+                QApplication::clipboard()->setMimeData(Copied);
+                emit Other->sig_NotifyPanelActivated();
+            } else if (Action == "many") {
+                QVERIFY(Me.SelectAll(Panel, 2100) && Me.Run("hc.clipboard.copy"));
+                emit Other->sig_NotifyPanelActivated();
+            } else QVERIFY(Copy(Wanted, Moves));
+            QTRY_VERIFY(Paste());
+            if (Action == "menu") {
+                ContextMenuProbe Probe([](QMenu* Menu) { return ContextMenuProbe::Find(Menu, "hc.fileContext.hc.clipboard.paste.folder"); });
+                QTRY_VERIFY(Bridge->Action("hc.file.contextMenu")->isEnabled());
+                QVERIFY(User::Select(Other, {tr("폴더")}));
+                QVERIFY(Bridge->ExecuteCommand("hc.file.contextMenu", View->ViewIndex(User::Row(Other, tr("폴더")))));
+                QTRY_COMPARE(Probe.opened_, 1);
+                QVERIFY(Probe.enabled_.value("hc.fileContext.hc.clipboard.paste.folder") && Probe.enabled_.value("hc.fileContext.hc.clipboard.paste"));
+                const auto Tip = Probe.tips_.value("hc.fileContext.hc.clipboard.paste.folder");
+                QVERIFY2(Tip.endsWith(tr("폴더")) && !Tip.contains('%') && !Tip.contains("hc://"), qPrintable(Tip));
+            } else QVERIFY(Me.Run("hc.clipboard.paste"));
+        }
+        for (int N = 0; N < Expected; ++N) {
+            const auto Job = Me.Started();
+            QVERIFY2(!Job.empty(), qPrintable(Told.join('\n')));
+            const auto State = Me.Ended(Job, 90000);
+            QVERIFY2(State.state_ == JobState::Completed && !State.failedItems_, State.error_ ? State.error_->code_.c_str() : hc::operations::StateName(State.state_));
+            QCOMPARE(State.external_, !Here);
+            QCOMPARE(State.skippedItems_, Action == "skip" ? 1u : 0u);
+        }
+        QTest::qWait(300);
+        QCOMPARE(Scheduler.Snapshots().size(), Jobs + Expected);
+        QVERIFY2(Told.isEmpty(), qPrintable(Told.join('\n')));
+        const auto Now = packed(Target);
+        const QString Prefix = Deep ? tr("폴더/") : QString();
+        if (Action == "many") {
+            for (int N = 0; N < 2100; ++N) QCOMPARE(Now.value(QString("%1.dat").arg(N, 4, 10, QChar('0'))), QByteArray::number(N));
+        } else if (Inner) {
+            QCOMPARE(Now.value("폴더/base.txt"), QByteArray("base"));
+        } else {
+            QCOMPARE(Now.value(Prefix + Name), Body);
+            QCOMPARE(Now.value(Prefix + Folder + "/안/깊은 곳.txt"), QByteArray("deep"));
+            QCOMPARE(Now.value(Prefix + Folder + "/b.txt"), QByteArray("b"));
+        }
+        if (Action == "located") QCOMPARE(Now.value("셋.txt"), QByteArray("three"));
+        QCOMPARE(Now.value("base.txt"), QByteArray("base"));
+        QCOMPARE(Now.value("폴더/old.txt"), QByteArray("old"));
+        QCOMPARE(Now.value(Same), QByteArray(Action == "replace" ? "after" : "before"));
+        QCOMPARE(QFile::exists(Disk.At(Place + Name)), !Moves || Linux);
+        QCOMPARE(QFileInfo::exists(Disk.At(Place + Folder)), !Moves || Linux);
+        QCOMPARE(QFile::exists(Disk.At(Place + Same)), Action != "replace");
+        // Both panels show the result. What was cut can be pasted once.
+        if (Action == "up") {
+            QTRY_COMPARE_WITH_TIMEOUT(User::Names(Other), QStringList("old.txt"), 12000);
+            QVERIFY(Me.Run("hc.navigate.parent"));
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(User::Names(Other).contains(Action == "many" ? QString("0000.dat") : Inner ? QString("base.txt") : Deep ? tr("폴더") : Name), 12000);
+        if (Moves) QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Panel).contains(Name) && !User::Names(Panel).contains(Folder), 12000);
+        if (Action == "cut" || Action == "replace") QTRY_VERIFY(!Bridge->HasFileClipboard());
+        if (Action == "skip" || Action == "paste") QVERIFY(Bridge->HasFileClipboard());
+    }
+
+    void remoteLockedUi_data()
+    {
+        QTest::addColumn<QString>("Action");
+        for (const auto Action : {"open", "wrong", "cancel", "work", "saved", "again", "extract", "contents"}) QTest::newRow(Action) << QString(Action);
+    }
+
+    // An archive of another PC that hides even its names. The password window is the one of an archive of this PC.
+    void remoteLockedUi()
+    {
+        QFETCH(QString, Action);
+        using namespace hc::remote;
+        using namespace hc::operations;
+        namespace R = hc::remote::panel;
+        using User = hc::remote::test::PanelUser;
+        auto *Panel = panels_.front(), *Other = panels_.back();
+        const auto Workspace = main_->CaptureWorkspace();
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        hc::remote::test::PeerDisk Disk;
+        hc::remote::test::PeerPc Pc;
+        const auto Id = profiles::NewId();
+        auto& Store = hc::passwords::RuntimeStore();
+        const auto Kept = Store;
+        const auto Restore = qScopeGuard([&] {
+            Store = Kept;
+            main_->RestoreWorkspace(Workspace);
+            auto& Sessions = R::Sessions::Shared();
+            if (auto Client = std::exchange(Sessions.client_, {})) Client->Stop();
+            Sessions.links_.clear();
+            peer::ForgetComputer(hc::settings::Paths().directory_, Id);
+        });
+        const auto Archive = tr("잠긴 묶음.7z"), Secret = tr("열쇠 #1%");
+        const auto Target = Disk.At("D/대상/" + Archive);
+        QVERIFY(Disk.File("seed/자료.txt", "body") && Disk.File("seed/폴더/안.txt", "inner") && Disk.Folder("D/대상") && Disk.File("local/새것.txt", "new"));
+        QVERIFY(pack(Target, Disk.At("seed"), {"자료.txt", "폴더/안.txt"}, Secret, Action != "contents"));
+        QVERIFY(Pc.Start(Disk.Config(Id, tr("작업실 PC"))));
+        // The window: a null answer cancels it.
+        QStringList Answers, Files, Places, Errors;
+        int Asked = 0, JobAsked = 0;
+        const auto Capture = qEnvironmentVariable("HC_LOCKED_CAPTURE");
+        QTimer Window;
+        connect(&Window, &QTimer::timeout, this, [&] {
+            for (auto* Top : QApplication::topLevelWidgets()) {
+                auto* Ask = qobject_cast<QDialog*>(Top);
+                if (Ask && Ask->isVisible() && Ask->objectName() == "hc.jobs.interaction" && Action == "work") {
+                    auto* Go = Ask->findChild<QPushButton*>("hc.jobs.choice." + QString::number(int(InteractionChoice::Confirm)));
+                    if (!Go || Ask->property("answered").toBool()) continue;
+                    Ask->setProperty("answered", true);
+                    ++JobAsked;
+                    Places << Ask->findChild<QWidget*>("hc.jobs.interaction.source.endpoint")->toolTip();
+                    if (!Capture.isEmpty()) {
+                        // The path is laid out after the first paint.
+                        QTest::qWait(300);
+                        Ask->grab().save(QDir(Capture).filePath(QString("locked-job-%1.png").arg(JobAsked)));
+                    }
+                    Ask->findChild<QLineEdit*>("hc.jobs.newName")->setText(Secret);
+                    Go->click();
+                    // Windows gives the focus back to the owner. The offscreen platform leaves no active window.
+                    if (!QApplication::activeWindow()) main_->activateWindow();
+                    return;
+                }
+                if (!Ask || !Ask->isVisible() || Ask->objectName() != "hc.archive.password") continue;
+                ++Asked;
+                Files << Ask->findChild<QLabel*>("hc.archive.passwordFile")->text();
+                Places << Ask->findChild<QLabel*>("hc.archive.passwordPath")->text();
+                auto* Error = Ask->findChild<QLabel*>("hc.archive.passwordError");
+                Errors << (Error->isHidden() ? QString() : Error->text());
+                if (!Capture.isEmpty()) {
+                    QDir().mkpath(Capture);
+                    Ask->grab().save(QDir(Capture).filePath(QString("locked-%1-%2.png").arg(Action).arg(Asked)));
+                }
+                const auto Answer = Answers.isEmpty() ? QString() : Answers.takeFirst();
+                if (Answer.isNull()) { Ask->reject(); return; }
+                Ask->findChild<QLineEdit*>("hc.archive.passwordValue")->setText(Answer);
+                Ask->accept();
+            }
+        });
+        Window.start(20);
+        User Me(main_, Bridge);
+        const auto Inside = [&] { return User::Model(Panel)->WorkspaceLocation().kind_ == hc::storage::LocatorKind::Archive; };
+        const auto Try = [&] {
+            const auto Cell = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()))->ViewIndex(User::Row(Panel, Archive));
+            Panel->ReturnOnCurrentTab(Cell);
+        };
+        QVERIFY(User::Go(Panel, tr("작업실 PC D:\\대상")));
+        QVERIFY(User::Go(Other, QDir::toNativeSeparators(Disk.At("local"))));
+        if (Action == "saved") {
+            // A password saved here opens archives of this PC by itself. It is not sent to another PC unasked.
+            auto Draft = Store;
+            Draft.SetAutomatic(true);
+            QVERIFY(Draft.Add(tr("작업실"), Secret));
+            Store = Draft;
+        }
+        if (Action == "cancel") {
+            QVERIFY(User::Select(Panel, {Archive}));
+            Try();
+            QTRY_COMPARE_WITH_TIMEOUT(Asked, 1, 12000);
+            QTRY_VERIFY_WITH_TIMEOUT(User::Model(Panel)->LastNavigationError().has_value() && !User::Model(Panel)->IsLoading(), 8000);
+            QCOMPARE(QString::fromStdString(User::Model(Panel)->LastNavigationError()->code_), QString("archive-password-cancelled"));
+            const auto At = "hc://" + Id + "/D:/" + QString::fromLatin1(tr("대상").toUtf8().toPercentEncoding() + '/' + Archive.toUtf8().toPercentEncoding());
+            const auto Screen = R::FolderScreen(*User::Model(Panel)->LastNavigationError(), At, true, {});
+            QCOMPARE(Screen.title_, Archive + tr(" 목록 조회를 취소했습니다"));
+            QCOMPARE(Screen.description_, tr("비밀번호를 입력하지 않았습니다."));
+            QCOMPARE(Screen.hint_, tr("다시 시도를 누르면 비밀번호를 다시 묻습니다."));
+            QTest::qWait(500);
+            QCOMPARE(Asked, 1);
+            QVERIFY(!Inside());
+        }
+        if (Action == "wrong") Answers = {"wrong", tr("틀림"), Secret};
+        else Answers = {Secret};
+        if (Action == "extract") {
+            // Unpacking a closed archive asks in the window of the job, once.
+            QVERIFY(User::Go(Other, tr("작업실 PC D:\\")));
+            QVERIFY(User::Select(Panel, {Archive}));
+            Me.input_ = "";
+            Me.answer_ = Secret;
+            Me.choice_ = InteractionChoice::Confirm;
+            QVERIFY(Me.Run("hc.archive.extract"));
+            QVERIFY(Me.Done());
+            QCOMPARE(Me.asked_, 1);
+            QCOMPARE(Asked, 0);
+            QCOMPARE(Disk.Read("D/잠긴 묶음/폴더/안.txt"), QByteArray("inner"));
+            return;
+        }
+        QVERIFY(User::Enter(Panel, Archive, 20000));
+        QCOMPARE(User::Sorted(Panel), QStringList({tr("자료.txt"), tr("폴더")}));
+        const int Expected = Action == "contents" ? 0 : Action == "wrong" ? 3 : Action == "cancel" ? 2 : 1;
+        QCOMPARE(Asked, Expected);
+        if (Expected) {
+            QCOMPARE(Files.back(), Archive);
+            QCOMPARE(Places.back(), tr("작업실 PC D:\\대상\\") + Archive);
+            QCOMPARE(Errors.back().isEmpty(), Action != "wrong");
+        }
+        // Once open, folders and files of it are read without another question.
+        QVERIFY(User::Enter(Panel, tr("폴더")));
+        QCOMPARE(User::Names(Panel), QStringList(tr("안.txt")));
+        QVERIFY(Me.Run("hc.navigate.parent"));
+        QTRY_COMPARE_WITH_TIMEOUT(User::Sorted(Panel), QStringList({tr("자료.txt"), tr("폴더")}), 8000);
+        QCOMPARE(Asked, Expected);
+        if (Action == "contents") {
+            // The names are readable. The first byte asks.
+            const auto Item = User::Dragged(Panel, tr("자료.txt")).at(0);
+            auto Read = QtConcurrent::run([Item] {
+                auto Stream = Item.reader_->OpenRead(Item.entry_.id_, {}).get();
+                if (!Stream.HasValue()) return QByteArray(Stream.Failure().code_.c_str());
+                auto Part = Stream.Value()->Read(64, {}).get();
+                return Part.HasValue() ? QByteArray(reinterpret_cast<const char*>(Part.Value().bytes_.data()), qsizetype(Part.Value().bytes_.size()))
+                    : QByteArray(Part.Failure().code_.c_str());
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(Read.isFinished(), 15000);
+            QCOMPARE(Read.result(), QByteArray("body"));
+            QCOMPARE(Asked, 1);
+        }
+        if (Action == "work") {
+            // Copied to this PC, it is unpacked here. The job asks once, as for an archive of this PC.
+            QVERIFY(User::Select(Panel, {tr("자료.txt")}));
+            Me.input_ = "";
+            QVERIFY(Me.Run("hc.file.copy"));
+            QVERIFY(Me.Done(false));
+            QCOMPARE(JobAsked, 1);
+            QCOMPARE(Places.back(), tr("작업실 PC D:\\대상\\") + Archive);
+            QCOMPARE(Disk.Read("local/자료.txt"), QByteArray("body"));
+            // Into it, by the clipboard. Then out of it.
+            QVERIFY(User::Select(Other, {tr("새것.txt")}) && Me.Run("hc.clipboard.copy"));
+            emit Panel->sig_NotifyPanelActivated();
+            QTRY_VERIFY(Bridge->Action("hc.clipboard.paste")->isEnabled());
+            QVERIFY(Me.Run("hc.clipboard.paste"));
+            QVERIFY(Me.Done());
+            QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("새것.txt")), 12000);
+            QCOMPARE(packed(Target, Secret).value("새것.txt"), QByteArray("new"));
+            QVERIFY(User::Select(Panel, {tr("자료.txt")}));
+            Me.input_ = "";
+            Me.permanent_ = true;
+            QVERIFY(Me.Run("hc.file.delete"));
+            QVERIFY(Me.Done());
+            QTRY_VERIFY_WITH_TIMEOUT(!User::Names(Panel).contains(tr("자료.txt")), 12000);
+            const auto Now = packed(Target, Secret);
+            QVERIFY(!Now.contains("자료.txt"));
+            QCOMPARE(Now.value("폴더/안.txt"), QByteArray("inner"));
+            // It is still locked.
+            QVERIFY(packed(Target, "wrong").isEmpty());
+            QCOMPARE(Asked, 1);
+            QCOMPARE(JobAsked, 1);
+            QCOMPARE(Me.asked_, 0);
+            Bridge->CancelClipboard();
+        }
+        if (Action == "again") {
+            // The other PC forgets the password with the connection. The next read asks again.
+            QCOMPARE(Pc.Ask("cut"), QByteArray("ok"));
+            QTest::qWait(500);
+            QCOMPARE(Pc.Ask("up"), QByteArray("ok"));
+            Answers = {Secret};
+            QTRY_VERIFY_WITH_TIMEOUT(([&] {
+                if (!User::Model(Panel)->IsLoading() && Asked < 2) (void)Bridge->ExecuteCommand("hc.navigate.refresh");
+                QTest::qWait(400);
+                return Asked == 2;
+            }()), 40000);
+            QTRY_VERIFY_WITH_TIMEOUT(!User::Model(Panel)->IsLoading() && Inside() && User::Sorted(Panel) == QStringList({tr("자료.txt"), tr("폴더")}), 15000);
+        }
     }
 
     void remoteSftpExtractUi_data()
@@ -9638,11 +10163,18 @@ private slots:
         QCOMPARE(Me.asked_, 1);
         QTRY_VERIFY_WITH_TIMEOUT(User::Names(Panel).contains(tr("폴더.7z")), 6000);
         QVERIFY(!Disk.Read("D/작업/폴더.7z").contains(tr("안.txt").toStdString().c_str()));
-        // Its names are locked too, so it cannot be opened here.
+        // Its names are locked too. Without the password it stays closed.
         QVERIFY(User::Select(Panel, {tr("폴더.7z")}));
+        QTimer Refuse;
+        connect(&Refuse, &QTimer::timeout, this, [] {
+            for (auto* Window : QApplication::topLevelWidgets())
+                if (auto* Ask = qobject_cast<QDialog*>(Window); Ask && Ask->isVisible() && Ask->objectName() == "hc.archive.password") Ask->reject();
+        });
+        Refuse.start(20);
         Panel->ReturnOnCurrentTab(Cell(tr("폴더.7z")));
         QTRY_VERIFY_WITH_TIMEOUT(User::Model(Panel)->LastNavigationError().has_value(), 8000);
-        QCOMPARE(QString::fromStdString(User::Model(Panel)->LastNavigationError()->code_), QString("archive-password-required"));
+        Refuse.stop();
+        QCOMPARE(QString::fromStdString(User::Model(Panel)->LastNavigationError()->code_), QString("archive-password-cancelled"));
         QVERIFY(Shows(Panel, tr("작업실 PC D:\\작업")));
         QVERIFY(User::Select(Panel, {tr("폴더.7z")}));
         Me.input_ = "";

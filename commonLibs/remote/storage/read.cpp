@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "read.hpp"
+#include "unlock.hpp"
 
 /// 공통 라이브러리
 #include "../interaction/answer.hpp"
@@ -29,6 +30,20 @@ namespace hc::remote
     }
     Result<Endpoint::Response> Endpoint::Call(QString Op, QCborMap Args, OperationContext Context, bool Mutation,
                                               QByteArray Payload) const
+    {
+        const auto Started = std::chrono::steady_clock::now();
+        auto Reply = send(Op, Args, Context, Mutation, std::move(Payload));
+        const auto Locked = [&] { return !Reply.HasValue() && Reply.Failure().code_ == "archive-password-required"; };
+        if (!peer_ || !Locked() || (Op != "fs.list" && Op != "fs.stat" && Op != "fs.read"))
+            return Reply;
+        const auto Refused = Unlock(*this, LockedArchive(Args.value(1).toString(), Op == "fs.list" && Args.value(5).toBool()),
+            Context, Started, [&] { Reply = send(Op, Args, Context, false, {}); return !Locked(); });
+        if (Refused)
+            return *Refused;
+        return Reply;
+    }
+    Result<Endpoint::Response> Endpoint::send(const QString &Op, const QCborMap &Args, const OperationContext &Context,
+                                              bool Mutation, QByteArray Payload) const
     {
         if (auto Stop = Context.CheckOrWait(Id()))
             return *Stop;

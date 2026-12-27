@@ -24,5 +24,7 @@ struct ExtractRequest {
     bool verify_ = false;
     std::uint64_t bytesPerSecondLimit_ = 0;
 };
+// Saved is tried before the user is asked. An empty Saved changes nothing.
+void AnswerArchivePasswords(storage::OperationContext& Context, const storage::PasswordPrompt& Saved);
 storage::Result<PreparedJob> PrepareExtract(ExtractRequest Request, storage::OperationContext Context = {});
 }

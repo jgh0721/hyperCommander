@@ -248,6 +248,7 @@ std::optional<PreparedJob> prepare(const Principal& Who, const std::shared_ptr<p
     auto Native = [&](const storage::Error& E) -> std::optional<PreparedJob> {
         auto Code = QString::fromStdString(E.code_);
         if (Code.startsWith("win32:")) Failure = policy::FileError(Code.mid(6).toUInt());
+        else if (Code == "archive-password-required") Failure = {E.category_, Code, true};
         else if (E.category_ == ErrorCategory::AccessDenied) Failure = policy::FileError(ERROR_ACCESS_DENIED);
         else if (E.category_ == ErrorCategory::NotFound) Failure = policy::FileError(ERROR_FILE_NOT_FOUND);
         else if (E.category_ == ErrorCategory::StaleRevision) Failure = policy::FileError(ERROR_REVISION_MISMATCH);

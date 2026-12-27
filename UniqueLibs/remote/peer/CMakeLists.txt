@@ -1,4 +1,4 @@
-qt_add_library(hc_peer_executor STATIC policy/policy.cpp browse/browse.cpp jobs/jobs.cpp)
+qt_add_library(hc_peer_executor STATIC policy/policy.cpp browse/browse.cpp browse/vault.cpp jobs/jobs.cpp)
 target_include_directories(hc_peer_executor PRIVATE ${PROJECT_SOURCE_DIR}/commonLibs/remote)
 target_link_libraries(hc_peer_executor PUBLIC hc_peer_jobs hc_pair hc_remote_client)
 target_compile_definitions(hc_peer_executor PRIVATE NOMINMAX)

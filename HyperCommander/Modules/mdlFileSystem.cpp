@@ -582,16 +582,19 @@ namespace nsHC
 
     std::shared_ptr<hc::storage::IStorageProvider> CFSPack::ReadProvider()
     {
-        if (!readProvider_ && WCX_)
-        {
-            const auto Root = ReadLocation("/");
-            const auto Builtin = hc::plugins::BuiltinIsoOptions().binaryPath_;
-            if (Root.nesting_.size() == 1 && QFileInfo(WCX_->PluginPath()).absoluteFilePath().compare(
-                QFileInfo(Builtin).absoluteFilePath(), Qt::CaseInsensitive) == 0)
-                readProvider_ = hc::iso::MakeReadProvider(Root);
-            else
-                readProvider_ = hc::storage::MakeWcxReadProvider(WCX_->PluginPath().toStdString(), Root, {}, WCX_->Backend(), ancestors_);
-        }
+        if (!readProvider_ && WCX_) readProvider_ = ReaderFactory()();
         return readProvider_;
+    }
+
+    std::function<std::shared_ptr<hc::storage::IStorageProvider>()> CFSPack::ReaderFactory() const
+    {
+        const auto Root = ReadLocation("/");
+        const auto Builtin = hc::plugins::BuiltinIsoOptions().binaryPath_;
+        if (Root.nesting_.size() == 1 && QFileInfo(WCX_->PluginPath()).absoluteFilePath().compare(
+            QFileInfo(Builtin).absoluteFilePath(), Qt::CaseInsensitive) == 0)
+            return [Root] { return hc::iso::MakeReadProvider(Root); };
+        return [Plugin = WCX_->PluginPath().toStdString(), Root, Backend = WCX_->Backend(), Ancestors = ancestors_] {
+            return hc::storage::MakeWcxReadProvider(Plugin, Root, {}, Backend, Ancestors);
+        };
     }
 } // nsHC

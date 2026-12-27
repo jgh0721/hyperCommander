@@ -27,6 +27,7 @@
 #include "commandMgr.hpp"
 #include "commandUiBridge.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
+#include "UniqueLibs/remote/peerCommands.hpp"
 #include <QScopedValueRollback>
 #include "audio/audioSession.hpp"
 #include "qtitanColumnAdapter.hpp"
@@ -82,6 +83,29 @@ struct RemoteDrag
     std::vector<hc::operations::OperationSource> sources_;
 };
 thread_local RemoteDrag* activeRemoteDrag = nullptr;
+// 놓을 곳이 압축 파일 안의 폴더면 그 위치. FileDropDirectory가 돌려준 값이다.
+std::optional<hc::storage::Locator> DropInside(const QString& Destination)
+{
+    if (!Destination.startsWith("hcl1")) return {};
+    auto At = hc::storage::ParseLocator(Destination.toStdString());
+    return At.HasValue() && At.Value().kind_ == hc::storage::LocatorKind::Archive ? std::optional(std::move(At.Value())) : std::nullopt;
+}
+// 압축 파일 자체의 위치. 끌어온 항목이 그 압축 파일이거나 그것이 든 폴더인지 볼 때 쓴다.
+QString DropContainer(hc::storage::Locator At)
+{
+    if (!hc::remote::panel::IsPeer(At)) return QDir::fromNativeSeparators(QString::fromStdString(At.root_));
+    At.nesting_.clear(); At.kind_ = hc::storage::LocatorKind::Plugin;
+    return hc::remote::panel::Path(At);
+}
+QString DropText(const QString& Destination)
+{
+    const auto At = DropInside(Destination);
+    if (!At) return hc::remote::panel::IsRemote(Destination) ? hc::remote::panel::Readable(Destination) : QDir::toNativeSeparators(Destination);
+    if (hc::remote::panel::IsPeer(*At)) return hc::remote::panel::Label(*At, {}, true);
+    auto Text = QString::fromStdString(At->root_);
+    for (const auto& Hop : At->nesting_) if (const auto Entry = QString::fromStdString(Hop.entry_); Entry != "/") Text += Entry.startsWith('/') ? Entry : '/' + Entry;
+    return QDir::toNativeSeparators(Text);
+}
 QString FilePanelDragToken(QWidget* View)
 {
     QObject* Owner = View;
@@ -3299,9 +3323,27 @@ QString CGridView::FileDropDirectory(const QModelIndex& Index, bool SameView) co
     const auto Kind = Native->WorkspaceLocation().kind_;
     const bool Remote = Kind == hc::storage::LocatorKind::Plugin && hc::remote::panel::IsRemote(Native->WorkspaceLocation())
         && Native->GetRoot() && Native->GetRoot()->WriteProvider();
-    if (!Remote && !Native->IsSearchResults() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
     auto Source = Index;
     while (const auto* Proxy = qobject_cast<const QAbstractProxyModel*>(Source.model())) Source = Proxy->mapToSource(Source);
+    if (Kind == hc::storage::LocatorKind::Archive) {
+        const auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge || !Bridge->PackBlocked(Native).isEmpty() || (Source.isValid() && Source.model() != model_)) return {};
+        auto At = Native->WorkspaceLocation();
+        const auto Item = Source.isValid() ? model_->GetFileInfo(Source) : nsHC::TySpFileSource{};
+        if (!Item || !(Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return SameView ? QString{} : QString::fromStdString(Serialize(At));
+        if (Item->Name_ != "..") return Item->storageEntry_ ? QString::fromStdString(Serialize(Item->storageEntry_->locator_)) : QString{};
+        // 맨 위의 '..'은 압축 파일이 있는 폴더다. 압축 속 압축에서는 바깥 압축 파일이라 받지 않는다.
+        auto& Entry = At.nesting_.back().entry_;
+        while (Entry.size() > 1 && Entry.ends_with('/')) Entry.pop_back();
+        if (Entry == "/") {
+            if (At.nesting_.size() != 1) return {};
+            return hc::remote::panel::IsPeer(At) ? hc::remote::panel::Path(hc::remote::panel::Outside(At)) : QFileInfo(DropContainer(At)).absolutePath();
+        }
+        const auto Cut = Entry.rfind('/');
+        Entry = Cut == std::string::npos || Cut == 0 ? "/" : Entry.substr(0, Cut);
+        return QString::fromStdString(Serialize(At));
+    }
+    if (!Remote && !Native->IsSearchResults() && Kind != hc::storage::LocatorKind::Local && Kind != hc::storage::LocatorKind::Smb) return {};
     if (Source.isValid()) {
         if (Source.model() != model_) return {};
         const auto Item = model_->GetFileInfo(Source);
@@ -3333,7 +3375,7 @@ Qt::DropAction CGridView::ChooseFileDropAction(int Count, const QString& Destina
     auto* Layout = new QVBoxLayout(Header); Layout->setContentsMargins(28, 8, 16, 8); Layout->setSpacing(4);
     auto* CountLabel = new QLabel(tr("%1개 항목").arg(Count), Header);
     auto* TargetLabel = new QLabel(Header); TargetLabel->setObjectName("hc.fileDropDestination");
-    const auto Target = hc::remote::panel::IsRemote(Destination) ? Destination : QDir::toNativeSeparators(Destination);
+    const auto Target = DropText(Destination);
     // Bound long UNC paths without hiding their full value from hover/assistive tools.
     const auto Available = screen() ? screen()->availableGeometry().width() : 800;
     TargetLabel->setText(TargetLabel->fontMetrics().elidedText(tr("대상  %1").arg(Target), Qt::ElideMiddle, qMin(440, Available - 100)));
@@ -3422,8 +3464,10 @@ void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background)
         Drop->accept(); return;
     }
     const auto Destination = FileDropDirectory(Index, SamePanel);
-    if (Internal || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
-    const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) { return hc::remote::panel::Holds(Path, Destination); });
+    const auto Inside = DropInside(Destination);
+    if (Internal || Inside || hc::remote::panel::IsRemote(Destination)) Allowed.setFlag(Qt::LinkAction, false);
+    const auto Place = Inside ? DropContainer(*Inside) : Destination;
+    const bool Recursive = std::any_of(Paths.begin(), Paths.end(), [&](const auto& Path) { return hc::remote::panel::Holds(Path, Place); });
     if (Paths.isEmpty() || Destination.isEmpty() || Recursive || !Allowed) { Reject(); return; }
     auto Action = Allowed.testFlag(Qt::CopyAction) ? Qt::CopyAction : Allowed.testFlag(Qt::MoveAction) ? Qt::MoveAction : Qt::LinkAction;
     if (Event->type() == QEvent::Drop) {

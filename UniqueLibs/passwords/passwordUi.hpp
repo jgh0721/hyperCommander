@@ -18,6 +18,8 @@ namespace hc::passwords
         const hc::storage::ProviderInteractionRequest& Query, const hc::storage::OperationContext& Context);
     hc::storage::Task<hc::storage::ProviderInteractionReply> StartWfxInteraction(
         const hc::storage::ProviderInteractionRequest& Query, const hc::storage::OperationContext& Context);
+    // 다른 PC에 있는 압축 파일(hc://…)의 위치를 창에 보일 글자로 바꾼다. 없으면 드라이브부터 보인다.
+    inline std::function<QString(const QString&)> ArchiveLocation;
     Store& RuntimeStore();
     bool UnlockStore(Store& Value, QWidget* Parent);
 

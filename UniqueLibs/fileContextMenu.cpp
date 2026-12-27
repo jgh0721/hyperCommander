@@ -6,6 +6,7 @@
 #include "UniqueLibs/tag/tagCommands.hpp"
 #include "UniqueLibs/meta/tagSettings.hpp"
 #include "UniqueLibs/plugin/wfxMount.hpp"
+#include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "media/mediaConversion.hpp"
 
@@ -271,7 +272,7 @@ namespace hc::ui
         // 폴더 하나를 대상으로 연 메뉴는 그 폴더 안에 붙여넣을 수 있다(10절 P2).
         if (target_.totalCount_ == 1 && target_.items_.size() == 1 && target_.items_.front().directory_ && target_.clipboardCount_ > 0)
             addCommand(this, "hc.clipboard.paste", QObject::tr("이 폴더에 붙여넣기"), {}, {}, {{"destination", target_.items_.front().path_}}, "folder",
-                nullptr, QObject::tr("붙여넣을 위치: %1").arg(target_.items_.front().path_));
+                nullptr, QObject::tr("붙여넣을 위치: %1").arg(hc::remote::panel::Readable(target_.items_.front().path_)));
         addSeparator();
         addCommand(this, "hc.file.copy", QObject::tr("다른 패널로 복사…"), 'Y', Plain(Glyph::Copy));
         addCommand(this, "hc.file.move", QObject::tr("다른 패널로 이동…"), 'M', Plain(Glyph::Move));

@@ -320,6 +320,7 @@ namespace hc::operations
             Archive.limits_ = Request.destinationArchive_->limits_;
             Archive.limits_.maxEntries_ = Request.maxEntries_; Archive.limits_.maxDepth_ = Request.maxDepth_; Archive.limits_.maxInputBytes_ = Request.maxBytes_;
             if (SharedOuter) Archive.beginRemoval_ = Request.sourceArchive_->begin_;
+            else Archive.reopen_ = Request.destinationArchive_->reopen_;
             Copy = PrepareArchiveOperation(std::move(Archive), Context);
         }
         else

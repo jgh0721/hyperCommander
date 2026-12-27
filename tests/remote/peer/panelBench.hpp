@@ -141,6 +141,30 @@ public:
         View->EnsureKeyboardFocusOnView();
         return true;
     }
+    // A path of this PC, or one as the panel shows it for another PC.
+    static bool Go(CmpPanel* Panel, const QString& Text)
+    {
+        const auto At = panel::PcPath(Text);
+        Panel->ChangeCurrentPath(Text, {});
+        return QTest::qWaitFor([&] { return Idle(Panel, At ? panel::Path(*At) : Text); }, 12000);
+    }
+    static QModelIndex Row(CmpPanel* Panel, const QString& Name)
+    {
+        auto* Files = Model(Panel);
+        for (int I = 0; Files && I < Files->rowCount(); ++I)
+            if (const auto File = Files->GetFileInfo(Files->index(I, 0)); File && File->Name_ == Name) return Files->index(I, 0);
+        return {};
+    }
+    // Enter on a folder or an archive.
+    static bool Enter(CmpPanel* Panel, const QString& Name, int Timeout = 12000)
+    {
+        auto* Files = Model(Panel);
+        const auto Old = Files->WorkspaceLocation();
+        if (!Select(Panel, {Name})) return false;
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        Panel->ReturnOnCurrentTab(View->ViewIndex(Row(Panel, Name)));
+        return QTest::qWaitFor([&] { return !Files->IsLoading() && Files->CanUseSnapshot() && Files->WorkspaceLocation() != Old; }, Timeout);
+    }
     static QString Current(CmpPanel* Panel)
     {
         auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
@@ -215,7 +239,8 @@ public:
         const auto Job = Ended(Id, Timeout);
         const bool Good = Job.state_ == hc::operations::JobState::Completed && !Job.failedItems_ && !Job.skippedItems_ && Job.external_ == OnPeer;
         if (!Good) qWarning() << "job" << int(Job.state_) << "failed" << Job.failedItems_ << "skipped" << Job.skippedItems_
-            << "on peer" << Job.external_ << (Job.error_ ? Job.error_->code_.c_str() : "") << Job.metadata_.label_.c_str();
+            << "on peer" << Job.external_ << (Job.error_ ? Job.error_->code_.c_str() : "") << Job.metadata_.label_.c_str()
+            << (Job.interaction_ ? Job.interaction_->reason_.c_str() : "") << (Job.interaction_ ? Job.interaction_->source_.c_str() : "");
         return Good;
     }
 

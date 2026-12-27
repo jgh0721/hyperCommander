@@ -249,6 +249,8 @@ namespace nsHC
     public:
         void SetArchiveChain(hc::storage::Locator Location, std::vector<std::shared_ptr<hc::plugins::IArchiveBackend>> Ancestors);
         std::vector<std::shared_ptr<hc::plugins::IArchiveBackend>> ArchiveBackends() const;
+        // Opens the archive again as it is then. Keeps nothing of this object.
+        std::function<std::shared_ptr<hc::storage::IStorageProvider>()> ReaderFactory() const;
         void UseReadProvider(std::shared_ptr<hc::storage::IStorageProvider> Provider) { readProvider_ = std::move(Provider); }
     };
 

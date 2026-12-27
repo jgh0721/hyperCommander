@@ -16,7 +16,7 @@ inline bool permits(const QString& Channel, const QString& Op)
     if (Channel == Index) return Op == "index.query" || Op == "index.snippet" || Op == "index.tags";
     if (Channel == Data) return Op == "fs.read" || Op == "fs.write" || Op == "edit.patch" || Op == "view.lines"
         || Op == "view.tile" || Op == "view.pdf";
-    return Channel == Control && (Op == "fs.list" || Op == "fs.stat" || Op == "fs.rename" || Op == "fs.attrs"
+    return Channel == Control && (Op == "fs.list" || Op == "fs.stat" || Op == "fs.unlock" || Op == "fs.rename" || Op == "fs.attrs"
         || Op == "fs.watch" || Op == "fs.hash" || Op == "fs.copy" || Op == "fs.find" || Op == "job.submit" || Op == "job.follow" || Op == "job.stage"
         || Op == "compare" || Op == "admin.approve" || Op == "update.notice" || Op == "session");
 }

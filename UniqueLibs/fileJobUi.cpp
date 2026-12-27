@@ -467,6 +467,11 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     }()), scheduler_(service_->Scheduler()), main_(Main)
 {
     service_->Attach();
+    hc::passwords::ArchiveLocation = [](const QString& Place) {
+        namespace R = hc::remote::panel;
+        const auto At = R::ParsePath(Place);
+        return At ? R::Label(*At, hc::settings::AppSettings().CommittedObject()["connections"].toObject(), true) : Place;
+    };
     previousPermissionController_=QCoreApplication::instance()->property("hc.permission.controller").value<QObject*>();
     QCoreApplication::instance()->setProperty("hc.permission.controller",QVariant::fromValue<QObject*>(this));
     Main->installEventFilter(this);
@@ -2009,7 +2014,7 @@ void FileJobUi::updateSelection()
     if (Snapshot.error_) Notice = hc::ui::ErrorText(*Snapshot.error_);
     else if (Snapshot.progress_.noTransferProgress_)
         Notice = tr("%1의 진행 알림이 10분 넘게 없습니다. 전송은 계속하고 있습니다. 기다리거나 중단할 수 있습니다.").arg(QString::fromStdString(Snapshot.progress_.currentItem_));
-    if (Snapshot.interaction_) Notice = Password ? tr("응답 대기 · 암호 입력 창에서 응답하세요.") : tr("응답 대기 · 안내 창에서 처리 방법을 선택하세요.");
+    if (Snapshot.interaction_) Notice = Password ? tr("응답 대기 · 비밀번호 입력 창에서 응답하세요.") : tr("응답 대기 · 안내 창에서 처리 방법을 선택하세요.");
     notice_->setText(Notice); notice_->setVisible(Valid && !Notice.isEmpty());
     if (!Valid) {
         metrics_->clear(); graph_->hide(); graphToggle_->hide();
@@ -2023,7 +2028,7 @@ void FileJobUi::updateSelection()
     if (!Snapshot.metadata_.retryOf_.empty()) Details += tr("재시도 원본 작업: %1\n").arg(QString::fromStdString(Snapshot.metadata_.retryOf_));
     if (Snapshot.error_ && Snapshot.error_->code_ == "job-interrupted") Details += tr("이전 실행이 중단되었습니다. 자동 실행하지 않습니다. 원본·목적지·보존 파일을 확인하세요.\n");
     if (Snapshot.interaction_)
-        Details += Password ? tr("압축 파일의 암호를 입력하세요. 다른 파일 작업은 계속 진행할 수 있습니다.") : Snapshot.interaction_->kind_ == InteractionKind::DeleteConfirmation
+        Details += Password ? tr("압축 파일의 비밀번호를 입력하세요. 다른 파일 작업은 계속 진행할 수 있습니다.") : Snapshot.interaction_->kind_ == InteractionKind::DeleteConfirmation
             ? Snapshot.interaction_->reason_ == "confirm-recycle-delete" ? tr("선택한 항목을 Windows 휴지통으로 이동합니다.") : tr("선택한 항목과 하위 항목을 영구 삭제합니다. 휴지통에서 복원할 수 없습니다.")
             : Snapshot.interaction_->kind_ == InteractionKind::ReadOnlyRemoval ? tr("읽기 전용 항목의 삭제를 허용할지 선택하세요. 모두 허용은 이 작업 안에서만 적용됩니다.")
             : Snapshot.interaction_->kind_==InteractionKind::Elevation ? tr("작업을 완료하지 못했습니다. 관리자 권한 재시도 등 처리 방법을 선택하세요.")
@@ -2639,6 +2644,7 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
     if (Local && Request.kind_ == InteractionKind::Password && interactionPasswordRequest_ != Id + "\n" + Request.id_) {
         interactionPasswordRequest_ = Id + "\n" + Request.id_;
         hc::storage::OperationContext Context; Context.stopToken_ = passwordScopes_[Id].get_token();
+        Context.passwordLeaves_ = Request.passwordLeaves_;
         if (auto Password = hc::passwords::TryAutomaticArchivePassword(Request.source_, Request.passwordAttempt_, Context)) {
             replyInteraction(Id, Request.id_, InteractionChoice::Confirm, QString::fromStdString(Password->Value())); return;
         }
@@ -2673,6 +2679,10 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         Shown.metadata_.source_ = DisplayPath(Meta.source_).toStdString();
         Shown.metadata_.destination_ = DisplayPath(Meta.destination_).toStdString();
     }
+    // 받아서 푸는 압축 파일은 원래 있던 곳으로 보인다.
+    if (Local && Request.kind_ == InteractionKind::Password && hc::passwords::ArchiveLocation
+        && (Request.source_.starts_with("hc://") || Request.source_.starts_with("sftp://")))
+        Shown.interaction_->source_ = hc::passwords::ArchiveLocation(QString::fromStdString(Request.source_)).toStdString();
     interaction_ = new hc::ui::FileJobInteraction(std::move(Shown), Operation,
         [this, Id, Key = Request.id_](InteractionChoice Choice, const QString& Value) { replyInteraction(Id, Key, Choice, Value); },
         std::move(SavedPasswords), std::move(Details), Host ? Host : main_.data());
@@ -2778,6 +2788,7 @@ void FileJobUi::answerWithSavedPassword(const std::string& Id, const std::string
     passwordDialogOpen_ = true; auto Reset = qScopeGuard([this] { passwordDialogOpen_ = false; });
     auto Source = passwordScopes_[Id];
     hc::storage::OperationContext Context; Context.stopToken_ = Source.get_token();
+    Context.passwordLeaves_ = Query.passwordLeaves_;
     QTimer Cancellation;
     connect(&Cancellation, &QTimer::timeout, this, [this, Id, Request, Source]() mutable {
         const auto Now = scheduler_.Snapshot(Id);

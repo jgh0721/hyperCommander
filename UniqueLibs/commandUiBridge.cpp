@@ -393,9 +393,14 @@ namespace
         if (Pack->property("hc.remoteMount").isValid()) return Error{ErrorCategory::Unsupported, "remote-archive-read-only"};
         const auto Policy = Pack->GetWCX()->WritePolicy(BatchRename); if (!Policy.HasValue()) return Policy.Failure();
         hc::operations::ArchiveMoveEndpoint Value{Pack->ReadLocation("/"), ArchiveModel->SnapshotProvider()};
-        const auto Plugin = Pack->GetWCX()->PluginPath().toStdString();
-        Value.begin_ = [Plugin, Root = Value.root_, Reader = Value.reader_, Limits = Value.limits_, Backend = Pack->GetWCX()->Backend()](OperationContext Context) {
-            return BeginWcxMutation(Plugin, Root, Reader, {}, Limits, std::move(Context), {}, Backend);
+        const auto Change = [Plugin = Pack->GetWCX()->PluginPath().toStdString(), Root = Value.root_, Limits = Value.limits_, Backend = Pack->GetWCX()->Backend()](
+            std::shared_ptr<IStorageProvider> Reader) -> hc::operations::ArchiveBegin {
+            return [=](OperationContext Context) { return BeginWcxMutation(Plugin, Root, Reader, {}, Limits, std::move(Context), {}, Backend); };
+        };
+        Value.begin_ = Change(Value.reader_);
+        Value.reopen_ = [Change, Open = Pack->ReaderFactory()] {
+            auto Reader = Open();
+            return std::pair{Reader, Change(Reader)};
         };
         return Value;
     }
@@ -1860,8 +1865,12 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
         const bool Into = Parameters.contains("destination");
         if ((!clipboard_ && clipboardRemote_.isEmpty()) || !ownsFileClipboard()) Deny(tr("클립보드에 HyperCommander로 복사하거나 잘라낸 파일이 없습니다."));
         else if (Target.searchResults_) Deny(tr("검색 결과에는 붙여넣을 수 없습니다."));
-        else if (Into) Allow(Native, tr("로컬 또는 SMB 폴더에만 붙여넣을 수 있습니다."));
-        else if (!Target.writable_ || Target.place_ == Place::Archive || Target.place_ == Place::Shell) Deny(tr("이 위치에는 붙여넣을 수 없습니다."));
+        else if (Target.place_ == Place::Archive) {
+            const auto Blocked = View ? PackBlocked(qobject_cast<CFSModel*>(View->BaseModel())) : QString{};
+            if (!Target.writable_) Deny(Blocked.isEmpty() ? tr("이 위치에는 붙여넣을 수 없습니다.") : Blocked);
+        }
+        else if (Into) Allow(Native || (Target.writable_ && hc::remote::panel::IsRemote(Target.folder_)), tr("이 폴더에는 붙여넣을 수 없습니다."));
+        else if (!Target.writable_ || Target.place_ == Place::Shell) Deny(tr("이 위치에는 붙여넣을 수 없습니다."));
     } else if (Id == "hc.clipboard.cut") {
         if (!State.enabled_) State.reason_ = Target.place_ == Place::Archive ? tr("압축 파일 안의 항목은 잘라낼 수 없습니다. 복사한 뒤 붙여넣으세요.")
                                                                              : tr("이 위치의 항목은 잘라낼 수 없습니다.");
@@ -1943,7 +1952,8 @@ bool CommandUiBridge::ExecFileContextMenu(CGridView* View, const QModelIndex& Cu
         if (Bin.kind_ != Kind::Raw) { Target.binTitle_ = Bin.title_; Target.place_ = Place::Local; }
     }
     Target.writable_ = Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb
-        || (Location.kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider());
+        || (Location.kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())
+        || (Location.kind_ == LocatorKind::Archive && PackBlocked(Model).isEmpty());
     if (!clipboardRemote_.isEmpty() && ownsFileClipboard()) Target.clipboardCount_ = int(clipboardRemote_.size());
     else if (clipboard_ && ownsFileClipboard())
         Target.clipboardCount_ = clipboard_->selection_ ? int(clipboard_->selection_->Count()) : int(clipboard_->sources_.size());
@@ -2551,7 +2561,8 @@ void CommandUiBridge::refreshActionState()
     Enable("hc.clipboard.paste", ClipboardSource && (clipboard_ || !clipboardRemote_.isEmpty())
         && !Model->IsSearchResults() && (Model->WorkspaceLocation().kind_ == LocatorKind::Local
             || Model->WorkspaceLocation().kind_ == LocatorKind::Smb
-            || (Model->WorkspaceLocation().kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())));
+            || (Model->WorkspaceLocation().kind_ == LocatorKind::Plugin && Model->GetRoot()->WriteProvider())
+            || (Model->WorkspaceLocation().kind_ == LocatorKind::Archive && PackBlocked(Model).isEmpty())));
     if (auto* Command = Action("hc.search.openLocation")) Command->setEnabled(Ready && Model->IsSearchResults());
     if (auto* Command = Action("hc.view.flat.toggle")) {
         const bool Flat = Model && Model->IsFlatListing();
@@ -4331,15 +4342,27 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     using namespace hc::operations;
     namespace R = hc::remote::panel;
     const bool Remote = R::IsRemote(Destination);
-    if (Paths.isEmpty() || Destination.contains(QChar::Null) || (!Remote && !QDir::isAbsolutePath(Destination))
-        || ((Remote || !RemoteSources.empty()) && Action == Qt::LinkAction)
+    std::optional<Locator> Inside;
+    if (Destination.startsWith("hcl1"))
+        if (auto Parsed = ParseLocator(Destination.toStdString()); Parsed.HasValue() && Parsed.Value().kind_ == LocatorKind::Archive) Inside = std::move(Parsed.Value());
+    if (Paths.isEmpty() || Destination.contains(QChar::Null) || (!Remote && !Inside && !QDir::isAbsolutePath(Destination))
+        || ((Remote || Inside || !RemoteSources.empty()) && Action == Qt::LinkAction)
         || (Action != Qt::CopyAction && Action != Qt::MoveAction && Action != Qt::LinkAction)) return;
     const auto Target = Remote ? Destination : QDir::toNativeSeparators(QDir::cleanPath(Destination));
     const auto Kind = Target.startsWith("\\\\?\\UNC\\", Qt::CaseInsensitive) || (Target.startsWith("\\\\") && !Target.startsWith("\\\\?\\"))
         ? LocatorKind::Smb : LocatorKind::Local;
-    if (hc::recycle::IsBinPath(Target)) { statusMessage(hc::ui::DescribeError(QStringLiteral("recycle-destination")).Summary()); return; }
-    Locator At{Kind, Target.toStdString()};
+    if (!Inside && hc::recycle::IsBinPath(Target)) { statusMessage(hc::ui::DescribeError(QStringLiteral("recycle-destination")).Summary()); return; }
+    auto At = Inside.value_or(Locator{Kind, Target.toStdString()});
     std::shared_ptr<IWritableStorage> Writer;
+    std::optional<ArchiveMoveEndpoint> Pack;
+    if (Inside && !R::IsPeer(At)) {
+        // 확인하는 동안 탭이 다른 곳으로 가도 놓은 압축 파일에 넣는다.
+        Result<ArchiveMoveEndpoint> Found = Error{ErrorCategory::Unsupported, "archive-destination-not-open"};
+        for (const auto* Model : main_->findChildren<CFSModel*>())
+            if (!Found.HasValue() && Model->GetRoot() && SameArchiveContainer(Model->GetRoot()->ReadLocation("/"), At)) Found = ArchiveEndpoint(Model);
+        if (!Found.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), hc::ui::ErrorText(Found.Failure())); return; }
+        Pack = std::move(Found.Value());
+    }
     if (Remote) {
         const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
         auto Parsed = R::ParsePath(Target, R::Charset(R::Profile(Profiles, Target.section('/', 2, 2))));
@@ -4387,11 +4410,12 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
     }
     using ImportResult = Result<FileOperationRequest>;
     auto* Watcher = new QFutureWatcher<ImportResult>(this);
-    connect(Watcher, &QFutureWatcher<ImportResult>::finished, this, [this, Watcher, At, Options, RemoveSelection, Writer] {
+    connect(Watcher, &QFutureWatcher<ImportResult>::finished, this, [this, Watcher, At, Options, RemoveSelection, Writer, Pack] {
         auto Loaded = Watcher->result(); Watcher->deleteLater();
         if (!Loaded.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), tr("파일을 확인할 수 없습니다: %1").arg(hc::ui::ErrorText(Loaded.Failure()))); return; }
         auto Request = std::move(Loaded.Value()); Request.destination_ = At;
-        Request.destinationWriter_ = Writer ? Writer : MakeNativeWritableStorage(At.kind_, MakeNativeReadProvider(At.kind_));
+        const bool Packing = At.kind_ == LocatorKind::Archive;
+        if (!Packing) Request.destinationWriter_ = Writer ? Writer : MakeNativeWritableStorage(At.kind_, MakeNativeReadProvider(At.kind_));
         Request.copyOptions_.metadata_ = Options["copyMetadata"].toBool(hc::defaults::DefaultValue("options/copyMetadata").toBool()); Request.copyOptions_.verify_ = Options["copyVerify"].toBool(hc::defaults::DefaultValue("options/copyVerify").toBool());
         Request.copyOptions_.acl_ = Options["copyAcl"].toBool(hc::defaults::DefaultValue("options/copyAcl").toBool()); Request.copyOptions_.streams_ = Options["copyStreams"].toBool(hc::defaults::DefaultValue("options/copyStreams").toBool());
         Request.bytesPerSecondLimit_ = quint64(qBound(0, Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()), 1048576)) * 1024 * 1024;
@@ -4403,9 +4427,10 @@ void CommandUiBridge::DropFiles(const QStringList& Paths, const QString& Destina
             }
             auto Parent = Source.entry_.locator_; Parent.root_ = QFileInfo(QString::fromStdString(Parent.root_)).absolutePath().toStdString(); Affected.push_back(std::move(Parent));
         }
-        auto Started = fileJobs_->Submit(std::move(Request), OperationContext{});
-        if (Started.HasValue()) { affectedLocations_[Started.Value().id_] = std::move(Affected); jobSelections_[Started.Value().id_] = RemoveSelection; }
-        else hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), hc::ui::ErrorText(Started.Failure()));
+        const auto Submitted = [&](const std::string& Id) { affectedLocations_[Id] = Affected; jobSelections_[Id] = RemoveSelection; };
+        auto Started = Packing ? addToArchive(std::move(Request), Pack, {}, Submitted) : fileJobs_->Submit(std::move(Request), OperationContext{});
+        if (!Started.HasValue()) hc::ui::MessageDialog::warning(main_, tr("끌어다 놓기"), hc::ui::ErrorText(Started.Failure()));
+        else if (!Packing) Submitted(Started.Value().id_);
     });
     // Resolve immutable source paths away from the GUI thread; navigation and
     // clipboard changes during import must not redirect this drop.
@@ -4456,7 +4481,8 @@ bool CommandUiBridge::CancelClipboard()
 
 // 다른 PC의 파일은 붙여 넣을 때 확인한다. 클립보드가 바뀐 것만으로는 그 PC에 접속하지 않는다.
 // PC마다 작업을 하나씩 만든다. 대상과 같은 PC의 파일은 그 PC가 스스로 복사할 수 있다.
-Result<CommandOutcome> CommandUiBridge::pasteLocations(hc::operations::FileOperationRequest Target, const CommandInvocation& Invocation)
+Result<CommandOutcome> CommandUiBridge::pasteLocations(hc::operations::FileOperationRequest Target, const CommandInvocation& Invocation,
+    std::optional<hc::operations::ArchiveMoveEndpoint> Pack)
 {
     using hc::operations::FileOperationRequest;
     using Requests = Result<std::vector<FileOperationRequest>>;
@@ -4481,14 +4507,16 @@ Result<CommandOutcome> CommandUiBridge::pasteLocations(hc::operations::FileOpera
     std::vector<Locator> Affected{Invocation.context_.location_};
     if (Target.destination_ != Invocation.context_.location_) Affected.push_back(Target.destination_);
     auto* Watcher = new QFutureWatcher<Requests>(this);
-    connect(Watcher, &QFutureWatcher<Requests>::finished, this, [this, Watcher, Affected, Operation = Invocation.operation_] {
+    connect(Watcher, &QFutureWatcher<Requests>::finished, this, [this, Watcher, Affected, Pack, Operation = Invocation.operation_] {
         auto Loaded = Watcher->result(); Watcher->deleteLater();
         const auto Fail = [this](const Error& Reason) { hc::ui::MessageDialog::warning(main_, tr("붙여넣기"), hc::ui::ErrorText(Reason)); };
         if (!Loaded.HasValue()) return Fail(Loaded.Failure());
+        const auto Submitted = [&](const std::string& Id) { affectedLocations_[Id] = Affected; };
         for (auto& Request : Loaded.Value()) {
-            auto Started = fileJobs_->Submit(std::move(Request), Operation);
+            const bool Packing = Request.destination_.kind_ == LocatorKind::Archive;
+            auto Started = Packing ? addToArchive(std::move(Request), Pack, Operation, Submitted) : fileJobs_->Submit(std::move(Request), Operation);
             if (!Started.HasValue()) return Fail(Started.Failure());
-            affectedLocations_[Started.Value().id_] = Affected;
+            if (!Packing) Submitted(Started.Value().id_);
         }
     });
     Watcher->setFuture(QtConcurrent::run([Target = std::move(Target), Groups = std::move(Groups), Here]() -> Requests {
@@ -4575,36 +4603,39 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         if (hc::recycle::ViewOf(Model)) return Error{ErrorCategory::Unsupported, "recycle-destination"};
         if ((!clipboard_ && clipboardRemote_.isEmpty()) || !ownsFileClipboard()) return Error{ErrorCategory::Unavailable, "file-clipboard-empty"};
         if (Model->IsSearchResults()) return Error{ErrorCategory::InvalidRequest, "search-results-have-no-destination"};
-        if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Plugin)
+        const bool Packing = Kind == LocatorKind::Archive;
+        if (!Packing && Kind != LocatorKind::Local && Kind != LocatorKind::Smb && Kind != LocatorKind::Plugin)
             return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
+        std::optional<ArchiveMoveEndpoint> Pack;
+        if (Packing && !hc::remote::panel::IsPeer(Invocation.context_.location_)) {
+            auto Found = ArchiveEndpoint(Model); if (!Found.HasValue()) return Found.Failure();
+            Pack = std::move(Found.Value());
+        }
         if (std::any_of(clipboardMoves_.begin(), clipboardMoves_.end(), [this](const auto& Move) { return Move.second == clipboardToken_; }))
             return Error{ErrorCategory::Unavailable, "clipboard-move-in-progress"};
         auto Request = clipboard_ ? *clipboard_ : FileOperationRequest{};
         Request.destination_ = Invocation.context_.location_;
         // "이 폴더에 붙여넣기": 현재 목록에 보이는 하위 폴더만 받는다. 임의 경로로 쓰지 않는다.
         if (const auto Into = Text("destination", ""); !Into.isEmpty()) {
-            if (Kind != LocatorKind::Local && Kind != LocatorKind::Smb && !hc::remote::panel::IsRemote(Invocation.context_.location_))
-                return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
+            const bool Remote = hc::remote::panel::IsRemote(Invocation.context_.location_);
+            const bool Native = Kind == LocatorKind::Local || Kind == LocatorKind::Smb;
+            if (!Native && !Packing && !Remote) return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
             bool Listed = false;
             for (int Row = 0; Row < Model->rowCount() && !Listed; ++Row) {
                 const auto At = Model->index(Row, 0); const auto Item = Model->GetFileInfo(At);
-                if (Kind == LocatorKind::Plugin) {
-                    Listed = Item && Item->Name_ != ".." && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-                        && Item->storageEntry_ && hc::remote::panel::Path(Item->storageEntry_->locator_) == Into;
-                    if (Listed) Request.destination_ = Item->storageEntry_->locator_;
-                    continue;
-                }
-                Listed = Item && Item->Name_ != ".." && (Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)
-                    && QDir::toNativeSeparators(Model->GetFileFullPath(At)).compare(QDir::toNativeSeparators(Into), Qt::CaseInsensitive) == 0;
+                if (!Item || Item->Name_ == ".." || !(Item->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) || (!Native && !Item->storageEntry_)) continue;
+                Listed = Remote ? hc::remote::panel::Path(Item->storageEntry_->locator_) == Into
+                    : QDir::toNativeSeparators(Model->GetFileFullPath(At)).compare(QDir::toNativeSeparators(Into), Qt::CaseInsensitive) == 0;
+                if (Listed && !Native) Request.destination_ = Item->storageEntry_->locator_;
             }
             if (!Listed) return Error{ErrorCategory::StaleRevision, "paste-destination-not-listed"};
-            if (Kind != LocatorKind::Plugin) Request.destination_ = Locator{Kind, QDir::toNativeSeparators(Into).toStdString()};
+            if (Native) Request.destination_ = Locator{Kind, QDir::toNativeSeparators(Into).toStdString()};
         }
         if (Request.destination_.kind_ == LocatorKind::Local && hc::recycle::IsBinPath(QString::fromStdString(Request.destination_.root_)))
             return Error{ErrorCategory::Unsupported, "recycle-destination"};
-        Request.destinationWriter_ = Kind == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
+        if (!Packing) Request.destinationWriter_ = Kind == LocatorKind::Plugin ? Model->GetRoot()->WriteProvider()
             : MakeNativeWritableStorage(Kind, MakeNativeReadProvider(Kind));
-        if (!Request.destinationWriter_) return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
+        if (!Packing && !Request.destinationWriter_) return Error{ErrorCategory::Unsupported, "clipboard-destination-not-writable"};
         Request.correlationId_ = Invocation.correlationId_;
         const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject();
         Request.copyOptions_.metadata_ = Options["copyMetadata"].toBool(hc::defaults::DefaultValue("options/copyMetadata").toBool());
@@ -4612,15 +4643,18 @@ Result<CommandOutcome> CommandUiBridge::executeClipboard(const CommandInvocation
         Request.copyOptions_.acl_ = Options["copyAcl"].toBool(hc::defaults::DefaultValue("options/copyAcl").toBool());
         Request.copyOptions_.streams_ = Options["copyStreams"].toBool(hc::defaults::DefaultValue("options/copyStreams").toBool());
         Request.bytesPerSecondLimit_ = quint64(qBound(0, Options["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()), 1048576)) * 1024 * 1024;
-        if (!clipboard_) return pasteLocations(std::move(Request), Invocation);
-        const auto Destination = Request.destination_;
-        auto Started = fileJobs_->Submit(std::move(Request), Invocation.operation_);
-        if (!Started.HasValue()) return Started.Failure();
+        if (!clipboard_) return pasteLocations(std::move(Request), Invocation, std::move(Pack));
         auto Affected = clipboardLocations_; Affected.push_back(Invocation.context_.location_);
-        if (Destination != Invocation.context_.location_) Affected.push_back(Destination);
-        affectedLocations_[Started.Value().id_] = std::move(Affected);
-        if (const auto Selection = jobSelections_.find("clipboard"); Selection != jobSelections_.end()) jobSelections_[Started.Value().id_] = Selection->second;
-        if (clipboard_->operation_ == hc::operations::FileOperation::Move) clipboardMoves_[Started.Value().id_] = clipboardToken_;
+        if (Request.destination_ != Invocation.context_.location_) Affected.push_back(Request.destination_);
+        const auto Submitted = [&](const std::string& Id) {
+            affectedLocations_[Id] = Affected;
+            if (const auto Selection = jobSelections_.find("clipboard"); Selection != jobSelections_.end()) jobSelections_[Id] = Selection->second;
+            if (clipboard_->operation_ == hc::operations::FileOperation::Move) clipboardMoves_[Id] = clipboardToken_;
+        };
+        auto Started = Packing ? addToArchive(std::move(Request), std::move(Pack), Invocation.operation_, Submitted)
+            : fileJobs_->Submit(std::move(Request), Invocation.operation_);
+        if (!Started.HasValue()) return Started.Failure();
+        if (!Packing) Submitted(Started.Value().id_);
         return CommandOutcome{CommandOutcome::Status::Accepted, Started.Value().id_};
     }
     const bool Cut = Invocation.id_ == "hc.clipboard.cut";
@@ -4712,6 +4746,105 @@ Result<Unit> CommandUiBridge::prepareRecycle(hc::operations::FileOperationReques
         return Unit{};
     }
     return hc::recycle::Adapt(Request, Writes ? hc::recycle::Transfer::Take : hc::recycle::Transfer::Purge);
+}
+
+QString CommandUiBridge::PackBlocked(const CFSModel* Model) const
+{
+    if (!Model) return {};
+    if (const auto At = Model->WorkspaceLocation(); hc::remote::panel::IsPeer(At)) return hc::remote::panel::BlockedReason(At, "hc.clipboard.paste");
+    const auto Pack = ArchiveEndpoint(Model);
+    return Pack.HasValue() ? QString{} : hc::ui::DescribeError(Pack.Failure()).description_;
+}
+
+Result<hc::operations::JobHandle> CommandUiBridge::submitIntoArchive(hc::operations::FileOperationRequest Request,
+    std::optional<hc::operations::ArchiveMoveEndpoint> Source, std::optional<hc::operations::ArchiveMoveEndpoint> Pack,
+    const OperationContext& Context, bool Deferred, bool Background, bool Foreground)
+{
+    using namespace hc::operations;
+    namespace R = hc::remote::panel;
+    if (Request.sources_.empty() && !Request.selection_) return Error{ErrorCategory::InvalidRequest, "file-selection-empty"};
+    const bool Moving = Request.operation_ == hc::operations::FileOperation::Move;
+    // 휴지통이나 검색 결과의 항목은 목록이 아니라 항목이 가진 공급자로 읽고 지운다.
+    const auto Reader = Request.sources_.empty() ? Request.selection_->Provider() : Request.sources_.front().reader_;
+    const auto Writer = Request.sources_.empty() ? Request.selectionWriter_ : Request.sources_.front().writer_;
+    if (Moving && !Source && !Writer) return Error{ErrorCategory::Unsupported, "plugin-write-not-approved"};
+    if (Moving && std::ranges::any_of(Request.sources_, [&](const auto& Item) { return Item.entry_.id_.providerId_ != Reader->Id(); }))
+        return Error{ErrorCategory::InvalidRequest, "invalid-move-source"};
+    if (R::IsPeer(Request.destination_)) {
+        // 그 PC 밖의 항목은 이 PC가 보내고, 압축 파일을 고치는 일은 그 PC가 한다.
+        auto Work = R::PeerWork::Into(Request);
+        const auto& From = Request.sources_.empty() ? Request.selectionRoot_ : Request.sources_.front().entry_.locator_;
+        if (!Work || (R::IsPeer(From) && R::Id(From) == Work->pc_)) return Error{ErrorCategory::Unsupported, "peer.archive-nested"};
+        if (Moving) {
+            // 압축 파일에 들어간 것을 확인한 항목만 지운다. 지울 수 없는 원본이면 보내기 전에 알린다.
+            auto& Remove = Work->remove_.emplace();
+            Remove.selectionRoot_ = Request.selectionRoot_;
+            Remove.sourceReader_ = Reader; Remove.sourceWriter_ = Writer; Remove.sourceArchive_ = std::move(Source);
+        }
+        Work->deferred_ = Deferred; Work->foreground_ = !Deferred && !Background;
+        return fileJobs_->Submit(std::move(*Work), std::move(Request), Context, Foreground);
+    }
+    if (!Pack) return Error{ErrorCategory::Unsupported, "archive-destination-not-open"};
+    if (!SameArchiveContainer(Request.destination_, Pack->root_)) return Error{ErrorCategory::InvalidRequest, "archive-destination-container-mismatch"};
+    if (Moving) {
+        MoveOperationRequest Move;
+        Move.conflict_ = Request.conflict_;
+        Move.createParents_ = Request.createParents_; Move.destinationName_ = Request.destinationName_;
+        Move.selection_ = Request.selection_; Move.selectionRoot_ = Request.selectionRoot_;
+        Move.sourceReader_ = Reader; Move.sourceWriter_ = Writer;
+        Move.destination_ = Request.destination_; Move.correlationId_ = Request.correlationId_;
+        for (const auto& Item : Request.sources_) Move.sources_.push_back(Item.entry_);
+        Move.maxBytes_ = std::min(Source ? Source->limits_.maxInputBytes_ : UINT64_MAX, Pack->limits_.maxInputBytes_);
+        Move.sourceArchive_ = std::move(Source); Move.destinationArchive_ = std::move(Pack);
+        return fileJobs_->Submit(std::move(Move), Context, Deferred, Background);
+    }
+    if (Request.createParents_ || !Request.destinationName_.empty()) return Error{ErrorCategory::Unsupported, "archive-nested-target-policy-pending"};
+    ArchiveOperationRequest Archive;
+    Archive.conflict_ = Request.conflict_; Archive.confirmDelete_ = Request.confirmDelete_;
+    Archive.selection_ = Request.selection_; Archive.selectionRoot_ = Request.selectionRoot_;
+    Archive.archive_ = Pack->root_; Archive.destination_ = Request.destination_; Archive.limits_ = Pack->limits_;
+    Archive.sources_ = std::move(Request.sources_); Archive.reader_ = Pack->reader_; Archive.begin_ = std::move(Pack->begin_); Archive.reopen_ = std::move(Pack->reopen_);
+    Archive.correlationId_ = Request.correlationId_;
+    return fileJobs_->Submit(std::move(Archive), Context, Deferred, Background, Foreground);
+}
+
+Result<hc::operations::JobHandle> CommandUiBridge::addToArchive(hc::operations::FileOperationRequest Request,
+    std::optional<hc::operations::ArchiveMoveEndpoint> Pack, const OperationContext& Context, const std::function<void(const std::string&)>& Submitted)
+{
+    using hc::operations::FileOperationRequest;
+    namespace R = hc::remote::panel;
+    // 폴더로 복사할 때의 설정(검증 · 권한 · 속도)은 압축 파일에 넣을 때 쓰지 않는다.
+    Request.copyOptions_ = {}; Request.copyOptions_.metadata_ = true; Request.bytesPerSecondLimit_ = 0;
+    // 압축 파일이나 그 압축 파일이 든 폴더를 자기 자신에게 넣을 수는 없다.
+    const auto Place = [](Locator At) {
+        if (!R::IsRemote(At)) return QDir::cleanPath(QDir::fromNativeSeparators(QString::fromStdString(At.root_)));
+        At.nesting_.clear(); At.kind_ = LocatorKind::Plugin;
+        return R::Path(At);
+    };
+    const auto File = Place(Request.destination_);
+    std::vector<FileOperationRequest> Parts;
+    if (Request.selection_) Parts.push_back(Request);
+    for (auto& Source : Request.sources_) {
+        if (Source.entry_.locator_.kind_ != LocatorKind::Archive && R::Holds(Place(Source.entry_.locator_), File))
+            return Error{ErrorCategory::InvalidRequest, "destination-inside-source"};
+        // 이동은 원본을 지울 공급자마다 나눈다.
+        auto Part = Request.operation_ == hc::operations::FileOperation::Copy ? Parts.begin() : std::ranges::find_if(Parts, [&](const auto& One) {
+            return One.sources_.front().entry_.id_.providerId_ == Source.entry_.id_.providerId_; });
+        if (Part == Parts.end()) {
+            auto One = Request; One.sources_.clear();
+            Part = Parts.insert(Parts.end(), std::move(One));
+        }
+        Part->sources_.push_back(Source);
+    }
+    Result<hc::operations::JobHandle> First = Error{ErrorCategory::InvalidRequest, "file-selection-empty"};
+    for (auto& Part : Parts) {
+        auto Work = R::PeerWork::Of(Part);
+        auto Started = Work ? fileJobs_->Submit(std::move(*Work)) : submitIntoArchive(std::move(Part), {}, Pack, Context, false, false, true);
+        if (!Started.HasValue()) return Started;
+        Submitted(Started.Value().id_);
+        if (!First.HasValue()) First = std::move(Started);
+    }
+    return First;
 }
 
 Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Invocation, CFSModel* Model)
@@ -4973,28 +5106,20 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         PeerJob->deferred_ = Deferred; PeerJob->foreground_ = !Deferred && !Background;
         Started = fileJobs_->Submit(std::move(*PeerJob), ShowForeground);
     }
-    else if (IntoPeerArchive && !(OnPeer && Kind == LocatorKind::Archive))
+    else if (Request.destination_.kind_ == LocatorKind::Archive && (CrossMove || Request.operation_ == hc::operations::FileOperation::Copy)
+        && !(IntoPeerArchive && OnPeer && Kind == LocatorKind::Archive))
     {
-        // 그 PC 밖의 항목은 이 PC가 보내고, 압축 파일을 고치는 일은 그 PC가 한다.
-        auto Work = hc::remote::panel::PeerWork::Into(Request);
-        if (!Work || (OnPeer && hc::remote::panel::Id(Invocation.context_.location_) == Work->pc_)) return Error{ErrorCategory::Unsupported, "peer.archive-nested"};
-        if (auto Target = DestinationModel(); !Target.HasValue()) return Target.Failure();
-        if (Request.operation_ == hc::operations::FileOperation::Move) {
-            // 압축 파일에 들어간 것을 확인한 항목만 지운다. 지울 수 없는 원본이면 보내기 전에 알린다.
-            auto& Remove = Work->remove_.emplace();
-            Remove.selectionRoot_ = Request.selectionRoot_;
-            Remove.sourceReader_ = Reader; Remove.sourceWriter_ = Writer;
-            if (FromBin && !Request.sources_.empty()) { Remove.sourceReader_ = Request.sources_.front().reader_; Remove.sourceWriter_ = Request.sources_.front().writer_; }
-            if (Kind == LocatorKind::Archive) {
-                auto Source = ArchiveEndpoint(Model); if (!Source.HasValue()) return Source.Failure();
-                Remove.sourceArchive_ = std::move(Source.Value());
-            }
-            else if (!Remove.sourceWriter_) return Error{ErrorCategory::Unsupported, "plugin-write-not-approved"};
-            if (std::ranges::any_of(Request.sources_, [&](const auto& Source) { return Source.entry_.id_.providerId_ != Remove.sourceReader_->Id(); }))
-                return Error{ErrorCategory::InvalidRequest, "invalid-move-source"};
+        auto Target = DestinationModel(); if (!Target.HasValue()) return Target.Failure();
+        std::optional<ArchiveMoveEndpoint> Source, Pack;
+        if (CrossMove && Kind == LocatorKind::Archive) {
+            auto Found = ArchiveEndpoint(Model); if (!Found.HasValue()) return Found.Failure();
+            Source = std::move(Found.Value());
         }
-        Work->deferred_ = Deferred; Work->foreground_ = !Deferred && !Background;
-        Started = fileJobs_->Submit(std::move(*Work), std::move(Request), Invocation.operation_, ShowForeground);
+        if (!IntoPeerArchive) {
+            auto Found = ArchiveEndpoint(Target.Value()); if (!Found.HasValue()) return Found.Failure();
+            Pack = std::move(Found.Value());
+        }
+        Started = submitIntoArchive(std::move(Request), std::move(Source), std::move(Pack), Invocation.operation_, Deferred, Background, ShowForeground);
     }
     else if (OnPeer && Kind == LocatorKind::Archive && Request.operation_ == hc::operations::FileOperation::Copy
         && (NativeTarget || IntoPeerArchive || (Request.destination_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsPeer(Request.destination_))))
@@ -5045,36 +5170,18 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         Move.createParents_ = Request.createParents_; Move.destinationName_ = Request.destinationName_;
         Move.selection_ = Request.selection_; Move.selectionRoot_ = Request.selectionRoot_;
         Move.sourceReader_ = Reader; Move.sourceWriter_ = Writer;
-        // 휴지통에서 압축 파일로 옮길 때는 원래 이름과 기록 정리를 아는 공급자를 쓴다.
-        if (FromBin && !Request.sources_.empty()) { Move.sourceReader_ = Request.sources_.front().reader_; Move.sourceWriter_ = Request.sources_.front().writer_; }
         Move.destination_ = Request.destination_; Move.correlationId_ = Request.correlationId_;
         for (const auto& Source : Request.sources_) Move.sources_.push_back(Source.entry_);
-        if (Kind == LocatorKind::Archive)
-        {
-            auto Source = ArchiveEndpoint(Model); if (!Source.HasValue()) return Source.Failure(); Move.sourceArchive_ = std::move(Source.Value());
-        }
-        if (Request.destination_.kind_ == LocatorKind::Archive)
-        {
-            auto Target = DestinationModel(); if (!Target.HasValue()) return Target.Failure();
-            auto Destination = ArchiveEndpoint(Target.Value()); if (!Destination.HasValue()) return Destination.Failure(); Move.destinationArchive_ = std::move(Destination.Value());
-        }
-        else
-        {
-            auto Writer = DestinationWriter(); if (!Writer.HasValue()) return Writer.Failure(); Move.destinationWriter_ = Writer.Value();
-        }
-        Move.maxBytes_ = std::min(Move.sourceArchive_ ? Move.sourceArchive_->limits_.maxInputBytes_ : UINT64_MAX,
-            Move.destinationArchive_ ? Move.destinationArchive_->limits_.maxInputBytes_ : UINT64_MAX);
+        auto Source = ArchiveEndpoint(Model); if (!Source.HasValue()) return Source.Failure(); Move.sourceArchive_ = std::move(Source.Value());
+        auto Writer = DestinationWriter(); if (!Writer.HasValue()) return Writer.Failure(); Move.destinationWriter_ = Writer.Value();
+        Move.maxBytes_ = Move.sourceArchive_->limits_.maxInputBytes_;
         Started = fileJobs_->Submit(std::move(Move), Invocation.operation_, Deferred, Background);
     }
     else if (ArchiveMutation)
     {
-        CFSModel* ArchiveModel = Model;
-        if (Request.operation_ == hc::operations::FileOperation::Copy || Invocation.parameters_.contains("destinationTab"))
-        {
-            auto Target = DestinationModel(); if (!Target.HasValue()) return Target.Failure();
-            if (Request.operation_ == hc::operations::FileOperation::Copy) ArchiveModel = Target.Value();
-        }
-        auto Target = ArchiveEndpoint(ArchiveModel); if (!Target.HasValue()) return Target.Failure();
+        if (Invocation.parameters_.contains("destinationTab"))
+            if (auto Target = DestinationModel(); !Target.HasValue()) return Target.Failure();
+        auto Target = ArchiveEndpoint(Model); if (!Target.HasValue()) return Target.Failure();
         if (Request.operation_ != hc::operations::FileOperation::Delete && !SameArchiveContainer(Request.destination_, Target.Value().root_))
             return Error{ErrorCategory::InvalidRequest, "archive-destination-container-mismatch"};
         ArchiveOperationRequest Archive;

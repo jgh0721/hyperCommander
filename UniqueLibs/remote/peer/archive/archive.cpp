@@ -31,12 +31,18 @@ QString local(const policy::Resolved& Item)
 
 storage::Error denied() { return {ErrorCategory::AccessDenied, "peer.scope"}; }
 
-std::shared_ptr<IArchiveBackend> backend(const ArchiveCatalog& Catalog, const QString& Name, bool Update)
+// 묻는 창은 이 PC에 띄우지 않는다. 답이 없으면 archive-password-required로 끝나고, 그쪽 PC가 묻는다.
+PasswordPrompt answers(const ArchiveCatalog& Catalog, const Principal& Who, const policy::Authority& Auth, const QString& File)
+{
+    return Vault::Prompt(Catalog.vault_, Who.session_, File, Auth.Allows(Who, policy::Right::Password) ? Catalog.saved_ : PasswordPrompt{});
+}
+
+std::shared_ptr<IArchiveBackend> backend(const ArchiveCatalog& Catalog, const QString& Name, bool Update, PasswordPrompt Answers)
 {
     if (!Catalog.select_) return {};
     auto Options = Catalog.select_(Name, Update);
     if (!Options) return {};
-    Options->passwordPrompt_ = {};
+    Options->passwordPrompt_ = std::move(Answers);
     return MakeApprovedWcxBackend(std::move(*Options));
 }
 
@@ -89,6 +95,35 @@ Result<PreparedJob> create(const ArchiveCatalog& Catalog, const JobSpec& Spec, L
         R.settings_ = S;
     } else R.settings_ = ExternalArchiveCreateSettings{Job.requestPassword_, Settings.value(9).toBool(), false};
     return archive::PrepareCreation(std::move(Job), Context);
+}
+
+// Tries what is known before the question goes to the other PC.
+struct AnsweredTask final : IJobTask
+{
+    std::unique_ptr<IJobTask> inner_;
+    PasswordPrompt answers_;
+
+    JobStep Advance(JobStepContext Context) override
+    {
+        AnswerArchivePasswords(Context.operation_, answers_);
+        return inner_->Advance(std::move(Context));
+    }
+    CompletedEffects TakeCompletedEffects() override { return inner_->TakeCompletedEffects(); }
+    std::vector<storage::Error> Finalize(JobState State) override
+    {
+        inner_->finalizeProgress_ = finalizeProgress_;
+        return inner_->Finalize(State);
+    }
+};
+
+Result<PreparedJob> answered(Result<PreparedJob> Job, const PasswordPrompt& Answers)
+{
+    if (!Job.HasValue()) return Job;
+    auto Task = std::make_unique<AnsweredTask>();
+    Task->inner_ = std::move(Job.Value().task_);
+    Task->answers_ = Answers;
+    Job.Value().task_ = std::move(Task);
+    return Job;
 }
 
 Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
@@ -183,10 +218,10 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
         Extract.separateFolders_ = Spec.options_.value(12).toBool();
         Extract.includePattern_ = Spec.options_.value(13).toString("*.*").toStdString();
         Extract.preserveTime_ = Spec.options_.value(8).toBool(true);
-        if (Auth->Allows(Who, policy::Right::Password)) Extract.saved_ = Catalog.saved_;
-        Extract.readers_ = [Catalog](const EntrySnapshot& Source) {
+        Extract.saved_ = answers(Catalog, Who, *Auth, {});
+        Extract.readers_ = [Catalog, Answers = Extract.saved_](const EntrySnapshot& Source) {
             std::vector<std::shared_ptr<IStorageProvider>> Results;
-            auto Backend = backend(Catalog, QString::fromStdString(Source.locator_.root_), false);
+            auto Backend = backend(Catalog, QString::fromStdString(Source.locator_.root_), false, Answers);
             Locator Root{LocatorKind::Archive, Source.locator_.root_, {{"wcx", "/"}}};
             if (Backend) Results.push_back(MakeWcxReadProvider({}, Root, {}, std::move(Backend)));
             return Results;
@@ -195,7 +230,9 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
     }
     if (!Add && !Remove) return denied();
     if (Remove) Target.root_ = local(Bound.sources_.front()).toStdString();
-    auto Backend = backend(Catalog, QString::fromStdString(Target.root_), true);
+    // The rewrite reads a temporary copy, whose name means nothing to the user.
+    const auto Answers = answers(Catalog, Who, *Auth, QString::fromStdString(Target.root_));
+    auto Backend = backend(Catalog, QString::fromStdString(Target.root_), true, Answers);
     if (!Backend) return denied();
     ArchiveOperationRequest Change;
     Change.archive_ = {LocatorKind::Archive, Target.root_, {{"wcx", "/"}}};
@@ -220,7 +257,7 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
     for (const auto& [At, Same] : Members) {
         auto& From = Same ? Change.reader_ : Others[At.root_];
         if (!From) {
-            auto Other = backend(Catalog, QString::fromStdString(At.root_), false);
+            auto Other = backend(Catalog, QString::fromStdString(At.root_), false, Answers);
             if (!Other) return denied();
             From = MakeWcxReadProvider({}, {LocatorKind::Archive, At.root_, {{"wcx", "/"}}}, {}, std::move(Other));
         }
@@ -240,24 +277,26 @@ Result<PreparedJob> prepare(const ArchiveCatalog& Catalog, const Principal& Who,
         Move.destination_ = Change.destination_;
         Move.destinationArchive_ = ArchiveMoveEndpoint{Change.archive_, Change.reader_, Change.begin_, Change.limits_};
         Move.conflict_ = Conflict;
-        return PrepareMoveOperation(std::move(Move), Context);
+        return answered(PrepareMoveOperation(std::move(Move), Context), Answers);
     }
     if (Taking) {
         if (Members.size() != Sources.size()) return denied();
         Change.operation_ = FileOperation::Move;
     }
     Change.sources_ = std::move(Sources);
-    return PrepareArchiveOperation(std::move(Change), Context);
+    return answered(PrepareArchiveOperation(std::move(Change), Context), Answers);
 }
 }
 
 ArchiveCursor ListArchives(ArchiveCatalog Catalog)
 {
-    return [Catalog = std::move(Catalog)](const policy::Resolved& File, const QStringList& Hops, OperationContext Context) {
+    return [Catalog = std::move(Catalog)](const Principal& Who, const policy::Authority& Auth, const policy::Resolved& File,
+        const QStringList& Hops, OperationContext Context) {
+        const auto Answers = answers(Catalog, Who, Auth, local(File));
         WcxBackends Parents;
         auto Name = File.actual_;
         for (qsizetype I = 0; I < Hops.size(); ++I) {
-            auto Backend = backend(Catalog, Name, false);
+            auto Backend = backend(Catalog, Name, false, Answers);
             if (!Backend) break;
             if (I + 1 == Hops.size()) return WcxListing(File, Hops, Context, {}, Backend, std::move(Parents));
             Parents.push_back(std::move(Backend));
@@ -269,10 +308,12 @@ ArchiveCursor ListArchives(ArchiveCatalog Catalog)
 
 void EnableArchives(Jobs& Tasks, Browse& Files, ArchiveCatalog Catalog)
 {
-    Files.SetMembers([Catalog](const policy::Resolved& File, storage::Locator& At) -> std::shared_ptr<storage::IStorageProvider> {
+    Files.SetVault(Catalog.vault_);
+    Files.SetMembers([Catalog](const Principal& Who, const policy::Authority& Auth, const policy::Resolved& File,
+        storage::Locator& At) -> std::shared_ptr<storage::IStorageProvider> {
         if (File.directory_ || File.hops_.size() != 1 || paths::identity(File.object_, nullptr, true).isEmpty()) return {};
         auto Name = local(File);
-        auto Backend = backend(Catalog, Name, false);
+        auto Backend = backend(Catalog, Name, false, answers(Catalog, Who, Auth, Name));
         if (!Backend) return {};
         At = {storage::LocatorKind::Archive, Name.toStdString(), {{"wcx", "/" + File.hops_.front().toStdString()}}};
         auto Root = At;

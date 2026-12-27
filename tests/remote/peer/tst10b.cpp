@@ -209,8 +209,15 @@ int run(bool Unit)
     O.hostPrivate_ = Host.priv_;
     O.ready_ = [&](quint16 Port, quint32) { Pc.port_ = Port; Ready.release(); };
     QSemaphore Slow, Stopped;
+    const bool Packs = Args.contains("archive");
+    hc::settings::Repository Settings(T.filePath("settings"));
+    ArchiveCatalog Catalog;
+    if (Packs) {
+        Catalog.creators_ = hc::archive::CreatorCatalog(Settings);
+        Catalog.select_ = [](const QString&, bool) { return hc::plugins::BuiltinSevenZipOptions(); };
+    }
     Browse Files([&](const Principal&) { return Auth; },
-        [&](const policy::Resolved&, const QStringList&, hc::storage::OperationContext C)
+        Packs ? ListArchives(Catalog) : [&](const Principal&, const policy::Authority&, const policy::Resolved&, const QStringList&, hc::storage::OperationContext C)
             -> std::unique_ptr<hc::storage::IEntryCursor> {
             Slow.release();
             for (int I = 0; I < 500 && !C.stopToken_.stop_requested(); ++I) Sleep(10);
@@ -219,11 +226,7 @@ int run(bool Unit)
         });
     Files.Bind(O);
     Jobs Tasks(Scheduler, Store, T.filePath("history"), [Auth](const Principal&) { return Auth; });
-    if (Args.contains("archive")) {
-        hc::settings::Repository Settings(T.filePath("settings"));
-        EnableArchives(Tasks, Files, {hc::archive::CreatorCatalog(Settings),
-            [](const QString&, bool) { return hc::plugins::BuiltinSevenZipOptions(); }});
-    }
+    if (Packs) EnableArchives(Tasks, Files, Catalog);
     Tasks.Bind(O);
     const auto Mode = Args.value(1);
     auto IndexPipe = "hc-index-test-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -939,13 +942,14 @@ int run(bool Unit)
         CHECK(Size >= 0 && Size <= 10000000000LL);
         using namespace hc::operations;
         qint64 Traffic = 0;
+        int Questions = 0;
         auto Finish = [&](Frame R, bool Reconnect, bool Cancel = false) {
             if (R.kind_ != Kind::Response) qWarning() << R.Fields().value(2);
             CHECK(R.kind_ == Kind::Response);
             const auto Job = R.Fields().value(1).toString();
             CHECK(!Job.isEmpty());
             QDeadlineTimer Limit(Size ? 1800000 : 45000);
-            int Questions = 0;
+            Questions = 0;
             while (!Limit.hasExpired()) {
                 auto M = R.Fields();
                 if (M.value(3).toInteger() >= int(JobState::Completed)) {
@@ -1049,6 +1053,89 @@ int run(bool Unit)
             CHECK(!Finish(Start("extract", Locked, Out, {{6, "replace"}}), false));
             QFile Rest(Dir + "/out/pair/b.txt");
             CHECK(Rest.open(QIODevice::ReadOnly) && Rest.readAll() == "b.txt");
+        }
+        {
+            // test.7z hides even its names. The listing asks once and the answer lasts as long as the connection.
+            using namespace hc::storage;
+            const auto Uri7z = Uri(*Root) + "/test.7z";
+            auto Top = *Parse(Uri7z);
+            Top.kind_ = LocatorKind::Archive;
+            Top.nesting_ = {{"wcx", "/"}};
+            QStringList Answers, Asked;
+            QList<unsigned> Attempts;
+            bool Leaves = true;
+            auto Door = E;
+            Door.password_ = [&](const std::string& Name, unsigned Attempt, const OperationContext& Context) -> hc::storage::Result<Password> {
+                Asked << QString::fromStdString(Name);
+                Attempts << Attempt;
+                Leaves = Leaves && Context.passwordLeaves_;
+                if (Answers.isEmpty()) return hc::storage::Error{ErrorCategory::Cancelled, "archive-password-cancelled", {"wcx"}};
+                return Password(Answers.takeFirst().toStdString());
+            };
+            const auto Names = [&](const Endpoint& Server, OperationContext Context = {}) {
+                auto Cursor = MakeReader(Server)->Enumerate(Top, Context).get();
+                if (!Cursor.HasValue()) return QString::fromStdString(Cursor.Failure().code_);
+                QStringList Rows;
+                for (;;) {
+                    auto Page = Cursor.Value()->Next(256, Context).get();
+                    if (!Page.HasValue()) return QString::fromStdString(Page.Failure().code_);
+                    for (const auto& Entry : Page.Value().entries_) Rows << QString::fromStdString(Entry.name_);
+                    if (Page.Value().end_) return Rows.join('|');
+                }
+            };
+            const auto First = Names(E);
+            if (First != "archive-password-required") qWarning() << "listing without a password" << First;
+            CHECK(First == "archive-password-required");
+            OperationContext Automatic;
+            Automatic.workload_.intent_ = WorkloadIntent::Automatic;
+            CHECK(Names(Door, Automatic) == "archive-password-required" && Asked.isEmpty());
+            CHECK(Names(Door) == "archive-password-cancelled" && Asked.size() == 1);
+            Answers << "wrong" << "test-only-fixture";
+            CHECK(Names(Door) == "report.txt" && Answers.isEmpty());
+            CHECK(Asked == QStringList(3, Uri7z) && Attempts == (QList<unsigned>{1, 1, 2}) && Leaves);
+            // The same connection knows it now, also for a reader that never asks.
+            CHECK(Names(E) == "report.txt" && Names(Door) == "report.txt" && Asked.size() == 3);
+            const auto Inside = *Parse(Uri7z + "!/report.txt");
+            const auto Read = [&](const Endpoint& Server) {
+                auto Entry = MakeReader(Server)->Resolve(Inside, {}).get();
+                if (!Entry.HasValue()) return QByteArray(Entry.Failure().code_.c_str());
+                auto Stream = MakeReader(Server)->OpenRead(Entry.Value().id_, {}).get();
+                if (!Stream.HasValue()) return QByteArray(Stream.Failure().code_.c_str());
+                auto Part = Stream.Value()->Read(64, {}).get();
+                if (!Part.HasValue()) return QByteArray(Part.Failure().code_.c_str());
+                return QByteArray(reinterpret_cast<const char*>(Part.Value().bytes_.data()), qsizetype(Part.Value().bytes_.size()));
+            };
+            CHECK(Read(E) == "hello");
+            // Changing it needs no question either. It stays locked.
+            CHECK(!Finish(Start("addArchive", Path{0, {"extra.txt"}}, Archive), false) && !Questions);
+            CHECK(Names(E) == "extra.txt|report.txt" || Names(E) == "report.txt|extra.txt");
+            auto Gone = Archive;
+            Gone.hops_ << "extra.txt";
+            CHECK(!Finish(Start("removeArchive", Gone, {}), false) && !Questions);
+            CHECK(Names(E) == "report.txt");
+            // An empty password takes it back. A wrong one opens nothing.
+            CHECK(E.Call("fs.unlock", {{1, Uri7z}, {2, QByteArray()}}, {}).HasValue() && Names(E) == "archive-password-required");
+            CHECK(E.Call("fs.unlock", {{1, Uri7z}, {2, QByteArray("wrong")}}, {}).HasValue() && Names(E) == "archive-password-required");
+            for (const auto& Bad : QList<QCborMap>{{{1, Uri7z}}, {{1, Uri7z}, {2, "text"}}, {{1, Uri7z}, {2, QByteArray("a\0b", 3)}},
+                {{1, Uri7z}, {2, QByteArray(20000, 'a')}}, {{1, Uri(*Root) + "/pair"}, {2, QByteArray("x")}}, {{1, Uri(*Root) + "/none.7z"}, {2, QByteArray("x")}},
+                {{1, "hc://" + B + "/Z:/x.7z"}, {2, QByteArray("x")}}})
+                CHECK(!E.Call("fs.unlock", Bad, {}).HasValue());
+            // A job that reads it asks in its own window.
+            Asked.clear();
+            OperationContext Job;
+            int Windows = 0;
+            Job.interactionPrompt_ = [&](const ProviderInteractionRequest& Query, const OperationContext&) -> hc::storage::Result<ProviderInteractionReply> {
+                Windows += Query.kind_ == ProviderInteractionKind::Password && Query.leaves_ && Query.subject_ == Uri7z.toStdString();
+                return ProviderInteractionReply{true, Password("test-only-fixture")};
+            };
+            CHECK(Names(Door, Job) == "report.txt" && Windows == 1 && Asked.isEmpty());
+            // A new connection has to be told again.
+            Traffic += Status() - Before;
+            CHECK(Call({"close", B}).kind_ == Kind::Response);
+            Before = 0;
+            CHECK(Names(E) == "archive-password-required" && Read(E) == "archive-password-required");
+            Answers << "test-only-fixture";
+            CHECK(Read(Door) == "hello" && Asked == QStringList(Uri7z));
         }
         QTemporaryDir Outside;
         CHECK(Outside.isValid() && !hc::links::Create(Outside.path(), Dir + "/outside", hc::links::Kind::Junction));

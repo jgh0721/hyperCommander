@@ -201,7 +201,7 @@ namespace hc::remote
     }
     QStringList Features()
     {
-        return QStringLiteral("session exec fs.list fs.stat fs.read fs.write fs.rename fs.attrs fs.watch fs.hash fs.copy fs.find "
+        return QStringLiteral("session exec fs.list fs.stat fs.read fs.unlock fs.write fs.rename fs.attrs fs.watch fs.hash fs.copy fs.find "
                               "job.submit job.follow job.stage view.lines view.tile view.pdf edit.patch compare index.query "
                               "index.snippet index.tags shell shell.resume shell.build admin.approve update.notice")
             .split(' ');

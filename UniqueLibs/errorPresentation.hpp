@@ -177,6 +177,8 @@ namespace hc::ui
             Set(ErrorKind::InvalidInput, QObject::tr("경로가 너무 길거나 이 플러그인에서 사용할 수 없는 문자가 있습니다."));
         else if (Code == "wfx-interaction-required") Set(ErrorKind::AccessDenied, QObject::tr("플러그인의 질문에 답하려면 직접 연결하세요."));
         else if (Code == "wfx-preserved-stage") Set(ErrorKind::Changed, QObject::tr("받은 파일을 작업 폴더에 남겼습니다."));
+        else if (Code == "7zip-format-read-only")
+            Set(ErrorKind::Unsupported, QObject::tr("이 형식의 압축 파일 안은 바꿀 수 없습니다."), QObject::tr("압축을 푼 뒤 7z나 ZIP으로 다시 압축하세요."));
         else if (Code == "remote-archive-read-only")
             Set(ErrorKind::Unsupported, QObject::tr("원격 압축 파일 안은 바꿀 수 없습니다."), QObject::tr("압축을 푼 뒤 바꾸세요."));
         else if (Code == "peer.scope")

@@ -23,7 +23,7 @@ target_compile_options(hc_admin_approval PRIVATE /utf-8)
 target_link_libraries(hc_admin_approval PUBLIC hc_remote_wire PRIVATE ncrypt bcrypt advapi32)
 
 function(hc_remote_transport target fixture)
-    qt_add_library(${target} STATIC ipc/pipe.cpp client/client.cpp storage/read.cpp storage/write.cpp)
+    qt_add_library(${target} STATIC ipc/pipe.cpp client/client.cpp storage/read.cpp storage/unlock.cpp storage/write.cpp)
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(${target} PUBLIC hc_remote_wire PRIVATE advapi32 bcrypt)
     target_compile_options(${target} PRIVATE /utf-8)

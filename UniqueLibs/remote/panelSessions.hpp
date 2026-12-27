@@ -5,6 +5,7 @@
 #include "profiles/profiles.hpp"
 #include "storageRoute.hpp"
 #include "ui/questions.hpp"
+#include "UniqueLibs/qtArchivePassword.hpp"
 /// 공통 라이브러리
 #include "commonLibs/remote/client/links.hpp"
 /// 외부 라이브러리
@@ -350,6 +351,8 @@ namespace hc::remote::panel
                 return std::nullopt;
             Endpoint Result{client_, Key, 0, Charset(Item)};
             Result.peer_ = Peer;
+            if (Peer)
+                Result.password_ = plugins::PromptArchivePassword;
             return Result;
         }
 

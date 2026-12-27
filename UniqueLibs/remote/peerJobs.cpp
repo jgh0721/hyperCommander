@@ -21,6 +21,7 @@
 #include <QUuid>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <thread>
 
 namespace hc::remote::panel
@@ -627,10 +628,40 @@ namespace hc::remote::panel
             return storage::Unit{};
         }
 
+        // 연결이 끊겼다 이어지면 그 PC는 알려 준 비밀번호를 잊는다. 이 작업의 압축 파일을 다시 열어 본다. 잠겨 있으면 이때 묻는다.
+        storage::Result<storage::Unit> unlock(Endpoint Server, storage::OperationContext Context)
+        {
+            std::map<std::string, storage::Locator> Archives;
+            const auto Add = [&](const storage::Locator &At) {
+                if (At.kind_ == storage::LocatorKind::Archive)
+                    Archives.try_emplace(At.root_, At);
+            };
+            if (work_.destination_)
+                Add(*work_.destination_);
+            for (const auto &Source : work_.sources_)
+                Add(Source.locator_);
+            if (work_.selection_ && work_.selection_->Count())
+                if (const auto Page = work_.selection_->Read(0, 1, Context); Page.HasValue() && !Page.Value().entries_.empty())
+                    Add(Page.Value().entries_.front().locator_);
+            Server.password_ = plugins::PromptArchivePassword;
+            const auto Reader = MakeReader(Server);
+            for (auto &[Root, At] : Archives)
+            {
+                At.nesting_.resize(1);
+                At.nesting_.front().entry_ = "/";
+                auto Listing = Reader->Enumerate(At, Context).get();
+                if (!Listing.HasValue())
+                    return Listing.Failure();
+                if (const auto Page = Listing.Value()->Next(1, Context).get(); !Page.HasValue())
+                    return Page.Failure();
+            }
+            return storage::Unit{};
+        }
+
         // 받는 PC가 작업 번호를 줄 때까지. 실패하거나 취소하면 false.
         bool submit(std::stop_token Stop)
         {
-            for (;;)
+            for (bool Unlocked = false;;)
             {
                 const auto Connection = ready(Stop, false);
                 if (cancelled())
@@ -684,9 +715,19 @@ namespace hc::remote::panel
                 }
                 if (!linkFailure(Answer))
                 {
+                    auto Reason = failure(Answer);
+                    if (Reason.code_ == "archive-password-required" && !std::exchange(Unlocked, true))
+                    {
+                        const auto Opened = unlock(E, Context);
+                        if (Stop.stop_requested())
+                            return false;
+                        if (Opened.HasValue())
+                            continue;
+                        Reason = Opened.Failure();
+                    }
                     if (work_.send_)
                         discard(Connection);
-                    return settle(JobState::Failed, {}, failure(Answer)), false;
+                    return settle(Reason.category_ == ErrorCategory::Cancelled ? JobState::Cancelled : JobState::Failed, {}, Reason), false;
                 }
                 lost(Connection, Stop);
             }

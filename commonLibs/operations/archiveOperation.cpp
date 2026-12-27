@@ -4,6 +4,7 @@
 #include "selectionPlan.hpp"
 #include <set>
 #include <deque>
+#include <tuple>
 
 namespace hc::operations
 {
@@ -212,6 +213,12 @@ namespace hc::operations
             JobStep plan(OperationContext Context)
             {
                 Context.freshEnumerationMetadata_ = true;
+                if (const auto Reopen = std::exchange(request_.reopen_, {}))
+                {
+                    const auto Now = request_.reader_->Resolve(request_.archive_, Context).get();
+                    if (!Now.HasValue() && Now.Failure().category_ == ErrorCategory::StaleRevision)
+                        std::tie(request_.reader_, request_.begin_) = Reopen();
+                }
                 if (cursor_)
                 {
                     auto Page = cursor_->Next(Context.maxPageItems_, Context).get(); if (!Page.HasValue()) return failed(Page.Failure());
@@ -377,6 +384,7 @@ namespace hc::operations
                 return Error{ErrorCategory::InvalidRequest, "invalid-joint-archive-source"};
             if (Request.operation_ != FileOperation::Copy && (!ValidLocation(Source.entry_.locator_) || Source.reader_ != Request.reader_))
                 return Error{ErrorCategory::InvalidRequest, "foreign-archive-source"};
+            if (ValidLocation(Source.entry_.locator_)) Request.reopen_ = {};
             if (BatchRename && (!SafeName(Request.renameNames_[Index]) || Request.renameNames_[Index] == Source.entry_.name_
                 || Source.entry_.locator_.nesting_.back().entry_ != Child(Request.destination_.nesting_.back().entry_, Source.entry_.name_)
                 || Source.entry_.hints_.contains("virtualArchiveRoot")))

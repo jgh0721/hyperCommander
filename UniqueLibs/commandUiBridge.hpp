@@ -37,6 +37,7 @@ namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
 namespace hc::comic { class ComicUi; }
 namespace hc::remote::panel { struct PeerWork; }
+namespace hc::operations { struct ArchiveMoveEndpoint; }
 namespace hc::recycle { class RecycleUi; }
 
 std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
@@ -84,7 +85,10 @@ public:
     bool CancelFlatListing();
     // 열 · 사용자 정의 열 설정을 연다. FlatProfile이 있으면 그 평면 폴더 세트를 고른 상태로 연다.
     void ShowColumnSettings(CGridView* View, const QUuid& FlatProfile = {});
+    // 압축 파일 안을 보고 있는 목록에 파일을 넣을 수 없는 이유. 넣을 수 있으면 비어 있다.
+    QString PackBlocked(const CFSModel* Model) const;
     // Internal remote drags carry source snapshots. Native drops are imported asynchronously.
+    // A folder inside an archive is given as its serialized location.
     void DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action,
                    std::vector<hc::operations::OperationSource> RemoteSources = {});
     bool HasFileClipboard() const { return clipboard_.has_value() || clipboardImporting_ || !clipboardRemote_.isEmpty(); }
@@ -114,7 +118,16 @@ private:
     void refreshClipboardVisuals();
     bool ownsFileClipboard() const;
     void updateClipboard();
-    hc::storage::Result<hc::commands::CommandOutcome> pasteLocations(hc::operations::FileOperationRequest Target, const hc::commands::CommandInvocation& Invocation);
+    hc::storage::Result<hc::commands::CommandOutcome> pasteLocations(hc::operations::FileOperationRequest Target, const hc::commands::CommandInvocation& Invocation,
+        std::optional<hc::operations::ArchiveMoveEndpoint> Pack);
+    // 압축 파일에 넣는 작업 하나. 원본은 모두 한 공급자의 항목이다. Source와 Pack은 이 PC의 압축 파일일 때만 있다.
+    hc::storage::Result<hc::operations::JobHandle> submitIntoArchive(hc::operations::FileOperationRequest Request,
+        std::optional<hc::operations::ArchiveMoveEndpoint> Source, std::optional<hc::operations::ArchiveMoveEndpoint> Pack,
+        const hc::storage::OperationContext& Context, bool Deferred, bool Background, bool Foreground);
+    // 붙여넣거나 끌어다 놓은 항목을 압축 파일에 넣는다. 시작한 작업마다 Submitted를 부르고 첫 작업을 돌려준다.
+    hc::storage::Result<hc::operations::JobHandle> addToArchive(hc::operations::FileOperationRequest Request,
+        std::optional<hc::operations::ArchiveMoveEndpoint> Pack, const hc::storage::OperationContext& Context,
+        const std::function<void(const std::string&)>& Submitted);
     bool clipboardExternal_ = false, clipboardImporting_ = false;
     quint64 clipboardGeneration_ = 0;
     std::stop_source clipboardImportStop_;

@@ -9,6 +9,7 @@
 #include "core/AppSettings.h"
 
 /// 고유 라이브러리
+#include "UniqueLibs/qtArchivePassword.hpp"
 #include "UniqueLibs/remote/ui/questions.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/scratchSession.hpp"
@@ -67,7 +68,17 @@ namespace hc::document
         // HC 안의 뷰어는 연결을 갖지 않는다. 읽을 때 HC 에 이 파일을 열어 달라고 한다.
         if (Server.peer_ && !(Doc->pipe_ = HostedPipe()).isEmpty()) return Doc;
         Server.client_ = SharedRemoteClient();
-        if (Server.peer_) return Doc;
+        if (Server.peer_) {
+            Server.password_ = plugins::PromptArchivePassword;
+            if (!passwords::ArchiveLocation) passwords::ArchiveLocation = [Directory](const QString &Place) {
+                const auto At = remote::Parse(Place);
+                QString Name;
+                for (const auto &PC : remote::peer::Computers(Directory))
+                    if (PC.id_ == Place.section('/', 2, 2)) Name = PC.name_;
+                return At ? remote::Display(*At, Name, {}, true) : Place;
+            };
+            return Doc;
+        }
         Doc->open_ = Server.client_->Submit({"open", Server.id_});
         auto Cancel = std::make_shared<std::stop_callback<std::function<void()>>>(Stop,
             [Client = Server.client_, Id = Doc->open_->id_] { Client->Cancel(Id); });

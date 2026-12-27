@@ -308,7 +308,7 @@ struct FixtureFs
             if (!offsets_.contains(Path)) return status(4);
             auto& Next = offsets_[Path];
             const auto Folder = Path.left(Path.lastIndexOf('#'));
-            if (Folder == "/photos" || Folder == "/cmp" || Folder == "/blocked" || Folder.startsWith("/srv/") || Folder == "/korean" || Folder == "/recheck") {
+            if (Folder == "/photos" || Folder.startsWith("/photos/") || Folder == "/cmp" || Folder == "/blocked" || Folder.startsWith("/srv/") || Folder == "/korean" || Folder == "/recheck") {
                 if (Next++) return status(1);
                 B Names;
                 quint32 Count = 0;

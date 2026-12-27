@@ -25,6 +25,8 @@ namespace hc::operations
         std::string source_, destination_;
         unsigned passwordAttempt_ = 1;
         std::shared_ptr<const storage::ProviderInteractionRequest> provider_;
+        // The password goes to another computer: the user gives it, no saved one is sent.
+        bool passwordLeaves_ = false;
     };
     struct InteractionAnswer
     {

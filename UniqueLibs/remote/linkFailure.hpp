@@ -128,16 +128,18 @@ namespace hc::remote::panel
         {
             S.kind_ = hc::ui::ErrorKind::Cancelled;
             S.title_ = QObject::tr("%1 목록 조회를 취소했습니다").arg(Name);
-            S.description_ = QObject::tr("폴더 목록 조회를 취소했습니다.");
-            S.hint_ = QObject::tr("다시 시도를 누르면 같은 폴더를 다시 조회합니다.");
+            const bool Password = File && Error.code_ == "archive-password-cancelled";
+            S.description_ = Password ? QObject::tr("비밀번호를 입력하지 않았습니다.") : QObject::tr("폴더 목록 조회를 취소했습니다.");
+            S.hint_ = Password ? QObject::tr("다시 시도를 누르면 비밀번호를 다시 묻습니다.") : QObject::tr("다시 시도를 누르면 같은 폴더를 다시 조회합니다.");
         }
-        else if (File && Error.code_ == "archive-password-required")
+        else if (File && (Error.code_ == "archive-password-required" || Error.code_ == "archive-password-attempts"))
         {
             S.kind_ = hc::ui::ErrorKind::AccessDenied;
             S.icon_ = hc::ui::ErrorScreenIcon::Locked;
             S.title_ = QObject::tr("%1 열 수 없습니다").arg(hc::ui::WithObject(Name));
-            S.description_ = QObject::tr("파일 이름까지 암호화한 압축 파일이라 목록을 볼 수 없습니다.");
-            S.hint_ = QObject::tr("압축 풀기를 실행하면 비밀번호를 묻습니다.");
+            S.description_ = Error.code_ == "archive-password-attempts" ? QObject::tr("비밀번호가 맞지 않습니다.")
+                                                                         : QObject::tr("파일 이름까지 암호화한 압축 파일이라 비밀번호가 있어야 목록을 볼 수 있습니다.");
+            S.hint_ = QObject::tr("다시 시도를 누르면 비밀번호를 묻습니다.");
         }
         else if (Error.category_ == ErrorCategory::AccessDenied)
         {

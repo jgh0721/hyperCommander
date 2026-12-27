@@ -79,17 +79,18 @@ public:
     explicit ExtractTask(ExtractRequest Request) : request_(std::move(Request)) {}
     JobStep Advance(JobStepContext Context) override {
         if (const auto Error = Context.operation_.Check({"archive-extract"})) return failed(*Error);
-        if (request_.saved_ && Context.operation_.interactionStart_) {
-            Context.operation_.interactionStart_ = [Lookup = request_.saved_, Ask = Context.operation_.interactionStart_](
+        if (!origins_.empty() && Context.operation_.interactionStart_) {
+            // The question names the archive the user chose, not the copy in a temporary folder.
+            Context.operation_.interactionStart_ = [Origins = origins_, Ask = Context.operation_.interactionStart_](
                 const ProviderInteractionRequest& Query, const OperationContext& C) {
-                if (Query.kind_ == ProviderInteractionKind::Password) {
-                    auto Candidate = Lookup(Query.subject_, Query.attempt_, C);
-                    if (Candidate.HasValue())
-                        return Ready<ProviderInteractionReply>(ProviderInteractionReply{true, std::move(Candidate.Value())});
-                }
-                return Ask(Query, C);
+                const auto Origin = Query.kind_ == ProviderInteractionKind::Password ? Origins.find(FileOperationPath(Query.subject_)) : Origins.end();
+                if (Origin == Origins.end()) return Ask(Query, C);
+                auto Named = Query;
+                Named.subject_ = Origin->second;
+                return Ask(Named, C);
             };
         }
+        AnswerArchivePasswords(Context.operation_, request_.saved_);
         if (request_.selection_) {
             const auto Count = request_.selection_->Count();
             if (selectionOffset_ < Count) {
@@ -336,6 +337,8 @@ private:
         }
         Context.operation_.writeCheckpoint_ = {};
         auto Step = inner_->Advance(Context);
+        // 받는 동안 쓰는 임시 폴더 대신 사용자가 고른 폴더를 보인다.
+        if (Step.progress_) Step.progress_->destination_ = Serialize(request_.destination_);
         if (Step.next_ == JobState::Failed || Step.next_ == JobState::Cancelled) return Step;
         const auto Incomplete = [](const auto& Item) { return Item.status_ != ItemOutcome::Status::Completed; };
         if ((Step.item_ && Incomplete(*Step.item_)) || std::ranges::any_of(Step.items_, Incomplete))
@@ -355,6 +358,7 @@ private:
                 Members.key() = Path;
                 request_.members_.insert(std::move(Members));
             }
+            origins_[FileOperationPath(Path)] = Input.entry_.locator_.root_;
             Input = {std::move(Local.Value()), Reader, {}};
         }
         received_ = true;
@@ -364,6 +368,7 @@ private:
     }
     std::unique_ptr<QTemporaryDir> stage_;
     bool received_ = false;
+    std::map<std::string, std::string> origins_;
     ExtractRequest request_;
     void addInputs(JobLanes& Lanes) const {
         Lanes.reads_ = inputs_->reads_; // The inner copy reads members of this same archive.
@@ -382,6 +387,17 @@ private:
     std::uint64_t selectionOffset_ = 0, bytesOffset_ = 0, currentBytes_ = 0;
     bool listed_ = false;
 };
+}
+void AnswerArchivePasswords(OperationContext& Context, const PasswordPrompt& Saved) {
+    if (!Saved || !Context.interactionStart_) return;
+    Context.interactionStart_ = [Saved, Ask = Context.interactionStart_](const ProviderInteractionRequest& Query, const OperationContext& C) {
+        if (Query.kind_ == ProviderInteractionKind::Password) {
+            auto Candidate = Saved(Query.subject_, Query.attempt_, C);
+            if (Candidate.HasValue())
+                return Ready<ProviderInteractionReply>(ProviderInteractionReply{true, std::move(Candidate.Value())});
+        }
+        return Ask(Query, C);
+    };
 }
 Result<PreparedJob> PrepareExtract(ExtractRequest Request, OperationContext Context) {
     if (!IsValidCopyPattern(Request.includePattern_) || !Request.writer_ || !Request.readers_ || (Request.archives_.empty() && !Request.selection_)
