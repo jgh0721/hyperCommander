@@ -46,7 +46,7 @@ using fm::style::Token;
 using Layout = hc::workspace::PanelLayout;
 
 namespace {
-constexpr int CardWidth = 274, CardHeight = 182, Gap = 16, LabelWidth = 128, RowHeight = 32, RowGap = 8, NameLimit = 60;
+constexpr int CardColumns = 3, CardWidth = 274, CardHeight = 182, Gap = 16, LabelWidth = 128, RowHeight = 32, RowGap = 8, NameLimit = 60;
 
 QList<PictureBox> Boxes(Layout::Preset Kind, const QStringList& Names)
 {
@@ -113,6 +113,8 @@ public:
         setMinimumWidth(CardWidth + 2);
     }
     Template Kind() const { return kind_; }
+    // 지금은 만들 수 없는 틀. 흐리게 보이지만 옮겨 가서 까닭을 읽을 수 있다.
+    void SetUsable(bool On) { usable_ = On; update(); }
 
 protected:
     void paintEvent(QPaintEvent*) override
@@ -134,11 +136,11 @@ protected:
         PaintMark(&Painter, mark_, QRectF(Left, Card.y() + 15, 16, 16), InkColor(Ink::Text, this), this);
         const auto Heavy = fm::style::pixelFont(font(), 15, QFont::DemiBold), Small = fm::style::pixelFont(font(), 12);
         Painter.setFont(Heavy);
-        Painter.setPen(InkColor(isEnabled() ? Ink::Text : Ink::Faint, this));
+        Painter.setPen(InkColor(usable_ ? Ink::Text : Ink::Faint, this));
         Painter.drawText(QRectF(Left + 24, Card.y() + 11, Width - 24, 24), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, QFontMetricsF(Heavy).elidedText(text(), Qt::ElideRight, Width - 24));
         PaintBoxes(&Painter, QRectF(Left, Card.y() + 45, Width, 92), boxes_, this);
         Painter.setFont(Small);
-        Painter.setPen(InkColor(isEnabled() ? Ink::Muted : Ink::Faint, this));
+        Painter.setPen(InkColor(usable_ ? Ink::Muted : Ink::Faint, this));
         Painter.drawText(QRectF(Left, Card.y() + 147, Width, 20), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, QFontMetricsF(Small).elidedText(detail_, Qt::ElideRight, Width));
         if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange)) {
             Painter.setBrush(Qt::NoBrush);
@@ -150,12 +152,27 @@ protected:
     {
         // 카드에서 Enter 는 고르고 바로 만들지 않고, 대화 상자의 주 단추로 넘긴다.
         if (Event->key() == Qt::Key_Return || Event->key() == Qt::Key_Enter) { Event->ignore(); return; }
-        QAbstractButton::keyPressEvent(Event);
+        // Qt 는 화면에서 가까운 카드를 찾아가 순서를 짐작하기 어렵다. 좌우는 보이는 차례로, 위아래는 한 줄씩 옮긴다(전환 화면과 같다).
+        const auto Cards = group()->buttons();
+        const int At = int(Cards.indexOf(this)), Last = int(Cards.size()) - 1;
+        int To = At;
+        switch (Event->key()) {
+        case Qt::Key_Left: To = qMax(0, At - 1); break;
+        case Qt::Key_Right: To = qMin(Last, At + 1); break;
+        case Qt::Key_Up: if (At >= CardColumns) To = At - CardColumns; break;
+        case Qt::Key_Down: if (At / CardColumns < Last / CardColumns) To = qMin(Last, At + CardColumns); break;
+        case Qt::Key_Home: To = 0; break;
+        case Qt::Key_End: To = Last; break;
+        default: QAbstractButton::keyPressEvent(Event); return;
+        }
+        Cards[To]->setChecked(true);
+        Cards[To]->setFocus(To < At ? Qt::BacktabFocusReason : Qt::TabFocusReason);
     }
 
 private:
     Template          kind_;
     Mark              mark_;
+    bool              usable_ = true;
     QString           detail_;
     QList<PictureBox> boxes_;
 };
@@ -175,16 +192,16 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
         auto* Card = new TemplateCard(Kind, Which, Title, Detail, Picture, Board);
         Card->setObjectName(QStringLiteral("hc.workspace.create.card.%1").arg(int(Kind)));
         const int At = int(cards_->buttons().size());
-        Cards->addWidget(Card, At / 3, At % 3);
+        Cards->addWidget(Card, At / CardColumns, At % CardColumns);
         cards_->addButton(Card, int(Kind));
         return Card;
     };
     const auto Home = tr("홈"), Shell = tr("셸");
     Add(Template::Files, Mark::Folder, tr("파일 관리"), tr("폴더 두 곳을 나란히"), Boxes(Layout::Preset::SideBySide, {Home, Home}));
     if (Options.gitAvailable_) Add(Template::Git, Mark::Branch, tr("Git 클라이언트"), tr("저장소의 이력과 변경을 넓게"), Boxes(Layout::Preset::One, {tr("Git")}));
-    // 셸은 저장한 연결에만 열 수 있다. 연결이 없으면 고를 수 없고 까닭을 적는다.
+    // 셸은 저장한 연결에만 열 수 있다. 연결이 없으면 고를 수는 있어도 만들 수 없고 까닭을 적는다.
     const bool Reachable = !Options.connections_.isEmpty();
-    Add(Template::Terminal, Mark::Terminal, tr("터미널 · SSH"), Reachable ? tr("셸 둘과 그 서버의 파일") : tr("저장한 연결이 없습니다"), Boxes(Layout::Preset::OneAndTwo, {Shell, Shell, tr("파일")}))->setEnabled(Reachable);
+    Add(Template::Terminal, Mark::Terminal, tr("터미널 · SSH"), Reachable ? tr("셸 둘과 그 서버의 파일") : tr("저장한 연결이 없습니다"), Boxes(Layout::Preset::OneAndTwo, {Shell, Shell, tr("파일")}))->SetUsable(Reachable);
     Add(Template::Document, Mark::Document, tr("문서 편집"), tr("폴더 옆에서 바로 편집"), Boxes(Layout::Preset::NarrowWide, {tr("폴더"), tr("편집기")}));
     Add(Template::Empty, Mark::Workspace, tr("빈 워크스페이스"), tr("패널 하나, 홈 폴더 하나"), Boxes(Layout::Preset::One, {Home}));
     if (Options.current_) {
@@ -192,7 +209,7 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
         PictureBox Whole{"0", {0, 0, 1, 1}, {tr("패널 %1 · 탭 %2").arg(Now.panels_.size()).arg(Now.TabCount())}, PictureBox::Look::Empty};
         Add(Template::Duplicate, Mark::Copies, tr("지금 것 복제"), tr("%1의 배치와 폴더 탭").arg(Now.name_), {Whole});
     }
-    for (int Column = 0; Column < 3; ++Column) Cards->setColumnStretch(Column, 1);
+    for (int Column = 0; Column < CardColumns; ++Column) Cards->setColumnStretch(Column, 1);
     Body->addWidget(Board);
     Body->addSpacing(24 - 1);
 
@@ -215,6 +232,8 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
     connection_->setMinimumHeight(RowHeight);
     connection_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     for (const auto& Choice : Options.connections_) connection_->addItem(WorkspaceIcon(Choice.icon_.isEmpty() ? "server" : Choice.icon_, connection_), Choice.title_, Choice.id_);
+    if (!Reachable) connection_->setPlaceholderText(tr("저장한 연결이 없습니다"));
+    connection_->setEnabled(Reachable);
     with_ = new QCheckBox(tr("저장소 폴더의 파일 목록(&F)"));
     with_->setObjectName("hc.workspace.create.withFiles");
     with_->setChecked(true);
@@ -253,6 +272,11 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
     accept_->setDefault(true);
     Footer->addWidget(Cancel);
     Footer->addWidget(accept_);
+    // 카드 묶음은 Tab 이 한 번만 머문다. 끝에서는 만들기가 먼저, 취소가 나중이다.
+    QWidget* Before = nullptr;
+    const auto Follow = [&](QWidget* Next) { if (Before) setTabOrder(Before, Next); Before = Next; };
+    for (auto* Card : cards_->buttons()) Follow(Card);
+    for (QWidget* Next : std::initializer_list<QWidget*>{name_, icon_, folder_, recent_, Browse, connection_, with_, accept_, Cancel}) Follow(Next);
 
     connect(cards_, &QButtonGroup::idToggled, this, [this](int Id, bool On) { if (On) fill(Template(Id)); });
     connect(name_, &QLineEdit::textEdited, this, [this] { named_ = true; check(); });
@@ -270,13 +294,15 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
     setFixedWidth(886);
     adjustSize();
     setFixedSize(size());
-    name_->setFocus();
-    name_->selectAll();
 }
 
 void CWorkspaceCreateDialog::Choose(Template Kind)
 {
-    if (auto* Card = cards_->button(int(Kind)); Card && Card->isEnabled()) Card->setChecked(true);
+    auto* Card = cards_->button(int(Kind));
+    if (!Card) return;
+    Card->setChecked(true);
+    // 열자마자 화살표로 틀을 바꿀 수 있게 고른 카드에서 시작한다.
+    if (!isVisible()) Card->setFocus(Qt::TabFocusReason);
 }
 
 void CWorkspaceCreateDialog::fill(Template Kind)
@@ -330,7 +356,8 @@ void CWorkspaceCreateDialog::follow()
 void CWorkspaceCreateDialog::check()
 {
     const bool Folder = folderRow_->isVisibleTo(this) && folder_->text().trimmed().isEmpty();
-    accept_->setEnabled(!name_->text().trimmed().isEmpty() && !Folder);
+    const bool Unreachable = kind_ == Template::Terminal && options_.connections_.isEmpty();
+    accept_->setEnabled(!name_->text().trimmed().isEmpty() && !Folder && !Unreachable);
 }
 
 void CWorkspaceCreateDialog::recent()

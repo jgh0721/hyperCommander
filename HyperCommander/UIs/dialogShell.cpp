@@ -23,6 +23,7 @@
 #include <fmwidgets/DialogWidgets.h>
 #include <QHBoxLayout>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>

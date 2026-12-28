@@ -37,6 +37,7 @@
 #include <QStyledItemDelegate>
 #include <QTimer>
 #include <QUuid>
+#include <QtMath>
 
 #include <ranges>
 #include <utility>
@@ -209,10 +210,13 @@ public:
         update();
     }
     void SetOpen(bool On) { open_ = On; update(); }
+    // 가장 긴 이름에 맞춘 늘 같은 너비. 고른 워크스페이스에 따라 옆 단추와 페이지 너비가 움직이지 않는다.
     QSize sizeHint() const override
     {
         const QFontMetricsF Metrics(fm::style::pixelFont(font(), 15));
-        return {qRound(34 + 24 + 8 + Metrics.horizontalAdvance(title_) + 8 + 16), qMax(RowTall, qRound(Metrics.height()) + 12)};
+        qreal Widest = Metrics.horizontalAdvance(CWorkspaceSettingsPage::tr("직접 나눔"));
+        for (const auto Kind : Presets) Widest = qMax(Widest, Metrics.horizontalAdvance(PresetTitle(Kind)));
+        return {qCeil(34 + 24 + 8 + Widest + 8 + 16), qMax(RowTall, qRound(Metrics.height()) + 12)};
     }
 
 protected:

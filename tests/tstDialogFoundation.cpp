@@ -240,6 +240,10 @@ private slots:
         QCOMPARE(NextTab(Dialog.CancelButton()), static_cast<QWidget*>(Dialog.AcceptButton()));
         QCOMPARE(Dialog.focusWidget(), static_cast<QWidget*>(Edit));
         QVERIFY(Dialog.AcceptButton()->isDefault());
+        // 한 바퀴 도는 동안 제목 줄의 최소화 · 닫기에는 머물지 않는다.
+        auto* Close = Dialog.findChild<QToolButton*>("hc.dialog.close"); QVERIFY(Close && Close->isVisible());
+        for (QWidget* Stop = NextTab(Edit); Stop != Edit; Stop = NextTab(Stop))
+            QVERIFY(Stop != Close && Stop->objectName() != "hc.dialog.minimize");
     }
     void dialogLettersPreserveInputAndValidation()
     {
@@ -320,6 +324,28 @@ private slots:
             Box.button(QMessageBox::Retry)->click();
             QCOMPARE(Box.clickedButton(), Box.button(QMessageBox::Retry));
         }
+    }
+
+    void framedPromptsKeepInitialFocus()
+    {
+        // Windows 는 창을 보이면서 바로 활성화한다. 그때 아직 보이지 않는 위젯은 포커스를 받지 못하고 다시 받을 기회도 없으므로,
+        // 이벤트를 돌리기 전에 이미 기본 단추와 입력 칸이 보여야 한다.
+        hc::ui::MessageDialog Box(QMessageBox::Warning, "Open folder", "response", QMessageBox::Retry | QMessageBox::Cancel);
+        Box.setDefaultButton(QMessageBox::Retry);
+        Box.show();
+        QVERIFY(Box.button(QMessageBox::Retry)->isVisible());
+        QApplication::setActiveWindow(&Box);
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Box.button(QMessageBox::Retry)));
+        Box.close();
+        hc::ui::InputDialog Input;
+        Input.setWindowTitle("Name"); Input.setLabelText("Name"); Input.setTextValue("value");
+        Input.show();
+        auto* Edit = Input.findChild<QLineEdit*>(); QVERIFY(Edit && Edit->isVisible());
+        QApplication::setActiveWindow(&Input);
+        QCOMPARE(QApplication::focusWidget(), static_cast<QWidget*>(Edit));
+        QCOMPARE(Edit->selectedText(), QString("value"));
+        QVERIFY(Input.findChild<QWidget*>("hc.dialog.header"));
+        QCOMPARE(Input.objectName(), QString("hc.inputDialog"));
     }
 
     void standardMessageLetters()

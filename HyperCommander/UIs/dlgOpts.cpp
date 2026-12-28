@@ -329,7 +329,11 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     initializeDesignPages(Backend);
     // 숨은 페이지의 최소 크기가 화면을 넘어도 현재 페이지와 탐색 목록 안에서 스크롤한다.
     // 테마 등 가로 분할 페이지의 기존 최소 폭은 화면이 허용하는 범위에서 유지한다.
-    const int MinimumWidth = minimumSizeHint().width();
+    // 스크롤 영역 안의 워크스페이스 페이지는 최소 폭에 잡히지 않으므로 두 열이 잘리지 않을 폭을 따로 넣는다.
+    const auto PageMargins = findChild<QWidget*>("hc.settings.workspaces")->layout()->contentsMargins();
+    const int WorkspaceWidth = PageMargins.left() + workspaceSettings_->minimumSizeHint().width()
+        + style()->pixelMetric(QStyle::PM_ScrollBarExtent, nullptr, this) + PageMargins.right();
+    const int MinimumWidth = minimumSizeHint().width() + qMax(0, WorkspaceWidth - ui.stkOpts->minimumSizeHint().width());
     ui.stkOpts->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     setMinimumWidth(qMin(MinimumWidth, screen()->availableGeometry().width() - 24));
     ui.lstOptCate->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);

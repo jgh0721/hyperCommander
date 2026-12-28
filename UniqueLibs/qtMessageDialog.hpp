@@ -29,8 +29,10 @@ inline void MarkPrimary( QDialogButtonBox* Box, QPushButton* Default )
 /// QMessageBox in the product dialog frame (board Prop-*): a header band with a tone glyph and the title,
 /// the message in the body and a footer band with the buttons, the default (or accept) button Primary.
 /// It stays a QMessageBox, so callers keep its API and tests keep finding it with qobject_cast<QMessageBox*>.
-/// The frame is applied on the first show, after the caller has set text, buttons and details; QMessageBox
-/// then sizes itself from that layout. The static functions mirror QMessageBox's.
+/// The frame is applied just before the first show, after the caller has set text, buttons and details; QMessageBox
+/// then sizes itself from that layout. It must be in place before the show event: widgets that get a new parent
+/// while the window is being shown become visible only later, and Windows has already activated the window by then,
+/// so Qt finds no visible default button and leaves the application without a focus widget. The static functions mirror QMessageBox's.
 class MessageDialog final : public QMessageBox
 {
 public:
@@ -79,14 +81,16 @@ public:
     void setVisible( bool Visible ) override
     {
         // The header band becomes the title bar, so the window is created without the Windows frame.
-        if( Visible && !framed_ && !testAttribute( Qt::WA_WState_Created ) ) setWindowFlag( Qt::FramelessWindowHint );
+        if( Visible && !framed_ ) {
+            if( !testAttribute( Qt::WA_WState_Created ) ) setWindowFlag( Qt::FramelessWindowHint );
+            frame();
+        }
         QMessageBox::setVisible( Visible );
     }
 
 protected:
     void showEvent( QShowEvent* Event ) override
     {
-        if( !framed_ ) frame();
         QMessageBox::showEvent( Event );     // may add the automatic OK button, then sizes from the framed layout
         fitFrame();
         detail::MarkPrimary( findChild< QDialogButtonBox* >(), defaultButton() );
@@ -244,22 +248,17 @@ public:
 
     void setVisible( bool Visible ) override
     {
-        if( Visible && !framed_ && !testAttribute( Qt::WA_WState_Created ) ) setWindowFlag( Qt::FramelessWindowHint );
-        QInputDialog::setVisible( Visible );
-    }
-
-protected:
-    void showEvent( QShowEvent* Event ) override
-    {
-        // QInputDialog builds its layout in setVisible, before this event.
-        if( !framed_ ) {
+        if( Visible && !framed_ ) {
             framed_ = true;
+            if( !testAttribute( Qt::WA_WState_Created ) ) setWindowFlag( Qt::FramelessWindowHint );
+            // QInputDialog builds its layout on demand; ask for it here so the frame is in place before the show event (see MessageDialog).
+            (void)QInputDialog::sizeHint();
             if( objectName().isEmpty() ) setObjectName( QStringLiteral( "hc.inputDialog" ) );
             auto* Buttons = findChild< QDialogButtonBox* >();
             ApplyDialogFrame( this, Buttons, { windowTitle(), {}, fm::ui::glyph::Rename } );
             detail::MarkPrimary( Buttons, nullptr );
         }
-        QInputDialog::showEvent( Event );
+        QInputDialog::setVisible( Visible );
     }
 
 private:

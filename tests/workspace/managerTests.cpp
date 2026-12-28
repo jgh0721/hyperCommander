@@ -1023,14 +1023,18 @@ private slots:
             QVERIFY(!Dialog.findChild<QWidget*>("hc.workspace.create.card.5"));
         }
         {
-            // 셸을 열 연결이 없으면 터미널 틀은 고를 수 없다.
+            // 셸을 열 연결이 없으면 터미널 틀은 고를 수 있어도 만들 수 없다.
             auto None = Options;
             None.connections_.clear();
             CWorkspaceCreateDialog Dialog(None);
-            const auto* Card = Dialog.findChild<QAbstractButton*>("hc.workspace.create.card.2");
-            QVERIFY(Card && !Card->isEnabled());
+            auto* Accept = Dialog.findChild<QPushButton*>("hc.workspace.create.accept");
+            QVERIFY(Accept->isEnabled());
             Dialog.Choose(Template::Terminal);
-            QCOMPARE(Dialog.Result().kind_, Template::Files);
+            QCOMPARE(Dialog.Result().kind_, Template::Terminal);
+            QVERIFY(!Accept->isEnabled());
+            QVERIFY(!Dialog.findChild<QComboBox*>("hc.workspace.create.connection")->isEnabled());
+            Dialog.Choose(Template::Document);
+            QVERIFY(Accept->isEnabled());
         }
         Options.gitAvailable_ = true;
         Options.recentRepositories_ = {"C:/Projects/PhotoNote", "D:/Work/tool"};
@@ -1071,6 +1075,64 @@ private slots:
         QCOMPARE(Dialog.size(), Size);
         QTest::mouseClick(Accept, Qt::LeftButton);
         QCOMPARE(Dialog.result(), int(QDialog::Accepted));
+    }
+
+    void createKeys()
+    {
+        // 저장한 연결이 없어 터미널을 만들 수 없는 PC. 그래도 모든 카드를 보이는 차례로 지난다.
+        CreateOptions Options;
+        Options.gitAvailable_ = true;
+        Options.nextNumber_ = 2;
+        Options.homeFolder_ = "C:/Users/DevTester";
+        Options.usedNames_ = {"파일 관리"};
+        Options.recentFolders_ = {"C:/Projects"};
+        Options.recentRepositories_ = {"C:/Projects/PhotoNote"};
+        Options.current_ = FiveEntries()[0];
+        CWorkspaceCreateDialog Dialog(Options);
+        Dialog.show();
+        QVERIFY(QTest::qWaitForWindowActive(&Dialog));
+        const auto Card = [&] { return Dialog.focusWidget() ? Dialog.focusWidget()->objectName().section("card.", 1) : QString(); };
+        const auto Press = [&](int Key) {
+            QTest::keyClick(Dialog.focusWidget(), Qt::Key(Key));
+            // 포커스와 고른 틀은 늘 같은 카드다.
+            return Card() == QString::number(int(Dialog.Result().kind_)) ? Card() : QStringLiteral("어긋남");
+        };
+        QCOMPARE(Card(), "0");                          // 열자마자 고른 카드에 있다
+        for (const auto* Next : {"1", "2", "3", "4", "5", "5"}) QCOMPARE(Press(Qt::Key_Right), Next);
+        for (const auto* Next : {"4", "3", "2", "1", "0", "0"}) QCOMPARE(Press(Qt::Key_Left), Next);
+        QCOMPARE(Press(Qt::Key_Up), "0");
+        QCOMPARE(Press(Qt::Key_Down), "3");
+        QCOMPARE(Press(Qt::Key_Down), "3");
+        QCOMPARE(Press(Qt::Key_End), "5");
+        QCOMPARE(Press(Qt::Key_Up), "2");
+        QCOMPARE(Press(Qt::Key_Home), "0");
+        // Tab 은 카드 묶음에 한 번만 머물고, 만들고 열기 · 취소 다음에 카드로 돌아온다. 제목 줄 단추에는 가지 않는다.
+        const auto Stops = [&](int Key) {
+            QStringList Names;
+            auto* From = Dialog.focusWidget();
+            for (int At = 0; At < 20; ++At) {
+                QTest::keyClick(Dialog.focusWidget(), Qt::Key(Key), Key == Qt::Key_Backtab ? Qt::ShiftModifier : Qt::NoModifier);
+                auto* Now = Dialog.focusWidget();
+                if (Now == From) break;
+                const auto* Button = qobject_cast<QPushButton*>(Now);
+                Names.append(Now->objectName().isEmpty() && Button ? Button->text() : Now->objectName().section('.', -1));
+            }
+            return Names;
+        };
+        const QStringList Forward{"name", "icon", "folder", "recent", "browse", "accept", "취소(&C)"};
+        QCOMPARE(Stops(Qt::Key_Tab), Forward);
+        QCOMPARE(Stops(Qt::Key_Backtab), QStringList(Forward.rbegin(), Forward.rend()));
+        QCOMPARE(Press(Qt::Key_Right), "1");
+        QCOMPARE(Stops(Qt::Key_Tab), (QStringList{"name", "icon", "folder", "recent", "browse", "withFiles", "accept", "취소(&C)"}));
+        // 만들 수 없는 틀에서는 Enter 를 눌러도 아무 일이 없고, 다른 틀에서는 바로 만든다.
+        QCOMPARE(Press(Qt::Key_Right), "2");
+        QVERIFY(Shoot(Dialog.grab().toImage(), "create-unreachable", false));
+        QTest::keyClick(Dialog.focusWidget(), Qt::Key_Return);
+        QVERIFY(Dialog.isVisible());
+        QCOMPARE(Press(Qt::Key_Right), "3");
+        QTest::keyClick(Dialog.focusWidget(), Qt::Key_Return);
+        QCOMPARE(Dialog.result(), int(QDialog::Accepted));
+        QCOMPARE(Dialog.Result().kind_, Template::Document);
     }
 
     void renameDialog()
@@ -1407,6 +1469,36 @@ private slots:
         QVERIFY(Shoot(Page.grab().toImage(), "settings-many", false));
         QVERIFY(Page.findChild<QListWidget*>("hc.settings.workspace.list")->height() <= 6 * 40);
         QCOMPARE(Page.findChild<QListWidget*>("hc.settings.workspace.list")->currentRow(), 31);
+    }
+
+    void settingsKeepsWidth()
+    {
+        // 고른 워크스페이스의 배치 이름과 패널 수가 달라도 페이지 너비와 단추 자리가 그대로다.
+        CWorkspaceSettingsPage Page;
+        Page.SetWorkspaces(Setups(), "ws1");
+        Page.show();
+        const int Width = Page.minimumSizeHint().width();
+        Page.resize(Width, 700);
+        auto* List = Page.findChild<QListWidget*>("hc.settings.workspace.list");
+        const auto Edges = [&](const char* Name) {
+            auto* Button = Page.findChild<QWidget*>(Name);
+            return QRect(Button->mapTo(&Page, QPoint()), Button->size());
+        };
+        const char* Names[] = {"hc.settings.workspace.name", "hc.settings.workspace.icon", "hc.settings.workspace.layout", "hc.settings.workspace.splitRight",
+            "hc.settings.workspace.splitDown", "hc.settings.workspace.renamePanel", "hc.settings.workspace.open", "hc.settings.workspace.lastTab"};
+        QCoreApplication::processEvents();
+        QMap<QString, QRect> First;
+        for (const auto* Name : Names) First[Name] = Edges(Name);
+        for (int Row = 0; Row < List->count(); ++Row) {
+            List->setCurrentRow(Row);
+            QCoreApplication::processEvents();
+            QCOMPARE(Page.minimumSizeHint().width(), Width);
+            for (const auto* Name : Names) {
+                const auto Now = Edges(Name);
+                QVERIFY2(Now.left() == First[Name].left() && Now.width() == First[Name].width() && Now.right() < Page.width(), Name);
+            }
+        }
+        QVERIFY(Shoot(Page.grab().toImage(), "settings-narrow", false));
     }
 
     void settingsDrag()

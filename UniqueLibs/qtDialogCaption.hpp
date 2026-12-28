@@ -93,7 +93,8 @@ private:
         setObjectName( QStringLiteral( "hc.dialog.caption" ) );
         const auto Add = [ Dialog ]( const char* Name, const QString& Text ) {
             auto* Button = new QToolButton( Dialog ); Button->setObjectName( QString::fromLatin1( Name ) );
-            Button->setAccessibleName( Text ); Button->setToolTip( Text ); Button->setFocusPolicy( Qt::TabFocus );
+            // 마우스로만 쓴다. 키보드로는 취소 단추 · Esc 와 시스템 메뉴(Alt+Space)가 같은 일을 하므로 Tab 이 머물지 않는다.
+            Button->setAccessibleName( Text ); Button->setToolTip( Text ); Button->setFocusPolicy( Qt::NoFocus );
             Button->setAutoRaise( true ); Button->setFixedSize( kButtonWidth, kButtonHeight ); Button->setIconSize( QSize( 10, 10 ) );
             return Button;
         };
