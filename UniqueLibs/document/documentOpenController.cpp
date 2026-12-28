@@ -370,7 +370,7 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
         auto Shared = std::make_shared<PreparedOpen>(std::move(Prepared));
         const auto StartsLeft = std::make_shared<qsizetype>(Target.descriptor_.delivery_ == FileDelivery::OnePerProcess ? Shared->paths_.size() : 1);
         const auto StartFailed = std::make_shared<bool>(false);
-        const auto Start = [this, Shared, Target, Token, StartsLeft, StartFailed, NonNative](const QStringList& Files) {
+        const auto Start = [this, Shared, Target, Token, StartsLeft, StartFailed, NonNative](const QStringList& Files, const QString& Name = {}) {
             auto* Process = new QProcess(this); const bool Leased = !Shared->leases_.empty(); Process->setProperty("hc.nativeDocument", !Leased); if (Leased) ++leasedProcesses_;
             const auto Released = std::make_shared<bool>(false);
             const auto Release = [this, Process, Shared, Leased, Released] {
@@ -380,12 +380,12 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
             connect(Process, &QProcess::finished, this, [Release](int, QProcess::ExitStatus) { Release(); });
             connect(Process, &QProcess::started, this, [this, Token, StartsLeft, StartFailed] { if (--*StartsLeft == 0 && !*StartFailed) report(Token, "started"); });
             auto Args = Arguments(Target.arguments_, Files);
-            if (Target.rhwpEditor_ && NonNative) { Args.replaceInStrings("--rhwp-edit", "--rhwp-edit-copy"); Args.replaceInStrings("--office-edit", "--office-edit-copy"); }
+            if (Target.rhwpEditor_ && NonNative) { Args.replaceInStrings("--rhwp-edit", "--rhwp-edit-copy"); Args.replaceInStrings("--office-edit", "--office-edit-copy"); Args.prepend("--document-name=" + Name); }
             if (Target.productEditor_) Args = ProductEditorPrefix(Files) + Args;
             Process->start(Target.executable_, Args);
         };
         if (Target.descriptor_.delivery_ == FileDelivery::OnePerProcess) {
-            for (qsizetype I = 0; I < Shared->paths_.size(); ++I) Start({Shared->paths_[I]});
+            for (qsizetype I = 0; I < Shared->paths_.size(); ++I) Start({Shared->paths_[I]}, QString::fromStdString(Names.at(std::size_t(I))));
         } else Start(Shared->paths_);
     });
     Watcher->setFuture(QtConcurrent::run([Request, Plugin, Stop, Direct] {

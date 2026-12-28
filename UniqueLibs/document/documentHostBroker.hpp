@@ -57,6 +57,7 @@ namespace hc::document
             QString path_;
             bool original_ = false;
             std::shared_ptr<storage::IMaterializedFileLease> lease_;
+            QString name_; // 사본의 원래 이름. 임시 폴더의 파일은 이름이 다르다.
         };
         std::optional<EditorInput> ResolveEditorInput(const QString& SourceToken) const;
     private:

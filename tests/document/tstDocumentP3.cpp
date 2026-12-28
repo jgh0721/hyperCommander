@@ -25,6 +25,7 @@
 #include <QUuid>
 #include "UniqueLibs/document/hwpOpenWindow.hpp"
 #include "text/QTextView.h"
+#include "core/AppSettings.h"
 #include "text/ITextEditorBackend.h"
 #include "text/FindReplaceWidget.h"
 #include <QStackedLayout>
@@ -1103,6 +1104,106 @@ void viewerSessionProtocolFallback()
     }
 }
 
+void providerCopySaveDialog_data()
+{
+    QTest::addColumn<bool>("Reused");
+    QTest::newRow("first") << false; QTest::newRow("next") << true;
+}
+// 커밋 폴더 · 압축 파일처럼 원본에 쓸 수 없는 문서: 실제 뷰어 프로세스의 저장 창이 마지막 저장 폴더와 원래 이름으로 열린다.
+void providerCopySaveDialog()
+{
+    QFETCH(bool, Reused);
+    QTemporaryDir Root; const auto Saved = Root.filePath("saved"); QVERIFY(QDir().mkpath(Saved));
+    const auto Restore = qScopeGuard([] { AppSettings Values; Values.remove("common/lastSaveFolder"); });
+    { AppSettings Values; Values.setValue("common/lastSaveFolder", Saved); }
+    const auto Path = Root.filePath("blob.txt"), First = Root.filePath("first.txt"); QVERIFY(Put(Path, "commit") && Put(First, "first"));
+    auto Input = Content(Path); QVERIFY(Input);
+    Input->entry_.locator_ = {LocatorKind::Plugin, "git://0123456789abcdef/commit/0123456789abcdef0123456789abcdef01234567/blob"};
+    Input->entry_.name_ = QStringLiteral("보고서: 1?.txt").toStdString();
+    QWidget Main; Main.resize(900, 600); Main.show();
+    QtPluginViewerController Controller(&Main, [&] { return MakeNativeMaterializer(Root.path().toStdString()); });
+    QtPluginViewerSurface Surface(&Controller, &Main); Surface.resize(Main.size()); Surface.show();
+    const auto Finish = qScopeGuard([&] { Surface.Close(); Controller.CloseAll(); Wait([&] { return Controller.IsIdle(); }); });
+    const auto Active = [&] { const auto State = Surface.Details().documentState_; return Doc(State, State["activeDocumentId"].toString()); };
+    const auto Settled = [&](const QString& Name) {
+        return Wait([&] { return Surface.Snapshot().error_ || (Surface.IsReady() && Active()["displayName"].toString() == Name && Active()["lifecycle"] == "ready"); }, 30000) && !Surface.Snapshot().error_;
+    };
+    const auto Name = QString::fromStdString(Input->entry_.name_);
+    Surface.Open(Options(), Reused ? Content(First) : Input);
+    if (Reused) { QVERIFY(Settled("first.txt")); QVERIFY(Surface.OpenPrepared({{Input, {}}})); }
+    QVERIFY2(Settled(Name), QJsonDocument(Surface.Details().documentState_).toJson().constData());
+    const auto Id = Active()["documentId"].toString();
+    const auto Send = [&](QJsonObject Request) {
+        Request["documentId"] = Id; const auto Queued = Surface.SendDocument(Request);
+        return Queued.HasValue() && Wait([&] { return Surface.Details().commandSequence_ >= Queued.Value(); }) && !Surface.Details().commandError_;
+    };
+    QVERIFY(Send({{"action", "replaceText"}, {"text", "edited"}}));
+    QVERIFY(Send({{"action", "chooseSaveAs"}}));
+    struct Search { DWORD pid_; HWND dialog_ = nullptr; QStringList edits_; } Found{DWORD(Surface.Details().host_.processId_)};
+    const auto Expected = QStringLiteral("보고서_ 1_.txt");
+    const bool Shown = Wait([&] {
+        Found.dialog_ = nullptr; Found.edits_.clear();
+        EnumWindows([](HWND Window, LPARAM Param) -> BOOL {
+            auto& Value = *reinterpret_cast<Search*>(Param); DWORD Owner = 0; GetWindowThreadProcessId(Window, &Owner);
+            wchar_t Class[32]{}; GetClassNameW(Window, Class, 32);
+            if (Owner != Value.pid_ || !IsWindowVisible(Window) || wcscmp(Class, L"#32770")) return TRUE;
+            Value.dialog_ = Window; return FALSE;
+        }, reinterpret_cast<LPARAM>(&Found));
+        if (Found.dialog_) EnumChildWindows(Found.dialog_, [](HWND Window, LPARAM Param) -> BOOL {
+            wchar_t Class[32]{}, Text[512]{}; GetClassNameW(Window, Class, 32); DWORD_PTR Size = 0;
+            if (!wcscmp(Class, L"Edit") && SendMessageTimeoutW(Window, WM_GETTEXT, 512, reinterpret_cast<LPARAM>(Text), SMTO_ABORTIFHUNG, 1000, &Size))
+                reinterpret_cast<Search*>(Param)->edits_ << QString::fromWCharArray(Text);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&Found));
+        return Found.edits_.contains(Expected);
+    });
+    qInfo() << "Save dialog" << bool(Found.dialog_) << Found.edits_;
+    if (Found.dialog_) { QTest::qWait(500); PostMessageW(Found.dialog_, WM_COMMAND, Shown ? IDOK : IDCANCEL, 0); }
+    QVERIFY(Shown);
+    QVERIFY(Wait([&] { return Read(QDir(Saved).filePath(Expected)).endsWith("edited"); }));
+    QVERIFY(Wait([&] { return !Active()["dirty"].toBool() && Active()["displayName"].toString() == Expected; }));
+    QCOMPARE(Read(Path), QByteArray("commit"));
+}
+void providerCopyEditorName_data()
+{
+    QTest::addColumn<QStringList>("Options"); QTest::addColumn<QString>("Suffix");
+    QTest::newRow("text") << QStringList{"--document-copy"} << QString("txt");
+    QTest::newRow("epub") << QStringList{"--epub-edit", "--document-copy"} << QString("epub");
+    QTest::newRow("hwpx") << QStringList{"--rhwp-edit-copy"} << QString("hwpx");
+}
+// 편집기에 넘긴 사본: 창이 임시 폴더의 파일 이름이 아니라 원래 이름을 보인다. '--'로 시작하는 이름은 옵션으로 읽지 않는다.
+void providerCopyEditorName()
+{
+    QFETCH(QStringList, Options); QFETCH(QString, Suffix);
+    const auto Program = QCoreApplication::applicationDirPath() + "/HyperEditor.exe";
+    if (!QFileInfo::exists(Program)) QSKIP("HyperEditor.exe is required");
+    QTemporaryDir Root; const auto Path = Root.filePath("content." + Suffix);
+    QByteArray Bytes = "copy";
+    if (Suffix == "epub") {
+        epub::NewBook Book; Book.title_ = "Copy"; Book.language_ = "ko"; Book.chapterTitle_ = "1";
+        Bytes = epub::CreateBook(Book).bytes_;
+    }
+    QVERIFY(Put(Path, Bytes));
+    const auto Name = QStringLiteral("--config-dir=보고서.") + Suffix;
+    QProcess Editor;
+    Editor.start(Program, QStringList{"--config-dir", Root.filePath("config")} + Options + QStringList{"--document-name=" + Name, "--", Path});
+    QVERIFY(Editor.waitForStarted(10000));
+    const auto Stop = qScopeGuard([&] { Editor.kill(); Editor.waitForFinished(5000); });
+    struct Search { DWORD pid_; QStringList titles_; } Found{DWORD(Editor.processId())};
+    const bool Shown = Wait([&] {
+        Found.titles_.clear();
+        EnumWindows([](HWND Window, LPARAM Param) -> BOOL {
+            auto& Value = *reinterpret_cast<Search*>(Param); DWORD Owner = 0; GetWindowThreadProcessId(Window, &Owner);
+            wchar_t Title[512]{};
+            if (Owner == Value.pid_ && IsWindowVisible(Window) && GetWindowTextW(Window, Title, 512)) Value.titles_ << QString::fromWCharArray(Title);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&Found));
+        return Found.titles_.join('\n').contains(Name) || Editor.state() != QProcess::Running;
+    }, 30000);
+    qInfo() << "Editor titles" << Found.titles_ << Editor.state();
+    QVERIFY(Shown && Editor.state() == QProcess::Running);
+    QVERIFY(!Found.titles_.join('\n').contains("content." + Suffix));
+}
 void viewerNetworkSession()
 {
     const auto Share = QDir::fromNativeSeparators(qEnvironmentVariable("HC_TEST_VIEWER_SHARE"));

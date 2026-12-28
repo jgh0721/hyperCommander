@@ -4,6 +4,7 @@
 #include <QtEndian>
 #include <QAction>
 #include <QBuffer>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QMessageBox>
 #include <QLabel>
@@ -15,6 +16,7 @@
 #include <QSpinBox>
 #include <type_traits>
 #include <QFile>
+#include <QFileDialog>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -158,6 +160,76 @@ private slots:
         QCOMPARE(Name(Widget, Next), QObject::tr("새 문서 %1").arg(1));
         QCOMPARE(QDir::cleanPath(hc::settings::UnifiedConfig::Value(QJsonDocument::fromJson(Bytes(hc::settings::UnifiedConfig::FileName(Settings.root_.path()))).object()["documentViews"].toObject(),
             {"common", "lastSaveFolder"}).toString()), QDir::cleanPath(Settings.root_.path()));
+    }
+    void copySaveAsStartsInLastFolder_data()
+    {
+        QTest::addColumn<QString>("Route");
+        // bound: F3의 첫 문서, opened: 이어서 연 문서, editor: HyperEditor --document-copy, original: 로컬 원본
+        for (const auto* Route : {"bound", "opened", "editor", "original"}) QTest::newRow(Route) << QString(Route);
+    }
+    void copySaveAsStartsInLastFolder()
+    {
+        QFETCH(QString, Route);
+        const bool Copy = Route != "original";
+        const bool NativeDisabled = QCoreApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+        const auto Restore = qScopeGuard([NativeDisabled] { QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs, NativeDisabled); });
+        Profile Settings;
+        const auto Saved = Settings.Path("saved"), Lease = Settings.Path("lease"), Path = Lease + "/content.txt";
+        QVERIFY(QDir().mkpath(Saved) && QDir().mkpath(Lease) && Put(Path, "base"));
+        { AppSettings Values; Values.setValue("common/lastSaveFolder", Saved); }
+        // Git에는 이 PC에서 쓸 수 없는 이름도 있다.
+        const auto Original = QStringLiteral("보고서: 1?.txt");
+        DocumentWorkspaceWidget Widget(Settings.Path("recovery"), Route != "editor"); Widget.show();
+        const QJsonObject Prefix{{"temporary", Copy}};
+        QString Id;
+        if (Route == "editor") {
+            Id = Widget.Handle({{"action", "open"}, {"path", Path}, {"copyOnly", true}, {"displayName", Original}})["documentId"].toString();
+        } else {
+            if (Route != "opened") {
+                Id = Widget.Handle({{"action", "openHost"}, {"path", Path}, {"readPrefix", Prefix}})["documentId"].toString();
+                QTRY_VERIFY(Ready(Widget, Id));
+            }
+            int Sequence = 0;
+            const auto Send = [&](const QString& Type, const QJsonObject& Payload) {
+                const auto State = Widget.Snapshot();
+                return Widget.HandleMessage({{"protocolVersion", State["protocolVersion"]}, {"requestId", QString::number(++Sequence)},
+                    {"workspaceId", State["workspaceId"]}, {"messageType", Type}, {"payload", Payload},
+                    {"payloadLength", QJsonDocument(Payload).toJson(QJsonDocument::Compact).size()}});
+            };
+            QCOMPARE(Send("Hello", {})["messageType"].toString(), QString("Ready"));
+            const QJsonObject Input{{"path", Path}, {"displayName", Copy ? Original : QString("content.txt")}, {"readPrefix", Prefix},
+                {"sourceToken", QString(32, 'a')}, {"hostSlot", true}, {"broker", false}, {"bindExistingHost", true},
+                {"sha256", QString::fromLatin1(QCryptographicHash::hash("base", QCryptographicHash::Sha256).toHex())}};
+            const auto Reply = Send("OpenDocuments", {{"documents", QJsonArray{Input}}});
+            const auto Opened = Reply["payload"].toObject()["documents"].toArray().first().toObject();
+            QCOMPARE(Opened["boundExistingHost"].toBool(), Route != "opened");
+            Id = Opened["documentId"].toString();
+        }
+        QTRY_VERIFY(Ready(Widget, Id));
+        QCOMPARE(Name(Widget, Id), Copy ? Original : QString("content.txt"));
+        QVERIFY(!Widget.Handle({{"action", "replaceText"}, {"documentId", Id}, {"text", "edited"}}).contains("error"));
+        const auto Ask = [&](const char* Command) {
+            auto* Action = Widget.findChild<QAction*>(Command);
+            if (Action && Action->isEnabled()) Action->trigger();
+            return QPointer<QFileDialog>(Widget.findChild<QFileDialog*>());
+        };
+        auto Dialog = Ask("saveDocument"); QVERIFY(Dialog && Dialog->isVisible());
+        const auto Start = Dialog->selectedFiles().value(0);
+        QCOMPARE(Dialog->directory(), QDir(Copy ? Saved : Lease));
+        QCOMPARE(QFileInfo(Start).fileName(), Copy ? QStringLiteral("보고서_ 1_.txt") : QString("content.txt"));
+        if (!Copy) { Dialog->reject(); QTRY_VERIFY(!Dialog); return; }
+        QMetaObject::invokeMethod(Dialog.data(), "accept", Qt::QueuedConnection);
+        const auto Output = QDir(Saved).filePath(QStringLiteral("보고서_ 1_.txt"));
+        QTRY_VERIFY(!Dialog && QFileInfo::exists(Output) && Widget.IsIdle());
+        QVERIFY(Bytes(Output).endsWith("edited")); QCOMPARE(Bytes(Path), QByteArray("base"));
+        QVERIFY(!Document(Widget, Id)["dirty"].toBool());
+        // 저장한 뒤에는 그 파일이 문서이다. 설정이 다른 폴더를 가리켜도 자기 자리에서 시작한다.
+        { AppSettings Values; Values.setValue("common/lastSaveFolder", Lease); }
+        Dialog = Ask("saveDocumentAs"); QVERIFY(Dialog && Dialog->isVisible());
+        QCOMPARE(Dialog->directory(), QDir(Saved));
+        QCOMPARE(QFileInfo(Dialog->selectedFiles().value(0)).fileName(), QFileInfo(Output).fileName());
+        Dialog->reject(); QTRY_VERIFY(!Dialog);
     }
     void untitledKeepsExplorerLocation_data()
     {

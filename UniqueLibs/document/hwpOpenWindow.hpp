@@ -30,6 +30,8 @@ namespace hc::document
         void RequestClose();
         void Save(bool SaveAs = false);
         void Print();
+        // 임시 폴더에 꺼내 연 사본: 저장 창이 시작할 위치. 창 제목에도 이 이름을 쓴다.
+        void SetSaveStart(QString Path);
         void SetPrintDialogFactory(PrintDialogFactory Factory) { printDialogFactory_ = std::move(Factory); }
         bool IsBusy() const { return preparing_ || cleaning_ || (closing_ && !closed_) || bool(printJob_) || (document_ && document_->IsBusy()); }
         QString Error() const { return error_; }
@@ -39,6 +41,7 @@ namespace hc::document
         HwpSdiWindow* Document() const { return document_; }
     signals:
         void StateChanged();
+        void SavedAs(const QString& Path);
         void Closed();
     protected:
         void closeEvent(QCloseEvent* Event) override;
@@ -61,7 +64,8 @@ namespace hc::document
         void cleanup();
         void finishClose();
         void fail(QString Error);
-        QString path_, cacheRoot_, error_, protectedOfficePath_;
+        QString documentName() const;
+        QString path_, cacheRoot_, error_, protectedOfficePath_, saveStart_;
         WebProcessRuntime runtime_;
         BackendFactory factory_;
         std::optional<RecoverySnapshot> recovery_;

@@ -456,6 +456,43 @@ private slots:
         QVERIFY(QFile::exists(Copy)); Window.reset();
         QTRY_VERIFY_WITH_TIMEOUT(!QFile::exists(Copy), 10000);
     }
+    void copySaveStart_data()
+    {
+        QTest::addColumn<QString>("Name"); QTest::addColumn<QString>("Suggested");
+        QTest::newRow("hwpx") << QStringLiteral("보고서.hwpx") << QStringLiteral("보고서.hwpx");
+        QTest::newRow("office") << QStringLiteral("예산.xlsx") << QStringLiteral("예산 - 사본.xlsx");
+        QTest::newRow("original") << QString() << QString("content.hwpx");
+    }
+    void copySaveStart()
+    {
+        QFETCH(QString, Name); QFETCH(QString, Suggested);
+        QTemporaryDir Dir; const auto Saved = Dir.filePath("saved"); QVERIFY(QDir().mkpath(Saved));
+        const auto Path = Dir.filePath("content." + QFileInfo(Suggested).suffix());
+        QVERIFY(QFile::copy(Path.endsWith(".hwpx") ? QFINDTESTDATA("../../HyperEditor/resources/templates/blank.hwpx") : QFINDTESTDATA("fixtures/office/sample.xlsx"), Path));
+        const auto NativeDialogsDisabled = QApplication::testAttribute(Qt::AA_DontUseNativeDialogs);
+        QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
+        const auto Restore = qScopeGuard([&] { QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, NativeDialogsDisabled); });
+        WebProcessRuntime Runtime; Runtime.approvedInventorySha256_ = QByteArray(64, 'a');
+        QPointer<FakeBackend> Port;
+        HwpOpenWindow Window(Path, Dir.filePath("cache"), Runtime, [&]() -> std::unique_ptr<HwpSdiBackend> {
+            auto Backend = std::make_unique<FakeBackend>(); Backend->editorEnabled_ = true; Port = Backend.get(); return Backend;
+        }, true, false);
+        if (!Name.isEmpty()) Window.SetSaveStart(QDir(Saved).filePath(Name));
+        QVERIFY(Window.windowTitle().startsWith(Name.isEmpty() ? QString("content.hwpx") : Name));
+        Window.show(); Window.Open(); QTRY_VERIFY(Port || !Window.Error().isEmpty());
+        QVERIFY2(Port, qPrintable(Window.Error())); QTRY_COMPARE(Port->loads_, 1); Port->Finish();
+        QTRY_VERIFY(Window.Document() && !Window.Document()->IsBusy());
+        QString Folder, File; QTimer Choose;
+        connect(&Choose, &QTimer::timeout, this, [&] {
+            auto* Dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()); if (!Dialog) return;
+            Choose.stop(); Folder = Dialog->directory().absolutePath(); File = QFileInfo(Dialog->selectedFiles().value(0)).fileName();
+            Dialog->reject();
+        });
+        Choose.start(20); Window.Save();
+        QCOMPARE(QDir(Folder), QDir(Name.isEmpty() ? Dir.path() : Saved)); QCOMPARE(File, Suggested);
+        Window.Document()->RequestClose(CloseDisposition::Discard); QTRY_COMPARE(Port->stops_, 1); Port->AckStop();
+        QTRY_VERIFY_WITH_TIMEOUT(Window.IsClosed(), 10000);
+    }
     void runtimeDeniedAfterPreparation()
     {
         QTemporaryDir Dir; const auto Path = Dir.filePath("source.hwp");

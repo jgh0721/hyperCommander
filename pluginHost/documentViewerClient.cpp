@@ -251,7 +251,7 @@ namespace hc::plugins
                 const auto SourceToken=Tab["sourceToken"].toString();
                 if(!SourceToken.isEmpty())Input=broker_.ResolveEditorInput(SourceToken);
                 // 다른 이름으로 저장한 뒤에는 원본을 가리키던 공급자 토큰이 사라진다.
-                else if(Panel || !Tab["hostSlot"].toBool())Input=document::DocumentHostBroker::EditorInput{Tab["path"].toString(),true,{}};
+                else if(Panel || !Tab["hostSlot"].toBool())Input=document::DocumentHostBroker::EditorInput{Tab["path"].toString(),true,{},{}};
                 break;
             }
             bool Started=false;
@@ -272,6 +272,9 @@ namespace hc::plugins
                 } else if (hc::document::IsOfficeDocumentFormat(QFileInfo(Input->path_).suffix().toLower())) {
                     Args << (Input->original_ ? "--office-edit" : "--office-edit-copy");
                 } else Args<<(Epub?"--epub-edit":Input->original_?"--rhwp-edit":"--rhwp-edit-copy");
+                // 사본에는 저장할 원본이 없다. 저장 창을 원래 이름으로 시작하게 한다.
+                if(Epub && !Input->original_)Args<<"--document-copy";
+                if(!Input->name_.isEmpty())Args<<"--document-name="+Input->name_;
                 if(Epub) {
                     const auto Locator=Edit["locator"].toString();const auto Chapter=Edit["chapter"].toInt(-1);
                     if(Locator.size()<=4096 && Locator.startsWith("epubcfi(") && Locator.endsWith(')') && !Locator.contains(QChar::Null))Args<<"--epub-locator"<<Locator;

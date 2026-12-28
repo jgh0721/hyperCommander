@@ -242,8 +242,7 @@ namespace hc::document
         QString untitledFileName(const Tab& Value) const;
         int nextUntitledNumber(bool Image, int Preferred = 0) const;
         void nameUntitled(const std::shared_ptr<Tab>& Value, bool Image, int Preferred = 0);
-        QString lastSaveFolder() const;
-        // Save As start: the file itself; for untitled and recovered copies a real folder and name, never the recovery folder.
+        // Save As start: the file itself; for untitled, recovered and temporary copies a real folder and name, never the copy's folder.
         QString saveAsStart(const Tab& Value) const;
         QJsonObject openEpubRecovery(const QString& Path);
         QPointer<QDialog> recoveryManager_;

@@ -5,6 +5,7 @@
 #include "UniqueLibs/document/workspace/workspaceDiscovery.hpp"
 #include "UniqueLibs/document/workspace/workspacePaths.hpp"
 #include "UniqueLibs/document/remotePath.hpp"
+#include "UniqueLibs/document/saveLocation.hpp"
 #include "UniqueLibs/document/documentRecoveryMaintenance.hpp"
 #include "UniqueLibs/document/recoveryPromptDialog.hpp"
 #include "UniqueLibs/document/imageUpscaleRuntime.hpp"
@@ -104,6 +105,7 @@ int main(int Argc, char** Argv)
     Parser.addOption(QCommandLineOption("new-epub", "Create a new EPUB (dialog) and open it in edit mode"));
     Parser.addOption(QCommandLineOption("find-in-files", "Restore a find/replace session without applying changes", "base64"));
     Parser.addOption(QCommandLineOption("document-copy", "Open a provider copy with Save As only"));
+    Parser.addOption(QCommandLineOption("document-name", "Original name of a provider copy", "name"));
     Parser.addOption(QCommandLineOption("epub-locator", "Initial EPUB reading position", "cfi"));
     Parser.addOption(QCommandLineOption("epub-chapter", "Initial EPUB spine index", "index"));
     Parser.addOption(QCommandLineOption("document-appearance", "Initial Watercolor appearance supplied by Commander", "base64"));
@@ -211,6 +213,8 @@ int main(int Argc, char** Argv)
         }
         hc::document::HwpOpenWindow Window(Path,
             hc::defaults::edit::HwpCacheDirectory(), std::move(Runtime), {}, RhwpEdit, !NewHwpx && !OfficeCopy && !Parser.isSet("rhwp-edit-copy"));
+        if ((OfficeCopy || Parser.isSet("rhwp-edit-copy")) && !Parser.value("document-name").isEmpty()) Window.SetSaveStart(hc::document::CopySavePath(Parser.value("document-name")));
+        QObject::connect(&Window, &hc::document::HwpOpenWindow::SavedAs, &App, &hc::document::RememberSaveFolder);
         QObject::connect(&Window, &hc::document::HwpOpenWindow::Closed, &App, &QCoreApplication::quit);
         QObject::connect(&App,&QCoreApplication::aboutToQuit,&App,[] {
             // The Ready observation has completed; all owners drain before normal quit.
@@ -332,6 +336,7 @@ int main(int Argc, char** Argv)
         return Value.isUndefined()?hc::defaults::edit::ViewValue("workspace/"+Key):hc::settings::UnifiedConfig::Decode(Value);
     };
     const auto AncestorMode=(EpubEdit || Parser.isSet("find-in-files") || Parser.isSet("document-copy"))?QStringLiteral("bind"):QStringLiteral("plain");
+    const auto CopyName=Parser.isSet("document-copy")?Parser.value("document-name"):QString{};
     const auto Raise=[](hc::document::DocumentWorkspaceWidget* Target){
         auto* Window=Target->window(); if(Window->isMinimized())Window->showNormal();
         Window->raise(); Window->activateWindow();
@@ -360,7 +365,7 @@ int main(int Argc, char** Argv)
             auto* Target=FolderWindow;
             if(!Target && Route) Target=qobject_cast<hc::document::DocumentWorkspaceWidget*>(hc::document::workspace::Registry::Instance().WindowContaining(Path));
             if(Target){
-                if (Target->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")}}).contains("error"))
+                if (Target->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")},{"displayName",CopyName}}).contains("error"))
                     Target->ShowShellError(QObject::tr("문서 한도 때문에 파일을 열지 못했습니다: %1").arg(File));
                 Raise(Target); continue;
             }
@@ -368,7 +373,7 @@ int main(int Argc, char** Argv)
         auto Window=MakeWindow(); auto* Current=Window.get();
         hc::document::startup::Scope OpenTrace("editor.openRequest");
         if (!SessionId.isEmpty() && !Current->RestoreHotExit(SessionId, Documents)) continue;
-        if (!File.isEmpty() && Current->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")},{"ancestors",AncestorMode}}).contains("error"))
+        if (!File.isEmpty() && Current->Handle({{"action", "open"}, {"path", Path},{"copyOnly",Parser.isSet("document-copy")},{"displayName",CopyName},{"ancestors",AncestorMode}}).contains("error"))
             Current->ShowShellError(QObject::tr("문서 한도 때문에 파일을 열지 못했습니다: %1").arg(File));
         Windows.push_back(std::move(Window));
     }

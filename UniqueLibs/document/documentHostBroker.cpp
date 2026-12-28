@@ -66,8 +66,8 @@ namespace hc::document
         const auto Kind=Binding.source_.locator_.kind_;
         // 압축 파일의 루트는 항목 자체가 아니므로 편집기에는 항목을 풀어 놓은 사본만 건넨다.
         if(Binding.source_.locator_.nesting_.empty() && (Kind==storage::LocatorKind::Local||Kind==storage::LocatorKind::Smb))
-            return EditorInput{QString::fromUtf8(Binding.source_.locator_.root_),true,{}};
-        if(Binding.lease_)return EditorInput{QString::fromUtf8(Binding.lease_->LocalPath()),false,Binding.lease_};
+            return EditorInput{QString::fromUtf8(Binding.source_.locator_.root_),true,{},{}};
+        if(Binding.lease_)return EditorInput{QString::fromUtf8(Binding.lease_->LocalPath()),false,Binding.lease_,QString::fromUtf8(Binding.source_.name_)};
         return {};
     }
     QString DocumentHostBroker::Bind(storage::EntrySnapshot Source, std::shared_ptr<storage::IWritableStorage> Writer,

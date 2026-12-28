@@ -36,6 +36,7 @@
 #include "UniqueLibs/document/sqlite/sqliteKeyStore.hpp"
 #include "epubRestoreConflictDialog.hpp"
 #include "documentRecoveryMaintenance.hpp"
+#include "saveLocation.hpp"
 #include "viewerRecovery.hpp"
 #include "recoveryManagerDialog.hpp"
 #include "recoveryTextFiles.hpp"
@@ -463,7 +464,8 @@ namespace hc::document
         bool comparingText_ = false;
         std::optional<SaveTicket> pending_;
         TextInput input_; QJsonObject readPrefix_, videoHandoff_;
-        bool temporaryVideo_ = false;
+        // 압축 파일이나 커밋 폴더에서 임시 폴더에 꺼내 연 사본. path_는 사용자의 파일이 아니다.
+        bool temporary_ = false;
         std::shared_ptr<RemoteDocument> remote_;
         std::optional<TextSnapshot> remoteBase_;
         std::optional<storage::EntrySnapshot> overwriteRevision_;
@@ -2038,7 +2040,7 @@ namespace hc::document
     QString DocumentWorkspaceWidget::saveAsStart(const Tab& Value) const
     {
         if (!Value.suggestedSavePath_.isEmpty()) return Value.suggestedSavePath_;
-        if (Value.remote_) return QDir(lastSaveFolder()).filePath(documentName(Value));
+        if (Value.remote_ || Value.temporary_) return CopySavePath(documentName(Value));
         if (Value.temporarySource_.isEmpty()) return Value.path_;
         QString Folder, Name = Value.untitledNumber_ > 0 ? untitledFileName(Value) : QString{};
         if (Value.input_.recoveryOrigin_) {
@@ -2048,16 +2050,10 @@ namespace hc::document
                 if (Name.isEmpty()) Name = QFileInfo(Origin).fileName();
             }
         }
-        if (Folder.isEmpty()) Folder = lastSaveFolder();
+        if (Folder.isEmpty()) Folder = LastSaveFolder();
         if (Name.isEmpty()) Name = documentName(Value);
         if (QFileInfo(Name).suffix().isEmpty()) Name += "." + QFileInfo(Value.path_).suffix();
         return QDir(Folder).filePath(Name);
-    }
-    QString DocumentWorkspaceWidget::lastSaveFolder() const
-    {
-        const auto Folder = AppSettings().value("common/lastSaveFolder").toString();
-        if (!Folder.isEmpty() && QFileInfo(Folder).isAbsolute() && QFileInfo(Folder).isDir()) return Folder;
-        return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
     }
     QWidget* DocumentWorkspaceWidget::currentPane() const { const auto Tab = active(); return Tab ? Tab->pane_ : nullptr; }
     std::shared_ptr<DocumentWorkspaceWidget::Tab> DocumentWorkspaceWidget::active() const
@@ -2210,7 +2206,7 @@ namespace hc::document
         auto Tab = std::make_shared<DocumentWorkspaceWidget::Tab>(); Tab->path_ = Path; Tab->readPrefix_ = std::move(ReadPrefix);
         Tab->viewer_ = std::move(Viewer);
         Tab->videoHandoff_ = Tab->readPrefix_.take("video").toObject();
-        Tab->temporaryVideo_ = Tab->readPrefix_.take("temporary").toBool();
+        Tab->temporary_ = Tab->readPrefix_.take("temporary").toBool();
         Tab->session_->SetUnlimitedBytes(hosted_);
         Tab->hotExitRestore_ = pendingHotExitRestore_;
         Tab->recoveryBaseline_ = pendingRecoveryBaseline_;
@@ -2458,7 +2454,7 @@ namespace hc::document
                     Tab->pane_->Cancel();
                     Tab->input_=std::move(Result.Value());Tab->path_=Tab->input_.path_;
                     Tab->sourceToken_=Token;Tab->archiveNavigationToken_=Token;Tab->broker_=false;Tab->hostSlot_=false;
-                    Tab->originalAuthority_ = !Archive;
+                    Tab->originalAuthority_ = !Archive;Tab->temporary_ = Archive;
                     Tab->originalSave_ = !Archive && !Tab->input_.partialImage_ && !(Tab->input_.source_.attributes_ & 1u) && !IsCompositeOnlyImage(Tab->input_.bytes_);
                     if (!Archive) Tab->readingPath_.clear();
                     Tab->readingEntry_ = Tab->input_.book_ ? QString{} : ReadingEntry;
@@ -2708,7 +2704,7 @@ namespace hc::document
                     Tab->input_.video_ = {{"config", settingsPath_}, {"name", Tab->displayName_},
                         {"settings", appliedPreferences_["video"]}, {"shortcuts", appliedPreferences_["shortcuts"]},
                         {"handoff", std::exchange(Tab->videoHandoff_, {})}, {"preview", property("hc.quickPreview").toBool()},
-                        {"child", property("hc.videoChild").toBool()}, {"temporary", Tab->temporaryVideo_ || bool(Tab->remote_)}};
+                        {"child", property("hc.videoChild").toBool()}, {"temporary", Tab->temporary_ || bool(Tab->remote_)}};
                 }
                 const bool CompositeOnly = Tab->input_.sheet_ || Tab->input_.partialImage_ || (Tab->input_.viewId_ == "image" && IsCompositeOnlyImage(Tab->input_.bytes_));
                 // Shown in part: there is no complete text to write back.
@@ -3201,15 +3197,14 @@ namespace hc::document
                 Tab->error_.clear();
                 Tab->pane_->CommitSaved(Destination,Output.bytes_,QByteArray::fromStdString(Request->content_),Result.Value().hash_,!Tab->Dirty());
                 // Save As into another folder: untitled documents start there next time.
-                if(!RemotePath(Destination) && (!Tab->temporarySource_.isEmpty() || Tab->remote_ || QFileInfo(Tab->path_).absolutePath()!=QFileInfo(Destination).absolutePath())){
-                    AppSettings Settings;Settings.setValue("common/lastSaveFolder",QFileInfo(Destination).absolutePath());Settings.sync();
-                }
+                if(!RemotePath(Destination) && (!Tab->temporarySource_.isEmpty() || Tab->remote_ || QFileInfo(Tab->path_).absolutePath()!=QFileInfo(Destination).absolutePath()))
+                    RememberSaveFolder(Destination);
                 // The document now has a file of its own: drop the untitled name and the temporary source.
                 if(!Tab->temporarySource_.isEmpty()){
                     if(QFileInfo(Tab->temporarySource_).absoluteFilePath().compare(QFileInfo(Destination).absoluteFilePath(),Qt::CaseInsensitive)!=0)QFile::remove(Tab->temporarySource_);
                     Tab->temporarySource_.clear();
                 }
-                Tab->untitledNumber_=0;Tab->suggestedSavePath_.clear();
+                Tab->untitledNumber_=0;Tab->suggestedSavePath_.clear();Tab->temporary_=false;
                 Tab->path_=Destination;Tab->displayName_.clear();Tab->input_.source_=Result.Value().source_;Tab->input_.hash_=Result.Value().hash_;
                 if (Tab->remote_) {
                     if (RemotePath(Destination)) {
@@ -4096,8 +4091,8 @@ namespace hc::document
             if (Action == "openHost") setHostFullscreen(false, {});
             const bool Local = Action == "open" && Request["localOriginal"].toBool(Request["sourceToken"].toString().isEmpty() && !Request["broker"].toBool()) && !Request["copyOnly"].toBool();
             const auto Reply = open(Request["path"].toString(), Action == "openHost", Request["sourceToken"].toString(), Request["broker"].toBool(),
-                {}, {}, Request["readPrefix"].toObject(), UntitledKind::None, Local, Request["sessionId"].toString());
-            if(!hosted_ && Request["copyOnly"].toBool())if(auto Tab=find(Reply["documentId"].toString())){Tab->originalAuthority_=false;Tab->originalSave_=false;}
+                {}, Request["displayName"].toString(), Request["readPrefix"].toObject(), UntitledKind::None, Local, Request["sessionId"].toString());
+            if(!hosted_ && Request["copyOnly"].toBool())if(auto Tab=find(Reply["documentId"].toString())){Tab->originalAuthority_=false;Tab->originalSave_=false;Tab->temporary_=true;}
             // 사용자가 연 파일(명령줄 · 두 번째 프로세스): 위 폴더의 워크스페이스를 찾는다(설계 6.3).
             if(!hosted_ && Action=="open" && !Reply.contains("error") && !Reply["duplicate"].toBool() && Request.contains("ancestors"))
                 considerAncestors(Request["path"].toString(), Request["ancestors"].toString());

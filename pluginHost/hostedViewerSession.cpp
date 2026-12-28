@@ -1103,7 +1103,7 @@ namespace hc::plugins
                     if (!Options.sessionId_.isEmpty() && !Local) return Invalid("document-session-unsupported");
                     auto Bound = UiCall([&](OperationContext Calls) { return Document->Call("OpenDocuments", {{"documents", QJsonArray{QJsonObject{{"path", QString::fromStdString(Lease->LocalPath())},
                         {"localOriginal", Local}, {"networkOriginal", Network}, {"sessionId", Options.sessionId_},
-                        {"displayName", QString::fromUtf8(Entry->name_)}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",ReadOnlyBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
+                        {"displayName", QString::fromUtf8(Entry->name_)}, {"readPrefix", QJsonObject{{"temporary", !IsDirectNative(*Entry)}}}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",ReadOnlyBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
                     if (!Bound.HasValue()) return Bound.Failure();
                     std::lock_guard Lock(State->mutex_);
                     State->details_.documentReply_ = Bound.Value();

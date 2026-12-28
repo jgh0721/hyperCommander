@@ -103,7 +103,7 @@ namespace hc::document
                 ? tr(" — 열기 실패") : !document_ || State.lifecycle_ != DocumentLifecycle::Ready
                 ? tr(" — 불러오는 중") : IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())
                 ? (editable_ ? tr(" — Office 문서 편집") : tr(" — Office 문서 보기")) : editable_ ? tr(" — 한글 문서 편집") : tr(" — 한글 문서 보기");
-            setWindowTitle(QFileInfo(path_).fileName() + (document_ && State.dirty_ ? " *" : "") + Caption);
+            setWindowTitle(documentName() + (document_ && State.dirty_ ? " *" : "") + Caption);
             if(document_ && State.lifecycle_ == DocumentLifecycle::Ready) {
                 // The first activation can precede the creation of the embedded editor.
                 if (!ReadySeen && editable_ && IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())
@@ -118,7 +118,10 @@ namespace hc::document
             if (!saveTicket_ || saving_.future().resultCount() == 0) return;
             const auto Ticket = *saveTicket_; auto Result = saving_.result(); const auto Committed = Result.committed_;
             saveTicket_.reset(); saving_.setFuture({});
-            if (Committed) { path_ = QString::fromStdString(Ticket.destination_); originalWritable_ = true; }
+            if (Committed) {
+                path_ = QString::fromStdString(Ticket.destination_); originalWritable_ = true; saveStart_.clear();
+                if (Ticket.disposition_ == SaveDisposition::SaveAs) emit SavedAs(path_);
+            }
             const QPointer<HwpOpenWindow> Guard(this);
             if (document_) document_->CompleteSave(Ticket, std::move(Result));
             if (!Guard) return;
@@ -401,7 +404,7 @@ namespace hc::document
     {
         if(IsOfficeDocumentFormat(QFileInfo(path_).suffix().toLower())||printJob_||!document_||closing_||saveTicket_||preparingDestination_||document_->IsBusy()||!document_->Capabilities().print_)return;
         printJob_=std::make_shared<PrintJob>();const auto Job=printJob_;
-        Job->printer_->setDocName(QFileInfo(path_).fileName());
+        Job->printer_->setDocName(documentName());
         Job->printer_->setFullPage(true);
         Job->printer_->setPageSize(QPageSize(QPageSize::A4));
         const QPointer<HwpOpenWindow> Guard(this);
@@ -436,6 +439,12 @@ namespace hc::document
         emit StateChanged();
         if(Guard&&closeAfterPrint_){closeAfterPrint_=false;QTimer::singleShot(0,this,&HwpOpenWindow::RequestClose);}
     }
+    void HwpOpenWindow::SetSaveStart(QString Path)
+    {
+        saveStart_ = std::move(Path);
+        emit StateChanged();
+    }
+    QString HwpOpenWindow::documentName() const { return QFileInfo(saveStart_.isEmpty() ? path_ : saveStart_).fileName(); }
     void HwpOpenWindow::Save(bool SaveAs)
     {
         if (printJob_ || !document_ || saveTicket_ || preparingDestination_ || document_->IsBusy() || !editable_) return;
@@ -445,10 +454,10 @@ namespace hc::document
             // The native dialog runs a nested event loop. Gate queued menu and
             // shortcut requests before entering it, not after it returns.
             preparingDestination_ = true;
-            const QFileInfo SourceFile(path_);
+            const QFileInfo SourceFile(saveStart_.isEmpty() ? path_ : saveStart_);
             const auto Format = SourceFile.suffix().toLower();
             const auto Suggested = IsOfficeDocumentFormat(Format)
-                ? SourceFile.dir().filePath(tr("%1 - 사본.%2").arg(SourceFile.completeBaseName(), Format)) : path_;
+                ? SourceFile.dir().filePath(tr("%1 - 사본.%2").arg(SourceFile.completeBaseName(), Format)) : SourceFile.filePath();
             Destination = QFileDialog::getSaveFileName(this, tr("다른 이름으로 저장"), Suggested,
                 IsOfficeDocumentFormat(Format) ? tr("Office 문서 (*.%1)").arg(Format) : tr("한글 문서 (*.hwp *.hwpx)"));
             if (!Guard) return;
