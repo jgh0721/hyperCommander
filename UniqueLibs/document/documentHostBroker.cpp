@@ -64,7 +64,8 @@ namespace hc::document
         const auto At=sources_.find(SourceToken);if(At==sources_.end())return {};
         const auto& Binding=At->second;
         const auto Kind=Binding.source_.locator_.kind_;
-        if(Kind==storage::LocatorKind::Local||Kind==storage::LocatorKind::Smb)
+        // 압축 파일의 루트는 항목 자체가 아니므로 편집기에는 항목을 풀어 놓은 사본만 건넨다.
+        if(Binding.source_.locator_.nesting_.empty() && (Kind==storage::LocatorKind::Local||Kind==storage::LocatorKind::Smb))
             return EditorInput{QString::fromUtf8(Binding.source_.locator_.root_),true,{}};
         if(Binding.lease_)return EditorInput{QString::fromUtf8(Binding.lease_->LocalPath()),false,Binding.lease_};
         return {};
@@ -215,6 +216,11 @@ namespace hc::document
         {
             QFile Current(QString::fromUtf8(Binding.source_.locator_.root_));
             if (!Current.open(QIODevice::ReadOnly)) return Fail("document-source-read");
+            // 열고 나서 읽기 전용으로 바뀐 원본도 임시 파일 교체로 덮어쓰지 않는다.
+            BY_HANDLE_FILE_INFORMATION Info{};
+            const auto Handle = reinterpret_cast<HANDLE>(_get_osfhandle(Current.handle()));
+            if (GetFileInformationByHandle(Handle, &Info) && (Info.dwFileAttributes & FILE_ATTRIBUTE_READONLY))
+                return Fail("document-read-only", storage::ErrorCategory::AccessDenied);
             hc::crypto::Sha256 Hash;
             while (!Current.atEnd()) {
                 if (auto Stop = Context.Check({"document"})) return Fail(QString::fromStdString(Stop->code_), Stop->category_);

@@ -26,6 +26,7 @@ bool RegistryNavigation::Navigate(const QString& Path, bool AddHistory)
     const bool Computer = Text.isEmpty() || Text == tr("컴퓨터") || Text.compare("Computer", Qt::CaseInsensitive) == 0;
     auto Target = Computer ? std::optional<RegistryLocation>() : RegistryLocation::Parse(Text, view_);
     if (!Computer && !Target) { emit Failed(Path, ERROR_INVALID_NAME); return false; }
+    restoring_ = fellBack_ = false;
     destination_ = Target; pending_ = true; addHistory_ = AddHistory; pendingHistoryIndex_ = -1;
     QTimer::singleShot(0, this, &RegistryNavigation::advance); return true;
 }
@@ -42,6 +43,14 @@ void RegistryNavigation::advance()
             if (!Parent) { pending_ = false; emit Failed(destination_->Path(), ERROR_PATH_NOT_FOUND); return; }
             const auto* Cached = service_->Cached(*Parent);
             if (Cached && Cached->loaded && !Cached->pending) {
+                // 명시적인 주소 이동은 실패를 알린다. 복원 중이고 상위 키를 온전히 읽었을 때만 그곳에 머문다.
+                if (restoring_ && Cached->snapshot && !Cached->snapshot.value.info.link) {
+                    destination_ = Parent;
+                    fellBack_ = true;
+                    history_[historyIndex_] = Parent->Path();
+                    commit();
+                    return;
+                }
                 pending_ = false; emit Failed(destination_->Path(), Cached->snapshot.error ? Cached->snapshot.error : ERROR_FILE_NOT_FOUND); return;
             }
             return;
@@ -60,7 +69,7 @@ void RegistryNavigation::advance()
 }
 void RegistryNavigation::commit()
 {
-    current_ = destination_; pending_ = false;
+    current_ = destination_; pending_ = restoring_ = false;
     if (pendingHistoryIndex_ >= 0) historyIndex_ = pendingHistoryIndex_;
     pendingHistoryIndex_ = -1;
     if (addHistory_ && history_.value(historyIndex_) != Path()) {
@@ -95,7 +104,7 @@ void RegistryNavigation::SetView(View SelectedView)
 }
 QJsonObject RegistryNavigation::CaptureState() const
 {
-    return {{"path", Path()}, {"view", int(view_)}, {"history", QJsonArray::fromStringList(history_)}, {"historyIndex", historyIndex_}};
+    return {{"path", pending_ && restoring_ && destination_ ? destination_->Path() : Path()}, {"view", int(view_)}, {"history", QJsonArray::fromStringList(history_)}, {"historyIndex", historyIndex_}};
 }
 void RegistryNavigation::RestoreState(const QJsonObject& State)
 {
@@ -108,6 +117,13 @@ void RegistryNavigation::RestoreState(const QJsonObject& State)
     }
     if (history_.isEmpty()) history_.append(QString());
     historyIndex_ = std::clamp(State["historyIndex"].toInt(), 0, int(history_.size()) - 1);
-    Navigate(State["path"].toString(), false);
+    restoring_ = Navigate(State["path"].toString(), false);
+}
+void RegistryNavigation::CancelRestore()
+{
+    if (!restoring_ || !pending_) return;
+    pending_ = restoring_ = false;
+    destination_.reset();
+    history_[historyIndex_] = Path();
 }
 } // namespace hc::registry

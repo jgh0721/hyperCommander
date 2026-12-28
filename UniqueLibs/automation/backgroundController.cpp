@@ -210,11 +210,16 @@ namespace hc::rules
         return !stopped_ && (serving() || (background_ && scheduler_.Owner() && !tasks_.isEmpty()));
     }
 
-    bool BackgroundController::HideToTray()
+    bool BackgroundController::CanHideToTray() const
     {
         if (stopped_ || !QSystemTrayIcon::isSystemTrayAvailable()) return false;
         const auto General=settings_.CommittedObject()["general"].toObject();
-        if (!General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool())) return false;
+        return General["closeToTray"].toBool(hc::defaults::DefaultValue("general/closeToTray").toBool());
+    }
+
+    bool BackgroundController::HideToTray()
+    {
+        if (!CanHideToTray()) return false;
         tray();
         if (tray_->icon().isNull()) return false;
         state_=WindowState::Tray;

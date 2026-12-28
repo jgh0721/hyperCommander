@@ -1,0 +1,17 @@
+# 워크스페이스 단위 시험. 사용자 설정과 레지스트리를 읽거나 쓰지 않는다.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Test Widgets)
+function(hc_add_workspace_test Name)
+    cmake_parse_arguments(WS "" "" "SOURCES;LIBRARIES" ${ARGN})
+    qt_add_executable(hc_workspace_${Name}_tests ${WS_SOURCES})
+    target_include_directories(hc_workspace_${Name}_tests PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_options(hc_workspace_${Name}_tests PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+    target_compile_definitions(hc_workspace_${Name}_tests PRIVATE NOMINMAX)
+    target_link_libraries(hc_workspace_${Name}_tests PRIVATE Qt6::Test ${WS_LIBRARIES})
+    hc_enable_qt_deployment(hc_workspace_${Name}_tests TEST PLUGINS)
+    add_test(NAME hc.workspace.${Name} COMMAND hc_workspace_${Name}_tests)
+    set_tests_properties(hc.workspace.${Name} PROPERTIES TIMEOUT 300 ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=$ENV{WINDIR}/Fonts;QT_FORCE_STDERR_LOGGING=1")
+endfunction()
+# 작업자마다 자기 묶음 파일 하나에만 더한다.
+foreach(Part IN ITEMS core manager panel tree docpage migration)
+    include(${Part}.cmake OPTIONAL)
+endforeach()

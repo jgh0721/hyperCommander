@@ -2,6 +2,8 @@
 
 /// UIs
 #include "cmpView.hpp"
+#include "UniqueLibs/workspace/draftStore.hpp"
+namespace hc::ui { class DraftNotice; }
 /// 공통 라이브러리
 #include "commonLibs/system/registryAccess.hpp"
 #include "UniqueLibs/registry/registryLinks.hpp"
@@ -23,6 +25,13 @@ public:
     void SetSource(CRegistryView* Source);
     CRegistryView* Source() const;
     void Update();
+    QJsonObject CaptureView() const;
+    void RestoreView( const QJsonObject& State );
+    std::optional<hc::workspace::Draft> CaptureDraft() const;
+    bool RestoreDraft( const hc::workspace::Draft& Item );
+    void ShowExpired( const hc::workspace::Draft& Item, int Days );
+    void ShowUnreadable( int Count );
+    bool Park() const { return !busy_; }
     bool RequestClose();
     void CloseView() override;
     void EnsureKeyboardFocusOnView() const override;
@@ -38,12 +47,20 @@ public:
     void SetDescription(const QString& Text);
     void SetLinks(const QString& Text);
 signals:
+    void draftChanged();
+    void removeUnreadableRequested();
     void PolicySaveRequested();
     void PolicyCancelRequested();
     void LinkRequested(const hc::registry::RegistryLink& Link);
     void SaveRequested(const hc::registry::RegistryLocation& Location, const hc::registry::RegistryValue& Original,
         const hc::registry::RegistryValue& Draft);
 private:
+    void checkDraft();
+    void discardDraft();
+    hc::ui::DraftNotice* recovery_;
+    std::optional<hc::workspace::Draft> pending_;
+    QMetaObject::Connection waiting_;
+    bool modified_ = false;
     QPointer<CRegistryView> source_;
     std::optional<hc::registry::RegistryLocation> location_;
     void showFacts(const QVector<QPair<QString, QString>>& Facts, const QVector<QPair<QString, QString>>& Key, const QString& KeyText = {});

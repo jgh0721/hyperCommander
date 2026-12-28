@@ -23,6 +23,10 @@
 #include "Components/cmpSystemView.hpp"
 #include "UniqueLibs/systemSessionService.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
+#include "UniqueLibs/commandMgr.hpp"
+#include "UniqueLibs/workspace/ui/panelHead.hpp"
+#include "UniqueLibs/workspace/ui/workspaceSettingsPage.hpp"
+#include "workspaceUi.hpp"
 #include "UniqueLibs/audio/audioSession.hpp"
 #include "menuBarSettingsPage.hpp"
 #include "themeSettingsPage.hpp"
@@ -60,6 +64,7 @@
 
 #include "Components/cmpView.hpp"
 #include "cmpPanel.hpp"
+#include "panelSet.hpp"
 #include "columnProfileSync.hpp"
 #include "UniqueLibs/qtitanColumnAdapter.hpp"
 #include "UniqueLibs/qtColumnProfileEditor.hpp"
@@ -83,6 +88,14 @@
 #include "cmnTypeDefs.hpp"
 
 namespace {
+// 열 설정에서 '반대 탭'은 고치는 목록의 대상 패널에 보이는 목록이다.
+CGridView* OppositeList( const CGridView* List )
+{
+    const auto* Set = CPanelSet::Owner( List );
+    auto*       Panel = Set ? Set->Target( Set->PanelOf( List ) ) : nullptr;
+    auto*       View = Panel ? qobject_cast<CGridView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) : nullptr;
+    return View == List ? nullptr : View;
+}
 // Footer status: one line with a leading state dot; the settings file path stays in the tooltip.
 class SettingsStatusLabel final : public QLabel {
 public:
@@ -469,6 +482,12 @@ void QMainOpts::LoadSettings()
     findChild<QPushButton*>("hc.settings.tags.clear")->setChecked(false);
     soloSettings_->Load(General);
     tabSettings_->Load(General);
+    workspaceSettings_->Load(General);
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Workspaces()) {
+        workspaceSettings_->SetCreateOptions(Bridge->Workspaces()->Options());
+        workspaceSettings_->SetWorkspaces(Bridge->Workspaces()->Setups());
+        workspaceSettings_->SetDraftCount(Bridge->Workspaces()->DraftCount());
+    }
     gitSettings_->Load(General);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
@@ -582,10 +601,17 @@ void QMainOpts::SetListView(CGridView* View)
     columnEditor_->LoadFlat(ColumnsSection[hc::columns::FlatProfilesKey].toObject(),
         ColumnsSection[hc::columns::FlatSelectionKey].isObject() ? ColumnsSection[hc::columns::FlatSelectionKey].toObject() : hc::columns::DefaultFlatSelection());
     if (Flat) columnEditor_->SelectFlatProfile(Flat->id_);
-    bool Right = false;
-    if (View && parentWidget()) for (auto* Panel : parentWidget()->window()->findChildren<CmpPanel*>())
-        if (Panel->isAncestorOf(View)) Right = Panel->objectName() == "cmpRightPanel";
-    columnEditor_->SetPanes(Right ? tr("오른쪽") : tr("왼쪽"), Right ? tr("왼쪽") : tr("오른쪽"));
+    if (const auto* Set = CPanelSet::Owner(View)) {
+        // 자리 이름은 '패널'을 떼고 괄호 안에 쓴다.
+        const auto Label = [Set](const CmpPanel* Panel) {
+            const auto Name = Set->DisplayName(Panel);
+            return Panel->Name().isEmpty() && Name.endsWith(QStringLiteral(" 패널")) ? Name.chopped(3) : Name;
+        };
+        const auto* Here = Set->PanelOf(View);
+        const auto* Other = Set->Target(Here);
+        columnEditor_->SetPanes(Label(Here), Other ? Label(Other) : tr("없음"));
+    }
+    else columnEditor_->SetPanes(tr("왼쪽"), tr("오른쪽"));
     emit columnEditor_->ProfileSelected();
 }
 
@@ -608,6 +634,7 @@ void QMainOpts::ShowComicSettings()
 void QMainOpts::ShowSearchPage(const QString& Page)
 {
     if (Page == "git") search_->SelectPage(gitSettings_);
+    else if (Page == "workspaces") search_->SelectPage(findChild<QWidget*>("hc.settings.workspaces"));
     else if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
     else if (Page == "connections") search_->SelectPage(connections_);
     else if (Page == "theme") search_->SelectPage(themeSettings_);
@@ -730,12 +757,7 @@ bool QMainOpts::SaveSettings()
     const auto Apply = columnEditor_->Targets();
     QVector<QPointer<CGridView>> Targets; QVector<hc::columns::ViewSnapshot> PreviousViews;
     QHash<QUuid, hc::columns::ColumnProfile> ChangedProfiles;
-    CGridView* Opposite = nullptr;
-    if (listView_ && parentWidget()) for (auto* Panel : parentWidget()->window()->findChildren<CmpPanel*>())
-        if (!Panel->isAncestorOf(listView_)) {
-            auto* View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
-            if (View && View != listView_) { Opposite = View; break; }
-        }
+    auto* Opposite = OppositeList(listView_);
     if (ColumnsRequested) {
         if (Apply.current_) Targets.append(listView_);
         if (Apply.opposite_ && Opposite) Targets.append(Opposite);
@@ -814,6 +836,7 @@ bool QMainOpts::SaveSettings()
     }
     soloSettings_->Store(General);
     tabSettings_->Store(General);
+    workspaceSettings_->Store(General);
     if (keyboardSettings_ && !keyboardSettings_->SaveFunctions(General)) return false;
     gitSettings_->Store(General);
     if (themeModeEdited_) General["themeMode"] = QStringList{"light", "dark", "system"}.value(findChild<QComboBox*>("hc.settings.theme")->currentIndex(), "light");
@@ -908,7 +931,7 @@ bool QMainOpts::SaveSettings()
         Bridge->ReloadMenu(); Bridge->RefreshShortcutLabels(); Bridge->RefreshFunctionBar();
     }
     CmpPanel::ApplyPluginConsent();
-    if (FlatChanged && parentWidget()) for (auto* Panel : parentWidget()->window()->findChildren<CmpPanel*>()) Panel->RefreshFlatProfiles();
+    if (FlatChanged && parentWidget()) for (auto* Panel : CPanelSet::All(parentWidget())) Panel->RefreshFlatProfiles();
     if (ColumnsRequested || FlatChanged) columnEditor_->MarkSaved();
     if (resetListModeDraft_ && listView_) { listView_->SetListMode("inherit"); resetListModeDraft_ = false; }
     if (thumbnailSettings_->ClearRequested()) {
@@ -1007,8 +1030,11 @@ bool QMainOpts::SaveSettings()
         search_->SelectPage(gitSettings_);
         return false;
     }
+    // 목록과 배치는 저장이 끝난 뒤에 바꾼다. 저장하지 못했으면 초안에 남는다.
+    workspaceSettings_->Apply();
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Workspaces()) Bridge->Workspaces()->ApplySettings();
     GitPanel::Initialize();
-    for (auto* Top : QApplication::topLevelWidgets()) for (auto* Panel : Top->findChildren<CmpPanel*>())
+    for (auto* Top : QApplication::topLevelWidgets()) for (auto* Panel : CPanelSet::All(Top))
         if (Panel->Git()) Panel->Git()->ReloadSettings();
     if (auto* Status = findChild<QLabel*>("hc.settings.saveStatus")) Status->setText(tr("적용 완료 · 이후 변경은 다시 적용하거나 취소하세요."));
     return true;
@@ -1196,10 +1222,8 @@ void QMainOpts::initialize()
     ColumnsScroll->setWidgetResizable(true); ColumnsScroll->setFrameShape(QFrame::NoFrame);
     columnEditor_ = new QtColumnProfileEditor; ColumnsScroll->setWidget(columnEditor_);
     connect(columnEditor_, &QtColumnProfileEditor::ProfileSelected, this, [this] {
-        int Count = 0; const auto Apply = columnEditor_->Targets(); CGridView* Opposite = nullptr;
+        int Count = 0; const auto Apply = columnEditor_->Targets(); auto* Opposite = OppositeList(listView_);
         if (listView_ && parentWidget()) {
-            for (auto* Panel : parentWidget()->window()->findChildren<CmpPanel*>()) if (!Panel->isAncestorOf(listView_))
-                Opposite = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
             for (auto* View : parentWidget()->window()->findChildren<CGridView*>())
                 if (View->ColumnProfile().id_ == columnEditor_->Profile().id_
                     && !(Apply.current_ && View == listView_) && !(Apply.opposite_ && View == Opposite)) ++Count;
@@ -2024,6 +2048,49 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         if (ui.stkOpts->widget(Page) != IndexPage) return;
         indexOptions_->Refresh();
     });
+    auto* WorkspacePage = new QWidget(ui.stkOpts);
+    WorkspacePage->setObjectName("hc.settings.workspaces");
+    ui.stkOpts->addWidget(WorkspacePage);
+    auto* WorkspaceLayout = new QVBoxLayout(WorkspacePage);
+    auto* WorkspaceHeader = new fm::ui::DialogHeader(WorkspacePage);
+    WorkspaceHeader->setTitle(tr("워크스페이스"));
+    WorkspaceHeader->setSubtitle(hc::ui::workspace::CWorkspaceSettingsPage::Description());
+    WorkspaceHeader->setSubtitleWrap(true);
+    WorkspaceLayout->addWidget(WorkspaceHeader);
+    auto* WorkspaceScroll = new QScrollArea(WorkspacePage);
+    WorkspaceScroll->setWidgetResizable(true);
+    WorkspaceScroll->setFrameShape(QFrame::NoFrame);
+    workspaceSettings_ = new hc::ui::workspace::CWorkspaceSettingsPage(WorkspaceScroll);
+    WorkspaceScroll->setWidget(workspaceSettings_);
+    WorkspaceLayout->addWidget(WorkspaceScroll, 1);
+    connect(workspaceSettings_, &hc::ui::workspace::CWorkspaceSettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
+    workspaceSettings_->SetLossQuestion([this](const QString& Workspace, const QStringList& Panels, const QString& Title) {
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        return Bridge && Bridge->Workspaces() ? Bridge->Workspaces()->AskLoss(Workspace, Panels, Title, this) : std::optional(hc::ui::UnsavedItems{});
+    });
+    workspaceSettings_->SetCloseQuestion([this](const QString& Workspace, const QString& Panel, int Tabs, const QString& Into) {
+        using Answer = hc::ui::workspace::CWorkspaceSettingsPage::CloseAnswer;
+        hc::ui::workspace::CPanelCloseDialog Dialog(Workspace, Panel, Tabs, Into, this);
+        return Dialog.exec() != QDialog::Accepted ? Answer::Cancel : Dialog.MoveTabs() ? Answer::Move : Answer::Close;
+    });
+    static_assert(hc::ui::workspace::CWorkspaceSettingsPage::MaxTabs == CmpPanel::MaxTabs);
+    workspaceSettings_->SetNotice([this](const QString& Text) { hc::ui::MessageDialog::information(this, tr("워크스페이스"), Text); });
+    connect(workspaceSettings_, &hc::ui::workspace::CWorkspaceSettingsPage::draftsClearRequested, this, [this] {
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge || !Bridge->Workspaces()) return;
+        if (hc::ui::MessageDialog::question(this, tr("고치던 값 지우기"), tr("보관한 값을 모두 지울까요? 지금 화면에서 고치는 값은 그대로 둡니다."),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+        Bridge->Workspaces()->ClearDrafts();
+        workspaceSettings_->SetDraftCount(0);
+    });
+    connect(workspaceSettings_, &hc::ui::workspace::CWorkspaceSettingsPage::workspacesApplied, this, [this](const QList<hc::ui::workspace::WorkspaceSetup>& Items, const hc::ui::UnsavedItems& Approved) {
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge || !Bridge->Workspaces()) return;
+        Bridge->Workspaces()->ApplySetups(Items, Approved);
+        // 새로 받은 id 와 바꾸지 못한 것까지 실제 상태로 다시 보인다.
+        workspaceSettings_->SetCreateOptions(Bridge->Workspaces()->Options());
+        workspaceSettings_->SetWorkspaces(Bridge->Workspaces()->Setups());
+    });
     auto* Permissions=hc::ui::PermissionSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(Permissions);
     connections_ = new hc::remote::ui::Connections(hc::settings::Paths().directory_, ui.stkOpts);
     ui.stkOpts->addWidget(connections_);
@@ -2041,7 +2108,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("모양"), nullptr},
         {tr("테마 색상"), themeSettings_}, {tr("글꼴"), fontSettings_}, {tr("파일 그룹 · 색상"), FileColorsScroll},
         {tr("파일 패널"), nullptr},
-        {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
+        {tr("워크스페이스"), WorkspacePage}, {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
         {tr("도구"), nullptr}, {tr("Git"), gitSettings_}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
@@ -2059,11 +2126,11 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
             Item->setData(Qt::UserRole, Page);
             // The page for tags got the page for comics later: "new" the first time, "changed" for those who know it.
             const bool KnownTags = committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains("tags-1");
-            const QString Key = Widget == AcceptPage ? "peer-1" : Widget == connections_ ? "connections-1" : Widget == VideoScroll ? "video-1"
+            const QString Key = Widget == AcceptPage ? "peer-1" : Widget == connections_ ? "connections-1" : Widget == VideoScroll ? "video-1" : Widget == WorkspacePage ? "workspaces-1"
                 : Widget == TagPage ? (KnownTags ? "tags-2" : "tags-1") : Widget == Laboratory ? "lab-tags-1"
                 : Widget == ui.pgCustomColumns ? "columns-tags-1" : "";
             if (!Key.isEmpty() && !committedSettings_["general"].toObject()["settingsPageNotices"].toArray().contains(Key)) {
-                const auto Badge = (Key == "peer-1" || Key == "tags-1" || Key == "connections-1" || Key == "video-1") ? tr("새") : tr("바뀜");
+                const auto Badge = (Key == "peer-1" || Key == "tags-1" || Key == "connections-1" || Key == "video-1" || Key == "workspaces-1") ? tr("새") : tr("바뀜");
                 Item->setData(hc::ui::SettingsSearch::NoticeRole, Badge);
                 Item->setData(D::Count, Badge);
                 connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this, Item, Page, Key](int Index) {

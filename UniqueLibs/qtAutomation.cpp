@@ -594,9 +594,9 @@ private:
         Dialog.options_=options_;
         Dialog.preview_=projection_;
         if (!Dialog.preview_ && parentWidget()) {
-            auto* Left=parentWidget()->findChild<QWidget*>("cmpLeftPanel");
-            auto* Right=parentWidget()->findChild<QWidget*>("cmpRightPanel");
-            const QPointer<QWidget> Other=Right && Right->property("hc.activePanel").toBool() ? Left : Right;
+            QWidget* Target=nullptr;
+            QMetaObject::invokeMethod(parentWidget()->window(),"TargetPanel",Q_RETURN_ARG(QWidget*,Target));
+            const QPointer<QWidget> Other=Target;
             if (Other) Dialog.preview_=[Other](QStringList Targets) {
                 if (Other) QMetaObject::invokeMethod(Other,"ShowRuleTargets",Q_ARG(QStringList,Targets));
             };

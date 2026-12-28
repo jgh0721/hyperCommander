@@ -78,6 +78,8 @@ public:
     QString SummaryText() const;
     QString StatusLeft() const;
     QString StatusRight() const;
+    QJsonObject CaptureView() const { return CaptureState(); }
+    void RestoreView( const QJsonObject& State ) { RestoreState( State ); }
     QJsonObject CaptureState() const;
     void RestoreState(const QJsonObject& State);
     QModelIndex CurrentSource() const;
@@ -122,8 +124,11 @@ private:
     void configureGrid(Qtitan::TreeGrid* Grid, Qtitan::GridTreeView* View, QAbstractItemModel* Model, bool Tree);
     void navigated();
     void fitColumns();
+    void cancelRestore();
     void saveCursor();
     void restoreCursor();
+    bool expandSaved( bool Tree );
+    int nextTree_ = 0, nextItem_ = 0;
     void revealKey();
     void applySort();
     void updateWatched();
@@ -163,7 +168,9 @@ private:
     QPersistentModelIndex renameSource_;
     QString cursorId_, revealId_;
     QString permissionNotice_;
-    RegistryGridState itemState_, treeState_, autorunState_;
+    RegistryGridState itemState_, treeState_, autorunState_, policyState_;
+    bool resumeGrids_ = false, resumeAutoruns_ = false, resumePolicies_ = false;
+    int fittedWidths_[4]{}, customWidths_[4]{};
     bool restoringState_ = false, retainState_ = false;
     quint64 navigationRevision_ = 0;
     int modelBatchDepth_ = 0;

@@ -27,7 +27,7 @@ namespace hc::plugins
         QJsonObject Envelope{{"protocolVersion", int(document::HostVersion)}, {"requestId", Id}, {"workspaceId", workspace_},
             {"documentId", Document}, {"generation", Generation}, {"messageType", Type},
             {"payloadLength", QJsonDocument(Payload).toJson(QJsonDocument::Compact).size()}, {"payload", Payload}};
-        auto Reply = host_.ViewerCall(WireKind::DocumentCommand, Envelope, Context);
+        auto Reply = channel_(std::move(Envelope), Context);
         if (!Reply.HasValue()) return Reply.Failure();
         const auto& Message = Reply.Value();
         if (Message["protocolVersion"].toInt() != document::HostVersion || Message["requestId"].toString() != Id
@@ -40,6 +40,8 @@ namespace hc::plugins
             if (Message["messageType"].toString() != "Ready" || Message["workspaceId"].toString().size() != 32
                 || !Body["capabilities"].toArray().contains("saveStream")) return Error{ErrorCategory::Unsupported, "document-host-capabilities"};
             workspace_ = Message["workspaceId"].toString();
+            viewerSessions_ = Body["capabilities"].toArray().contains("viewerSessions");
+            networkSessions_ = Body["capabilities"].toArray().contains("networkSessions");
             for (const auto& Extension : Body["imageExtensions"].toArray())
                 if (Extension.isString()) imageExtensions_.insert(Extension.toString());
         }
@@ -52,7 +54,7 @@ namespace hc::plugins
         const auto Deadline = std::min(Context.deadline_, std::chrono::steady_clock::now() + std::chrono::seconds(10));
         do {
             if (auto Stop = Context.Check({"document"})) return *Stop;
-            auto Ready = Call("Hello", {}, {}, {}, Context);
+            auto Ready = Call("Hello", {{"capabilities", QJsonArray{"viewerSessions", "networkSessions"}}}, {}, {}, Context);
             if (Ready.HasValue()) return Unit{};
             if (Ready.Failure().code_ != "document-host-envelope" && Ready.Failure().code_ != "host-document-not-ready") return Ready.Failure();
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -146,7 +148,22 @@ namespace hc::plugins
         auto Generation = Request.take("generation").toString();
         if (!Id.isEmpty() && Generation.isEmpty()) for (const auto& Item : state_["documents"].toArray())
             if (Item.toObject()["documentId"].toString() == Id) Generation = Item.toObject()["generation"].toString();
-        auto Result = Call("Execute", std::move(Request), Id, Generation, Context);
+        const auto Action = Request["action"].toString();
+        const bool Session = Action == "park" || Action == "discardSession" || Action == "closeCleanSession" || Action == "sessionResult";
+        if ((Session || (Action == "open" && Request.contains("sessionId"))) && !viewerSessions_)
+            return Error{ErrorCategory::Unsupported, "document-session-unsupported"};
+        const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        auto Result = Call("Execute", Request, Id, Generation, Context);
+        // UI 스레드는 쓰기를 기다리지 않는다. 이미 접수된 작업은 재요청하지 않고 완료만 확인한다.
+        while (Session && ((Result.HasValue() && Result.Value()["pending"].toBool())
+            || (!Result.HasValue() && Result.Failure().code_ == "document-session-checkpoint"))) {
+            if (auto Stop = Context.Check({"document"})) return *Stop;
+            if (std::chrono::steady_clock::now() >= Deadline)
+                return Error{ErrorCategory::Unavailable, "document-session-timeout"};
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            if (Result.HasValue()) Request = {{"action", "sessionResult"}};
+            Result = Call("Execute", Request, Id, Generation, Context);
+        }
         if (Result.HasValue() && Result.Value().contains("error")) return Error{ErrorCategory::InvalidRequest, Result.Value()["error"].toString().toStdString()};
         return Result;
     }
@@ -223,23 +240,29 @@ namespace hc::plugins
         else if(!Edit.isEmpty()){
             const bool Epub=Edit["format"]=="epub";
             const bool Search=Edit["format"]=="search";
+            const bool Panel = Edit["format"] == "panel";
             std::optional<document::DocumentHostBroker::EditorInput> Input;
             for(const auto& Item:state_["documents"].toArray()){
+                if (Panel && !panel_) break;
                 const auto Tab=Item.toObject();const auto View=Tab["view"].toObject();
                 if(Tab["documentId"]!=Edit["documentId"]||Tab["generation"]!=Edit["generation"]
-                    ||Tab["lifecycle"]!="ready"||Tab["loading"].toBool()||!View["ready"].toBool()
-                    ||(Search?!QStringList{"text","epub"}.contains(View["viewId"].toString()):Epub?View["viewId"]!="epub":!hc::document::IsWebDocumentFormat(View["viewId"].toString())))continue;
+                    ||Tab["lifecycle"]!="ready"||Tab["loading"].toBool()||(!Panel && !View["ready"].toBool())
+                    ||(!Panel && (Search?!QStringList{"text","epub"}.contains(View["viewId"].toString()):Epub?View["viewId"]!="epub":!hc::document::IsWebDocumentFormat(View["viewId"].toString()))))continue;
                 const auto SourceToken=Tab["sourceToken"].toString();
                 if(!SourceToken.isEmpty())Input=broker_.ResolveEditorInput(SourceToken);
-                else if(!Tab["hostSlot"].toBool())Input=document::DocumentHostBroker::EditorInput{Tab["path"].toString(),true,{}};
+                // 다른 이름으로 저장한 뒤에는 원본을 가리키던 공급자 토큰이 사라진다.
+                else if(Panel || !Tab["hostSlot"].toBool())Input=document::DocumentHostBroker::EditorInput{Tab["path"].toString(),true,{}};
                 break;
             }
             bool Started=false;
-            if(Input&&QFileInfo(Input->path_).isAbsolute()&&(Search|| (Epub?QFileInfo(Input->path_).suffix().compare("epub",Qt::CaseInsensitive)==0:hc::document::IsWebDocumentFormat(QFileInfo(Input->path_).suffix().toLower())))){
+            if(Input&&QFileInfo(Input->path_).isAbsolute()&&(Panel || Search|| (Epub?QFileInfo(Input->path_).suffix().compare("epub",Qt::CaseInsensitive)==0:hc::document::IsWebDocumentFormat(QFileInfo(Input->path_).suffix().toLower())))){
                 const auto Program=QCoreApplication::applicationDirPath()+"/HyperEditor.exe";
                 QStringList Args{"--config-dir",hc::settings::DocumentPaths().directory_};
                 bool ArgumentsValid=true;
-                if(Search) {
+                if (Panel) {
+                    // 공급자가 빌려 준 사본의 수명은 편집기 창이 닫힐 때까지 유지한다.
+                    if (!Input->original_) Args << "--document-copy";
+                } else if(Search) {
                     auto SearchContext=Edit["search"].toObject();
                     if(!Input->original_) { SearchContext["root"]=QFileInfo(Input->path_).absolutePath(); Args<<"--document-copy"; }
                     const auto Encoded=QJsonDocument(SearchContext).toJson(QJsonDocument::Compact).toBase64();

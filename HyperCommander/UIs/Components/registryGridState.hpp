@@ -15,7 +15,7 @@ struct RegistryGridState
     QStringList selected, expanded;
     int scroll = 0;
     static RegistryGridState Capture(Qtitan::GridTreeView* View);
-    bool Restore(Qtitan::GridTreeView* View, const std::function<QModelIndex(const QString&)>& Lookup) const;
+    bool Restore(Qtitan::GridTreeView* View, const std::function<QModelIndex(const QString&)>& Lookup, bool Expand = true) const;
     QJsonObject ToJson() const;
     static RegistryGridState FromJson(const QJsonObject& Object);
 };

@@ -38,12 +38,19 @@
 #include "HyperCommander/UIs/dlgMain.hpp"
 #include "HyperCommander/UIs/soloMode.hpp"
 #include "HyperCommander/UIs/tabManager.hpp"
+#include "HyperCommander/UIs/workspaceManager.hpp"
+#include "HyperCommander/UIs/workspacePage.hpp"
+#include "HyperCommander/UIs/workspaceUi.hpp"
+#include "UniqueLibs/workspace/ui/panelDestination.hpp"
+#include "UniqueLibs/recycle/recycleView.hpp"
+#include "UniqueLibs/workspace/workspaceMenu.hpp"
 #include "HyperCommander/UIs/previewFullscreen.hpp"
 #include "UniqueLibs/soloSettings.hpp"
 #include "UniqueLibs/tabs/tabSettings.hpp"
 #include "HyperCommander/UIs/Components/terminalPage.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
+#include "HyperCommander/UIs/Components/cmpSystemView.hpp"
 #include "UniqueLibs/system/environmentCommands.hpp"
 #include "UniqueLibs/registry/registryCommands.hpp"
 #include <fmwidgets/FindBox.h>
@@ -389,6 +396,14 @@ namespace
         const auto View = qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
         return View ? qobject_cast<CFSModel*>(View->BaseModel()) : nullptr;
     }
+    // 복사를 시작할 때 고른 대상이 아직 그 탭의 목록인가. 셋 이상이면 도구 화면이나 미리 보기에 가린 폴더도 대상이 된다.
+    bool StillTarget(const CFSModel* Model)
+    {
+        auto* Panel = PanelOf(const_cast<CFSModel*>(Model));
+        if (PanelModel(Panel) == Model) return Panel != nullptr;
+        const auto* Set = Panel ? CPanelSet::Owner(Panel) : nullptr;
+        return Set && Set->Count() > 2 && Panel->FindTab(Model->property("hc.tabId").toString()) >= 0;
+    }
     Result<hc::operations::ArchiveMoveEndpoint> ArchiveEndpoint(const CFSModel* ArchiveModel, bool BatchRename = false)
     {
         if (!ArchiveModel || !ArchiveModel->ProviderEnabled() || !ArchiveModel->CanUseSnapshot() || !ArchiveModel->SnapshotProvider() || !ArchiveModel->GetRoot())
@@ -507,8 +522,8 @@ public:
     CmpPanel* ActivePanel() const override { return owner_->activePanel_; }
     CmpPanel* OtherPanel() const override
     {
-        for (auto* Panel : owner_->main_->findChildren<CmpPanel*>()) if (Panel != owner_->activePanel_) return Panel;
-        return nullptr;
+        const auto* Set = owner_->panels();
+        return Set ? Set->Target(owner_->activePanel_) : nullptr;
     }
     CFSModel* Model(CmpPanel* Panel) const override { return Panel ? PanelModel(Panel) : nullptr; }
     std::vector<EntrySnapshot> Selection(const QModelIndex& Index) const override
@@ -610,9 +625,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
 {
     dispatcher_ = std::make_unique<CommandDispatcher>(registry_, events_);
     GitPanel::Initialize();
-    activePanel_ = Main->findChild<CmpPanel*>("cmpLeftPanel");
-    for (auto* Panel : Main->findChildren<CmpPanel*>())
-        connect(Panel, &CmpPanel::sig_NotifyPanelActivated, this, [this, Panel] { activePanel_ = Panel; });
+    if (const auto* Set = panels()) activePanel_ = Set->Active();
     auto Commands = hc::defaults::BusCommands();
     for (const auto& Command : GlobalBuiltInCMDs) {
         const auto Id = hc::ui::CommandId(Command.Name);
@@ -629,7 +642,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
                 const bool Available = Guard && (Guard->findModel(Invocation.context_.tabId_)
                     || ((Invocation.id_ == "hc.navigate.systemEnvironment" || Invocation.id_ == "hc.navigate.systemProcesses" || Invocation.id_ == "hc.navigate.systemServices" || Invocation.id_ == "hc.navigate.systemRegistry" || Invocation.id_ == "hc.system.registry.open") && Guard->activePanel_)
                     || Guard->systemTabCommand(Invocation)
-                    || Invocation.id_ == "hc.viewer.close" || ((Invocation.id_ == "hc.viewer.quick" || Invocation.id_ == "hc.viewer.followSelection" || Invocation.id_ == "hc.viewer.returnFocus") && Guard->quick_));
+                    || Invocation.id_ == "hc.viewer.close" || ((Invocation.id_ == "hc.viewer.quick" || Invocation.id_ == "hc.viewer.followSelection" || Invocation.id_ == "hc.viewer.returnFocus") && Guard->quick().view_));
                 return SupportDecision{Available ? Availability::Supported : Availability::Unsupported, Available ? "tab-available" : "tab-closed"};
             },
             [Guard = QPointer<CommandUiBridge>(this)](const CommandInvocation& Invocation) -> Result<CommandOutcome> {
@@ -739,7 +752,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     connect(PreviewTimer, &QTimer::timeout, this, &CommandUiBridge::refreshPreview); PreviewTimer->start();
     fileJobs_->onFinished_ = [Guard = QPointer<CommandUiBridge>(this)](const hc::operations::JobResult& Result) {
         if (!Guard || !Guard->main_) return;
-        for (auto* Panel : Guard->main_->findChildren<CmpPanel*>()) if (Panel->Git()) Panel->Git()->Refresh(GitPanel::RefreshReason::FileJob);
+        for (auto* Panel : CPanelSet::All(Guard->main_)) if (Panel->Git()) Panel->Git()->Refresh(GitPanel::RefreshReason::FileJob);
         if (auto Node = Guard->jobCompletions_.extract(Result.snapshot_.id_); !Node.empty())
             QTimer::singleShot(0, Guard, [Completion = std::move(Node.mapped()), Result] { Completion(Result); });
         Guard->video_->Finished(Result);
@@ -1092,14 +1105,28 @@ hc::automation::Host CommandUiBridge::AutomationHost()
         using Value = hc::script::ScriptValue;
         if (!Guard || !Guard->main_) return Error{ErrorCategory::Cancelled, "script-workspace-closed"};
         Value::Array Panes;
-        for (auto* Panel : Guard->main_->findChildren<CmpPanel*>()) {
+        const auto* Set = Guard->panels();
+        const auto* Target = Set ? Set->Target(Guard->activePanel_) : nullptr;
+        for (auto* Panel : Set ? Set->Panels() : QList<CmpPanel*>{}) {
             const auto Snapshot = Panel->CaptureWorkspace(); Value::Array Tabs;
             for (const auto& Tab : Snapshot.tabs_) Tabs.emplace_back(Value::Object{{"id", Tab.id_.toStdString()},
                 {"path", Tab.location_.root_}, {"location", Serialize(Tab.location_)}, {"provider", Tab.provider_.toStdString()}});
-            Panes.emplace_back(Value::Object{{"active", Panel == Guard->activePanel_},
+            Panes.emplace_back(Value::Object{{"active", Panel == Guard->activePanel_}, {"target", Panel == Target},
                 {"activeTab", std::int64_t(Snapshot.active_ + 1)}, {"tabs", std::move(Tabs)}});
         }
-        return Value(Value::Object{{"panes", std::move(Panes)}});
+        // 다른 워크스페이스는 이름과 패널만 알린다. 아직 열지 않은 것도 저장한 값으로 나온다.
+        Value::Array Workspaces;
+        if (const auto* Main = qobject_cast<const QMainUI*>(Guard->main_.data()); Main && Main->Workspaces())
+            for (const auto* Page : Main->Workspaces()->Pages()) {
+                const auto Saved = Page->Capture();
+                Value::Array Panels;
+                for (const auto& Panel : Saved.panels_)
+                    Panels.emplace_back(Value::Object{{"id", Panel.id_.toStdString()}, {"name", Panel.name_.toStdString()},
+                        {"active", Panel.id_ == Saved.activePanel_}, {"tabs", std::int64_t(Panel.tabs_.size())}});
+                Workspaces.emplace_back(Value::Object{{"id", Saved.id_.toStdString()}, {"name", Saved.name_.toStdString()},
+                    {"active", Page == Main->Workspaces()->Current()}, {"open", Page->IsOpened()}, {"panels", std::move(Panels)}});
+            }
+        return Value(Value::Object{{"panes", std::move(Panes)}, {"workspaces", std::move(Workspaces)}});
     };
     Host.script_->job_ = [Guard](const CommandInvocation& Invocation, const CommandOutcome& Outcome) -> Result<Parameters> {
         if (!Guard) return Error{ErrorCategory::Cancelled, "script-window-closed"};
@@ -1290,8 +1317,8 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     }
     // 미리 보기 도구 줄의 '선택 따라가기'와 같다: 고정된 미리 보기를 닫고(저장 확인을 거쳐) 현재 선택을 다시 연다.
     if (Invocation.id_ == "hc.viewer.followSelection") {
-        if (!quick_) return Error{ErrorCategory::Unavailable, "preview-closed"};
-        quick_->FollowSelection();
+        if (!quick().view_) return Error{ErrorCategory::Unavailable, "preview-closed"};
+        quick().view_->FollowSelection();
         return CommandOutcome{};
     }
     if (Invocation.id_ == "hc.navigate.systemEnvironment" || Invocation.id_ == "hc.navigate.systemProcesses" || Invocation.id_ == "hc.navigate.systemServices" || Invocation.id_ == "hc.navigate.systemRegistry" || Invocation.id_ == "hc.system.registry.open")
@@ -1323,8 +1350,12 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     {
         auto* Model = findModel(Invocation.context_.tabId_);
         auto* Source = systemTabCommand(Invocation) ? activePanel_.data() : PanelOf(Model);
-        if (!Source || (Model && PanelModel(Source) != Model)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
-        auto* Target = main_->findChild<CmpPanel*>(Invocation.id_ == "hc.tab.moveToLeft" ? "cmpLeftPanel" : "cmpRightPanel");
+        const auto* Set = panels();
+        // 숨은 워크스페이스의 탭을 지금 화면으로 끌어오지 않는다.
+        if (!Source || CPanelSet::Owner(Source) != Set || (Model && PanelModel(Source) != Model)) return Error{ErrorCategory::Cancelled, "tab-not-active"};
+        // 패널이 셋 이상이면 화면 순서의 첫째와 둘째다.
+        auto* Target = Set ? Set->At(Invocation.id_ == "hc.tab.moveToLeft" ? 0 : 1) : nullptr;
+        if (!Target) return Error{ErrorCategory::Unavailable, "tab-move-unavailable"};
         const auto* Tabs = Source->findChild<QTabWidget*>("tabWidget");
         const auto Title = Tabs ? Tabs->tabText(Source->CurrentTabIndex()) : QString{};
         const auto* Mode = solo();
@@ -1332,8 +1363,7 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         if (!Source->MoveCurrentTabTo(Target)) return Error{ErrorCategory::Unavailable, "tab-move-unavailable"};
         bindModels();
         if (auto* Window = qobject_cast<QMainWindow*>(main_.data()); Window && Unseen)
-            Window->statusBar()->showMessage(Mode->StatusText() + (Invocation.id_ == "hc.tab.moveToLeft"
-                ? tr(" · ‘%1’ 탭을 왼쪽 패널로 옮겼습니다") : tr(" · ‘%1’ 탭을 오른쪽 패널로 옮겼습니다")).arg(Title), 8000);
+            Window->statusBar()->showMessage(Mode->StatusText() + tr(" · ‘%1’ 탭을 %2 옮겼습니다").arg(Title, CTabManager::Toward(Set->DisplayName(Target))), 8000);
         return CommandOutcome{};
     }
     if (systemTabCommand(Invocation))
@@ -1346,7 +1376,7 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         else return Error{ErrorCategory::NotFound, "unknown-command"};
         return CommandOutcome{};
     }
-    if (Invocation.id_ == "hc.viewer.close" || (Invocation.id_ == "hc.viewer.quick" && quick_))
+    if (Invocation.id_ == "hc.viewer.close" || (Invocation.id_ == "hc.viewer.quick" && quick().view_))
     { closeQuick(); return CommandOutcome{}; }
     auto* Model = findModel(Invocation.context_.tabId_);
     if (!Model) return Error{ErrorCategory::Cancelled, "tab-closed"};
@@ -1412,13 +1442,19 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
     if (Id == "hc.file.compare") {
         const auto Arguments = compareArguments(Invocation.context_, Model);
         if (!Arguments.HasValue()) return Arguments.Failure();
-        const auto Root = QCoreApplication::applicationDirPath();
-        const auto Program = QDir(Root).filePath("HyperCompare.exe");
-        // Packages carry HyperCompare under Libs/RootFiles for older updaters; place the
-        // ROOT copy now when the start-up copy has not run or could not finish.
-        if (!hc::update::PrepareRootFiles(Program, main_)) return Error{ErrorCategory::NotFound, "compare-program-not-installed"};
-        if (!hc::ui::StartChildProcess(Program, Arguments.Value(), Root)) return Error{ErrorCategory::Unavailable, "compare-launch-failed"};
-        return CommandOutcome{};
+        if (!Arguments.Value().contains("-file2")) {
+            // The dialog runs a nested event loop: open it after the dispatcher has returned.
+            QTimer::singleShot(0, this, [this, Values = Arguments.Value()]() mutable {
+                const auto First = Values.last();
+                const auto Second = QFileDialog::getExistingDirectory(main_, tr("비교할 폴더"), QFileInfo(First).isAbsolute() ? QFileInfo(First).absolutePath() : QString{});
+                if (Second.isEmpty()) return;
+                if (QDir::cleanPath(First).compare(QDir::cleanPath(Second), Qt::CaseInsensitive) == 0) { statusMessage(tr("같은 폴더는 비교할 수 없습니다. 다른 폴더를 고르세요.")); return; }
+                Values << "-file2" << QDir::toNativeSeparators(Second);
+                if (const auto Started = startCompare(Values); !Started.HasValue()) statusMessage(tr("HyperCompare를 실행하지 못했습니다. 오류: %1").arg(QString::fromStdString(Started.Failure().code_)));
+            });
+            return CommandOutcome{};
+        }
+        return startCompare(Arguments.Value());
     }
     if (Id.starts_with("hc.file.")) return executeFile(Invocation, Model);
     if (Id.starts_with("hc.viewer.")) return executeViewer(Invocation, Model);
@@ -1634,6 +1670,38 @@ void CommandUiBridge::ReloadVideoSettings() { video_->Reload(); }
 void CommandUiBridge::MinimizeVideo() { if (video_) video_->Minimized(); }
 void CommandUiBridge::HideVideoToTray() { if (video_) video_->HiddenToTray(); }
 
+void CommandUiBridge::BindSolo(CSoloMode* Mode)
+{
+    connect(Mode, &CSoloMode::changed, this, [this] { refreshActionState(); });
+    connect(Mode, &CSoloMode::stepRequested, this, &CommandUiBridge::stepPreview);
+    connect(&Mode->Fullscreen(), &CPreviewFullscreen::documentLeft, this, &CommandUiBridge::adoptPreview);
+    connect(&Mode->Fullscreen(), &CPreviewFullscreen::listFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+}
+
+void CommandUiBridge::LeaveWorkspace()
+{
+    if (video_) video_->Leave();
+    if (audioPopover_) audioPopover_->hide();
+    // 읽던 미리 보기는 그만두고 돌아왔을 때 커서의 파일을 다시 연다. 다 읽은 문서와 사용자가 들어간 문서는 그대로 둔다.
+    auto& Now = quick();
+    if (!Now.view_) return;
+    const auto* Surface = Now.view_->findChild<QtViewerSurface*>();
+    // 다시 여는 중인 문서를 닫으면 사용자가 버린 것이 되어 다음에 열 수 없다.
+    if (Surface && Surface->isVisible() && !Surface->IsReady() && !Now.view_->IsPinned() && !Now.view_->IsModified() && !Now.view_->IsResumed()) {
+        Now.view_->CloseView();
+        Now.key_.clear();
+    }
+}
+
+void CommandUiBridge::EnterWorkspace()
+{
+    if (video_) video_->Enter();
+    if (quickFind_) quickFind_->Synchronize();
+    bindModels();
+    refreshActionState();
+    if (quick().view_) refreshPreview();
+}
+
 void CommandUiBridge::playPauseAudio()
 {
     if (!audio_) return;
@@ -1707,6 +1775,7 @@ bool CommandUiBridge::StartAudioPreview(CmpPanel* Panel, const QModelIndex& Inde
         return false;
     }
     audio_->Start(std::move(Tracks), StartAt);
+    if (workspaces_) workspaces_->AudioStarted();
     return true;
 }
 
@@ -1728,6 +1797,191 @@ bool CommandUiBridge::CancelAudioPreview()
     if (!HasAudioPreview()) return false;
     audio_->Stop();
     return true;
+}
+
+CPanelSet* CommandUiBridge::panels() const
+{
+    return CPanelSet::Of(main_);
+}
+
+CPanelSet::QuickState& CommandUiBridge::quick() const
+{
+    if (auto* Set = panels()) return Set->Quick();
+    // 창이 없어지는 중이다.
+    static CPanelSet::QuickState None;
+    return None = {};
+}
+
+std::optional<Locator> CommandUiBridge::CopyTarget(const QString& WorkspaceId, const QString& PanelId, QString* TabId) const
+{
+    const auto* Window = qobject_cast<QMainUI*>(main_.data());
+    auto* Manager = Window ? Window->Workspaces() : nullptr;
+    auto* Page = Manager ? Manager->Find(WorkspaceId) : nullptr;
+    if (!Page) return {};
+    if (auto* Panel = Page->Panel(PanelId); Panel && Page->IsOpened()) {
+        auto* Model = Panel->TargetModel();
+        if (Model) {
+            *TabId = Model->property("hc.tabId").toString();
+            if (Model->IsRecycleView()) return {};
+            return Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot());
+        }
+        // 도구 뒤에 쓸 수 있는 폴더가 없다. 임의로 다른 경로를 대신 쓰지 않는다.
+        if (!Page->IsResting()) return {};
+    }
+    // 잠든 곳은 저장된 위치만 읽는다. 이 과정에서 세션을 열지 않는다.
+    for (const auto& Panel : Page->Capture().panels_) {
+        if (Panel.id_ != PanelId || Panel.tabs_.isEmpty()) continue;
+        for (int N = 0; N < Panel.tabs_.size(); ++N) {
+            const auto& Tab = Panel.tabs_.at((qMax(0, Panel.active_) + N) % Panel.tabs_.size());
+            if (!CmpPanel::ToolTitle(Tab).isEmpty() || !hc::workspace::ViewerSessionOf(Tab).isEmpty()) continue;
+            *TabId = Tab.id_;
+            return Tab.location_;
+        }
+    }
+    return {};
+}
+
+void CommandUiBridge::FillCopyTargets(hc::ui::FileOperationDialogRequest& Request, const CmpPanel* From) const
+{
+    namespace R = hc::remote::panel;
+    using namespace hc::ui::workspace;
+    const auto* Set = panels();
+    if (!From || !Set || Set->Count() < 3 || !workspaces_) return;
+    auto Entries = workspaces_->Entries();
+    DestinationOptions Options;
+    Options.panel_ = From->Id();
+    Options.folder_ = true;
+    QString Initial;
+    QHash<QString, QHash<QString, Locator>> Places;
+    for (auto& Entry : Entries) {
+        if (Entry.current_) Options.workspace_ = Entry.id_;
+        for (auto& Item : Entry.panels_) {
+            if (Entry.current_) Item.target_ = Set->Target(From) && Set->Target(From)->Id() == Item.id_;
+            QString Tab;
+            const auto At = CopyTarget(Entry.id_, Item.id_, &Tab);
+            QString Why, Path;
+            if (!At) Why = Tab.isEmpty() ? tr("사용할 폴더 탭이 없습니다.") : tr("휴지통에는 보낼 수 없습니다.");
+            else if (hc::git::IsGit(*At)) Why = tr("커밋 폴더는 읽기 전용입니다.");
+            else if (hc::recycle::IsBinPath(QString::fromStdString(At->root_))) Why = tr("휴지통에는 보낼 수 없습니다.");
+            else if (At->kind_ == LocatorKind::Local || At->kind_ == LocatorKind::Smb)
+                Path = QDir::toNativeSeparators(QString::fromStdString(At->root_));
+            else if (At->kind_ == LocatorKind::Archive && Entry.opened_ && !At->nesting_.empty() && !R::IsPeer(*At)) {
+                hc::workspace::TabState Place;
+                Place.location_ = *At;
+                Path = CmpPanel::PlaceText(Place);
+            }
+            else if (At->kind_ == LocatorKind::Plugin && R::IsRemote(*At)) {
+                Why = R::ReadOnlyReason(*At);
+                Path = R::IsPeer(*At) ? R::Label(*At, {}, true) : R::Path(*At);
+            } else Why = tr("이 위치는 대상 폴더로 고를 수 없습니다.");
+            if (Why.isEmpty() && !Path.isEmpty()) {
+                Places[Entry.id_][Item.id_] = *At;
+                if (Entry.current_ && Item.target_) Initial = Item.id_;
+            } else {
+                Path.clear();
+                Options.blocked_[Entry.id_][Item.id_] = Why.isEmpty() ? tr("대상 폴더가 없습니다.") : Why;
+            }
+            Options.folders_[Entry.id_][Item.id_] = Path;
+        }
+    }
+    Request.targetPicker_ = [Entries, Options, Places, Initial](hc::ui::FileOperationDialog* Dialog) {
+        auto* Row = new CCopyTarget(Dialog);
+        Row->SetEntries(Entries, Options);
+        Row->SetTarget(Options.workspace_, Initial);
+        const auto Choose = [Dialog, Row, Places](const QString& Workspace, const QString& Panel, const QString& Path) {
+            if (!Places.value(Workspace).contains(Panel)) return;
+            const auto At = Places.value(Workspace).value(Panel);
+            const auto Verify = [At](QWidget* Owner, std::function<void(QString)> Done) {
+                const auto Check = [Owner, Done](auto Work) {
+                    auto* Watch = new QFutureWatcher<QString>(Owner);
+                    QObject::connect(Watch, &QFutureWatcher<QString>::finished, Owner, [Watch, Done] {
+                        Watch->deleteLater();
+                        Done(Watch->result());
+                    });
+                    Watch->setFuture(QtConcurrent::run(Work));
+                };
+                const auto Missing = tr("대상 폴더가 없거나 열 수 없습니다. 경로를 확인하세요.");
+                if (At.kind_ == LocatorKind::Archive) {
+                    // 압축 파일 안에서는 패널이 이미 읽어 둔 위치만 고른다. 대상이 닫혔으면 다른 패널로 대신하지 않는다.
+                    auto* Window = Owner->parentWidget();
+                    for (auto* Model : Window->findChildren<CFSModel*>())
+                        if (Model->GetRoot() && Model->GetRoot()->ReadLocation(Model->GetCurrentPathWithRoot()) == At) {
+                            Check([At, Missing] { return QFileInfo(QString::fromStdString(At.root_)).isFile() ? QString{} : Missing; });
+                            return;
+                        }
+                    Done(Missing);
+                    return;
+                }
+                if (!R::IsRemote(At)) {
+                    Check([At, Missing] { return QFileInfo(QString::fromStdString(At.root_)).isDir() ? QString{} : Missing; });
+                    return;
+                }
+                const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+                R::Sessions::Shared().Open(Owner, Owner, hc::settings::Paths().directory_, Profiles, At,
+                    [At, Done, Check, Profiles, Missing](const auto& Frame) {
+                        if (Frame.kind_ != hc::remote::Kind::Response) { Done(tr("대상 폴더에 연결하지 못했습니다.")); return; }
+                        if (const auto Why = R::ReadOnlyReason(At); !Why.isEmpty()) { Done(Why); return; }
+                        auto Route = R::Sessions::Shared().Route(At, Profiles);
+                        if (!Route.HasValue() || !Route.Value().reader_ || !Route.Value().writer_) { Done(Missing); return; }
+                        Check([At, Reader = Route.Value().reader_, Missing] {
+                            const auto Found = Reader->Resolve(At, {}).get();
+                            return Found.HasValue() && Found.Value().directory_ ? QString{} : Missing;
+                        });
+                    });
+            };
+            Dialog->SelectPanel(Workspace, Panel, Path, Serialize(At), R::IsRemote(At), At.kind_ == LocatorKind::Archive, R::IsPeer(At), Verify, [Row] { Row->SetTarget({}, {}); });
+        };
+        QObject::connect(Row, &CCopyTarget::selected, Dialog, Choose);
+        QObject::connect(Row, &CCopyTarget::browseRequested, Dialog, &hc::ui::FileOperationDialog::BrowsePanel);
+        if (!Initial.isEmpty()) Choose(Options.workspace_, Initial, Row->Path());
+        return Row;
+    };
+    Request.initialValue_ = Options.folders_.value(Options.workspace_).value(Initial);
+    Request.hiddenNote_.clear();
+}
+
+CFSModel* CommandUiBridge::targetFolder(CFSModel* Model) const
+{
+    const auto* Set = panels();
+    const auto* Target = Set ? Set->Target(PanelOf(Model)) : nullptr;
+    return Target ? Target->TargetModel() : nullptr;
+}
+
+void CommandUiBridge::BindPanel(CmpPanel* Panel)
+{
+    connect(Panel, &CmpPanel::sig_NotifyPanelActivated, this, [this, Panel] {
+        // 숨은 워크스페이스에서 온 신호는 명령의 대상을 바꾸지 않는다.
+        if (CPanelSet::Owner(Panel) == panels()) activePanel_ = Panel;
+    });
+    connect(Panel, &CmpPanel::sigNavigationStateChanged, this, [this, Panel] {
+        if (!activePanel_ || Panel == activePanel_) { quickFind_->Synchronize(); refreshActionState(); }
+        // 반대 패널이 휴지통을 드나들면 복사 · 이동의 뜻이 바뀐다.
+        else if (recycleCaptions() != functionBarRecycle_) refreshActionState();
+    });
+    connect(Panel, &CmpPanel::sigEnvironmentCommandRequested, this, [this, Panel](const QString& Id) {
+        if (Panel == activePanel_ && environmentCommands_) environmentCommands_->Execute(Id);
+    });
+    connect(Panel, &CmpPanel::sigRegistryCommandRequested, this, [this, Panel](const QString& Id) {
+        if (Panel == activePanel_) ExecuteCommand(Id);
+    });
+    // 단추를 누르면 그 패널이 먼저 활성화된다. 메뉴가 닫힌 뒤에 대화상자를 연다.
+    connect(Panel, &CmpPanel::sigRecycleCommandRequested, this, [this, Panel = QPointer<CmpPanel>(Panel)](const QString& Id) {
+        // 그 사이에 패널을 닫았을 수 있다. 줄에 선 호출은 연결을 끊어도 온다.
+        if (!Panel || !CPanelSet::Owner(Panel)) return;
+        if (Panel != activePanel_) emit Panel->sig_NotifyPanelActivated();
+        if (Panel == activePanel_) ExecuteCommand(Id);
+    }, Qt::QueuedConnection);
+    bindModels();
+}
+
+void CommandUiBridge::ReleasePanel(CmpPanel* Panel)
+{
+    disconnect(Panel, nullptr, this, nullptr);
+    if (quick().panel_ == Panel) {
+        video_->Bind(nullptr);
+        quick() = {};
+    }
+    if (activePanel_ == Panel) activePanel_ = panels() ? panels()->Active() : nullptr;
 }
 
 void CommandUiBridge::refreshNowPlayingAnimation()
@@ -1773,7 +2027,9 @@ void CommandUiBridge::syncHiddenProgress()
     auto* Mode = solo();
     if (!Mode) return;
     auto* Hidden = Mode->HiddenPanel();
-    const auto* Model = PanelModel(Hidden);
+    // 단추에 적힌 폴더와 같은 목록을 본다.
+    const auto* Set = panels();
+    const auto* Model = Hidden && Set && Set->Count() > 2 ? Hidden->TargetModel() : PanelModel(Hidden);
     std::optional<double> Value;
     if (Model && Model->GetRoot() && fileJobs_) {
         const auto Folder = Model->WorkspaceLocation();
@@ -1802,6 +2058,8 @@ bool CommandUiBridge::PressSoloKey(bool Modified)
 bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index)
 {
     const QScopedValueRollback<QPersistentModelIndex> Context(commandIndex_, Index);
+    // 탭 전환 직후 명령 상태가 갱신되기 전에도 가려진 목록에 적용하지 않는다.
+    if (activePanel_ && activePanel_->Document() && (Id.startsWith("hc.file.") || Id.startsWith("hc.clipboard.") || Id.startsWith("hc.selection."))) return true;
     if (activePanel_ && activePanel_->Git()->Execute(Id, Index)) return true;
     // 화면에만 있는 단추( 안내 줄 )의 명령은 QAction 이 없다.
     if (hc::recycle::RecycleUi::Handles(Id)) return recycle_->Invoke(Id, Index);
@@ -1814,10 +2072,19 @@ bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index
     // 탭 명령의 사용 가능 상태는 부르는 순간에 다시 본다. 방금 닫은 탭도 바로 다시 열 수 있다.
     if (CTabManager::Handles(Id))
         if (auto* Manager = tabs()) { Manager->Invoke(Id, commandIndex()); return true; }
+    if (workspaces_ && CWorkspaceUi::Handles(Id)) { workspaces_->Invoke(Id); return true; }
     if (auto* Command = Action(Id)) {
         if (Command->isEnabled()) Command->trigger();
         return true;
     }
+    return false;
+}
+
+bool CommandUiBridge::OpenToolDetail(QWidget* Tool, CmpPanel* Into)
+{
+    if (auto* View = qobject_cast<CRegistryView*>(Tool)) return registryCommands_ && registryCommands_->OpenDetail(View, Into);
+    if (auto* View = qobject_cast<CEnvironmentView*>(Tool)) return environmentCommands_ && environmentCommands_->OpenDetail(View, Into);
+    if (auto* View = qobject_cast<CSystemView*>(Tool)) return system_ && system_->OpenDetail(View, Into);
     return false;
 }
 
@@ -1974,6 +2241,9 @@ hc::ui::CommandState CommandUiBridge::contextCommandState(const QString& Id, con
     } else if (Id == "hc.navigate.linkTarget") {
         Allow(Single && Native && hc::filecontext::LinkKindOf(Cursor->attributes_, Cursor->reparseTag_, Cursor->name_) != hc::filecontext::LinkKind::None,
             tr("심볼릭 링크 · 정션 · 바로 가기 하나를 고르면 사용할 수 있습니다."));
+    } else if (Id == "hc.tab.openDocument") {
+        if (!Single || Cursor->directory_ || !View) Deny(tr("파일 하나를 고르면 사용할 수 있습니다."));
+        else Allow(CmpPanel::SupportsDocument(Cursor->name_), tr("내장 뷰어가 지원하는 형식만 패널 탭에서 열 수 있습니다."));
     } else if (Id == "hc.tab.openFolder" || Id == "hc.tab.openFolderOther") {
         // 명령의 상태는 커서를 본다. 메뉴는 누른 항목을 본다.
         const auto* Panel = View ? PanelOf(qobject_cast<CFSModel*>(View->BaseModel())) : nullptr;
@@ -2512,7 +2782,9 @@ void CommandUiBridge::RefreshShortcutLabels()
     if (auto* Find = main_ ? main_->findChild<fm::ui::FindBox*>("hc.mainFind") : nullptr) {
         const auto* Focus = Action("hc.search.focus");
         const auto Key = Focus ? Focus->property("hc.keyLabel").toString() : QString{};
-        Find->setPlaceholderText(tr("현재 폴더에서 찾기") + (Key.isEmpty() ? QString{} : "  " + Key));
+        const auto Hint = tr("현재 폴더에서 찾기") + (Key.isEmpty() ? QString{} : "  " + Key);
+        Find->setProperty("hc.folderHint", Hint);
+        if (!activePanel_ || !activePanel_->Document()) Find->setPlaceholderText(Hint);
     }
     if (const auto* NewTab = Action("hc.tab.new"))
         for (auto* Strip : main_->findChildren<fm::ui::PanelTabStrip*>()) Strip->newTabButton()->setToolTip(NewTab->toolTip());
@@ -2583,9 +2855,21 @@ void CommandUiBridge::refreshTabCommands()
     for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
         if (It.value() && CTabManager::Handles(It.key())) It.value()->setEnabled(Manager->CanInvoke(It.key()));
     Manager->RefreshSections();
-    // 키를 따로 지정하지 않았으면 지금 패널에서 같은 일을 하는 '왼쪽/오른쪽 패널로 이동' 키를 보인다.
+    const auto* Set = panels();
+    const int Count = Set ? Set->Count() : 0;
+    // 메뉴의 이름은 미리 보기가 열릴 자리를 말한다.
+    if (auto* Quick = Action("hc.viewer.quick")) {
+        const auto Label = Count == 1 ? tr("빠른 보기") : Count > 2 ? tr("대상 패널 미리 보기") : tr("반대 패널 미리 보기");
+        if (Quick->property("hc.baseLabel").toString() != Label) {
+            Quick->setProperty("hc.baseLabel", Label);
+            const auto Key = Quick->property("hc.keyLabel").toString();
+            Quick->setText(Label + (Key.isEmpty() ? QString{} : "\t" + Key));
+        }
+    }
+    // 키를 따로 지정하지 않았으면 지금 패널에서 같은 일을 하는 '왼쪽/오른쪽 패널로 이동' 키를 보인다. 둘일 때만 같은 일이다.
     if (auto* Move = Action("hc.tab.moveToOther"); Move && Move->property("hc.ownKeyLabel").toString().isEmpty()) {
-        const auto* Side = Action(activePanel_->IsLeft() ? "hc.tab.moveToRight" : "hc.tab.moveToLeft");
+        const int At = Count == 2 ? Set->IndexOf(Set->Target(activePanel_)) : -1;
+        const auto* Side = At == 0 ? Action("hc.tab.moveToLeft") : At == 1 ? Action("hc.tab.moveToRight") : nullptr;
         const auto Key = Side ? Side->property("hc.keyLabel").toString() : QString{};
         if (Move->property("hc.keyLabel").toString() != Key || !Move->text().endsWith(Key)) {
             Move->setProperty("hc.keyLabel", Key);
@@ -2622,6 +2906,7 @@ void CommandUiBridge::refreshActionState()
         if (auto* Swap = Action("hc.panel.swapPosition")) Swap->setEnabled(Mode->CanExchange());
     }
     refreshTabCommands();
+    if (workspaces_) workspaces_->Refresh();
     if (auto* Back = Action("hc.navigate.back")) Back->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(-1));
     if (auto* Forward = Action("hc.navigate.forward")) Forward->setEnabled(activePanel_ && activePanel_->CanNavigateHistory(1));
     const auto* Model = PanelModel(activePanel_);
@@ -2692,7 +2977,7 @@ void CommandUiBridge::refreshActionState()
                 if (const auto Item = Model->GetFileInfo(Index))
                     Playable = Item->storageEntry_ && (audio_->CanPlay(*Item->storageEntry_) || video_->CanPlay(*Item->storageEntry_));
         }
-        Command->setEnabled(Playable || (audio_ && audio_->IsActive()) || video_->HasLast() || (quick_ && quick_->HasVideo()));
+        Command->setEnabled(Playable || (audio_ && audio_->IsActive()) || video_->HasLast() || (quick().view_ && quick().view_->HasVideo()));
     }
     if (auto* Command = Action("hc.file.ads.allowInternetBlock"))
         Command->setEnabled(Ready && (Model->WorkspaceLocation().kind_ == LocatorKind::Local || Model->WorkspaceLocation().kind_ == LocatorKind::Smb));
@@ -2722,7 +3007,7 @@ void CommandUiBridge::refreshActionState()
     if (environmentCommands_) environmentCommands_->RefreshState();
     const int Kind = SystemKind;
     // Ctrl+Q는 시스템 보기에서 반대 패널 상세 보기를 연다. 열린 미리 보기는 문서 안에 있을 때(활성 패널이 목록이 아닐 때)도 닫는다.
-    if (auto* Command = Action("hc.viewer.quick")) Command->setEnabled(Ready || quick_ || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
+    if (auto* Command = Action("hc.viewer.quick")) Command->setEnabled(Ready || quick().view_ || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
     if (Kind >= 0) {
         // 덮인 파일 목록에 닿는 명령은 메뉴·도구 모음에서도 끈다.
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
@@ -2890,7 +3175,11 @@ void CommandUiBridge::createCommandUi()
                 if (Id == "hc.panel.showBoth") { video_->LeaveFullscreen(); Mode->ShowBoth(); return; }
                 if (Id == "hc.panel.swapPosition") { static_cast<QMainUI*>(main_.data())->SwapPanels(); return; }
                 if (Id == "hc.viewer.fullscreen") { Mode->ToggleFullscreen(); return; }
-                if (Id == "hc.panel.soloLeft" || Id == "hc.panel.soloRight") { Mode->ShowOnly(Id == "hc.panel.soloRight" ? 1 : 0); return; }
+                if (Id == "hc.panel.soloLeft" || Id == "hc.panel.soloRight") {
+                    const auto* Set = panels();
+                    if (auto* Panel = Set ? Set->At(Id == "hc.panel.soloRight" ? 1 : 0) : nullptr) Mode->ShowOnly(Panel);
+                    return;
+                }
             }
             if (environmentCommands_ && Id == "hc.viewer.quick" && environmentCommands_->Active()) { environmentCommands_->ToggleDetail(); return; }
             if (environmentCommands_ && Id == "hc.viewer.close" && environmentCommands_->CloseDetail()) return;
@@ -2909,6 +3198,7 @@ void CommandUiBridge::createCommandUi()
             }
             if (Id.startsWith("hc.navigate.gotoDrive")) { Dispatch(Id, {}, "ui"); return; }
             if (CTabManager::Handles(Id)) { if (auto* Manager = tabs()) Manager->Invoke(Id, commandIndex()); return; }
+            if (CWorkspaceUi::Handles(Id)) { if (workspaces_) workspaces_->Invoke(Id); return; }
             if (Id.startsWith("hc.tab.")) { Dispatch(Id, {}, "ui"); return; }
             if (Id == "hc.viewer.quick" || Id == "hc.viewer.open") { Dispatch(Id, {}, "ui"); return; }
             // These operations retain their list-local context and are
@@ -2951,36 +3241,17 @@ void CommandUiBridge::createCommandUi()
     auto* Spacer = new QWidget(Toolbar); Spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred); Toolbar->addWidget(Spacer);
     auto* Find = new fm::ui::FindBox(Window); Find->setObjectName("hc.mainFind"); Find->setMinimumWidth(120); Find->setMaximumWidth(300);
     Find->setToolTip(tr("현재 패널 검색 · name:문자 ext:확장자. 탭마다 검색을 유지합니다."));
-    auto* QuickFind = new hc::ui::QuickFindController(Window, Find, [this] { return activePanel_.data(); }, [this](const QString& Path) {
+    quickFind_ = new hc::ui::QuickFindController(Window, Find, [this] { return activePanel_.data(); }, [this](const QString& Path) {
         if (!activePanel_) return;
         const QFileInfo File(Path);
         activePanel_->SetSearch({});
         activePanel_->ChangeCurrentPath(File.isDir() ? File.absoluteFilePath() : File.absolutePath(), {});
     });
-    QuickFind->setParent(this);
-    const auto SyncFind = [QuickFind] { QuickFind->Synchronize(); };
-    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigNavigationStateChanged, this, [this, Panel, SyncFind] {
-        if (!activePanel_ || Panel == activePanel_) { SyncFind(); refreshActionState(); }
-        // 반대 패널이 휴지통을 드나들면 복사 · 이동의 뜻이 바뀐다.
-        else if (recycleCaptions() != functionBarRecycle_) refreshActionState();
-    });
-    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigEnvironmentCommandRequested, this, [this, Panel](const QString& Id) {
-        if (Panel == activePanel_ && environmentCommands_) environmentCommands_->Execute(Id);
-    });
-    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigRegistryCommandRequested, this, [this, Panel](const QString& Id) {
-        if (Panel == activePanel_) ExecuteCommand(Id);
-    });
-    // 단추를 누르면 그 패널이 먼저 활성화된다. 메뉴가 닫힌 뒤에 대화상자를 연다.
-    for (auto* Panel : Window->findChildren<CmpPanel*>()) connect(Panel, &CmpPanel::sigRecycleCommandRequested, this, [this, Panel](const QString& Id) {
-        if (Panel != activePanel_) emit Panel->sig_NotifyPanelActivated();
-        if (Panel == activePanel_) ExecuteCommand(Id);
-    }, Qt::QueuedConnection);
-    if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this, SyncFind](CmpPanel* Panel) { activePanel_ = Panel; SyncFind(); refreshActionState(); });
+    quickFind_->setParent(this);
+    for (auto* Panel : CPanelSet::All(Window)) BindPanel(Panel);
+    if (auto* Main = qobject_cast<QMainUI*>(Window)) connect(Main, &QMainUI::sigActivePanelChanged, this, [this](CmpPanel* Panel) { activePanel_ = Panel; quickFind_->Synchronize(); refreshActionState(); });
     if (auto* Mode = solo()) {
-        connect(Mode, &CSoloMode::changed, this, [this] { refreshActionState(); });
-        connect(Mode, &CSoloMode::stepRequested, this, &CommandUiBridge::stepPreview);
-        connect(&Mode->Fullscreen(), &CPreviewFullscreen::documentLeft, this, &CommandUiBridge::adoptPreview);
-        connect(&Mode->Fullscreen(), &CPreviewFullscreen::listFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+        BindSolo(Mode);
         // 목록뿐 아니라 도구 화면, 경로 칸, 미리 보기 옆에서도 받는다. 키마다 하는 일이 달라 따로 건다.
         const auto Bind = [this, Window] {
             for (auto* Old : Window->findChildren<QShortcut*>("hc.soloShortcut", Qt::FindDirectChildrenOnly)) delete Old;
@@ -2994,8 +3265,8 @@ void CommandUiBridge::createCommandUi()
     }
     // 탭 관리가 연 탭의 목록에도 이 창의 신호를 건다.
     if (auto* Manager = tabs()) connect(Manager, &CTabManager::tabsOpened, this, [this] { bindModels(); refreshActionState(); });
-    Add("hc.search.focus", tr("설정 범위에서 찾기"), [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
-    Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [QuickFind] { QuickFind->FocusEverything(); });
+    Add("hc.search.focus", tr("설정 범위에서 찾기"), [this] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else quickFind_->FocusStandard(); });
+    Add("hc.search.everything", tr("파일 색인 서비스에서 찾기"), [this] { quickFind_->FocusEverything(); });
     Add("hc.search.window", tr("파일 검색 창 열기 (HyperSearch)"), [this] {
         const auto Root = QCoreApplication::applicationDirPath();
         const auto Program = Root + "/HyperSearch.exe";
@@ -3014,6 +3285,10 @@ void CommandUiBridge::createCommandUi()
     for (const auto* Id : {"hc.search.focus", "hc.search.everything", "hc.search.window", "hc.navigate.back", "hc.navigate.forward", "hc.commandLine.activate", "hc.app.activate",
                            "hc.viewer.fullscreen", "hc.panel.showBoth", "hc.panel.soloLeft", "hc.panel.soloRight", "hc.panel.swapPosition",
                            "hc.tab.menu", "hc.tab.list", "hc.tab.reopen",
+                           "hc.workspace.switcher", "hc.workspace.go.1", "hc.workspace.go.2", "hc.workspace.go.3", "hc.workspace.go.4",
+                           "hc.workspace.go.5", "hc.workspace.go.6", "hc.workspace.go.7", "hc.workspace.go.8", "hc.workspace.go.9",
+                           "hc.workspace.previous", "hc.workspace.next", "hc.workspace.prev", "hc.workspace.new", "hc.workspace.rename",
+                           "hc.workspace.delete", "hc.workspace.manage",
                            "hc.audio.playPause", "hc.audio.stop", "hc.audio.next", "hc.audio.prev", "hc.audio.seekForward", "hc.audio.seekBack", "hc.audio.locate"}) {
         auto* Key = new QShortcut(Window); Key->setContext(Qt::WindowShortcut);
         const auto Update = [Key, Id] { Key->setKeys(hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), Id)); };
@@ -3021,7 +3296,7 @@ void CommandUiBridge::createCommandUi()
         connect(Key, &QShortcut::activated, this, [this, Id] { ExecuteCommand(Id); });
     }
     auto* FindButton = new QToolButton(Toolbar); FindButton->setText(tr("찾기")); Toolbar->addWidget(FindButton);
-    connect(FindButton, &QToolButton::clicked, QuickFind, [this, QuickFind] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else QuickFind->FocusStandard(); });
+    connect(FindButton, &QToolButton::clicked, this, [this] { if (environmentCommands_ && environmentCommands_->ActiveView()) environmentCommands_->Execute("hc.systemEnvironment.findCommand"); else if (registryCommands_ && registryCommands_->ActiveView()) registryCommands_->ActiveView()->OpenFind(); else quickFind_->FocusStandard(); });
     RefreshFunctionBar();
     QHash<QString, QPointer<QMenu>> Sections;
     for (auto* Root : Window->findChild<QMenuBar*>("menubar")->actions()) {
@@ -3043,6 +3318,7 @@ void CommandUiBridge::createCommandUi()
     MigrateMenuItem(MenuPath, BuiltInMenu, "git-navigation-1", "git", "hc.git.", {}, "navigate");
     hc::solo::MigrateViewMenu(MenuPath, hc::settings::AppSettings());
     hc::tabs::MigrateTabMenu(MenuPath, BuiltInMenu, hc::settings::AppSettings());
+    hc::workspace::MigrateMenu(MenuPath, BuiltInMenu, hc::settings::AppSettings());
     MigrateMenuItem(MenuPath, BuiltInMenu, "system-1", "system", "hc.system.");
     MigrateMenuItem(MenuPath, BuiltInMenu, "environment-1", "systemEnvironment", "hc.navigate.systemEnvironment", "system");
     userMenu_ = new hc::ui::UserMenu(Window->findChild<QMenuBar*>("menubar"), MenuPath, BuiltInMenu, actions_, Sections,
@@ -3067,11 +3343,19 @@ void CommandUiBridge::createCommandUi()
     // including the default first-run configuration.
     // 찾기 칸은 화면 기준 12.5px, 옆 단추는 15px다. 더 큰 쪽의 높이에 세 컨트롤을 맞춘다.
     Find->setSizePolicy(Find->sizePolicy().horizontalPolicy(), QSizePolicy::Minimum);
+    // 순서: 입력 상태 · 검색 · 워크스페이스 · 작업 관리자 · 설정.
+    if (auto* Main = qobject_cast<QMainUI*>(Window)) {
+        workspaces_ = new CWorkspaceUi(Main, this);
+        HeaderLayout->addWidget(workspaces_->InputState(), 0, Qt::AlignVCenter);
+    }
     HeaderLayout->addWidget(Find);
+    if (workspaces_) HeaderLayout->addWidget(workspaces_->Button());
     auto* AdminIndicator = new QLabel(tr("관리자 권한으로 실행 중"), HeaderActions);
     AdminIndicator->setObjectName("hc.adminIndicator");
     AdminIndicator->setToolTip(tr("HyperCommander 본체가 관리자 권한으로 실행 중입니다."));
     AdminIndicator->setAccessibleName(AdminIndicator->text());
+    // 자리가 모자라면 창이 짧은 글로 바꾼다.
+    AdminIndicator->setProperty("hc.short", tr("관리자"));
     HeaderLayout->addWidget(AdminIndicator, 0, Qt::AlignVCenter);
     AdminIndicator->setVisible(hc::permissions::Elevated());
     if (auto* Indicator = Window->findChild<QPushButton*>("hc.jobs.indicator")) {
@@ -3273,7 +3557,7 @@ void CommandUiBridge::extractArchive() {
     const auto Computer = OnPeer ? R::PcLabel(R::Id(Context.location_)) : OnServer ? R::Profile(Connections, R::Id(Context.location_))["name"].toString() : QString();
     if (OnPeer || OnServer) Destination = R::Label(Initial, Connections, true);
     const auto RelativeBase = OnPeer ? R::FolderOnPc(Context.location_) : OnServer ? Destination.mid(Computer.size() + 1) : Destination;
-    for (auto* Other : main_->findChildren<CmpPanel*>()) if (Other != PanelOf(Model)) if (auto* Target = PanelModel(Other); Target && Target->GetRoot() && !Target->IsSearchResults()) {
+    if (const auto* Target = targetFolder(Model)) {
         const auto Location = Target->WorkspaceLocation();
         if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb ||
             (Location.kind_ == LocatorKind::Plugin && R::IsPeer(Location) && !R::Path(Location).section('/', 3, 3).isEmpty())) {
@@ -3609,7 +3893,8 @@ void CommandUiBridge::openDataPlugin(bool Metadata, bool Dopus)
         }
         else if (Panel)
         {
-            Panel->AddTab(false); bindModels();
+            if (!Panel->AddTabOrTell(false)) { Dialog->close(); return; }
+            bindModels();
             if (auto* Target = PanelModel(Panel))
             {
                 const auto& Storage = Result.Value().storage_;
@@ -3669,18 +3954,28 @@ void CommandUiBridge::openDataPlugin(bool Metadata, bool Dopus)
     Dialog->show();
 }
 
-bool CommandUiBridge::openQuick(CmpPanel* SourcePanel)
+bool CommandUiBridge::ResumeDocument(CmpPanel* Source, CmpPanel* Into, const hc::storage::Locator& At, const QString& Session)
 {
-    CmpPanel* Target = nullptr;
-    for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != SourcePanel) { Target = Panel; break; }
+    if (!quick().view_ ? !openQuick(Source, Into) : quick().source_ != Source || quick().view_->IsPinned()) return false;
+    quick().key_.clear();
+    quick().view_->Resume(*viewers_, At, Session);
+    return true;
+}
+
+bool CommandUiBridge::openQuick(CmpPanel* SourcePanel, CmpPanel* Into)
+{
+    auto* Set = panels();
+    if (!SourcePanel || CPanelSet::Owner(SourcePanel) != Set) return false;
+    auto* Target = !Set ? nullptr : Into ? Into : Set->TargetOrTemporary(SourcePanel);
     if (!Target || !Target->GetFocusView(Target->UseFileTab()))
         return false;
+    // 단독 모드는 미리 보기가 열리는 순간 어느 목록의 것인지 본다.
+    quick().panel_ = Target; quick().source_ = SourcePanel;
     Target->OpenQuickView(Target->CurrentTabIndex(), {});
-    quick_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
-    if (!quick_) return false;
-    quickPanel_ = Target; quickSource_ = SourcePanel;
+    quick().view_ = qobject_cast<CQuickView*>(Target->GetFocusView(Target->CurrentTabIndex()));
+    if (!quick().view_) { quick() = {}; return false; }
     if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) {
-        auto* SelectionTimer = new QTimer(quick_);
+        auto* SelectionTimer = new QTimer(quick().view_);
         SelectionTimer->setSingleShot(true);
         SelectionTimer->setTimerType(Qt::PreciseTimer);
         connect(Grid, &CGridView::sigPreviewSelectionChanged, SelectionTimer, [SelectionTimer] {
@@ -3697,49 +3992,49 @@ bool CommandUiBridge::openQuick(CmpPanel* SourcePanel)
             refreshPreview();
         });
     }
-    connect(quick_, &CQuickView::CloseRequested, this, [this, Preview = quick_] {
-        if (Preview && quick_ == Preview) closeQuick();
+    connect(quick().view_, &CQuickView::CloseRequested, this, [this, Preview = quick().view_] {
+        if (Preview && quick().view_ == Preview) closeQuick();
     }, Qt::QueuedConnection);
-    connect(quick_, &CQuickView::FollowSelectionRequested, this, [this] { quickKey_.clear(); refreshPreview(); });
-    connect(quick_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
-    video_->Bind(quick_);
+    connect(quick().view_, &CQuickView::FollowSelectionRequested, this, [this] { quick().key_.clear(); refreshPreview(); });
+    connect(quick().view_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
+    video_->Bind(quick().view_);
     return true;
 }
 
 void CommandUiBridge::returnQuickFocus()
 {
-    if (!quickSource_ || !main_) return;
+    if (!quick().source_ || !main_) return;
     // 전체 화면에서는 목록이 보이지 않는다. 먼저 나온 뒤에 다시 부른다.
     if (auto* Mode = solo(); Mode && Mode->Fullscreen().Active()) { Mode->Fullscreen().Leave(CPreviewFullscreen::Keyboard::List); return; }
     // A preview child of another process (the EPUB reader activates itself) can be the foreground window.
     // Take back only HyperCommander's own window, never another application's.
     const auto Root = reinterpret_cast<HWND>(main_->winId());
     if (GetAncestor(GetForegroundWindow(), GA_ROOT) != Root) return;
-    auto* Grid = qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex()));
+    auto* Grid = qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex()));
     if (!Grid) return;
     // The preview shares this thread's input queue, so both calls apply to HyperCommander's window.
     if (GetForegroundWindow() != Root) SetForegroundWindow(Root);
     if (GetActiveWindow() != Root) SetActiveWindow(Root);
     QApplication::setActiveWindow(main_);
     if (auto* Focus = QApplication::focusWidget()) Focus->clearFocus();
-    quickSource_->sig_NotifyPanelActivated();
+    quick().source_->sig_NotifyPanelActivated();
     Grid->EnsureKeyboardFocusOnView();
     if (auto* Focus = QApplication::focusWidget(); Focus && (Focus == Grid || Grid->isAncestorOf(Focus)))
         SetFocus(reinterpret_cast<HWND>(Focus->effectiveWinId()));
 }
 void CommandUiBridge::closeQuick()
 {
-    if (!quick_) return;
-    auto* Quick = quick_.data();
+    if (!quick().view_) return;
+    auto* Quick = quick().view_.data();
     bool Restored = false;
-    if (quickPanel_)
-        if (auto* Tabs = quickPanel_->findChild<QTabWidget*>("tabWidget"))
-            for (int Index = 0; Index < Tabs->count(); ++Index)
-                if (quickPanel_->GetFocusView(Index) == Quick)
+    // 탭을 다른 패널로 옮겼을 수 있다. 실제로 있는 탭에서 닫지 않으면 그 탭에 없어진 화면의 주소가 남는다.
+    if (const auto* Set = panels())
+        for (auto* Panel : Set->Shown())
+            for (int Index = 0; !Restored && Index < Panel->TabCount(); ++Index)
+                if (Panel->GetFocusView(Index) == Quick)
                 {
-                    if (!quickPanel_->CloseQuickView(Index)) return;
+                    if (!Panel->CloseQuickView(Index)) return;
                     Restored = true;
-                    break;
                 }
     if (!Restored) {
         if (!Quick->RequestClose()) return;
@@ -3748,7 +4043,7 @@ void CommandUiBridge::closeQuick()
     }
     video_->Bind(nullptr);
     returnQuickFocus();
-    quick_.clear(); quickPanel_.clear(); quickSource_.clear(); quickKey_.clear();
+    quick() = {};
 }
 
 QString CommandUiBridge::previewKey(const CFSModel* Model, const QModelIndex& Index) const
@@ -3760,34 +4055,34 @@ QString CommandUiBridge::previewKey(const CFSModel* Model, const QModelIndex& In
 
 void CommandUiBridge::syncPreviewPosition()
 {
-    const auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
-    if (!quick_ || !View) return;
+    const auto* View = quick().source_ ? qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex())) : nullptr;
+    if (!quick().view_ || !View) return;
     const auto Position = View->CursorPosition();
-    quick_->SetPosition(Position.current_, Position.total_);
+    quick().view_->SetPosition(Position.current_, Position.total_);
 }
 
 void CommandUiBridge::stepPreview(int Delta)
 {
-    auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
-    if (!quick_ || !View || !View->StepCursor(Delta)) return;
+    auto* View = quick().source_ ? qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex())) : nullptr;
+    if (!quick().view_ || !View || !View->StepCursor(Delta)) return;
     refreshPreview();
 }
 
 void CommandUiBridge::adoptPreview(const QString& Path)
 {
-    auto* View = quickSource_ ? qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex())) : nullptr;
-    auto* Model = PanelModel(quickSource_);
+    auto* View = quick().source_ ? qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex())) : nullptr;
+    auto* Model = PanelModel(quick().source_);
     if (!View || !Model) return;
     const QFileInfo File(Path);
     // 압축 파일이나 서버의 그림은 임시 폴더의 사본을 보고 있다. 목록과 같은 폴더의 파일일 때만 고른다.
     const auto Kind = Model->WorkspaceLocation().kind_;
     if ((Kind != LocatorKind::Local && Kind != LocatorKind::Smb) || Model->IsSearchResults()
-        || !File.isAbsolute() || QDir(File.absolutePath()) != QDir(quickSource_->CurrentPath())) return;
-    quickSource_->RevealFile(Path);
+        || !File.isAbsolute() || QDir(File.absolutePath()) != QDir(quick().source_->CurrentPath())) return;
+    quick().source_->RevealFile(Path);
     const auto Row = View->BaseView()->focusedRow();
     const auto Index = Row.isValid() && Row.type() == Qtitan::GridRow::DataRow ? SourceIndex(Row.modelIndex(0)) : QModelIndex{};
     const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
-    if (Entry && Entry->Name_.compare(File.fileName(), Qt::CaseInsensitive) == 0) quickKey_ = previewKey(Model, Index);
+    if (Entry && Entry->Name_.compare(File.fileName(), Qt::CaseInsensitive) == 0) quick().key_ = previewKey(Model, Index);
     syncPreviewPosition();
 }
 
@@ -3796,13 +4091,15 @@ void CommandUiBridge::refreshPreview()
     // Both selection changes and the 500 ms polling fallback reach this path.
     // Neither may replace an embedded viewer while navigation is still active.
     if (hc::ui::InputGate::Settling(PreviewQuietMs)) return;
-    if (!quick_ || !quickSource_ || !quickPanel_ || !quick_->isVisible()) return;
-    if (quick_->IsPinned()) return;
-    if (quickPanel_->GetFocusView(quickPanel_->CurrentTabIndex()) != quick_) return;
-    auto* Model = PanelModel(quickSource_);
-    auto* View = qobject_cast<CGridView*>(quickSource_->GetFocusView(quickSource_->CurrentTabIndex()));
+    if (!quick().view_ || !quick().source_ || !quick().panel_ || !quick().view_->isVisible()) return;
+    if (quick().view_->IsPinned()) return;
+    // 끝내는 동안 새로 열면 창이 그 뷰어까지 기다리느라 닫히지 않는다.
+    if (main_->property("hc.viewer.closePending").toBool()) return;
+    if (quick().panel_->GetFocusView(quick().panel_->CurrentTabIndex()) != quick().view_) return;
+    auto* Model = PanelModel(quick().source_);
+    auto* View = qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex()));
     if (!Model || !View || !Model->CanUseSnapshot() || !Model->ProviderEnabled())
-    { quick_->CloseView(); quickKey_.clear(); return; }
+    { quick().view_->CloseView(); quick().key_.clear(); return; }
     // The selection timer can run before the action timer applies a completed
     // rename. Resolve its destination first so we never preview an interim row.
     finishCreatedFileFocus();
@@ -3810,13 +4107,13 @@ void CommandUiBridge::refreshPreview()
     const auto Index = Focused.isValid() && Focused.type() == Qtitan::GridRow::DataRow ? SourceIndex(Focused.modelIndex(0)) : QModelIndex{};
     const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
     if (!Entry || !Entry->storageEntry_)
-    { quick_->CloseView(); quickKey_.clear(); return; }
+    { quick().view_->CloseView(); quick().key_.clear(); return; }
     const auto Key = previewKey(Model, Index);
     syncPreviewPosition();
-    if (quickKey_ == Key) {
-        if (!quick_->HasVideo() || View->SelectedSourceIndexes().size() <= 1) return;
-    } else if (quickKey_ == Key + "#multiple" && View->SelectedSourceIndexes().size() > 1) return;
-    quickKey_ = Key;
+    if (quick().key_ == Key) {
+        if (!quick().view_->HasVideo() || View->SelectedSourceIndexes().size() <= 1) return;
+    } else if (quick().key_ == Key + "#multiple" && View->SelectedSourceIndexes().size() > 1) return;
+    quick().key_ = Key;
     Dispatch("hc.viewer.preview", {}, "preview", Index);
 }
 
@@ -3907,18 +4204,18 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
         if (!openQuick(SourcePanel)) return Error{ErrorCategory::Unavailable, "preview-panel-unavailable"};
     }
     else if (Invocation.id_ != "hc.viewer.preview") return Error{ErrorCategory::Unsupported, "viewer-command-unavailable"};
-    if (!quick_ || quickSource_ != SourcePanel || !quickPanel_
-        || quickPanel_->GetFocusView(quickPanel_->CurrentTabIndex()) != quick_)
+    if (!quick().view_ || quick().source_ != SourcePanel || !quick().panel_
+        || quick().panel_->GetFocusView(quick().panel_->CurrentTabIndex()) != quick().view_)
         return Error{ErrorCategory::Cancelled, "preview-closed"};
-    quickKey_ = Model->property("hc.tabId").toString() + QString::fromStdString(Serialize(Selected->id_) + Serialize(Selected->locator_));
+    quick().key_ = Model->property("hc.tabId").toString() + QString::fromStdString(Serialize(Selected->id_) + Serialize(Selected->locator_));
     if (Selected->directory_)
-        quick_->SetInformation(tr("디렉터리 정보\n\n이름: %1\n위치: %2\n\n하위 항목 수와 전체 크기: 미계산")
+        quick().view_->SetInformation(tr("디렉터리 정보\n\n이름: %1\n위치: %2\n\n하위 항목 수와 전체 크기: 미계산")
             .arg(QString::fromStdString(Selected->name_), QString::fromStdString(Selected->locator_.root_)));
     else if (video_->Preview(Content, Writer)) {
         // The selection may still be waiting for its signature or a private local copy.
     } else if (audio_ && audio_->CanPlay(*Selected)) {
         const auto Path = Model->GetFileFullPath(SelectedIndex);
-        quick_->SetAudioInformation(*audio_, *Selected, Path);
+        quick().view_->SetAudioInformation(*audio_, *Selected, Path);
         if (Invocation.id_ == "hc.viewer.quick") {
             using hc::audio::SessionState;
             const auto* Track = audio_->Current();
@@ -3927,10 +4224,21 @@ Result<CommandOutcome> CommandUiBridge::executeViewer(const CommandInvocation& I
             else if (audio_->State() == SessionState::Paused || audio_->State() == SessionState::Failed)
                 audio_->PlayPause();
         }
-    } else quick_->SetContent(*viewers_, std::move(Content), std::move(Writer));
+    } else quick().view_->SetContent(*viewers_, std::move(Content), std::move(Writer));
     syncPreviewPosition();
     if (Invocation.id_ == "hc.viewer.quick")
         if (auto* Grid = qobject_cast<CGridView*>(SourcePanel->GetFocusView(SourcePanel->CurrentTabIndex()))) Grid->EnsureKeyboardFocusOnView();
+    return CommandOutcome{};
+}
+
+Result<CommandOutcome> CommandUiBridge::startCompare(const QStringList& Arguments)
+{
+    const auto Root = QCoreApplication::applicationDirPath();
+    const auto Program = QDir(Root).filePath("HyperCompare.exe");
+    // Packages carry HyperCompare under Libs/RootFiles for older updaters; place the
+    // ROOT copy now when the start-up copy has not run or could not finish.
+    if (!hc::update::PrepareRootFiles(Program, main_)) return Error{ErrorCategory::NotFound, "compare-program-not-installed"};
+    if (!hc::ui::StartChildProcess(Program, Arguments, Root)) return Error{ErrorCategory::Unavailable, "compare-launch-failed"};
     return CommandOutcome{};
 }
 
@@ -3981,9 +4289,11 @@ Result<QStringList> CommandUiBridge::compareArguments(const CommandContext& Cont
     auto Selected = Collect(Context, Model); if (!Selected.HasValue()) return Selected.Failure();
     auto Items = Selected.Value();
     if (Items.size() == 1) {
-        const auto* Active = PanelOf(Model); CmpPanel* Other = nullptr;
-        for (auto* Panel : main_->findChildren<CmpPanel*>())
-            if (Panel != Active && (Panel->objectName() == "cmpLeftPanel" || Panel->objectName() == "cmpRightPanel")) { Other = Panel; break; }
+        const auto* Set = panels();
+        const auto* Active = PanelOf(Model);
+        auto* Other = Set ? Set->Target(Active) : nullptr;
+        // 견줄 패널이 없다. 폴더면 나머지 하나는 실행할 때 묻는다.
+        if (Set && Set->Count() == 1 && Items[0].directory_) return QStringList{"-mode", "directory", "-file1", Items[0].path_};
         auto* OtherModel = PanelModel(Other);
         if (!OtherModel) return Error{ErrorCategory::Unavailable, "compare-other-panel-not-ready"};
         // Passing the other model's index captures that panel's selection/cursor,
@@ -3996,7 +4306,8 @@ Result<QStringList> CommandUiBridge::compareArguments(const CommandContext& Cont
         const auto OtherContext = captureFiles(Cursor, false);
         auto Opposite = Collect(OtherContext, OtherModel); if (!Opposite.HasValue()) return Opposite.Failure();
         if (Opposite.Value().size() != 1) return Error{ErrorCategory::InvalidRequest, "compare-one-item-per-panel"};
-        if (Active && Active->objectName() == "cmpRightPanel") Items.prepend(Opposite.Value().front());
+        // 화면에서 왼쪽이나 위에 있는 패널이 비교 창의 왼쪽이다.
+        if (Set->IndexOf(Active) > Set->IndexOf(Other)) Items.prepend(Opposite.Value().front());
         else Items.append(Opposite.Value().front());
     }
     for (int i = 0; i < Items.size(); ++i) {
@@ -4174,19 +4485,39 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
             Destination = {Native.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local, Native.toStdString()};
         }
         std::string DestinationTab;
-        if (!NameOnly)
-            for (auto* Other : main_->findChildren<CmpPanel*>())
-                if (Other != PanelOf(Model))
-                    if (auto* Target = PanelModel(Other); Target && Target->GetRoot() && !Target->IsSearchResults())
-                    {
-                        Destination = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
-                        DestinationTab = Target->property("hc.tabId").toString().toStdString();
-                        if (const auto* Mode = solo(); Mode && Mode->IsHidden(Other))
-                            DialogRequest.hiddenNote_ = Other->objectName() == "cmpLeftPanel" ? tr("숨은 왼쪽 패널의 폴더입니다") : tr("숨은 오른쪽 패널의 폴더입니다");
-                    }
+        // 처음 값이 없으면 폴더를 묻는다.
+        bool Ask = false;
+        if (const auto* Set = panels(); !NameOnly && Set) {
+            const auto* From = PanelOf(Model);
+            const auto* Other = Set->Target(From);
+            if (auto* Target = targetFolder(Model)) {
+                Destination = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
+                DestinationTab = Target->property("hc.tabId").toString().toStdString();
+                if (const auto* Mode = solo(); Mode && Mode->IsHidden(Other)) DialogRequest.hiddenNote_ = tr("숨은 %1의 폴더입니다").arg(Set->DisplayName(Other));
+                else if (Set->Count() > 2) DialogRequest.hiddenNote_ = tr("대상: %1").arg(Set->DisplayName(Other));
+            }
+            else Ask = Set->Count() != 2;
+            if (Ask && Destination.kind_ != LocatorKind::Local && Destination.kind_ != LocatorKind::Smb) {
+                // 압축 파일이나 서버에서 꺼낼 곳은 이 PC의 폴더로 묻는다.
+                const auto Near = QDir::toNativeSeparators(Destination.kind_ == LocatorKind::Archive && SourcePc.isEmpty()
+                    ? QFileInfo(QString::fromStdString(Destination.root_)).absolutePath() : QDir::homePath());
+                Destination = {Near.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local, Near.toStdString()};
+            }
+            if (Set->Count() > 2)
+                for (auto* Panel : Set->Panels())
+                    if (auto* Folder = Panel == From || Panel == Other ? nullptr : Panel->FolderModel(); Folder && Folder->GetRoot() && !Folder->IsSearchResults())
+                        if (const auto At = Folder->WorkspaceLocation(); At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb) DialogRequest.panels_.append(QString::fromStdString(At.root_));
+        }
+        // 패널 선택과 별개로 직접 입력한 경로는 원본의 폴더를 기준으로 해석한다.
+        const bool PickPanel = !NameOnly && workspaces_ && panels() && panels()->Count() >= 3;
+        if (PickPanel) {
+            Destination = {LocatorKind::Local, QDir::homePath().toStdString()};
+            DestinationTab.clear();
+        }
         if (hc::git::IsGit(Destination)) { statusMessage(tr("커밋 폴더는 읽기 전용입니다. 다른 대상 폴더를 선택하십시오.")); return; }
         const bool Archive = Destination.kind_ == LocatorKind::Archive;
-        DialogRequest.copyEngine_ = !Archive && (Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy");
+        DialogRequest.copyEngine_ = Invocation.context_.location_.kind_ != LocatorKind::Archive || Id == "hc.file.copy";
+        DialogRequest.archiveTarget_ = Archive;
         // 다른 PC의 압축 파일은 안쪽 위치를 '/' 없이 적는다. 창에서는 내 PC의 압축 파일처럼 맨 위부터 적는다.
         const auto InArchive = [&] {
             const auto Entry = QString::fromStdString(Destination.nesting_.back().entry_);
@@ -4206,8 +4537,10 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         DialogRequest.relativeBase_ = FromBin ? Default : DialogRequest.nativeSource_ ? DialogRequest.source_
             : Invocation.context_.location_.kind_ == LocatorKind::Archive && SourcePc.isEmpty() ? QFileInfo(DialogRequest.source_).absolutePath() : Default;
         if (ChoosePc && !SourcePc.isEmpty()) DialogRequest.relativeBase_ = hc::remote::panel::FolderOnPc(Invocation.context_.location_);
+        if (Ask) DialogRequest.initialValue_.clear();
         DialogRequest.nativeDestination_ = ChoosePc || (Destination.kind_ == LocatorKind::Local || Destination.kind_ == LocatorKind::Smb);
         DialogRequest.providerKey_ = Destination.kind_ == LocatorKind::Local ? "local" : Destination.kind_ == LocatorKind::Smb ? "smb" : "";
+        if (PickPanel) FillCopyTargets(DialogRequest, PanelOf(Model));
         hc::ui::FileOperationDialog Dialog(DialogRequest, main_);
         hc::ui::GitCopyDialog::SetDefaultConflict(Dialog);
         if (Dialog.exec() != QDialog::Accepted) return;
@@ -4219,7 +4552,7 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         }
         Invocation.parameters_["createParents"] = Choices.parents_;
         if (!NameOnly) Invocation.parameters_["background"] = Choices.background_;
-        if (!NameOnly && DialogRequest.copyEngine_) {
+        if (!NameOnly && Dialog.CopyEngine()) {
             Invocation.parameters_["copyMetadata"] = Dialog.PreserveMetadata(); Invocation.parameters_["copyVerify"] = Dialog.VerifyCopy();
             Invocation.parameters_["copyAcl"] = Dialog.CopyAcl(); Invocation.parameters_["copyStreams"] = Dialog.CopyStreams();
             Invocation.parameters_["copyPattern"] = Dialog.IncludePattern().toStdString(); Invocation.parameters_["copySpeed"] = std::int64_t(Dialog.SpeedLimit());
@@ -4243,7 +4576,11 @@ void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Sour
         }
 
         if (!NameOnly) Invocation.parameters_["conflict"] = Choices.conflict_.toStdString();
-        if (ChoosePc) {
+        if (!Dialog.TargetPanel().isEmpty()) {
+            // 이동 중인 탭을 다시 읽으면 확인한 폴더와 실제 쓰는 곳이 달라질 수 있다.
+            Invocation.parameters_["destination"] = Dialog.TargetLocation();
+            Invocation.parameters_["destinationLocation"] = Dialog.TargetLocation();
+        } else if (ChoosePc) {
             const auto Chosen = Dialog.Destination();
             if (Chosen.path_.isEmpty() || !Chosen.error_.isEmpty()) return;
             if (!Chosen.id_.isEmpty()) {
@@ -4333,6 +4670,9 @@ void CommandUiBridge::submitFileInvocation(CommandInvocation Invocation, const Q
             auto* Error = new hc::ui::MessageDialog(QMessageBox::Warning, tr("파일 작업을 시작할 수 없습니다"),
                 hc::ui::ErrorText(Result.Failure()), QMessageBox::Ok, main_);
             Error->setObjectName("hc.operation.submitError"); Error->setAttribute(Qt::WA_DeleteOnClose);
+            if (Id == "hc.file.copy" || Id == "hc.file.move")
+                statusMessage((Id == "hc.file.copy" ? tr("복사를 시작하지 못했습니다. ") : tr("이동을 시작하지 못했습니다. "))
+                              + hc::ui::ErrorText(Result.Failure()), 8000);
             // 오류 화면(Carbon 시안 결정 8): 무엇이 · 왜 · 영향, 코드 · 명령은 접힌 세부 정보에만.
             const auto Verb = Id == "hc.file.copy" ? tr("복사") : Id == "hc.file.move" ? tr("이동") : Id == "hc.file.delete" ? tr("삭제")
                 : Id == "hc.file.rename" ? tr("이름 변경") : Id == "hc.file.mkdir" ? tr("새 폴더") : tr("파일");
@@ -5226,7 +5566,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         if (Invocation.parameters_.contains("destinationTab"))
         {
             Target = findModel(std::get<std::string>(Invocation.parameters_.at("destinationTab")));
-            if (!Target || PanelModel(PanelOf(Target)) != Target || !Target->CanUseSnapshot() || !Target->GetRoot())
+            if (!Target || !StillTarget(Target) || !Target->CanUseSnapshot() || !Target->GetRoot())
                 return Error{ErrorCategory::StaleRevision, "archive-destination-tab-changed"};
             const auto Current = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
             if (Invocation.parameters_.contains("destinationLocation"))
@@ -5247,6 +5587,15 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
         return Target;
     };
     const auto DestinationWriter = [&]() -> Result<std::shared_ptr<IWritableStorage>> {
+            if (Request.destination_.kind_ == LocatorKind::Plugin && Invocation.parameters_.contains("destinationLocation")
+                && !Invocation.parameters_.contains("destinationTab") && hc::remote::panel::IsRemote(Request.destination_)) {
+                auto& Sessions = hc::remote::panel::Sessions::Shared();
+                const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
+                auto Route = Sessions.Route(Request.destination_, Profiles);
+                if (!Route.HasValue()) return Route.Failure();
+                if (!Route.Value().writer_) return Error{ErrorCategory::Unsupported, "plugin-write-not-approved"};
+                return Route.Value().writer_;
+            }
             if (Request.destination_.kind_ == LocatorKind::Plugin && hc::remote::panel::IsPeer(Request.destination_)) {
                 auto& Sessions = hc::remote::panel::Sessions::Shared();
                 Sessions.Ensure(hc::settings::Paths().directory_);
@@ -5259,7 +5608,7 @@ Result<CommandOutcome> CommandUiBridge::executeFile(const CommandInvocation& Inv
                 auto* Target = Model;
                 if (Invocation.parameters_.contains("destinationTab"))
                     Target = findModel(std::get<std::string>(Invocation.parameters_.at("destinationTab")));
-                if (!Target || PanelModel(PanelOf(Target)) != Target || !Target->CanUseSnapshot() || !Target->ProviderEnabled() || !Target->GetRoot()) return Error{ErrorCategory::StaleRevision, "plugin-destination-tab-changed"};
+                if (!Target || !StillTarget(Target) || !Target->CanUseSnapshot() || !Target->ProviderEnabled() || !Target->GetRoot()) return Error{ErrorCategory::StaleRevision, "plugin-destination-tab-changed"};
                 const auto Current = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
                 if (Invocation.parameters_.contains("destinationLocation") && Serialize(Current) != std::get<std::string>(Invocation.parameters_.at("destinationLocation")))
                     return Error{ErrorCategory::StaleRevision, "plugin-destination-location-changed"};
@@ -5637,12 +5986,11 @@ void CommandUiBridge::PromptLinkCreation(const QModelIndex& Index)
     QString Destination, Base;
     if (!Model->IsSearchResults() && (Context.location_.kind_ == LocatorKind::Local || Context.location_.kind_ == LocatorKind::Smb))
         Base = QString::fromStdString(Context.location_.root_);
-    for (auto* Other : main_->findChildren<CmpPanel*>()) if (Other != PanelOf(Model))
-        if (auto* Target = PanelModel(Other); Target && Target->GetRoot() && !Target->IsSearchResults()) {
-            const auto Location = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
-            if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb)
-                Destination = QDir::fromNativeSeparators(QString::fromStdString(Location.root_)) + '/';
-        }
+    if (auto* Target = targetFolder(Model)) {
+        const auto Location = Target->GetRoot()->ReadLocation(Target->GetCurrentPathWithRoot());
+        if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb)
+            Destination = QDir::fromNativeSeparators(QString::fromStdString(Location.root_)) + '/';
+    }
     std::vector<EntrySnapshot> Entries;
     if (!Context.selectionManifest_) for (const auto& At : SelectedEntries(Model, Context)) {
         const auto Item = At.isValid() ? Model->GetFileInfo(At) : nsHC::TySpFileSource{};

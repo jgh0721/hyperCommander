@@ -14,6 +14,8 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QProcess>
+#include "commonLibs/document/documentHostProtocol.hpp"
 #include <QScopeGuard>
 #include <QStringEncoder>
 #include <QTabWidget>
@@ -43,6 +45,7 @@
 #include <QSignalSpy>
 #include <Scintilla.h>
 #include <Windows.h>
+#include <objbase.h>
 #include <Psapi.h>
 
 using namespace hc::document;
@@ -168,6 +171,35 @@ namespace
     }
     void Insert(DocumentWorkspaceWidget& Widget, qint64 Position, const QByteArray& Text)
     { Backend(Widget)->Send(SCI_INSERTTEXT, quintptr(Position), reinterpret_cast<qintptr>(Text.constData())); }
+    class ViewerChannel
+    {
+    public:
+        explicit ViewerChannel(DocumentWorkspaceWidget& Window) : window_(Window) {}
+        bool Negotiate()
+        {
+            return send("Hello", {{"capabilities", QJsonArray{"viewerSessions"}}})["capabilities"].toArray().contains("viewerSessions");
+        }
+        QJsonObject Open(const QString& Path, const QString& Session = {}, bool Archive = false)
+        {
+            QJsonObject Input{{"path", Path}, {"sourceToken", Id()}, {"broker", true},
+                {"sessionId", Session}, {"localOriginal", !Archive}, {"archiveFolder", Archive}};
+            if (workspace_.isEmpty()) { Input["action"] = "openHost"; return window_.Handle(Input); }
+            const auto Documents = send("OpenDocuments", {{"documents", QJsonArray{Input}}})["documents"].toArray();
+            return Documents.isEmpty() ? QJsonObject{} : Documents.first().toObject();
+        }
+        QJsonObject Result() { return window_.Handle({{"action", "sessionResult"}}); }
+    private:
+        QJsonObject send(const QString& Type, const QJsonObject& Payload)
+        {
+            auto Reply = window_.HandleMessage({{"protocolVersion", int(HostVersion)}, {"requestId", QString::number(++sequence_)},
+                {"workspaceId", workspace_}, {"messageType", Type}, {"payloadLength", QJsonDocument(Payload).toJson(QJsonDocument::Compact).size()}, {"payload", Payload}});
+            workspace_ = Reply["workspaceId"].toString();
+            return Reply["payload"].toObject();
+        }
+        DocumentWorkspaceWidget& window_;
+        QString workspace_;
+        quint64 sequence_ = 0;
+    };
     QByteArray ViewSettings(bool HotExit, bool Periodic)
     {
         return QByteArray(R"({"schemaVersion":2,"documentViews":{"textView":{"hotExitPolicyVersion":1,"hotExitEnabled":)") + (HotExit ? "true" : "false")
@@ -179,6 +211,226 @@ class DocumentRecoveryTests final : public QObject
 {
     Q_OBJECT
 private slots:
+    void viewerSessions_data()
+    {
+        QTest::addColumn<QString>("Mode");
+        for (const auto* Mode : {"park", "crash", "changed", "markdown", "rst"}) QTest::newRow(Mode) << QString::fromLatin1(Mode);
+    }
+    void viewerSessions()
+    {
+        QFETCH(QString, Mode);
+        QTemporaryDir Folder;
+        const auto ChildRoot = qEnvironmentVariable("HC_TEST_VIEWER_SESSION_DIR");
+        const auto Root = ChildRoot.isEmpty() ? Folder.path() : ChildRoot;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root);
+        const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = Root + (Mode == "markdown" ? "/session.md" : Mode == "rst" ? "/session.rst" : "/session.txt");
+        const auto Recovery = Root + "/recovery";
+        const auto Original = QByteArray::fromHex("efbbbf") + "original\r\n";
+        const auto Draft = QStringLiteral("편집 중 1234567890\r\n").repeated(240);
+        DocumentRecoveryStore Store(Recovery);
+        if (!ChildRoot.isEmpty()) {
+            DocumentWorkspaceWidget Window(Recovery, true);
+            Window.resize(850, 600); Window.show();
+            ViewerChannel Channel(Window);
+            QVERIFY(Channel.Negotiate());
+            const auto Reply = Channel.Open(Path);
+            const auto Session = Reply["sessionId"].toString();
+            QCOMPARE(Session.size(), 32);
+            // offscreen에서는 Markdown 렌더러의 재시도가 끝나야 원문 화면이 준비된다.
+            QTRY_VERIFY_WITH_TIMEOUT(Opened(Window), 45000);
+            QVERIFY(Only(Window)["parkable"].toBool());
+            const auto Document = Reply["documentId"].toString();
+            QVERIFY(Window.Handle({{"action", "replaceText"}, {"documentId", Document}, {"text", Draft}})["accepted"].toBool());
+            QTRY_VERIFY(Only(Window)["dirty"].toBool());
+            auto* Editor = Backend(Window); QVERIFY(Editor);
+            Editor->Send(SCI_SETSEL, 2500, 2510);
+            Editor->Send(SCI_SETFIRSTVISIBLELINE, 90);
+            if (Mode == "crash") {
+                Window.Checkpoint();
+                QTRY_VERIFY_WITH_TIMEOUT(Store.ReadSession(Session).HasValue()
+                    && !Store.ReadSession(Session).Value()["documents"].toArray().first().toObject()["snapshot"].toString().isEmpty()
+                    && Window.IsIdle(), 15000);
+            } else {
+                QTRY_VERIFY(Window.IsIdle());
+                const auto Park = Window.Handle({{"action", "park"}, {"sessionId", Session}});
+                QVERIFY2(Park["pending"].toBool(), QJsonDocument(Park).toJson().constData());
+                QTRY_VERIFY_WITH_TIMEOUT(!Channel.Result()["pending"].toBool(), 15000);
+                QVERIFY2(Channel.Result()["parked"].toBool(), QJsonDocument(Channel.Result()).toJson().constData());
+                QVERIFY(Window.Snapshot()["documents"].toArray().isEmpty());
+                Window.Checkpoint(); QTRY_VERIFY(Window.IsIdle());
+            }
+            QCOMPARE(Sha(Bytes(Path)), Sha(Original));
+            QVERIFY(Put(Root + "/ready", Session.toUtf8()));
+            if (Mode == "crash") QTest::qWait(30000);
+            return;
+        }
+
+        QVERIFY(Folder.isValid());
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root), ViewSettings(true, true)));
+        QVERIFY(Put(Path, Original));
+        QProcess Child;
+        auto Environment = QProcessEnvironment::systemEnvironment();
+        Environment.insert("HC_TEST_VIEWER_SESSION_DIR", Root);
+        Environment.insert("HC_DOCUMENT_CONFIG_DIR", Root);
+        Child.setProcessEnvironment(Environment);
+        Child.setProcessChannelMode(QProcess::MergedChannels);
+        const auto Log = Root + "/child.txt";
+        Child.start(QCoreApplication::applicationFilePath(), {"viewerSessions:" + Mode, "-o", Log + ",txt"});
+        QTRY_VERIFY_WITH_TIMEOUT(Child.state() == QProcess::NotRunning || Bytes(Root + "/ready").size() == 32, 75000);
+        if (Mode == "crash" && Child.state() == QProcess::Running) Child.kill();
+        QTRY_COMPARE_WITH_TIMEOUT(Child.state(), QProcess::NotRunning, 10000);
+        const auto Output = Child.readAll() + Bytes(Log);
+        if (Mode != "crash") QVERIFY2(Child.exitCode() == 0, Output.constData());
+        else QCOMPARE(Child.exitStatus(), QProcess::CrashExit);
+        const auto Session = QString::fromUtf8(Bytes(Root + "/ready"));
+        QVERIFY2(Session.size() == 32, Output.constData());
+        QCOMPARE(Sha(Bytes(Path)), Sha(Original));
+        auto Saved = Store.ReadSession(Session);
+        QVERIFY(Saved.HasValue());
+        QCOMPARE(Saved.Value()["cleanShutdown"].toBool(), Mode != "crash");
+        QVERIFY(recovery::CrashGroups(Recovery, "editor").empty());
+        if (Mode == "changed") QVERIFY(Put(Path, "new original\r\n"));
+        const auto Before = Sha(Bytes(Path));
+        DocumentWorkspaceWidget Window(Recovery, true);
+        Window.resize(850, 600); Window.show();
+        ViewerChannel Channel(Window);
+        QVERIFY(Channel.Negotiate());
+        QCOMPARE(Channel.Open(Path, Session)["sessionId"].toString(), Session);
+        QTRY_VERIFY_WITH_TIMEOUT(Opened(Window), 45000);
+        QVERIFY(Only(Window)["dirty"].toBool());
+        QCOMPARE(Window.findChild<QTextView*>()->Content(), Draft);
+        QCOMPARE(Only(Window)["view"].toObject()["encoding"].toString(), QStringLiteral("UTF-8"));
+        QVERIFY(Only(Window)["view"].toObject()["bom"].toBool());
+        if (Mode != "markdown" && Mode != "rst") {
+            QTRY_COMPARE(Backend(Window)->Send(SCI_GETCURRENTPOS), 2510);
+            QTRY_COMPARE(Backend(Window)->Send(SCI_GETANCHOR), 2500);
+            QTRY_COMPARE(Backend(Window)->Send(SCI_GETFIRSTVISIBLELINE), 90);
+        }
+        QCOMPARE(Only(Window)["parkable"].toBool(), Mode != "changed");
+        QCOMPARE(Only(Window)["canSave"].toBool(), Mode != "changed");
+        QVERIFY(!Only(Window)["recoveryNotice"].toString().isEmpty());
+        QCOMPARE(Sha(Bytes(Path)), Before);
+    }
+
+    void viewerSessionOwnership()
+    {
+        QTemporaryDir Root;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(true, false)));
+        const auto A = Root.filePath("a.txt"), B = Root.filePath("b.txt"), Recovery = Root.filePath("recovery");
+        QVERIFY(Put(A, "a")); QVERIFY(Put(B, "b"));
+        DocumentRecoveryStore Store(Recovery);
+        DocumentWorkspaceWidget Window(Recovery, true);
+        ViewerChannel Channel(Window);
+        QVERIFY(Channel.Negotiate());
+        const auto First = Channel.Open(A), Second = Channel.Open(B);
+        const auto IdA = First["sessionId"].toString(), IdB = Second["sessionId"].toString();
+        QVERIFY(!IdA.isEmpty() && !IdB.isEmpty() && IdA != IdB);
+        QTRY_VERIFY(Window.IsIdle());
+        for (const auto& Reply : {First, Second})
+            QVERIFY(Window.Handle({{"action", "replaceText"}, {"documentId", Reply["documentId"]}, {"text", "edited"}})["accepted"].toBool());
+        QTRY_VERIFY(Window.IsIdle());
+        // 목록 쓰기가 막혀도 두 탭은 편집 상태를 유지한다.
+        QLockFile Block(Recovery + "/index.lock"); QVERIFY(Block.tryLock());
+        QVERIFY(Window.Handle({{"action", "park"}, {"sessionId", IdA}})["pending"].toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(Channel.Result().contains("error"), 8000);
+        QCOMPARE(Window.Snapshot()["documents"].toArray().size(), 2);
+        Block.unlock();
+        for (const auto& Id : {IdA, IdB}) {
+            QVERIFY(Window.Handle({{"action", "park"}, {"sessionId", Id}})["pending"].toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(Channel.Result()["parked"].toBool(), 10000);
+            QVERIFY(Store.ReadSession(Id).HasValue());
+        }
+        QString EditorId;
+        {
+            DocumentWorkspaceWidget Editor(Recovery);
+            QVERIFY(Editor.RestoreHotExit(IdB));
+            QTRY_VERIFY(Editor.IsIdle());
+            QVERIFY(Editor.Snapshot()["documents"].toArray().isEmpty());
+            const auto Key = Editor.Handle({{"action", "open"}, {"path", A}})["documentId"].toString();
+            QTRY_VERIFY(Opened(Editor));
+            QVERIFY(Editor.Handle({{"action", "replaceText"}, {"documentId", Key}, {"text", "editor"}})["accepted"].toBool());
+            EditorId = Editor.Snapshot()["workspaceId"].toString();
+            QVERIFY(!Editor.RequestClose()); QTRY_VERIFY(Editor.RequestClose());
+        }
+        {
+            DocumentWorkspaceWidget Other(Recovery, true);
+            ViewerChannel SecondChannel(Other); QVERIFY(SecondChannel.Negotiate());
+            QCOMPARE(SecondChannel.Open(A, EditorId)["sessionId"].toString(), EditorId);
+            QTRY_COMPARE(Only(Other)["error"].toString(), QStringLiteral("document-session-owner"));
+        }
+        QVERIFY(Window.Handle({{"action", "discardSession"}, {"sessionId", EditorId}})["pending"].toBool());
+        QTRY_COMPARE(Channel.Result()["error"].toString(), QStringLiteral("document-session-owner"));
+        QVERIFY(Store.ReadSession(EditorId).HasValue());
+        recovery::Purge(Recovery, {}, QDateTime::currentDateTime().addDays(90), recovery::PurgeScope::Startup);
+        QCOMPARE(Ids(Store).size(), 3);
+        QVERIFY(Window.Handle({{"action", "discardSession"}, {"sessionId", IdA}})["pending"].toBool());
+        QTRY_VERIFY(Channel.Result()["discarded"].toBool());
+        QVERIFY(!Store.ReadSession(IdA).HasValue());
+        QCOMPARE(Ids(Store).size(), 2);
+        QVERIFY(Store.ReadSession(IdB).HasValue()); QVERIFY(Store.ReadSession(EditorId).HasValue());
+        QCOMPARE(Bytes(A), QByteArray("a")); QCOMPARE(Bytes(B), QByteArray("b"));
+    }
+
+    void viewerSessionFallback()
+    {
+        QTemporaryDir Root;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        const auto Path = Root.filePath("copy.txt");
+        QVERIFY(Put(Path, "copy"));
+        for (int Mode = 0; Mode < 3; ++Mode) {
+            QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(Mode != 1, true)));
+            DocumentWorkspaceWidget Window(Root.filePath("recovery"), true);
+            ViewerChannel Channel(Window);
+            if (Mode != 2) QVERIFY(Channel.Negotiate());
+            const auto Reply = Channel.Open(Path, {}, Mode == 0);
+            QVERIFY(Reply["sessionId"].toString().isEmpty());
+            QTRY_VERIFY(Opened(Window));
+            QVERIFY(!Only(Window)["parkable"].toBool());
+            QVERIFY(Window.Handle({{"action", "park"}}).contains("error"));
+        }
+    }
+
+    void viewerPdfSession()
+    {
+        QTemporaryDir Root;
+        const auto Previous = qApp->property("documentViewsConfigDir");
+        qApp->setProperty("documentViewsConfigDir", Root.path());
+        const auto Reset = qScopeGuard([&] { qApp->setProperty("documentViewsConfigDir", Previous); });
+        QVERIFY(Put(hc::settings::UnifiedConfig::FileName(Root.path()), ViewSettings(true, true)));
+        const auto Recovery = Root.filePath("recovery"), Pdf = Root.filePath("notes.pdf");
+        QVERIFY(QFile::copy(QFINDTESTDATA("fixtures/basic.pdf"), Pdf));
+        const auto Before = Sha(Bytes(Pdf));
+        QString Id;
+        {
+            DocumentWorkspaceWidget Window(Recovery, true);
+            ViewerChannel Channel(Window); QVERIFY(Channel.Negotiate());
+            const auto Reply = Channel.Open(Pdf);
+            Id = Reply["sessionId"].toString();
+            QTRY_VERIFY_WITH_TIMEOUT(Opened(Window), 15000);
+            QVERIFY(Only(Window)["parkable"].toBool());
+            auto Note = Window.Handle({{"action", "pdf.annotate"}, {"documentId", Reply["documentId"]},
+                {"page", 0}, {"kind", "note"}, {"x", 35}, {"y", 80}, {"width", 80}, {"height", 35}, {"text", "보관한 주석"}});
+            QVERIFY(!Note.contains("error"));
+            QTRY_VERIFY(Only(Window)["dirty"].toBool() && Window.IsIdle());
+            QVERIFY(Window.Handle({{"action", "park"}, {"sessionId", Id}})["pending"].toBool());
+            QTRY_VERIFY_WITH_TIMEOUT(Channel.Result()["parked"].toBool(), 10000);
+        }
+        DocumentWorkspaceWidget Restored(Recovery, true);
+        ViewerChannel Channel(Restored); QVERIFY(Channel.Negotiate());
+        QCOMPARE(Channel.Open(Pdf, Id)["sessionId"].toString(), Id);
+        QTRY_VERIFY_WITH_TIMEOUT(Opened(Restored), 15000);
+        QVERIFY(Only(Restored)["dirty"].toBool());
+        QVERIFY(Only(Restored)["canSave"].toBool());
+        QCOMPARE(Only(Restored)["view"].toObject()["viewId"].toString(), QStringLiteral("pdf"));
+        QCOMPARE(Sha(Bytes(Pdf)), Before);
+    }
     void zipWriteBack()
     {
         QTemporaryDir Temp; const auto Archive = Temp.filePath(QString::fromUtf8("자료.zip"));
@@ -1012,6 +1264,9 @@ private slots:
 int main(int Argc, char** Argv)
 {
     QApplication App(Argc, Argv); QTemporaryDir ViewConfig; App.setProperty("documentViewsConfigDir", ViewConfig.path());
+    // offscreen 플랫폼은 COM을 준비하지 않는다. 다른 스레드가 COM을 끝내면 QFileSystemModel이 부르던 셸 DLL이 내려간다.
+    const auto Com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto Leave = qScopeGuard([&] { if (SUCCEEDED(Com)) CoUninitialize(); });
     DocumentRecoveryTests Tests; return QTest::qExec(&Tests, Argc, Argv);
 }
 #include "tstDocumentRecovery.moc"

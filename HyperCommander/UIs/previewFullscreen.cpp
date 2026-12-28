@@ -5,6 +5,8 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "panelSet.hpp"
+#include "panelTree.hpp"
 #include "Components/cmpView.hpp"
 
 /// 기타 헤더파일
@@ -23,29 +25,28 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QDockWidget>
 #include <QEvent>
-#include <QSplitter>
 #include <QStatusBar>
 #include <QToolBar>
 
 DECLARE_CMNLIBSV2_NAMESPACE
 
-CPreviewFullscreen::CPreviewFullscreen( QMainWindow* Window, std::array<CmpPanel*, 2> Panels )
-    : QObject( Window ), window_( Window ), panels_( Panels )
+CPreviewFullscreen::CPreviewFullscreen( QMainWindow* Window, CPanelSet* Set )
+    : QObject( Window ), window_( Window ), set_( Set )
 {
     setObjectName( "hc.previewFullscreen" );
 }
 
-int CPreviewFullscreen::PreviewPanel() const
+CmpPanel* CPreviewFullscreen::PreviewPanel() const
 {
-    for( const int Index : { 0, 1 } )
-        if( qobject_cast<CQuickView*>( panels_[Index]->GetFocusView( panels_[Index]->CurrentTabIndex() ) ) ) return Index;
-    return -1;
+    for( auto* Panel : set_->Shown() )
+        if( qobject_cast<CQuickView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) ) return Panel;
+    return nullptr;
 }
 
 CQuickView* CPreviewFullscreen::Preview() const
 {
-    const int Index = PreviewPanel();
-    return Index < 0 ? nullptr : qobject_cast<CQuickView*>( panels_[Index]->GetFocusView( panels_[Index]->CurrentTabIndex() ) );
+    const auto* Panel = PreviewPanel();
+    return Panel ? qobject_cast<CQuickView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) : nullptr;
 }
 
 bool CPreviewFullscreen::CanToggle() const
@@ -116,9 +117,8 @@ void CPreviewFullscreen::hideChrome()
     Hide( window_->findChild<QStatusBar*>( QString(), Qt::FindDirectChildrenOnly ) );
     for( auto* Bar : window_->findChildren<QToolBar*>( QString(), Qt::FindDirectChildrenOnly ) ) Hide( Bar );
     for( auto* Dock : window_->findChildren<QDockWidget*>( QString(), Qt::FindDirectChildrenOnly ) ) Hide( Dock );
-    const auto* Splitter = window_->findChild<QSplitter*>( "splitter" );
     for( auto* Child : window_->centralWidget()->findChildren<QWidget*>( QString(), Qt::FindDirectChildrenOnly ) )
-        if( !Child->isWindow() && !Child->isAncestorOf( Splitter ) ) Hide( Child );
+        if( !Child->isWindow() && !Child->isAncestorOf( set_->Tree() ) ) Hide( Child );
 }
 
 void CPreviewFullscreen::showChrome()

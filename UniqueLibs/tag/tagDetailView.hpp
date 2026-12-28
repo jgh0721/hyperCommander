@@ -13,6 +13,8 @@ namespace hc::tag
         Q_OBJECT
     public:
         explicit TagDetailView(TagView* Source,QWidget* Parent=nullptr);
+        QJsonObject CaptureView() const;
+        void RestoreView(const QJsonObject& State);
         QString Formats() const;
         QString StatusHint() const { return hint_; }
         TagView* Source() const { return source_; }

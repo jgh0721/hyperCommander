@@ -198,6 +198,15 @@
 #include "ui/registryFocusUi.hpp"
 #include "ui/soloModeUi.hpp"
 #include "ui/tabManagementUi.hpp"
+#include "ui/multiPanelUi.hpp"
+#include "ui/workspacesUi.hpp"
+#include "ui/documentTabsUi.hpp"
+#include "HyperCommander/UIs/tabTransfer.hpp"
+#include "HyperCommander/UIs/workspaceManager.hpp"
+#include "HyperCommander/UIs/workspacePage.hpp"
+#include "HyperCommander/UIs/workspaceUi.hpp"
+#include "UniqueLibs/workspace/ui/workspaceBar.hpp"
+#include "HyperCommander/UIs/panelCommands.hpp"
 #include "ui/registryHistoryUi.hpp"
 #include "ui/registryPolicyUi.hpp"
 #include "ui/registryAutorunUi.hpp"
@@ -550,6 +559,8 @@ namespace hc::update {
     };
 }
 
+#include "ui/workspaceRestart.hpp"
+
 class TagUrlProbe final : public QObject
 {
     Q_OBJECT
@@ -600,6 +611,10 @@ private:
 #include "git/panelUi.inl"
 #include "git/panelReview.inl"
 #include "git/panelTabs.inl"
+#include "git/panelPair.inl"
+#include "workspace/panelParent.inl"
+#include "workspace/tabTransfer.inl"
+#include "workspace/panelCopyTarget.inl"
 private slots:
     void gitPanelReviewUi_data()
     {
@@ -612,6 +627,7 @@ private slots:
     void gitPanelUi() { exerciseGitPanel(); }
     void gitPanelArchiveUi() { exerciseGitArchive(); }
     void gitPanelTabsUi() { exerciseGitTabs(); }
+    void gitPanelPairUi() { exerciseGitPair(); }
     void gitPanelBoardsUi() { captureGitPanelBoards(); }
     void gitPanelTimingUi() { measureGitPanel(); }
     void gitPanelSettingsUi() { exerciseGitSettings(); }
@@ -642,15 +658,17 @@ private slots:
         qInfo() << "Product UI DPR:" << main_->devicePixelRatioF();
         panels_ = main_->findChildren<CmpPanel*>();
         QCOMPARE(panels_.size(), 2);
-        QTRY_VERIFY_WITH_TIMEOUT(panels_.front()->RegistryView() || (model(panels_.front()) && model(panels_.front())->GetRoot()), 5000);
-        for (auto* Panel : panels_) QTRY_VERIFY_WITH_TIMEOUT(Panel->RegistryView() || (model(Panel) && !model(Panel)->IsLoading()), 15000);
+        // 빠른 보기를 열어 둔 채 다시 켰으면 파일 목록이 앞에 없다.
+        const auto Covered = [](CmpPanel* Panel) { return Panel->RegistryView() || qobject_cast<CQuickView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); };
+        QTRY_VERIFY_WITH_TIMEOUT(Covered(panels_.front()) || (model(panels_.front()) && model(panels_.front())->GetRoot()), 5000);
+        for (auto* Panel : panels_) QTRY_VERIFY_WITH_TIMEOUT(Covered(Panel) || (model(Panel) && !model(Panel)->IsLoading()), 15000);
     }
 
     void init()
     {
         if (localOnly_)
         {
-            const QStringList Allowed{"tabMenuUi", "tabToolMenuUi", "tabLockUi", "tabCloseUi", "tabOpenUi", "tabListUi", "tabGroupsUi", "tabDragUi", "tabMenuInputUi", "tabSettingsUi", "videoQuickDesignUi", "videoQuickPreviewUi", "remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "deferredExitUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
+            const QStringList Allowed{"documentTabsUi", "documentLookUi", "documentRetireUi", "documentShutdownUi", "documentCollisionUi", "quickPreviewUndoUi", "workspaceSwitchUi", "workspaceStoreUi", "workspaceRepliesUi", "workspaceQuitUi", "workspaceDraftsUi", "workspaceDraftTitleUi", "workspaceMemoryUi", "panelMoveTabUi", "panelDragUi", "panelKeysUi", "panelCommandPathUi", "panelCopyTargetUi", "panelCopyTargetPeerUi", "panelTerminalParentUi", "panelViewerParentUi", "tabMenuUi", "panelTargetsUi", "panelLifetimeUi", "singlePanelUi", "panelSoloUi", "panelGuardsUi", "panelCoveredTargetUi", "tabToolMenuUi", "tabLockUi", "tabCloseUi", "tabOpenUi", "tabListUi", "tabGroupsUi", "tabDragUi", "tabMenuInputUi", "tabSettingsUi", "videoQuickDesignUi", "videoQuickPreviewUi", "remotePeerCrossUi", "remoteArchiveIntoUi", "archivePasteUi", "remoteLockedUi", "remoteSftpExtractUi", "remotePanelUi", "remoteLinkUi", "remoteJobResumeUi", "remoteCommandsUi", "remoteTerminalUi", "remoteWorkspaceUi", "connectionSettingsUi", "settingsCategoriesUi", "settingsSearchUi", "thumbnailLayoutUi", "permissionHistoryUi", "osIntegrationDraftUi", "functionBarEnvironmentViewUi", "editorFontArgumentsUi", "appliedFontsUi", "fontBarMetricsUi", "fontSettingsPageUi", "fontCaptureUi", "movePanelTabUi", "multiTabNavigationCostUi", "firstPublicationColumnsUi", "environmentCommandsUi", "environmentViewUi", "registryRegDocumentUi", "registryImportUi", "registrySearchUi", "registryLinksUi", "registryRestartUi", "workspaceRestartUi", "registryPolicyUi", "registryAutorunUi", "registryHistoryUi", "registryTreeUi", "registryMutationUi", "registryFocusUi", "registryEditorUi", "registryViewUi", "registryNavigationUi", "registryAsyncSelectionUi", "contentContainerNavigationUi", "flatViewUi", "flatViewLargeListingUi", "zipDeleteAfterUseUi", "mappedDeleteFailureUi", "viewerPreparationBanner", "systemViewUi", "pendingTabTitlesUi", "systemViewRowDensityUi", "audioPreviewUi", "cueAudioPreviewUi", "createdFolderFocusUi", "fileCompareUi", "archiveNavigationPositionUi", "navigationProgressUi", "navigationErrorScreenUi", "panelSwitchErrorScreenUi", "fileIndexSettingsUi", "quickPreviewKeyboardReturnUi", "navigationEnterRepeatUi", "navigationLargeFolderScrollUi", "fileDeleteCursorUi", "fileJobListRefreshUi", "shiftBoundarySelectionUi", "itemSelectionUi", "itemSelectionRefreshUi", "selectionRefreshAndArchiveGuardUi", "driveRootNavigationUi", "folderSizesUi", "renameCancellationFocusUi", "hiddenViewerPreparationKeepsFocusUi", "dialogFocusReturnUi", "fileWindowFocusReturnUi", "commandLineFocusReturnUi", "windowActivationStateRepairUi", "windowSwitchFocusUi", "shellMenuUi", "nativeCellEditingBlockedUi", "inlineRenameClicksUi", "inlineRenameResortUi", "inlineRenameUi", "inlineRenameGeometryUi", "pluginApplicationSelectionUi", "rhwpDownloadsTimingUi", "rhwpF4ProductUi", "rhwpF3ProductUi", "archiveImageNavigationUi", "documentProductSavesUi", "documentCommandsUi", "epubProductKeys", "epubStartupFailureUi", "r23FileWritesUi", "r23ArchiveBenchmark", "r22LaboratoryUi", "r22ArchiveBenchmark", "r21TransferProgressUi", "r21ArchiveBenchmark", "r20LaboratoryUi", "r20ArchiveBenchmark", "r19ArchiveBenchmark", "r18ManyFilesExtractUi", "r18LargeExtractUi", "r16ArchiveCommandsUi", "r15RenameQueueUi", "r15RenameRestartUi", "r14ThemeConsistencyUi", "r14ThemeRestartUi", "r14SettingsPolishUi", "r13SettingsOptionsUi", "closeToTrayUi", "deferredExitUi", "r13AutomaticColumnsUi", "r13SingleInstanceUi", "r13RestartUi", "r12ReferenceMainUi", "r12RestartUi", "r11ResponsiveJobsUi", "r10PermissionChoicesUi", "r9FileMasksUi", "r9LargeRenameUi", "r9NewFileUi", "r8CopyDefaultsUi", "r8CopyCommandsUi", "r7JobHistoryRestartUi", "r7QueueAndRetryUi", "r6FileDialogsUi", "r6FileOperationsUi", "r6RecentRestartUi", "r5SettingsUi", "r5RestartUi", "menuBarSettingsUi", "thumbnailProviderUi", "thumbnailViewUi", "thumbnailSettingsUi", "thumbnailRestartUi", "listPresentationUi", "mainPanelChromeUi", "mainWindowEdgeResizeUi", "permissionsUi", "fileToolsUi", "batchRenameMaskUi", "batchRenamePanelOrderUi", "fileColorSettingsUi", "fileColorLayoutUi", "fileColorAppearanceUi", "fileColorPreviewUi", "fileColorFinalReviewUi", "fileColorConditionsUi", "fileColorPatternModesUi", "fileColorFirstPaintUi", "fileColorLargeFolderUi", "settingsPagesCaptureUi", "favoritesCaptureUi", "favoritesShellAndReorderUi", "favoritesAddCurrentUi", "displayPreferencesPreserveStoredRulesUi", "foregroundJobsAndTimeoutUi", "backgroundJobManagerUi", "builtinNestedArchives", "sevenZipCreateUi", "builtinUnEggNavigation", "builtinSevenZipNavigation", "fileJobDesignUi", "fileJobResultPagesUi", "closingWindowCancelsWaitingFileJob", "activePanelAppearanceUi", "displayAndNavigationSettingsUi", "directoryHotListPlacementUi", "directoryHotListFocusUi", "navigationRefreshSettingsUi", "comboAndListPreferencesUi", "watercolorSettingsUi", "watercolorGridStateUi", "firstRunAppearanceUi", "appearanceInteractionUi", "columnWdxUi", "columnLuaUi", "columnsLargeListingUi", "columnWorkspaceSelectionUi", "columnPreviewAndScopesUi", "columnTemplatesAndAsyncUi", "columnFieldPickerUi", "fieldConditionColorsAndSelectionUi", "fieldConditionPrefetchAndGraceUi", "fieldConditionRefreshKeepsDecidedUi", "fieldConditionPreviewCaptureUi", "listLayoutSettingsUi", "listLayoutRestartUi", "jsonSettingsUi", "passwordAndNestedArchivesUi", "qtitanCacheAndSortUi", "qtitanFileManagerUi", "qtitanUniformScrollUi", "columnMetadataTextUi", "columnFitToPaneUi", "columnWidthLayoutAndSettings", "columnResizeVisibilityAndScrollbars", "automationCommandsUi", "scopedSearchUi", "workspaceBootUi", "workspaceRestoreUi", "workspaceWatchAndMetadataUi", "largeAutomaticRefreshPreservesViewUi", "protectedParentNavigationUi", "isoPluginUi", "dopusPluginsUi", "dataPluginsUi", "networkDriveStartup", "archiveInlineRenameUi", "builtinArchiveBatchRenameUi", "archiveCommandsAndBatchUi", "archiveCrossContainerMovesUi", "viewerCommandsAndPreviewUi", "wcxHostSettingsPersistence", "wcxHostApprovalUi", "configuredHostNavigation", "viewerLifetimeSoak", "wlxViewerCommandsUi", "wfxPanelUi", "wfxValuesUi", "wfxManyFilesUi", "wfxPicturesUi", "wfxPermissionsUi", "wfxOpenUi", "wfxPropertiesUi", "wfxCommandUi", "wfxDisconnectUi", "wfxBackgroundUi", "wfxPlainUi", "wfxLocalUi", "wfxConsentUi", "wfxCaptureUi", "remotePermissionsUi"};
             QVERIFY2(Allowed.contains(QString::fromLatin1(QTest::currentTestFunction()))
                 || QString::fromLatin1(QTest::currentTestFunction()).startsWith("gitPanel")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "wlxFollowSelectionUi"
@@ -736,6 +754,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "remoteDirectoryChangesUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "gridPopulationSortCacheUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "qtitanPartialDataUi"
+                || QString::fromLatin1(QTest::currentTestFunction()) == "systemToolRestoreUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewServiceDetailUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewRefreshInputUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "systemViewCloseTabUi"
@@ -1000,18 +1019,19 @@ private slots:
         auto Saved = main_->CaptureWorkspace();
         QMainUI Reference;
         const auto Available = main_->screen()->availableGeometry().size();
-        const QSize RestoredSize(std::min(1500, Available.width() * 9 / 10), std::min(740, Available.height() * 9 / 10));
+        // 작업 영역 밖으로 나가는 창은 되살릴 때 안으로 들어온다. 배율이 커서 화면이 낮아도 다 들어가는 크기로 잰다.
+        const QSize RestoredSize(std::min(1500, Available.width() * 9 / 10), std::min(740, Available.height() - 130));
         Reference.setWindowState(Qt::WindowNoState); Reference.setGeometry(QRect(QPoint(80, 90), RestoredSize));
         // Inspect the first show in isolation. These temporary windows must not
         // run initialize() and replace the real test window's command bridge.
         QCoreApplication::removePostedEvents(&Reference, QEvent::MetaCall);
         Reference.show();
         Reference.layout()->activate(); Reference.centralWidget()->layout()->activate();
-        auto* ReferenceSplitter = Reference.findChild<QSplitter*>("splitter");
-        ReferenceSplitter->setSizes({1000, 500});
-        const auto ExpectedSizes = ReferenceSplitter->sizes();
+        auto* ReferenceTree = Reference.Panels()->Tree();
+        ReferenceTree->SetWidths(1000, 500);
+        const auto ExpectedSizes = ReferenceTree->Widths();
         Saved.geometry_ = Reference.saveGeometry();
-        Saved.layout_ = ReferenceSplitter->saveState();
+        Saved.layout_ = ReferenceTree->SaveSplitter();
         Reference.hide();
         auto Document = Store.Object();
         const auto SetState = [&] {
@@ -1022,23 +1042,35 @@ private slots:
         {
             QMainUI Window;
             QVERIFY(!Window.isVisible()); QCOMPARE(Window.size(), RestoredSize); QCOMPARE(Window.pos(), Reference.pos()); QVERIFY(!Window.isMaximized());
-            auto* Splitter = Window.findChild<QSplitter*>("splitter");
-            QCOMPARE(Splitter->saveState(), Saved.layout_);
+            auto* Tree = Window.Panels()->Tree();
             QCoreApplication::removePostedEvents(&Window, QEvent::MetaCall);
             Window.show(); Window.layout()->activate(); Window.centralWidget()->layout()->activate();
-            const auto Sizes = Splitter->sizes();
+            const auto Sizes = Tree->Widths();
             QCOMPARE(Sizes, ExpectedSizes); QVERIFY(Sizes[0] != Sizes[1]);
             QVERIFY(!Window.SaveWorkspace()); // Panel tabs have not been initialized.
         }
+        // 켜고 끄기를 되풀이해도 창은 그 자리다. 아래로 나가 있던 창은 처음 한 번만 안으로 들어온다.
+        for (const QPoint At : {QPoint(80, 90), QPoint(80, Available.height() - RestoredSize.height() / 2)}) {
+            Reference.setGeometry(QRect(At, RestoredSize)); Reference.show(); Saved.geometry_ = Reference.saveGeometry(); Reference.hide();
+            QRect Last = At.y() == 90 ? Reference.geometry() : QRect{};
+            for (int Round = 0; Round < 3; ++Round) {
+                QVERIFY(SetState());
+                QMainUI Window; QCoreApplication::removePostedEvents(&Window, QEvent::MetaCall);
+                Window.show(); Window.layout()->activate();
+                if (Last.isValid()) QCOMPARE(Window.geometry(), Last);
+                Last = Window.geometry(); Saved.geometry_ = Window.CaptureWorkspace().geometry_;
+            }
+        }
+        Reference.setGeometry(QRect(QPoint(80, 90), RestoredSize));
         Reference.setWindowState(Qt::WindowMaximized); Reference.show();
         Reference.layout()->activate(); Reference.centralWidget()->layout()->activate();
-        Saved.geometry_ = Reference.saveGeometry(); Saved.layout_ = ReferenceSplitter->saveState();
-        const auto MaximizedSizes = ReferenceSplitter->sizes(); Reference.hide(); QVERIFY(SetState());
+        Saved.geometry_ = Reference.saveGeometry(); Saved.layout_ = ReferenceTree->SaveSplitter();
+        const auto MaximizedSizes = ReferenceTree->Widths(); Reference.hide(); QVERIFY(SetState());
         {
             QMainUI Window; QVERIFY(!Window.isVisible()); QVERIFY(Window.isMaximized());
             QCoreApplication::removePostedEvents(&Window, QEvent::MetaCall);
             Window.show(); Window.layout()->activate(); Window.centralWidget()->layout()->activate();
-            QCOMPARE(Window.findChild<QSplitter*>("splitter")->sizes(), MaximizedSizes);
+            QCOMPARE(Window.Panels()->Tree()->Widths(), MaximizedSizes);
         }
         General["restoreWorkspace"] = false; QVERIFY(Settings.Put(hc::settings::Section::General, General));
         const QSize Default(std::min(1360, Available.width() * 9 / 10), std::min(850, Available.height() * 9 / 10));
@@ -1280,6 +1312,7 @@ private slots:
     void registryAutorunUi() { RegistryAutorunSmoke(main_); }
     void registryLinksUi() { RegistryLinksSmoke(main_); }
     void registryRestartUi() { RegistryRestartSmoke(main_); }
+    void workspaceRestartUi() { WorkspaceRestartSmoke(main_); }
     void registryTreeUi() { RegistryTreeSmoke(main_); }
     void registryMutationUi() { RegistryMutationSmoke(main_); }
     void registryFocusUi() { RegistryFocusSmoke(main_, [](HWND Window) { return ActivateTestWindow(Window); }); }
@@ -1294,6 +1327,45 @@ private slots:
     void soloDetailUi() { hc::tests::SoloDetailUi(main_); }
     void soloHiddenPanelUi() { hc::tests::SoloHiddenPanelUi(main_); }
     void soloSwapPanelsUi() { hc::tests::SwapPanelsUi(main_); }
+    void panelMoveTabUi_data() { checkPanelMoveTabUi_data(); }
+    void panelMoveTabUi() { checkPanelMoveTabUi(); }
+    void panelDragUi() { checkPanelDragUi(); }
+    void panelKeysUi() { checkPanelKeysUi(); }
+    void panelCommandPathUi_data() { checkPanelCommandPathUi_data(); }
+    void panelCommandPathUi() { checkPanelCommandPathUi(); }
+    void panelCopyTargetUi() { checkPanelCopyTargetUi(); }
+    void panelCopyTargetPeerUi() { checkPanelCopyTargetPeerUi(); }
+    void panelTerminalParentUi() { checkTerminalParent(); }
+    void panelViewerParentUi() { checkViewerParent(); }
+    void panelTargetsUi() { hc::tests::PanelTargetsUi(main_); }
+    void panelLifetimeUi() { hc::tests::PanelLifetimeUi(main_); }
+    // 오른쪽 패널을 닫았다가 새로 만든다. 뒤에 도는 시험이 쓰는 목록도 바꾼다.
+    void documentTabsUi() { hc::tests::DocumentTabsUi(main_); panels_ = main_->Panels()->Panels(); }
+    void documentLookUi() { hc::tests::DocumentLookUi(main_); panels_ = main_->Panels()->Panels(); }
+    void documentRetireUi() { hc::tests::DocumentRetireUi(main_); panels_ = main_->Panels()->Panels(); }
+    void documentShutdownUi() { hc::tests::DocumentShutdownUi(main_); panels_ = main_->Panels()->Panels(); }
+    void documentCollisionUi() { hc::tests::DocumentCollisionUi(main_); panels_ = main_->Panels()->Panels(); }
+    void workspaceSwitchUi() { hc::tests::WorkspaceSwitchUi(main_); panels_ = main_->Panels()->Panels(); }
+    void workspaceStoreUi() { hc::tests::WorkspaceStoreUi(main_, [](const QString& Folder, const QString& Name) { return !makeComic(Folder, Name).isEmpty(); }); panels_ = main_->Panels()->Panels(); }
+    void workspaceRepliesUi_data()
+    {
+        QTest::addColumn<QString>("which");
+        for (const auto* Name : {"edit", "kept", "switch", "undo", "refused", "missing", "close", "fresh"}) QTest::newRow(Name) << Name;
+    }
+    void workspaceRepliesUi() { QFETCH(QString, which); hc::tests::WorkspaceRepliesUi(main_, which); panels_ = main_->Panels()->Panels(); }
+    void quickPreviewUndoUi() { hc::tests::QuickPreviewUndoUi(main_); panels_ = main_->Panels()->Panels(); }
+    void workspaceQuitUi() { hc::tests::WorkspaceQuitUi(main_); panels_ = main_->Panels()->Panels(); }
+    void workspaceDraftsUi() { hc::tests::WorkspaceDraftsUi(main_); }
+    void workspaceDraftTitleUi() { hc::tests::WorkspaceDraftTitleUi(main_); panels_ = main_->Panels()->Panels(); }
+    void workspaceMemoryUi() { hc::tests::WorkspaceMemoryUi(main_); panels_ = main_->Panels()->Panels(); }
+    void singlePanelUi() { hc::tests::SinglePanelUi(main_); panels_ = main_->Panels()->Panels(); }
+    void panelSoloUi() { hc::tests::PanelSoloUi(main_); }
+    void panelGuardsUi() { hc::tests::PanelGuardsUi(main_); panels_ = main_->Panels()->Panels(); }
+    void panelCoveredTargetUi()
+    {
+        hc::tests::PanelCoveredTargetUi(main_, [](const QString& File, const QString& Folder, const QStringList& Names) { return pack(File, Folder, Names); },
+            [](const QString& File) { return packed(File); });
+    }
     void soloFullscreenUi()
     {
         hc::tests::SoloFullscreenUi(main_, [](const QString& Folder) { return QFileInfo(makeComic(Folder, "book.cbz", 5, {}, {600, 900})).fileName(); });
@@ -1897,6 +1969,37 @@ private slots:
         auto* Dialog = main_->findChild<QDialog*>("hc.automationDialog"); QVERIFY(Dialog);
         QVERIFY(Capture(Dialog, "automation"));
         Dialog->close();
+    }
+
+    void systemToolRestoreUi()
+    {
+        CSystemView Processes(CSystemView::Kind::Processes, nullptr, true);
+        Processes.resize(950, 650); Processes.show();
+        QTRY_VERIFY_WITH_TIMEOUT(Processes.Processes()->HasPid(GetCurrentProcessId()), 15000);
+        Processes.SelectProcess(GetCurrentProcessId());
+        QTRY_VERIFY(Processes.CurrentProcess() && Processes.CurrentProcess()->key.pid == GetCurrentProcessId());
+        const auto Current = Processes.CurrentProcess()->key;
+        const auto State = Processes.CaptureView();
+        auto Reused = State;
+        auto Rows = State["rows"].toObject();
+        auto Cursor = Rows["cursor"].toObject();
+        Cursor["created"] = QString::number(Current.createTime + 1);
+        Rows["cursor"] = Cursor; Reused["rows"] = Rows;
+        Processes.RestoreView(Reused);
+        QVERIFY(!Processes.CurrentProcess()); QVERIFY(Processes.SelectedProcesses().isEmpty());
+        Processes.RestoreView(State);
+        QTRY_VERIFY(Processes.CurrentProcess() && Processes.CurrentProcess()->key == Current);
+        CSystemView Services(CSystemView::Kind::Services, nullptr, true);
+        Services.resize(950, 650); Services.show();
+        QTRY_VERIFY_WITH_TIMEOUT(Services.Services()->rowCount() > 0, 15000);
+        const auto Name = Services.Services()->index(0, 0).data(hc::sys::ServiceListModel::NameRole).toString();
+        QVERIFY(!Name.isEmpty());
+        Services.SelectService(Name);
+        QTRY_COMPARE(Services.CurrentService(), Name);
+        const auto ServiceState = Services.CaptureView();
+        Services.SetSearch("hc-test-no-match"); Services.RestoreView(ServiceState);
+        QTRY_COMPARE(Services.CurrentService(), Name); QVERIFY(Services.Search().isEmpty());
+        Processes.CloseView(); Services.CloseView();
     }
 
     void systemViewUi()
@@ -2515,7 +2618,9 @@ private slots:
                                  "soloVideo", "soloSwap", "soloPip", "soloHidden",
                                  "pipAdopt", "pipAdoptRelease", "pipAdoptTemp", "pipHidden", "pipHiddenSolo", "hiddenProbe",
                                  "multiTs", "multiVob", "multiTransport", "archiveText", "fullBoth", "fullCustomBoth", "fullCustom",
-                                 "pendingReturn", "pendingClose", "pendingRelease"})
+                                 "pendingReturn", "pendingClose", "pendingRelease",
+                                 "workspaceText", "workspaceSame", "workspaceProbe", "workspacePip", "workspaceTaking",
+                                 "workspacePipClosed", "workspaceMoved", "workspaceArchive"})
             QTest::newRow(Name) << QString::fromLatin1(Name);
     }
 
@@ -2672,7 +2777,8 @@ private slots:
             QCOMPARE(QDir::fromNativeSeparators(Reserved.front()), Dir.filePath("01.mp4"));
             return;
         }
-        if (Scenario == "archive" || Scenario == "archiveText") {
+        const bool Packed = Scenario == "archive" || Scenario == "archiveText" || Scenario == "workspaceArchive";
+        if (Packed) {
             QVERIFY(Put("large.ts", QByteArray(17 * 1024 * 1024, 'a')));
             QVERIFY(Put("large.mp4", QByteArray(17 * 1024 * 1024, '\0')));
             auto Backend = hc::plugins::MakeApprovedWcxBackend(hc::plugins::BuiltinSevenZipOptions());
@@ -2699,7 +2805,7 @@ private slots:
             return Item && Item->storageEntry_ ? hc::workspace::SelectionKey(*Item->storageEntry_) : QString{};
         };
         QTRY_VERIFY(!Model->IsLoading() && Find("01.mp4").isValid());
-        if (Scenario == "archive" || Scenario == "archiveText") {
+        if (Packed) {
             Model->ChangeDirectory(Find("movie.zip"));
             QTRY_VERIFY(!Model->IsLoading() && Find("01.mp4").isValid() && !Find("movie.zip").isValid());
         }
@@ -2827,6 +2933,159 @@ private slots:
             QVERIFY(Source->property("hc.activePanel").toBool());
             QVERIFY(!Target->property("hc.activePanel").toBool());
             QCOMPARE(Grid->CaptureFocus(), Key("01.mp4"));
+            return;
+        }
+        if (Scenario.startsWith("workspace")) {
+            // 영상을 연 채 다른 워크스페이스로 바꾼다. 그 사이의 결과는 원래 미리 보기에만 닿아야 한다.
+            hc::tests::WorkspaceHarness H(main_);
+            auto* Manager = H.Manager();
+            const auto Second = H.Add("Video", hc::workspace::PanelLayout::Preset::SideBySide, {"v-1", "v-2"});
+            QVERIFY(!Second.isEmpty());
+            // 새로 연 워크스페이스의 왼쪽에 같은 폴더를 열고 글을 미리 본다.
+            QPointer<CQuickView> Other;
+            const auto Show = [&](const QString& Name) {
+                if (!H.Focus(0, Name)) return false;
+                for (int Row = 0; Row < H.Model(0)->rowCount(); ++Row)
+                    if (H.Model(0)->GetName(H.Model(0)->index(Row, 0)) == Name)
+                        Bridge->Dispatch(Other ? "hc.viewer.preview" : "hc.viewer.quick", {}, "test", H.Model(0)->index(Row, 0));
+                // 명령은 이벤트 루프에서 돈다.
+                return QTest::qWaitFor([&] {
+                    Other = H.Set()->Quick().view_;
+                    return Other && Other->Title().contains(Name);
+                }, 10000);
+            };
+            const auto Text = [&] {
+                const auto* Surface = Other ? Other->findChild<QtViewerSurface*>() : nullptr;
+                return Surface && Surface->isVisible() && Surface->IsReady() && !Other->HasVideo();
+            };
+            const auto Leave = [&](const QString& Name) {
+                if (!Manager->Switch(Second) || !H.Ready()) return false;
+                H.At(0)->ChangeCurrentPath(QDir::toNativeSeparators(Dir.path()), {});
+                return QTest::qWaitFor([&] { return H.Model(0) && !H.Model(0)->IsLoading() && H.Names(0).contains("01.mp4"); }, 10000)
+                    && Show(Name);
+            };
+            QVERIFY(Leave("02.ts"));
+            QTRY_VERIFY(Text());
+            QVERIFY(Manager->Switch(H.home_));
+            QTRY_VERIFY(Quick->isVisible() && Quick->HasVideo() && Ready(State::Ready));
+            QCOMPARE(Session()->Snapshot().positionMs_, 100800);
+            const auto Original = QPointer<QObject>(Session());
+            if (Scenario == "workspaceProbe") {
+                // 형식을 읽는 동안 떠나면 그만두고, 돌아왔을 때 다시 읽는다.
+                Focus("05.ts");
+                Bridge->Dispatch("hc.viewer.preview", {}, "preview", Find("05.ts"));
+                // 읽는 동안을 놓치지 않게 넘겨받은 명령만 먼저 돌린다.
+                for (int Turn = 0; Turn < 100 && Control->loadingKey_.isEmpty(); ++Turn) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+                QVERIFY(!Control->loadingKey_.isEmpty());
+                QVERIFY(Manager->Switch(Second));
+                QVERIFY(Control->loadingKey_.isEmpty());
+                QTest::qWait(500);
+                QVERIFY(Text() && !Session());
+                QVERIFY(Manager->Switch(H.home_));
+                QTRY_VERIFY(Quick->HasVideo() && Title().contains("05.ts") && Ready(State::Ready));
+                return;
+            }
+            Session()->SeekTo(88000);
+            QTRY_COMPARE(Session()->Snapshot().positionMs_, 88000);
+            Session()->Play();
+            QTRY_VERIFY(Ready(State::Playing));
+            if (Scenario == "workspaceText" || Scenario == "workspaceSame" || Scenario == "workspaceArchive") {
+                QVERIFY(Manager->Switch(Second));
+                QTRY_VERIFY(Ready(State::Paused));
+                const auto At = Session()->Snapshot().positionMs_;
+                // 숨은 영상은 키로도 재생되지 않는다.
+                QVERIFY(!Control->HasLast() && !Control->CanStepLast());
+                Session()->Play();
+                QTest::qWait(500);
+                QVERIFY(Ready(State::Paused));
+                if (Scenario == "workspaceText") {
+                    QVERIFY(Show("06.vob"));
+                    QTRY_VERIFY(Text());
+                    QCOMPARE(Session(), Original.data());
+                    QVERIFY(Manager->Switch(H.home_));
+                    QCOMPARE(Session(), Original.data());
+                    QVERIFY(Quick->HasVideo() && Quick->isVisible() && Ready(State::Paused) && Control->HasLast());
+                    QVERIFY(Session()->Snapshot().positionMs_ >= At && Session()->Snapshot().positionMs_ < At + 5000);
+                    Session()->Play();
+                    QTRY_VERIFY(Ready(State::Playing));
+                    return;
+                }
+                // 압축 안의 영상은 돌아왔을 때 다시 꺼내므로 임시 파일의 경로가 달라진다.
+                const auto Stopped = Session()->Snapshot().positionMs_;
+                QVERIFY(Show("01.mp4"));
+                QTRY_VERIFY(Other && Other->HasVideo() && Ready(State::Ready));
+                QVERIFY(!Quick->HasVideo());
+                QVERIFY(Manager->Switch(H.home_));
+                QTRY_VERIFY(Quick->HasVideo() && !Other->HasVideo() && Ready(State::Ready));
+                QCOMPARE(Session()->Snapshot().positionMs_, Stopped);
+                if (Scenario != "workspaceArchive") return;
+                // 꺼내는 도중에 다시 떠나도 멈춘 자리를 잊지 않는다.
+                QVERIFY(Manager->Switch(Second));
+                QVERIFY(Show("06.vob"));
+                QTRY_VERIFY(Text());
+                QVERIFY(Show("01.mp4"));
+                QTRY_VERIFY(Other && Other->HasVideo() && Ready(State::Ready));
+                QVERIFY(!Quick->HasVideo());
+                QVERIFY(Manager->Switch(H.home_));
+                for (int Turn = 0; Turn < 100 && Control->loadingKey_.isEmpty(); ++Turn) QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+                QVERIFY(!Control->loadingKey_.isEmpty());
+                QVERIFY(Manager->Switch(Second));
+                QVERIFY(Control->loadingKey_.isEmpty());
+                QTest::qWait(500);
+                QVERIFY(!Quick->HasVideo());
+                QVERIFY(Manager->Switch(H.home_));
+                QTRY_VERIFY(Quick->HasVideo() && Ready(State::Ready));
+                QCOMPARE(Session()->Snapshot().positionMs_, Stopped);
+                return;
+            }
+            if (Scenario == "workspaceMoved") {
+                // 다른 워크스페이스에서 그 파일을 옮기려고 하면 숨은 화면이 놓고, 실패하면 돌아왔을 때 멈춘 곳부터 다시 연다.
+                QVERIFY(Manager->Switch(Second));
+                QTRY_VERIFY(Ready(State::Paused));
+                const auto At = Session()->Snapshot().positionMs_;
+                auto Register = Control->Release({Dir.filePath("01.mp4")});
+                Register("elsewhere");
+                QVERIFY(!Quick->HasVideo());
+                QTRY_VERIFY(!Session());
+                QVERIFY(Text());
+                Control->Finished("elsewhere", false);
+                QVERIFY(Text() && !Session());
+                QVERIFY(Manager->Switch(H.home_));
+                QTRY_VERIFY(Quick->HasVideo() && Ready(State::Ready));
+                QCOMPARE(Session()->Snapshot().positionMs_, At);
+                return;
+            }
+            emit Player->PipRequested();
+            QTRY_VERIFY(Client->OwnsPip() && Player->IsAway() && !Control->sending_);
+            if (Scenario == "workspaceTaking") {
+                // 돌려받는 동안 떠나면 숨은 화면에서 멈춘다.
+                emit Client->PipReturnRequested(Control->pip_);
+                QVERIFY(Manager->Switch(Second));
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Paused));
+                QVERIFY(Text());
+                QVERIFY(Manager->Switch(H.home_));
+                QVERIFY(Quick->HasVideo() && Quick->isVisible() && Ready(State::Paused));
+                return;
+            }
+            QVERIFY(Manager->Switch(Second));
+            QTest::qWait(300);
+            QVERIFY(Client->OwnsPip() && Control->HasLast() && Text());
+            if (Scenario == "workspacePip") {
+                // 작은 창에서 돌려받으면 띄운 워크스페이스로 돌아간다.
+                emit Client->PipReturnRequested(Control->pip_);
+                QCOMPARE(H.Current(), H.home_);
+                QTRY_VERIFY(!Client->OwnsPip() && Ready(State::Playing));
+                QVERIFY(Quick && Quick->HasVideo() && Quick->isVisible());
+                return;
+            }
+            // 작은 창을 닫아도 지금 보는 글은 그대로다.
+            auto* Closed = Client->TakePip(Place::Panel, Client->PipId());
+            Closed->Close();
+            Closed->deleteLater();
+            QTRY_VERIFY(!Client->OwnsPip() && Control->pipId_.isEmpty());
+            QVERIFY(Text() && !Quick->HasVideo());
+            QVERIFY(Manager->Switch(H.home_));
+            QTRY_VERIFY(Quick->HasVideo() && Ready(State::Ready));
             return;
         }
         if (Scenario.startsWith("pending")) {
@@ -3017,7 +3276,7 @@ private slots:
             };
             if (Scenario == "soloVideo") {
                 QTRY_VERIFY(Solo->Current().shape_ == CSoloMode::Shape::Preview);
-                QCOMPARE(Target->width(), main_->findChild<CPanelSplitter*>("splitter")->width());
+                QCOMPARE(Target->width(), main_->Panels()->Tree()->width());
                 QVERIFY(Shared->isVisible() && !VideoBar->isVisible());
                 auto* Position = Shared->findChild<QLabel*>("hc.preview.position");
                 auto* Next = Shared->findChild<QWidget*>("hc.preview.next");
@@ -3105,11 +3364,9 @@ private slots:
             Solo->ShowBoth();
             QTRY_VERIFY(!Solo->Active() && !Shared->isVisible() && VideoBar->isVisible());
             QVERIFY(Same());
-            auto* Splitter = main_->findChild<CPanelSplitter*>("splitter");
-            QVERIFY(Splitter);
-            const auto Before = Splitter->indexOf(Source);
+            const auto Before = main_->Panels()->IndexOf(Source);
             const auto RestoreSides = qScopeGuard([&] {
-                if (Splitter->indexOf(Source) != Before) main_->SwapPanels();
+                if (main_->Panels()->IndexOf(Source) != Before) main_->SwapPanels();
             });
             if (Scenario == "soloPip") {
                 emit Player->PipRequested();
@@ -3117,7 +3374,7 @@ private slots:
                 QTRY_VERIFY(Client->OwnsPip());
                 const auto KeyBefore = Client->PipId();
                 QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
-                QTRY_VERIFY(Splitter->indexOf(Source) != Before);
+                QTRY_VERIFY(main_->Panels()->IndexOf(Source) != Before);
                 QCOMPARE(Client->PipId(), KeyBefore);
                 QVERIFY(Client->OwnsPip() && !Player->Fullscreen());
                 emit Client->PipReturnRequested(Control->pip_);
@@ -3131,12 +3388,12 @@ private slots:
             QTRY_VERIFY(Player->Fullscreen() && FullWindow());
             QVERIFY(!Solo->Fullscreen().Active() && !Solo->Active());
             QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
-            QTRY_VERIFY(Splitter->indexOf(Source) != Before);
+            QTRY_VERIFY(main_->Panels()->IndexOf(Source) != Before);
             QVERIFY(Player->Fullscreen() && Same());
             QTest::keyClick(FullWindow(), Qt::Key_Escape);
             QTRY_VERIFY(!Player->Fullscreen() && Same());
             QVERIFY(Bridge->ExecuteCommand("hc.panel.swapPosition"));
-            QTRY_COMPARE(Splitter->indexOf(Source), Before);
+            QTRY_COMPARE(main_->Panels()->IndexOf(Source), Before);
             QVERIFY(Same());
             return;
         }
@@ -8587,8 +8844,67 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(Server.Count("line cd /srv/www/app/logs") == 2, 6000);
         Side->CloseToolTab(Second);
         QTRY_COMPARE_WITH_TIMEOUT(Server.Count("shell-close"), 1, 4000);
-        // A shell is not restored after a restart.
-        QCOMPARE(Tabs(), TabsBefore);
+        // 다시 켜면 같은 서버와 폴더에 새 셸을 연다. 저장하는 것은 연결 id · 폴더 · 프로필 · 이름뿐이다.
+        QCOMPARE(Tabs(), TabsBefore + 1);
+        Side->RenameTab(Side->ToolTab(Page), "logs shell", 2);
+        QVERIFY(main_->SaveWorkspace());
+        {
+            QFile File(hc::settings::WorkspaceSettings().FileName());
+            QVERIFY(File.open(QIODevice::ReadOnly));
+            const auto Bytes = File.readAll();
+            QVERIFY(Bytes.contains(Id.toUtf8()));
+            // 셸에 직접 친 명령도 남기지 않는다. HC 명령 줄에 친 git status 는 예전부터 명령 기록으로 저장한다.
+            for (const auto* Secret : {"fixture-password", "cache miss ratio", "dev@build-01", "systemctl restart app", "tail -n 4 logs"}) QVERIFY2(!Bytes.contains(Secret), Secret);
+            int Found = 0;
+            const std::function<void(const QJsonValue&)> Look = [&](const QJsonValue& Value) {
+                for (const auto& Each : Value.toArray()) Look(Each);
+                const auto Object = Value.toObject();
+                for (const auto& Each : Object) Look(Each);
+                if (!Object.contains("terminal")) return;
+                ++Found;
+                QCOMPARE(Object.keys(), QStringList({"color", "id", "name", "terminal"}));
+                QCOMPARE(Object["name"].toString(), QString("logs shell"));
+                QCOMPARE(Object["terminal"].toObject(), (QJsonObject{{"connection", Id}, {"folder", App + "/logs"}, {"profile", Page->Name()}}));
+            };
+            // 설정에도 terminal 이라는 구역이 있다. 저장한 탭만 본다.
+            Look(QJsonDocument::fromJson(Bytes).object()["workspace"]);
+            QCOMPARE(Found, 1);
+        }
+        // 다른 워크스페이스로 가도 셸은 계속한다. 저장한 탭을 열면 그 폴더에 셸이 하나 더 열린다.
+        {
+            auto* Manager = main_->Workspaces();
+            const auto Home = Manager->Current()->Id();
+            auto Value = CWorkspaceManager::Blank("Shells", "terminal", hc::workspace::PanelLayout::Preset::SideBySide);
+            for (const auto& Tab : Side->CaptureWorkspace().tabs_)
+                if (hc::workspace::TerminalOf(Tab)) Value.panels_[0].tabs_ = {Tab};
+            QCOMPARE(Value.panels_[0].tabs_.size(), 1);
+            Value.panels_[0].tabs_[0].id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            const auto* Added = Manager->Add(Value);
+            QVERIFY(Added);
+            const auto Shells = Added->Id();
+            const auto Opened = Server.Count("shell-open"), Moves = Server.Count("line cd /srv/www/app/logs"), Close = Server.Count("shell-close");
+            QVERIFY(Manager->Switch(Shells));
+            auto* Again = Manager->Current()->Panels()->At(0)->Terminal();
+            QVERIFY(Again && Again != Page);
+            QTRY_VERIFY_WITH_TIMEOUT(Again->CurrentState() == CTerminalPage::State::Open, 8000);
+            QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line cd /srv/www/app/logs"), Moves + 1, 5000);
+            QCOMPARE(Server.Count("shell-open"), Opened + 1);
+            QTRY_COMPARE(R::Path(Again->Folder()), App + "/logs");
+            QVERIFY(Page->Run("echo hidden-work"));
+            QTRY_COMPARE_WITH_TIMEOUT(Server.Count("line echo hidden-work"), 1, 3000);
+            // 끝낼 때는 두 워크스페이스의 셸을 모두 센다.
+            const auto Work = TyStCommandMgr::GetInstance()->Bridge()->Workspaces()->Running();
+            QCOMPARE(Work.size(), 2);
+            QVERIFY(Work[0].workspace_ != Work[1].workspace_);
+            QVERIFY(Manager->Switch(Home));
+            QCOMPARE(Page->CurrentState(), CTerminalPage::State::Open);
+            Side->ShowTab(Side->ToolTab(Page));
+            QTRY_VERIFY(Shown().contains("echo hidden-work"));
+            QVERIFY(Manager->Remove(Shells));
+            Manager->Discard(Shells);
+            QTRY_COMPARE_WITH_TIMEOUT(Server.Count("shell-close"), Close + 1, 4000);
+            QCOMPARE(Page->CurrentState(), CTerminalPage::State::Open);
+        }
 
         // The shell ends by itself. Its output stays and one button starts another one in the same tab.
         Side->ShowTab(Side->ToolTab(Page));
@@ -8981,8 +9297,9 @@ private slots:
                 QCOMPARE(Nav->currentItem(), Before);
             } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
         }
-        QCOMPARE(Groups, 7); QCOMPARE(Pages, 22);
-        // 작은 화면에서는 머리글까지 포함한 29행을 스크롤하여 탐색한다.
+        // Git 과 워크스페이스 화면이 더해져 스물넷이다.
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 24);
+        // 작은 화면에서는 머리글까지 포함한 31행을 스크롤하여 탐색한다.
         if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
             QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
         Nav->scrollToBottom();
@@ -18217,16 +18534,34 @@ private slots:
             const auto Window = Keyboard(); DWORD Id = 0; GetWindowThreadProcessId(Window, &Id);
             return Window && Id != GetCurrentProcessId() && IsChild(Main, Window) && (Process.isEmpty() || ProcessName(Window).compare(Process, Qt::CaseInsensitive) == 0);
         };
+        // Sent in one batch, a combination now and then arrives without its Ctrl or Alt (quickPreviewUndoUi counts it). Leave the gaps a person leaves.
         const auto Press = [](std::initializer_list<WORD> Codes) {
             std::vector<INPUT> Keys;
             for (const auto Code : Codes) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = Code; Keys.push_back(Key); }
             for (auto At = std::rbegin(Codes); At != std::rend(Codes); ++At) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = *At; Key.ki.dwFlags = KEYEVENTF_KEYUP; Keys.push_back(Key); }
-            return SendInput(UINT(Keys.size()), Keys.data(), sizeof(INPUT)) == Keys.size();
+            if (Codes.size() == 1) return SendInput(UINT(Keys.size()), Keys.data(), sizeof(INPUT)) == Keys.size();
+            for (auto& Key : Keys) {
+                if (SendInput(1, &Key, sizeof(INPUT)) != 1) return false;
+                if (&Key != &Keys.back()) QTest::qWait(40);
+            }
+            return true;
+        };
+        const auto Undo = [] {
+            for (const int Step : {0, 1, 2, 3}) {
+                INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = Step == 0 || Step == 3 ? WORD(VK_CONTROL) : WORD('Z'); Key.ki.dwFlags = Step > 1 ? KEYEVENTF_KEYUP : 0;
+                if (SendInput(1, &Key, sizeof(INPUT)) != 1) return false;
+                QTest::qWait(40);
+            }
+            return true;
         };
         // The second EPUB pass reopens the host cached by the first close.
         int EpubPasses = 0;
         for (const auto& Name : QStringList{"note.txt", "note.md", "note.rst", "pages.pdf", "picture.png", "book.epub", "book.epub"}) {
             const bool Epub = Name.endsWith(".epub");
+            if (Epub && !QFileInfo::exists(QCoreApplication::applicationDirPath() + "/HyperEpubWeb.exe")) {
+                qInfo() << Name << "skipped: HyperEpubWeb.exe is not in this package";
+                continue;
+            }
             const auto Index = Focus(Name); QVERIFY(Index.isValid());
             Source->sig_NotifyPanelActivated(); QVERIFY(ActivateTestWindow(Main)); Grid->EnsureKeyboardFocusOnView();
             QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " before Ctrl+Q: " + Describe()), 5000);
@@ -18245,6 +18580,12 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(Quick->findChild<QtPluginViewerSurface*>(), 10000);
             auto* Native = Quick->findChild<QtPluginViewerSurface*>();
             const auto Record = [&] { const auto Documents = Native->Details().documentState_["documents"].toArray(); return Documents.isEmpty() ? QJsonObject{} : Documents[0].toObject(); };
+            const auto Undone = [&] {
+                const auto State = Record();
+                return QString("%1 Ctrl+Z: canUndo=%2 dirty=%3 column=%4 revision=%5 saved=%6 checkpointing=%7 ").arg(Name).arg(State["view"].toObject()["canUndo"].toBool())
+                    .arg(State["dirty"].toBool()).arg(State["view"].toObject()["column"].toInt()).arg(State["revision"].toString(), State["savedRevision"].toString())
+                    .arg(State["checkpointing"].toBool()) + Describe();
+            };
             QTRY_VERIFY2_WITH_TIMEOUT(Native->IsReady() && (!Epub || Record()["view"].toObject()["ready"].toBool())
                 && (Name != "note.md" || hc::tests::MarkdownRendered(Record()["view"].toObject()["markdown"].toObject())),
                 qPrintable([&] {
@@ -18319,8 +18660,8 @@ private slots:
                     && View()["inputFocused"].toBool(), qPrintable("source keyboard: " + Describe()), 5000);
                 if (!View()["readOnly"].toBool()) {
                     QVERIFY(Press({'X'})); QTRY_VERIFY2_WITH_TIMEOUT(View()["canUndo"].toBool(), qPrintable("typing in the source: " + Describe()), 5000);
-                    QVERIFY(Press({VK_CONTROL, 'Z'}));
-                    QTRY_VERIFY_WITH_TIMEOUT(!View()["canUndo"].toBool() && !Record()["dirty"].toBool(), 5000);
+                    QVERIFY(Undo());
+                    QTRY_VERIFY2_WITH_TIMEOUT(!View()["canUndo"].toBool() && !Record()["dirty"].toBool(), qPrintable(Undone()), 5000);
                 }
                 QVERIFY(Press({VK_MENU, 'O'}));
                 QTRY_VERIFY2_WITH_TIMEOUT(View()[Kind].toObject()["mode"].toString()=="preview" && InPreviewProcess(Name.endsWith(".rst")?"hc-rst-preview.exe":"hc-markdown-render.exe"),qPrintable("return to preview: "+QString::fromUtf8(QJsonDocument(View()[Kind].toObject()).toJson(QJsonDocument::Compact).left(1500))+Describe()),10000);
@@ -18329,8 +18670,8 @@ private slots:
                 }
             } else if (Name == "note.txt") {
                 QVERIFY(Press({'X'})); QTRY_VERIFY2_WITH_TIMEOUT(Record()["view"].toObject()["canUndo"].toBool(), qPrintable("typing: " + Describe()), 5000);
-                QVERIFY(Press({VK_CONTROL, 'Z'}));
-                QTRY_VERIFY_WITH_TIMEOUT(!Record()["view"].toObject()["canUndo"].toBool() && !Record()["dirty"].toBool(), 5000);
+                QVERIFY(Undo());
+                QTRY_VERIFY2_WITH_TIMEOUT(!Record()["view"].toObject()["canUndo"].toBool() && !Record()["dirty"].toBool(), qPrintable(Undone()), 5000);
             } else {
                 if (Epub) QTRY_VERIFY_WITH_TIMEOUT(!Record()["view"].toObject()["epub"].toObject()["locator"].toString().isEmpty(), 5000);
                 const auto Before = Record()["view"].toObject();
@@ -18357,7 +18698,11 @@ private slots:
                 QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
                 QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " return key: " + Describe()), 5000);
             }
+            // 따라가기의 답을 기다리는 사이에 닫고 따라가기를 한 번 더 눌러도 닫힌다.
+            const bool Twice = Name == "picture.png";
+            if (Twice) QVERIFY(Dispatch("hc.viewer.followSelection", Index));
             QVERIFY(Dispatch("hc.viewer.close", Index));
+            if (Twice) Dispatch("hc.viewer.followSelection", Index);
             QTRY_VERIFY2_WITH_TIMEOUT(Quick.isNull(), qPrintable(Name + " did not close: " + Describe().left(200) + " "
                 + QString::fromUtf8(QJsonDocument(Native->Details().documentState_).toJson(QJsonDocument::Compact).left(3000))), 15000);
             QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " after close: " + Describe()), 5000);
@@ -21517,7 +21862,10 @@ private slots:
         const auto DiskBytes = [&] { QFile File(Settings.FileName()); if (!File.open(QIODevice::ReadOnly)) return QByteArray{}; return File.readAll(); };
         QVERIFY(Settings.Put(Section::Appearance, QJsonObject{{"selected","z-selected"},
             {"schemes",QJsonObject{{"a-first",QJsonObject{}},{"z-selected",QJsonObject{}}}}}));
-        QVERIFY(Settings.Commit()); const auto Before = DiskBytes(); const int Header = Settings.SizeStyle(true);
+        QVERIFY(Settings.Commit());
+        // 켤 때 연 탭이 2초 안에 처음 저장된다. 그것을 먼저 마쳐야 설정 창이 쓴 것만 남는다.
+        QTest::qWait(2600); QVERIFY(main_->SaveWorkspace());
+        const auto Before = DiskBytes(); const int Header = Settings.SizeStyle(true);
         {
             QMainOpts Dialog(main_); Dialog.show(); QCoreApplication::processEvents();
             QVERIFY(!Dialog.findChild<QWidget*>("pgDisplay_ColorScheme"));
@@ -21526,6 +21874,22 @@ private slots:
             Dialog.reject();
         }
         QCOMPARE(Settings.SizeStyle(true), Header); QCOMPARE(DiskBytes(), Before);
+        // 바뀐 것이 없으면 워크스페이스도 다시 쓰지 않는다.
+        QTest::qWait(2600); QCOMPARE(DiskBytes(), Before);
+        {
+            // 설정을 고치는 동안 탭이 바뀌면 워크스페이스만 쓴다. 고치던 설정은 적용하기 전에는 파일에 없다.
+            QMainOpts Dialog(main_); Dialog.show(); QCoreApplication::processEvents();
+            Dialog.findChild<QComboBox*>("cbxHeaderSizeDisplay")->setCurrentIndex((Header + 1) % 12);
+            auto* Panel = panels_.front(); const int Tab = Panel->CurrentTabIndex();
+            const auto Saved = Panel->CaptureWorkspace(Tab).tabs_.value(0);
+            Panel->RenameTab(Tab, "while settings are open", 1); QVERIFY(main_->SaveWorkspace());
+            auto Now = QJsonDocument::fromJson(DiskBytes()).object(), Then = QJsonDocument::fromJson(Before).object();
+            QVERIFY(Now["workspace"] != Then["workspace"]);
+            Now.remove("workspace"); Then.remove("workspace"); QCOMPARE(Now, Then);
+            Panel->RenameTab(Tab, Saved.name_, Saved.color_); QVERIFY(main_->SaveWorkspace());
+            Dialog.reject();
+            QCOMPARE(Settings.SizeStyle(true), Header); QCOMPARE(DiskBytes(), Before);
+        }
         {
             QMainOpts Dialog(main_); Dialog.show(); QCoreApplication::processEvents();
             Dialog.findChild<QComboBox*>("cbxHeaderSizeDisplay")->setCurrentIndex((Header + 1) % 12);
@@ -21544,6 +21908,7 @@ private slots:
         QCOMPARE(Commands->Retrieve().value(Key), Command);
         Commands->DelShortcut(Key); QVERIFY(Settings.Reload()); Commands->Refresh(); QVERIFY(!Commands->Retrieve().contains(Key));
         // A disk edit after the dialog was opened must keep the dialog and the newer file intact.
+        QVERIFY(main_->SaveWorkspace());
         QMainOpts Dialog(main_); Dialog.show(); QCoreApplication::processEvents();
         auto External = Settings.Object(); External["externalEdit"] = true;
         External["shortcuts"] = QJsonObject{{QKeySequence(Key).toString(QKeySequence::PortableText), QString(Command)}};
@@ -29848,6 +30213,7 @@ private slots:
         const auto Restore=qScopeGuard([&] {
             hc::update::UpdateControllerTest::Request(Update,false);
             qApp->setQuitOnLastWindowClosed(Quit);
+            main_->Drafts()->SetDays(30);
             if (auto* V=Panel->TagEditor()) V->Revert();
             main_->showMaximized();
             main_->RestoreWorkspace(Workspace);
@@ -29868,6 +30234,8 @@ private slots:
         QTRY_COMPARE(View->Selected().size(),1);
         const int I=View->Selected().first();
         QString Expected="HC synthetic";
+        // 보관하지 않기로 했으면 지금처럼 묻는다.
+        main_->Drafts()->SetDays(0);
         for (int Method=0;Method<3;++Method) for (const auto Answer : {QMessageBox::Cancel,QMessageBox::Discard,QMessageBox::Save}) {
             main_->showMaximized();
             QVERIFY(ActivateTestWindow(reinterpret_cast<HWND>(main_->winId())));
@@ -29913,6 +30281,26 @@ private slots:
             QCOMPARE(QString::fromUtf8(Process.readAllStandardOutput()).trimmed(),Expected);
             qInfo()<<"Verified exit"<<Method<<Answer<<Expected;
         }
+        // 보관하면 묻지 않고 닫는다. 고치던 값은 화면에 남고 파일은 바뀌지 않는다.
+        main_->Drafts()->SetDays(30);
+        main_->showMaximized();
+        QTRY_VERIFY_WITH_TIMEOUT(View->Model()->Row(I).detailed_,20000);
+        QFile Media(File);
+        QVERIFY(Media.open(QIODevice::ReadOnly));
+        const auto Bytes=Media.readAll();
+        Media.close();
+        QVERIFY(View->Model()->Apply({I},{{"tag.title",{{"kept for the next start"}}}}));
+        QVERIFY(View->Dirty());
+        int Prompts=0;
+        QTimer Guard;
+        connect(&Guard,&QTimer::timeout,this,[&] { if (auto* D=qobject_cast<QDialog*>(QApplication::activeModalWidget())) { ++Prompts; qWarning()<<D->objectName()<<D->windowTitle(); D->reject(); } });
+        Guard.start(70);
+        main_->close();
+        QTRY_VERIFY_WITH_TIMEOUT(!main_->isVisible(),15000);
+        QCOMPARE(Prompts,0);
+        QVERIFY(View->Dirty());
+        QVERIFY(Media.open(QIODevice::ReadOnly));
+        QCOMPARE(Media.readAll(),Bytes);
     }
 
     void tagFolderUi_data()
@@ -31661,7 +32049,7 @@ private slots:
         Panel->ChangeCurrentPath(QDir(Dir.path()).absoluteFilePath(".."),{});
         QCOMPARE(Panel->TagEditor(),View);
         Cancel();
-        QVERIFY(!Panel->RequestCloseTags());
+        QVERIFY(!View->RequestClose());
         QVERIFY(View->Dirty());
         Cancel();
         Panel->CloseTab();
@@ -35586,9 +35974,7 @@ private slots:
         QSignalSpy Reset(model(Panel), &QAbstractItemModel::modelReset);
         const auto Check = [&] { return Native->getColumnByModelColumn(0)->width() == qRound(Adapter->AvailableWidth() * 0.25); };
         main_->resize(1400, 800); QTest::qWait(30); QTRY_VERIFY(Check());
-        auto* Splitter = main_->findChild<QSplitter*>("splitter");
-        QVERIFY(Splitter);
-        Splitter->setSizes({350, 700}); QTest::qWait(30); QTRY_VERIFY(Check());
+        QVERIFY(main_->Panels()->Tree()->SetWidths(350, 700)); QTest::qWait(30); QTRY_VERIFY(Check());
         main_->showMaximized(); QTest::qWait(30); QTRY_VERIFY(Check());
         main_->showNormal(); QTest::qWait(30); QTRY_VERIFY(Check());
         View->hide(); QCOMPARE(Adapter->AvailableWidth(), 0);

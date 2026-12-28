@@ -1340,16 +1340,19 @@ private slots:
         auto Bin = DefaultProfile(); QVERIFY(CanWiden(Bin));
         Bin.columns_.last().fieldId_ = "file.recycle.origin"; QVERIFY(!CanWiden(Bin));
     }
-    void exchangePanes()
+    // 나눈 패널은 원래 패널의 열 설정을 자기 이름으로 받고, 닫을 때 그것만 지운다.
+    void copyAndRemovePane()
     {
         const QJsonObject Before{
             {"ColumnsV2/Widths/cmpLeftPanel/a", 1}, {"ColumnsV2/Widths/cmpLeftPanel/b", 2}, {"ColumnsV2/Widths/cmpRightPanel/a", 3},
             {"ColumnsV2/Defaults/cmpLeftPanel", "left"}, {"ColumnsV2/Widths/cmpLeftPanelExtra/a", 4}, {"Other/cmpLeftPanel", 5}};
-        const auto After = hc::columns::ExchangePanes(Before);
-        QCOMPARE(After, (QJsonObject{
-            {"ColumnsV2/Widths/cmpRightPanel/a", 1}, {"ColumnsV2/Widths/cmpRightPanel/b", 2}, {"ColumnsV2/Widths/cmpLeftPanel/a", 3},
-            {"ColumnsV2/Defaults/cmpRightPanel", "left"}, {"ColumnsV2/Widths/cmpLeftPanelExtra/a", 4}, {"Other/cmpLeftPanel", 5}}));
-        QCOMPARE(hc::columns::ExchangePanes(After), Before);
+        const auto After = hc::columns::CopyPane(Before, "cmpLeftPanel", "panel-x");
+        auto Expected = Before;
+        Expected["ColumnsV2/Widths/panel-x/a"] = 1; Expected["ColumnsV2/Widths/panel-x/b"] = 2; Expected["ColumnsV2/Defaults/panel-x"] = "left";
+        QCOMPARE(After, Expected);
+        QCOMPARE(hc::columns::RemovePane(After, "panel-x"), Before);
+        QCOMPARE(hc::columns::RemovePane(Before, "panel-x"), Before);
+        QCOMPARE(hc::columns::CopyPane(Before, "panel-x", "panel-y"), Before);
     }
 };
 QTEST_MAIN(ColumnTests)

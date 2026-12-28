@@ -409,10 +409,16 @@ namespace hc::ui
 
     /// 목적격 조사 '을' · '를'. 한글은 받침으로, 숫자 · 로마자는 한국어로 읽는 소리로 고른다(받침: l 엘 · m 엠 · n 엔 ·
     /// r 알, 0 영 · 1 일 · 3 삼 · 6 육 · 7 칠 · 8 팔). 글자가 아니라 낱말로 읽는 확장자(zip 집 · mp3 엠피쓰리 등)는 표로.
-    inline std::optional<bool> FinalConsonant(const QString& Word)
+    /// 소리 내어 읽지 않는 닫는 괄호와 따옴표는 먼저 뗀다.
+    inline QString SpokenPart(const QString& Word)
     {
         auto Text = Word.trimmed();
         while (!Text.isEmpty() && QStringLiteral(")]}>:\"'’”\\/").contains(Text.back())) Text.chop(1);
+        return Text;
+    }
+    inline std::optional<bool> FinalConsonant(const QString& Word)
+    {
+        const auto Text = SpokenPart(Word);
         if (Text.isEmpty()) return std::nullopt;
         const auto Last = Text.back().unicode();
         if (Last >= 0xAC00 && Last <= 0xD7A3) return (Last - 0xAC00) % 28 != 0;
@@ -443,6 +449,16 @@ namespace hc::ui
     {
         const auto Final = FinalConsonant(Word);
         return !Final ? QStringLiteral("은(는)") : *Final ? QStringLiteral("은") : QStringLiteral("는");
+    }
+    /// 방향 · 수단의 조사 '으로' · '로'. ㄹ 받침(일 · 칠 · 팔 · 엘 · 알 포함)은 '로'다.
+    inline QString DirectionParticle(const QString& Word)
+    {
+        const auto Final = FinalConsonant(Word);
+        if (!Final) return QStringLiteral("(으)로");
+        const auto Last = SpokenPart(Word).back();
+        const auto Code = Last.unicode();
+        const bool Rieul = Code >= 0xAC00 && Code <= 0xD7A3 ? (Code - 0xAC00) % 28 == 8 : QStringLiteral("178lLrR").contains(Last);
+        return *Final && !Rieul ? QStringLiteral("으로") : QStringLiteral("로");
     }
     inline QString WithObject(const QString& Word) { return Word + ObjectParticle(Word); }
     inline QString WithTopic(const QString& Word) { return Word + TopicParticle(Word); }

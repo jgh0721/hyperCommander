@@ -12,21 +12,34 @@ namespace hc::columns
     inline constexpr auto WorkspaceKey = "columnLayoutV2";
     inline constexpr auto SettingsPrefix = "ColumnsV2/Widths/";
 
-    // 두 패널의 자리를 바꿨다. 패널 이름으로 저장한 열 너비와 기본 열 세트도 패널을 따라간다.
-    inline QJsonObject ExchangePanes(const QJsonObject& Columns)
+    // 패널 하나의 열 너비와 기본 열 세트. 저장한 이름은 '접두어 + 패널 열쇠( + / + 보기 이름 )' 다.
+    inline int PanePrefix(const QString& Key)
     {
-        const QString Left = "cmpLeftPanel", Right = "cmpRightPanel";
-        QJsonObject Result;
+        for (const QString Prefix : {QString(SettingsPrefix), QStringLiteral("ColumnsV2/Defaults/")})
+            if (Key.startsWith(Prefix)) return int(Prefix.size());
+        return 0;
+    }
+    inline QString PaneOf(const QString& Key)
+    {
+        const int At = PanePrefix(Key);
+        return At ? Key.mid(At).section('/', 0, 0) : QString{};
+    }
+    // 나눈 패널은 원래 패널의 열 설정을 물려받아 시작한다. 그 뒤로는 서로 다르게 고칠 수 있다.
+    inline QJsonObject CopyPane(const QJsonObject& Columns, const QString& From, const QString& To)
+    {
+        auto Result = Columns;
+        if (From.isEmpty() || To.isEmpty() || From == To) return Result;
         for (auto It = Columns.begin(); It != Columns.end(); ++It) {
-            auto Key = It.key();
-            for (const QString Prefix : {QString(SettingsPrefix), QStringLiteral("ColumnsV2/Defaults/")}) {
-                if (!Key.startsWith(Prefix)) continue;
-                const auto Pane = Key.mid(Prefix.size()).section('/', 0, 0);
-                if (Pane == Left || Pane == Right) Key = Prefix + (Pane == Left ? Right : Left) + Key.mid(Prefix.size() + Pane.size());
-                break;
-            }
-            Result[Key] = It.value();
+            if (PaneOf(It.key()) != From) continue;
+            const int At = PanePrefix(It.key());
+            Result[It.key().left(At) + To + It.key().mid(At + From.size())] = It.value();
         }
+        return Result;
+    }
+    inline QJsonObject RemovePane(const QJsonObject& Columns, const QString& Pane)
+    {
+        auto Result = Columns;
+        for (const auto& Key : Columns.keys()) if (!Pane.isEmpty() && PaneOf(Key) == Pane) Result.remove(Key);
         return Result;
     }
 

@@ -12,6 +12,7 @@
 #include "workspace/workspaceState.hpp"
 #include <functional>
 #include <QWidget>
+#include <QAbstractNativeEventFilter>
 #include <QJsonObject>
 #include <QPlainTextEdit>
 #include <QMap>
@@ -43,6 +44,7 @@ namespace hc::document
 {
     namespace search { class Panel; }
     class DocumentToolHost;
+    class DocumentPanelBar;
     class DocumentStatusBar;
     class DocumentProgressOverlay;
     class RecentDocumentStore;
@@ -55,7 +57,7 @@ namespace hc::document
     class ExplorerPanel;
     struct RemoteDocument;
     struct RemoteWorkspaceState;
-    class DocumentWorkspaceWidget : public QWidget
+    class DocumentWorkspaceWidget : public QWidget, private QAbstractNativeEventFilter
     {
         Q_OBJECT
     public:
@@ -107,6 +109,7 @@ namespace hc::document
         ExplorerPanel* Explorer() const { return explorer_; }
     protected:
         bool event(QEvent* Event) override;
+        bool nativeEventFilter(const QByteArray& Type, void* Message, qintptr* Result) override;
         bool eventFilter(QObject* Watched, QEvent* Event) override;
         // Surfaces own their context menus; anything else ends here instead of falling through to every action.
         void contextMenuEvent(QContextMenuEvent* Event) override;
@@ -184,6 +187,10 @@ namespace hc::document
         bool previewToolsWide() const;
         // 빠른 보기에서 활성 문서의 도구 줄이 놓이는 전체 너비의 줄.
         QWidget* previewRow_ = nullptr;
+        DocumentPanelBar* panelBar_ = nullptr;
+        bool panelOutline_ = false;
+        void panelCommand(const QString& Id);
+        void syncPanelBar();
         // 고정 단추로 붙인 도구 창은 너비와 상관없이 그대로 둔다.
         QSet<QString> previewPinned_;
         bool previewWide_ = false;
@@ -264,7 +271,14 @@ namespace hc::document
         enum class UntitledKind { None, Text, Image };
         QJsonObject open(const QString& Path, bool HostSlot, const QString& SourceToken, bool Broker,
             const QString& RecoveryPath = {}, const QString& DisplayName = {}, QJsonObject ReadPrefix = {},
-            UntitledKind Untitled = UntitledKind::None);
+            UntitledKind Untitled = UntitledKind::None, bool LocalOriginal = false, const QString& SessionId = {});
+        bool viewerParkable(const std::shared_ptr<Tab>& Tab) const;
+        void restoreViewerSession(const std::shared_ptr<Tab>& Tab);
+        void compareSessionOriginal(const std::shared_ptr<Tab>& Tab);
+        void publishViewerSession(const std::shared_ptr<Tab>& Tab, bool Closing);
+        QJsonObject viewerSessionCommand(const QJsonObject& Request);
+        bool viewerSessions_ = false;
+        QJsonObject viewerResult_;
         void save(const std::shared_ptr<Tab>& Tab, const QString& Destination, bool Overwrite = false, bool SaveEpubOriginal = false);
         // 저장 실패 뒤 편집본을 유지하면서 다시 연결하거나 다른 저장 방법을 고른다.
         void remoteFailure(const std::shared_ptr<Tab>& Tab, storage::Error Failure);
@@ -377,6 +391,8 @@ namespace hc::document
         bool closePromptActive_ = false;
         bool pendingActionsScheduled_ = false;
         bool closeViewerOnEscape_ = true, viewerCloseRequested_ = false;
+        QString panelExitToken_;
+        int panelKeySerial_ = 0, panelKeyStep_ = 0;
         QShortcut* viewerEscape_ = nullptr;
         int recoveryWorkers_ = 0;
         QMenuBar* menu_;

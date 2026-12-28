@@ -2,6 +2,14 @@
 
 /// UIs
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
+#include "HyperCommander/UIs/Components/cmpRegistryDetailView.hpp"
+#include "HyperCommander/UIs/registryEditors.hpp"
+#include <fmwidgets/ValueInputs.h>
+#include <fmstyle/ThemeManager.h>
+#include <QJsonDocument>
+#include <QTableWidget>
+#include <QScrollBar>
+#include <QSignalSpy>
 /// 공통 라이브러리
 #include "commonLibs/system/registryAccess.hpp"
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
@@ -112,9 +120,7 @@ inline void RegistryAsyncSelectionSmoke()
 {
     using namespace hc::registry;
     WinRegistryBackend Backend;
-    const auto Base = RegistryLocation::Parse("HKCU\\Software\\HyperCommanderTests").value();
-    QCOMPARE(Backend.Create(Base), quint32(0));
-    const auto Key = Base.Child("RegistryEditor-task_4ceba737038e-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto Key = RegistryLocation::Parse("HKCU\\Software\\HyperCommanderTest-" + QUuid::createUuid().toString(QUuid::WithoutBraces)).value();
     QCOMPARE(Backend.Create(Key), quint32(0));
     const auto Cleanup = qScopeGuard([&] {
         Backend.DeleteKey(Key.Child("A").Child("nested")); Backend.DeleteKey(Key.Child("A"));
@@ -153,9 +159,95 @@ inline void RegistryAsyncSelectionSmoke()
     QTRY_COMPARE(Restored.CurrentSource().data(RegistryTreeModel::ValueNameRole).toString(), QString("keep"));
     auto* RestoredView = Restored.findChild<Qtitan::TreeGrid*>("hc.registry.items")->view<Qtitan::GridTreeView>();
     QTRY_COMPARE(RestoredView->selection()->selectedRowIndexes().size(), 2);
+    // 한 번도 쓰지 않은 새 화면에서 목록과 편집기를 함께 되살린다.
+    const auto EditKey = Key.Child("B");
+    const RegistryValue Initial{"HideFileExt", REG_DWORD, RegistryValueCodec::EncodeNumber(REG_DWORD, 1).value};
+    QCOMPARE(Backend.Write(EditKey, Initial), quint32(0));
+    for (int I = 0; I < 40; ++I)
+        QCOMPARE(Backend.Write(EditKey, {"Value" + QString::number(I), REG_SZ, RegistryValueCodec::EncodeText(REG_SZ, "private-text").value}), quint32(0));
+    QVERIFY(Widget.Navigate(EditKey.Path(), Initial.name));
+    QTRY_COMPARE(Widget.CurrentSource().data(RegistryTreeModel::ValueNameRole).toString(), Initial.name);
+    CRegistryDetailView Detail;
+    Detail.SetSource(&Widget); Detail.ShowData(false);
+    auto* Number = Detail.Editor()->findChild<fm::ui::UnsignedNumberEdit*>(); QVERIFY(Number);
+    Number->setDraft("0"); Number->editor()->setCursorPosition(1);
+    QVERIFY(Detail.Park());
+    const auto Draft = Detail.CaptureDraft(); QVERIFY(Draft);
+    auto* Scroll = View->verticalScrollBar();
+    QTRY_VERIFY(Scroll->maximum() > 0);
+    Scroll->setValue(Scroll->maximum()/2);
+    const auto List = Widget.CaptureView(), Data = Detail.CaptureView();
+    const auto BeforeEdit = Backend.Enumerate(EditKey); QVERIFY(BeforeEdit);
+    QVERIFY(!QJsonDocument(List).toJson().contains("private-text"));
+    QVERIFY(!QJsonDocument(Data).toJson().contains("before"));
+    {
+        QWidget Surface;
+        Surface.resize(1920, 1000);
+        CRegistryView ListView(&Surface);
+        CRegistryDetailView Editor(&Surface);
+        ListView.setGeometry(9, 113, 946, 750); Editor.setGeometry(965, 113, 946, 750);
+        Surface.show();
+        ListView.RestoreView(List);
+        Editor.SetSource(&ListView); Editor.RestoreView(Data);
+        QSignalSpy Requests(&Editor, &CRegistryDetailView::SaveRequested);
+        QVERIFY(Editor.RestoreDraft(*Draft));
+        QTRY_COMPARE(ListView.PathText(), EditKey.Path());
+        QTRY_COMPARE(ListView.CurrentSource().data(RegistryTreeModel::ValueNameRole).toString(), Initial.name);
+        QTRY_VERIFY(Editor.Editor()->isEnabled());
+        QCOMPARE(Editor.CaptureView(), Data);
+        QVERIFY(Editor.CaptureDraft()); QCOMPARE(Editor.CaptureDraft()->body_, Draft->body_);
+        QCOMPARE(Editor.Editor()->findChild<fm::ui::UnsignedNumberEdit*>()->editor()->cursorPosition(), 1);
+        auto* RestoredGrid = ListView.findChild<Qtitan::TreeGrid*>("hc.registry.items")->view<Qtitan::GridTreeView>();
+        QTRY_COMPARE(RestoredGrid->verticalScrollBar()->value(), List["items"].toObject()["scroll"].toInt());
+        QCOMPARE(Requests.size(), 0);
+        QVERIFY(Backend.Enumerate(EditKey).value.values == BeforeEdit.value.values);
+        const auto Out = qEnvironmentVariable("HC_UI_ARTIFACT_DIR");
+        if (!Out.isEmpty()) {
+            Editor.ShowData();
+            auto& Theme = fm::style::ThemeManager::instance();
+            const auto Previous = Theme.scheme();
+            const auto Guard = qScopeGuard([&] { Theme.setScheme(Previous); });
+            for (const bool Dark : {false, true}) {
+                Theme.setScheme(Dark ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+                QTest::qWait(100);
+                QVERIFY(Surface.grab().save(QDir(Out).filePath(Dark ? "RestoreRegDark.png" : "RestoreReg.png")));
+            }
+        }
+    }
+    {
+        CRegistryView Interrupted;
+        Interrupted.RestoreView(List);
+        auto* Keys = Interrupted.findChild<Qtitan::TreeGrid*>("hc.registry.keys");
+        Keys->view<Qtitan::GridTreeView>()->verticalScrollBar()->triggerAction(QAbstractSlider::SliderSingleStepAdd);
+        QTest::qWait(100); QCOMPARE(Interrupted.PathText(), QStringLiteral("컴퓨터"));
+    }
+    const RegistryValue External{Initial.name, REG_DWORD, RegistryValueCodec::EncodeNumber(REG_DWORD, 2).value};
+    QCOMPARE(Backend.Write(EditKey, External), quint32(0));
+    {
+        CRegistryDetailView Conflict;
+        Conflict.SetSource(&Widget);
+        QVERIFY(Conflict.RestoreDraft(*Draft));
+        QTRY_VERIFY(Conflict.findChild<QTableWidget*>("hc.workspace.draftComparison"));
+        auto* Save = Conflict.findChild<QPushButton*>("hc.registry.save"); QVERIFY(Save && !Save->isEnabled());
+        auto* Keep = Conflict.findChild<QPushButton*>("hc.workspace.keep"); QVERIFY(Keep);
+        Keep->click(); QVERIFY(Save->isEnabled());
+        QCOMPARE(Conflict.CaptureDraft()->body_["before"].toString(), QString::fromLatin1(External.bytes.toBase64()));
+        QVERIFY(Backend.Read(EditKey, Initial.name).value == External);
+    }
     // Parent watches remove a deleted current key and the address follows the
     // root proxy's surviving ancestor, rather than displaying stale contents.
     QVERIFY(Restored.Navigate(Key.Child("B").Path())); QTRY_COMPARE(Restored.PathText(), Key.Child("B").Path());
     QCOMPARE(Backend.DeleteKey(Key.Child("B")), quint32(0)); Restored.Service()->Invalidate(Key);
     QTRY_COMPARE(Restored.PathText(), Key.Path());
+    CRegistryView Parent;
+    Parent.RestoreView(List);
+    CRegistryDetailView Missing;
+    Missing.SetSource(&Parent);
+    QVERIFY(Missing.RestoreDraft(*Draft));
+    QTRY_COMPARE(Parent.PathText(), Key.Path());
+    QTRY_VERIFY(Missing.findChild<QPushButton*>("hc.workspace.discard"));
+    QVERIFY(!Missing.findChild<QPushButton*>("hc.registry.save")->isEnabled());
+    Missing.findChild<QPushButton*>("hc.workspace.discard")->click();
+    QVERIFY(!Missing.CaptureDraft());
+    QCOMPARE(Backend.Enumerate(EditKey).error, quint32(ERROR_FILE_NOT_FOUND));
 }

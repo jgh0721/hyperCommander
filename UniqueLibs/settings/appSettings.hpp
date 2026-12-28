@@ -473,6 +473,13 @@ protected:
             }
             General["audioPreview"] = Audio;
         }
+        if (General.contains("workspaces") && General["workspaces"].toObject().value("version").toInt(1) == 1) {
+            const auto Before = General["workspaces"].toObject();
+            hc::workspace::WriteSettings(General, hc::workspace::ReadSettings(General));
+            const auto After = General["workspaces"].toObject();
+            for (auto It = Before.begin(); It != Before.end(); ++It)
+                if (It.value() != After.value(It.key())) Report("general.workspaces." + It.key());
+        }
         if (General.contains("solo")) {
             auto Solo = General["solo"].toObject();
             const auto Base = hc::defaults::Solo();

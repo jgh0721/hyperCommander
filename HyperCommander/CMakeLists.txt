@@ -180,18 +180,33 @@ set(PROJECT_UI_SRC
         UIs/cmpPanelTabs.cpp
         UIs/cmpPanelPeer.cpp
         UIs/cmpPanelTerminal.cpp
+        UIs/cmpPanelDocument.cpp
         UIs/cmpPanelPlugin.cpp
         UIs/unixModeDialog.hpp
         UIs/unixModeDialog.cpp
         UIs/dlgMainTerminal.cpp
         UIs/dlgMainPeer.cpp
-        UIs/panelSplitter.cpp
-        UIs/panelSplitter.hpp
+        UIs/panelSet.cpp
+        UIs/panelSet.hpp
+        UIs/panelTree.cpp
+        UIs/panelTree.hpp
         UIs/soloMode.cpp
         UIs/tabGroupDialogs.cpp
         UIs/tabGroupDialogs.hpp
         UIs/tabManager.cpp
         UIs/tabManager.hpp
+        UIs/panelCommands.cpp
+        UIs/panelCommands.hpp
+        UIs/tabTransfer.cpp
+        UIs/tabTransfer.hpp
+        UIs/workspaceDrafts.cpp
+        UIs/workspaceDrafts.hpp
+        UIs/workspaceManager.cpp
+        UIs/workspaceManager.hpp
+        UIs/workspacePage.cpp
+        UIs/workspacePage.hpp
+        UIs/workspaceUi.cpp
+        UIs/workspaceUi.hpp
         UIs/tabPopups.cpp
         UIs/tabPopups.hpp
         UIs/tabSettingsPage.cpp
@@ -207,6 +222,8 @@ set(PROJECT_UI_SRC
         UIs/soloSettingsPage.hpp
         ../UniqueLibs/previewDocumentKey.hpp
         ../UniqueLibs/soloSettings.hpp
+        UIs/Components/documentPage.cpp
+        UIs/Components/documentPage.hpp
         UIs/Components/terminalPage.cpp
         UIs/Components/terminalPage.hpp
         UIs/cmpPanelRecycle.cpp
@@ -289,8 +306,6 @@ set(UNIQUELIBS_SRC
         ../UniqueLibs/qtAutomationCompiler.cpp
         ../UniqueLibs/qtAutomationLibrary.cpp
         ../UniqueLibs/qtAutomation.hpp
-        ../UniqueLibs/qtWorkspaceState.cpp
-        ../UniqueLibs/qtWorkspaceState.hpp
         ../UniqueLibs/qtWorkspaceRestore.cpp
         ../UniqueLibs/fileContainerOpen.cpp ../UniqueLibs/fileContainerOpen.hpp
         ../UniqueLibs/qtWorkspaceRestore.hpp
@@ -547,6 +562,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/BundledFonts.cmake")
 hc_add_bundled_fonts(HyperCommander)
 
 target_precompile_headers( HyperCommander PRIVATE stdafx.h )
+target_link_libraries(HyperCommander PRIVATE hc_workspace_ui)
 include("${PROJECT_SOURCE_DIR}/cmake/ScriptEditor.cmake")
 target_link_libraries(HyperCommander PRIVATE hc_script_editor_core hc_peer_receiver hc_peer_ui hc_peer_index hc_peer_archive
     hc_peer_view hc_peer_edit hc_peer_compare hc_conpty hc_admin_runtime)

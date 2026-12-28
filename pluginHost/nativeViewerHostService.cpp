@@ -151,7 +151,7 @@ namespace hc::plugins
             preview_ = Request["preview"].toBool();
             const bool Preparing = Request["prepareOnly"].toBool();
             if (Request.contains("prepareOnly") && (!Preparing || !dopus_ || manifest_.id_ != "builtin.hyperviewer"
-                || manifest_.compatibility_ != "hyperviewer-v1" || preview_ || Request["file"].toString().size()))
+                || manifest_.compatibility_ != "hyperviewer-v1" || Request["file"].toString().size()))
                 return Invalid("host-viewer-prepare-fields");
             const bool HasPrefix = Request.contains("readPrefix");
             const auto Font = Request["textFont"].toObject();
@@ -160,7 +160,9 @@ namespace hc::plugins
             if (Request.contains("compactPreview") && (!Compact || !preview_ || !dopus_
                 || manifest_.id_ != "builtin.hyperviewer" || manifest_.compatibility_ != "hyperviewer-v1"))
                 return Invalid("host-viewer-compact");
-            const auto FieldCount = Request.size() - (Compact ? 1 : 0) - (Font.isEmpty() ? 0 : 1) - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
+            const bool DocumentTab = Request["documentTab"].toBool();
+            if (Request.contains("documentTab") && (!DocumentTab || !Compact)) return Invalid("host-viewer-document-tab");
+            const auto FieldCount = Request.size() - (DocumentTab ? 1 : 0) - (Compact ? 1 : 0) - (Font.isEmpty() ? 0 : 1) - (HasPrefix ? 1 : 0) - (Preparing ? 1 : 0);
             if (HasPrefix && (manifest_.id_ != "builtin.hyperviewer" || !Request["readPrefix"].isObject()
                 || Request["readPrefix"].toObject()["bytes"].toString().size() > 87384)) return Invalid("host-viewer-prefix");
             if ((FieldCount != 5 && FieldCount != 6) || (FieldCount == 6 && !Request["preview"].isBool())
@@ -190,9 +192,10 @@ namespace hc::plugins
             if (preview_ && manifest_.compatibility_ == "hyperviewer-v1") EnableWindow(container_, FALSE);
             if (dopus_)
             {
+                if (QCoreApplication::instance()) QCoreApplication::instance()->setProperty("hc.documentTab", DocumentTab);
                 if (QCoreApplication::instance()) QCoreApplication::instance()->setProperty("hc.compactPreview", Compact);
                 if (QCoreApplication::instance()) QCoreApplication::instance()->setProperty("hc.readPrefix", Request["readPrefix"].toObject());
-                auto Opened = Preparing ? dopus_->Prepare(container_, Request["width"].toInt(), Request["height"].toInt())
+                auto Opened = Preparing ? dopus_->Prepare(container_, Request["width"].toInt(), Request["height"].toInt(), preview_)
                     : dopus_->Open(container_, File, Request["width"].toInt(), Request["height"].toInt(), Request["preview"].toBool());
                 if (!Opened.HasValue()) { close(); return Opened.Failure(); } viewer_ = Opened.Value();
                 if (!Font.isEmpty()) dopus_->SetTextFont(Font["family"].toString(), Font["px"].toInt());

@@ -4,6 +4,7 @@
 /// 모듈
 
 /// UIs
+#include "panelSet.hpp"
 
 /// 기타 헤더파일
 
@@ -55,6 +56,12 @@ namespace
 constexpr int Edge = 16, RowHeight = 56, HeadHeight = 28, FootHeight = 32, ListWidth = 480, NameWidth = 520;
 constexpr int RevealDelay = 200, WatchInterval = 40;
 enum Role { RowRole = Qt::UserRole + 1, HeadRole };
+
+QString PanelName( const CmpPanel* Panel )
+{
+    const auto* Set = CPanelSet::Owner( Panel );
+    return Set ? Set->DisplayName( Panel ) : QString{};
+}
 
 // 탭 색 견본 하나( 32 × 32 ).
 class Swatch final : public QAbstractButton
@@ -479,7 +486,7 @@ void TabListPopup::Refresh()
         {
             Group = Row.panel_;
             const auto Count = std::ranges::count_if( All, [&]( const TabRow& Other ) { return Other.panel_ == Group; } );
-            model_->appendRow( MakeHead( ( Row.panel_->IsLeft() ? tr( "왼쪽 패널 · %1" ) : tr( "오른쪽 패널 · %1" ) ).arg( Count ) ) );
+            model_->appendRow( MakeHead( QStringLiteral( "%1 · %2" ).arg( PanelName( Row.panel_ ) ).arg( Count ) ) );
         }
         if( First ? Row.current_ && Choice < 0 : Row.panel_ == Kept.panel_ && Row.info_.id_ == Kept.info_.id_ ) Choice = model_->rowCount();
         model_->appendRow( MakeRow( Row ) );
@@ -670,7 +677,7 @@ void TabSwitcher::reveal()
         if( Index < 0 ) { Cancel(); return; }
         Rows.append( { panel_, panel_->DescribeTab( Index ), Id == Now } );
     }
-    auto* Frame = new SwitcherFrame( panel_->IsLeft() ? tr( "탭 전환 · 왼쪽 패널" ) : tr( "탭 전환 · 오른쪽 패널" ), Rows, [this]( int Row ) { at_ = Row; commit(); }, window_ );
+    auto* Frame = new SwitcherFrame( tr( "탭 전환 · %1" ).arg( PanelName( panel_ ) ), Rows, [this]( int Row ) { at_ = Row; commit(); }, window_ );
     popup_ = Frame;
     Frame->Choose( at_ );
     // 패널의 가운데, 목록이 시작하는 높이에 둔다.

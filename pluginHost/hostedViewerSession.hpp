@@ -22,6 +22,8 @@ namespace hc::plugins
         bool followSelection_ = false;
         // How long the first document may stay without progress after the helper accepted it.
         std::chrono::milliseconds initialContentStall_{15000};
+        QString sessionId_;
+        bool documentTab_ = false;
     };
     struct PluginViewerDetails
     {
@@ -36,10 +38,17 @@ namespace hc::plugins
         struct CandidateFailure { std::size_t index_; storage::Error error_; };
         std::vector<CandidateFailure> candidateFailures_;
         std::uint64_t commandSequence_ = 0;
+        // 명령 응답과 문서 상태는 따로 도착한다. 상태까지 확인할 때만 두 순번을 함께 본다.
+        std::uint64_t documentStateSequence_ = 0;
+        bool HasDocumentState(std::uint64_t Sequence) const
+        {
+            return commandSequence_ >= Sequence && documentStateSequence_ >= Sequence;
+        }
         std::optional<storage::Error> commandError_;
         QString preparationStage_ = "check";
         std::optional<storage::OperationContext::Progress> preparationProgress_;
         bool documentChannel_ = false;
+        bool viewerSessions_ = false, networkSessions_ = false, sessionTimeout_ = false;
         // Opt-in local native saving is owned by the plugin, not the document broker.
         bool directOriginal_ = false;
         bool externalArchive_ = false, externalArchiveClosed_ = false, externalArchiveDone_ = false;
@@ -84,7 +93,7 @@ namespace hc::plugins
         storage::Result<std::uint64_t> SendDocument(QJsonObject Request);
         // 0: close plugin and inspect, 1: publish saved draft, 2: discard saved draft.
         storage::Result<std::uint64_t> CloseArchive(int Decision = 0);
-        struct DocumentInput { std::shared_ptr<storage::IContentSource> source_; std::shared_ptr<storage::IWritableStorage> writer_; QJsonObject video_; };
+        struct DocumentInput { std::shared_ptr<storage::IContentSource> source_; std::shared_ptr<storage::IWritableStorage> writer_; QJsonObject video_; QString sessionId_; };
         storage::Result<std::uint64_t> OpenDocuments(std::vector<DocumentInput> Inputs, bool ReplacePrepared = false);
         // A built-in preview accepts another document at any time, also while its first one is still being
         // prepared: the started helper stays and only the input that is no longer wanted is given up.
@@ -110,6 +119,8 @@ namespace hc::plugins
         // Service methods use one owner thread; session methods are thread-safe.
         explicit PluginViewerService(MaterializerFactory Factory, std::size_t MaxSessions = 8);
         ~PluginViewerService();
+        // 서버 조회 전에 경로와 sessionId로만 복구한다. 이 입력은 원본 저장 권한이 없다.
+        static std::shared_ptr<storage::IContentSource> NetworkSessionSource(const QString& Path);
         // Prepare the approved built-in viewer without a content source or document.
         storage::Result<std::shared_ptr<HostedViewerSession>> Prepare(PluginViewerOptions Options, QString ParentWindow,
             std::uint32_t Width, std::uint32_t Height, storage::OperationContext Context = {});

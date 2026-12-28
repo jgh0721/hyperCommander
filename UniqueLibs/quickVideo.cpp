@@ -5,7 +5,11 @@
 #include "commandUiBridge.hpp"
 /// UIs
 #include "UIs/cmpPanel.hpp"
+#include "UIs/dlgMain.hpp"
+#include "UIs/panelSet.hpp"
 #include "UIs/soloMode.hpp"
+#include "UIs/workspaceManager.hpp"
+#include "UIs/workspacePage.hpp"
 #include "UIs/Components/cmpView.hpp"
 #include "video/ui/videoPlayerWidget.hpp"
 #include "video/ui/subtitleDialog.hpp"
@@ -257,13 +261,17 @@ QuickVideo::QuickVideo(CommandUiBridge* Owner) : QObject(Owner), owner_(Owner),
             }
             sending_ = false;
             pipId_ = Id;
-            if (player_ && current_.itemKey_ == pip_.itemKey_ && owner_->quick_) owner_->quick_->SetVideoAway(true);
+            if (player_ && current_.itemKey_ == pip_.itemKey_ && shown_) shown_->SetVideoAway(true);
             if (auto Pending = std::exchange(pendingTake_, {}); Pending && !Replaced && player_
                 && current_.itemKey_ == pip_.itemKey_ && client_->PipRequest()->path_ == pip_.path_) {
                 requestTake(*Pending);
             }
-            if (Replaced && owner_->quick_) {
-                owner_->quickKey_.clear();
+            if (!Replaced) return;
+            // 숨은 미리 보기는 돌아왔을 때 맞춘다.
+            if (hidden()) {
+                if (auto* State = stateOf(shown_)) State->key_.clear();
+            } else if (owner_->quick().view_) {
+                owner_->quick().key_.clear();
                 owner_->refreshPreview();
             }
         } else if (client_->OwnsPip() && !Id.isEmpty() && pipId_ != Id) {
@@ -287,12 +295,14 @@ QuickVideo::QuickVideo(CommandUiBridge* Owner) : QObject(Owner), owner_(Owner),
             pip_ = {};
             pipLease_.reset();
             pipContent_.reset();
-            if (Away) {
-                owner_->quick_->CloseView();
+            if (Away && shown_) {
+                const bool Hidden = hidden();
+                if (auto* State = Hidden ? stateOf(shown_) : nullptr) State->key_.clear();
+                shown_->CloseView();
                 // A file operation can release a PIP owned by this window.
                 // Reopening the same row would race the pending mutation.
-                if (!Released) {
-                    owner_->quickKey_.clear();
+                if (!Released && !Hidden) {
+                    owner_->quick().key_.clear();
                     owner_->refreshPreview();
                 }
             }
@@ -307,7 +317,7 @@ QuickVideo::QuickVideo(CommandUiBridge* Owner) : QObject(Owner), owner_(Owner),
         pipLease_.reset();
         pipContent_.reset();
         pipLoading_.request_stop();
-        if (player_ && owner_->quick_) owner_->quick_->SetVideoAway(false);
+        if (player_ && shown_) shown_->SetVideoAway(false);
     });
     client_->SetRole(ClientRole::Main);
 }
@@ -379,7 +389,13 @@ void QuickVideo::save(const QString& Key, QJsonValue Value)
     }
 }
 
-bool QuickVideo::HasLast() const { return !client_->LastPlayedId().isEmpty(); }
+bool QuickVideo::HasLast() const
+{
+    // 숨은 워크스페이스에 멈춰 둔 영상을 키로 재생하지 않는다. PIP 는 어디서나 보인다.
+    if (hidden() && session_->Snapshot().place_ == Place::Panel && session_->Snapshot().playSequence_ == client_->LastSequence())
+        return false;
+    return !client_->LastPlayedId().isEmpty();
+}
 bool QuickVideo::UseVideo() const { return HasLast() && (videoLast_ || !owner_->audio_->IsActive()); }
 
 void QuickVideo::Control(Action Op, qint64 Delta)
@@ -393,7 +409,7 @@ bool QuickVideo::canStep(const Request& Media, bool Pip) const
 {
     // A materialized member has no meaningful neighbours in its cache directory.
     if (!Media.temporary_) return true;
-    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quickSource_ ? owner_->quickSource_.data() : owner_->activePanel_.data();
+    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel_.data();
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
     if (!Model || !Model->CanUseSnapshot() || !Grid->BaseView()) return false;
@@ -416,7 +432,7 @@ bool QuickVideo::LeaveFullscreen()
 bool QuickVideo::CanStepLast() const
 {
     if (client_->OwnsPip() && client_->LastPlayedId() == client_->PipId()) return canStep(pip_, true);
-    return !session_ || session_->Snapshot().playSequence_ != client_->LastSequence() || canStep(current_, false);
+    return !session_ || session_->Snapshot().playSequence_ != client_->LastSequence() || (!hidden() && canStep(current_, false));
 }
 
 void QuickVideo::StepLast(int Direction) { if (CanStepLast()) client_->StepLast(Direction); }
@@ -428,26 +444,32 @@ void QuickVideo::Bind(CQuickView* Quick)
     resume_.reset();
     if (!Quick) return;
     Quick->installEventFilter(this);
-    connect(Quick, &QObject::destroyed, this, [this] {
-        if (!owner_->quick_) resume_.reset();
+    connect(Quick, &QObject::destroyed, this, [this, Quick] {
+        left_.remove(Quick);
+        if (!owner_->quick().view_) resume_.reset();
+        // 숨은 워크스페이스와 함께 없어지면 닫는다는 신호가 오지 않는다.
+        if (session_ && !shown_) drop();
     });
     connect(Quick, &CQuickView::VideoClosed, this, [this, Quick] {
-        if (Quick == owner_->quick_) clear();
+        // 여기서 글을 열어도 숨은 워크스페이스에 멈춰 둔 영상은 그대로 둔다.
+        const bool Here = Quick == owner_->quick().view_;
+        if (Here) stopLoading();
+        if (Quick == shown_ || (Here && !hidden())) drop();
     });
     connect(Quick, &CQuickView::VideoCancelled, this, [this, Quick] {
-        if (Quick == owner_->quick_) Quick->SetInformation(tr("동영상 열기를 취소했습니다."));
+        if (Quick == owner_->quick().view_) Quick->SetInformation(tr("동영상 열기를 취소했습니다."));
     });
     connect(Quick, &CQuickView::VideoViewerRequested, this, &QuickVideo::openViewer);
 }
 
 bool QuickVideo::eventFilter(QObject* Object, QEvent* Event)
 {
-    if (Object == owner_->quick_ && Event->type() == QEvent::Hide && player_) {
+    if (shown_ && Object == shown_ && Event->type() == QEvent::Hide && player_) {
         // Panel swaps can briefly hide the tab. Pause only if it stays hidden
         // after layout, leaving the independent PIP and fullscreen sessions alone.
         QTimer::singleShot(0, this, [this, Old = player_] {
             if (!Old || player_ != Old || !session_ || sending_ || Old->Fullscreen() || Old->IsAway()
-                || !owner_->quick_ || !owner_->main_ || owner_->quick_->isVisibleTo(owner_->main_)) return;
+                || !shown_ || !owner_->main_ || shown_->isVisibleTo(owner_->main_)) return;
             const auto& StateNow = session_->Snapshot();
             if (StateNow.place_ == Place::Panel && (Playing(StateNow) || StateNow.state_ == State::Opening))
                 session_->Pause();
@@ -456,15 +478,19 @@ bool QuickVideo::eventFilter(QObject* Object, QEvent* Event)
     return QObject::eventFilter(Object, Event);
 }
 
-void QuickVideo::clear()
+void QuickVideo::stopLoading()
 {
-    pendingTake_.reset();
     stepping_.request_stop();
     loading_.request_stop();
     loadingKey_.clear();
     loadingPath_.clear();
-    content_.reset();
     playPending_.clear();
+}
+
+void QuickVideo::drop()
+{
+    pendingTake_.reset();
+    content_.reset();
     if (player_) player_->disconnect(this);
     if (session_) {
         session_->disconnect(this);
@@ -473,8 +499,21 @@ void QuickVideo::clear()
         session_.clear();
     }
     player_.clear();
+    shown_.clear();
     lease_.reset();
     current_ = {};
+}
+
+bool QuickVideo::hidden() const { return session_ && shown_ && shown_ != owner_->quick().view_; }
+
+CPanelSet::QuickState* QuickVideo::stateOf(const CQuickView* View) const
+{
+    if (!View) return nullptr;
+    if (owner_->quick().view_ == View) return &owner_->quick();
+    if (const auto* Main = qobject_cast<QMainUI*>(owner_->main_.data()))
+        for (auto* Page : Main->Workspaces()->Pages())
+            if (Page->Panels() && Page->Panels()->Quick().view_ == View) return &Page->Panels()->Quick();
+    return nullptr;
 }
 
 bool QuickVideo::candidate(const EntrySnapshot& Entry) const
@@ -505,21 +544,21 @@ bool QuickVideo::PlaySelection(const EntrySnapshot& Entry)
         client_->ControlPip({Action::Toggle});
         return true;
     }
-    if (session_ && Matches(current_, Entry) && session_->Snapshot().state_ != State::Idle) {
+    if (session_ && !hidden() && Matches(current_, Entry) && session_->Snapshot().state_ != State::Idle) {
         if (UseVideo() && session_->Snapshot().playSequence_ == client_->LastSequence()) return false;
         session_->Play();
         return true;
     }
     const auto Start = [this, Panel = QPointer<CmpPanel>(Panel), Entry] {
         if (!Panel || Panel != owner_->activePanel_ || blocked(QString::fromStdString(Entry.locator_.root_))) return false;
-        if (owner_->quick_ && (owner_->quickSource_ != Panel || !owner_->quick_->isVisible()))
+        if (owner_->quick().view_ && (owner_->quick().source_ != Panel || !owner_->quick().view_->isVisible()))
             owner_->closeQuick();
-        if (owner_->quick_ && (owner_->quickSource_ != Panel || !owner_->quick_->isVisible() || owner_->quick_->IsPinned()))
+        if (owner_->quick().view_ && (owner_->quick().source_ != Panel || !owner_->quick().view_->isVisible() || owner_->quick().view_->IsPinned()))
             return false;
-        if (!owner_->quick_ && !owner_->openQuick(Panel)) return false;
+        if (!owner_->quick().view_ && !owner_->openQuick(Panel)) return false;
         playPending_ = ItemKey(Entry);
         if (loadingKey_ != playPending_) {
-            owner_->quickKey_.clear();
+            owner_->quick().key_.clear();
             owner_->refreshPreview();
         }
         return true;
@@ -554,33 +593,43 @@ bool QuickVideo::Preview(Source Content, std::shared_ptr<IWritableStorage> Write
 {
     const auto Entry = Content->Describe();
     auto Restore = std::exchange(resume_, {});
-    if (Restore) {
+    const auto Same = [&Entry](const Resume& Saved) {
         // Local provider keys include the path. Its strong revision carries
         // the file identity across a rename, including same-size replacements.
-        const auto Previous = Restore->content_ ? Restore->content_->Describe() : EntrySnapshot{};
-        const bool Same = Previous.id_.providerId_ == Entry.id_.providerId_ && Previous.size_ == Entry.size_
+        const auto Previous = Saved.content_ ? Saved.content_->Describe() : EntrySnapshot{};
+        const bool Alike = Previous.id_.providerId_ == Entry.id_.providerId_ && Previous.size_ == Entry.size_
             && ((hc::attributes::Strong(Previous) && Previous.id_.revision_ == Entry.id_.revision_)
-                || (Previous.id_.scope_ == IdentityScope::Persistent && Previous.id_ == Entry.id_));
-        if (!Same || Normalized(Restore->target_) != Normalized(ItemKey(Entry))) Restore.reset();
+                || (Previous.id_.scope_ == IdentityScope::Persistent && Previous.id_ == Entry.id_)
+                // 압축 안의 항목은 목록을 다시 읽을 때마다 id 가 달라진다. 압축 파일과 CRC 를 담은 판이 같으면 같은 파일이다.
+                || (!NativeFile(Entry) && Previous.id_.revision_ == Entry.id_.revision_ && Previous.modifiedUtcMs_ == Entry.modifiedUtcMs_));
+        // 꺼낸 임시 파일의 경로는 열 때마다 바뀌므로 원래 위치로 견준다.
+        return Alike && (NativeFile(Entry) ? Normalized(Saved.target_) == Normalized(ItemKey(Entry)) : Saved.media_.itemKey_ == ItemKey(Entry));
+    };
+    if (Restore && !Same(*Restore)) Restore.reset();
+    const bool Told = Restore.has_value();
+    // 멈춘 자리는 그 영상을 실제로 보일 때까지 둔다. 꺼내는 도중에 떠났다 돌아와도 이어 본다.
+    if (const auto Left = left_.constFind(owner_->quick().view_.data()); Left != left_.cend()) {
+        if (!Same(*Left)) left_.erase(Left);
+        else if (!Restore) Restore = *Left;
     }
     if (!candidate(Entry)) return false;
     if (blocked(QString::fromStdString(Entry.locator_.root_))) {
-        owner_->quick_->CloseView();
+        owner_->quick().view_->CloseView();
         return true;
     }
     stepping_.request_stop();
-    auto* Quick = owner_->quick_.data();
-    const auto* Selection = GridFor(owner_->quickSource_);
+    auto* Quick = owner_->quick().view_.data();
+    const auto* Selection = GridFor(owner_->quick().source_);
     const bool Multiple = Selection && Selection->SelectedSourceIndexes().size() > 1;
     const int Limit = settings_.value("materializeLimitMiB").toInt(1024);
     const bool TooLarge = !NativeFile(Entry) && Entry.size_ > quint64(Limit) * 1024 * 1024;
     if (Multiple || TooLarge) {
         const auto Explain = [this, Multiple, Limit, Entry] {
-            if (Multiple) owner_->quick_->SetInformation(tr("동영상을 한 개만 선택하세요."));
-            else owner_->quick_->SetInformation(tr("임시 파일 크기 제한(%1 MiB)을 초과했습니다.\n\n%2")
+            if (Multiple) owner_->quick().view_->SetInformation(tr("동영상을 한 개만 선택하세요."));
+            else owner_->quick().view_->SetInformation(tr("임시 파일 크기 제한(%1 MiB)을 초과했습니다.\n\n%2")
                 .arg(Limit).arg(QString::fromStdString(Entry.name_)));
         };
-        if (Multiple) owner_->quickKey_ += "#multiple";
+        if (Multiple) owner_->quick().key_ += "#multiple";
         const auto Ext = Suffix(Entry);
         if (Ext != "ts" && Ext != "vob") {
             Explain();
@@ -599,27 +648,29 @@ bool QuickVideo::Preview(Source Content, std::shared_ptr<IWritableStorage> Write
         connect(Watch, &QFutureWatcher<bool>::finished, this, [this, Watch, Token, Content, Writer, Explain] {
             const bool Video = Watch->result();
             Watch->deleteLater();
-            if (Token.stop_requested() || !owner_->quick_) return;
+            if (Token.stop_requested() || !owner_->quick().view_) return;
             loadingKey_.clear();
             loadingPath_.clear();
             if (Video) Explain();
-            else owner_->quick_->SetContent(*owner_->viewers_, Content, Writer);
+            else owner_->quick().view_->SetContent(*owner_->viewers_, Content, Writer);
         });
         Watch->setFuture(QtConcurrent::run([Content, Extensions = extensions_, Token] { return Probe(Content, Extensions, Token); }));
         return true;
     }
     if (!pipId_.isEmpty() && client_->OwnsPip() && Matches(pip_, Entry)) {
+        yield();
+        left_.remove(Quick);
         Quick->CloseView();
         size_ = pipSize_;
         content_ = pipContent_;
         display(pip_, pipLease_);
-        if (owner_->quick_) owner_->quick_->SetVideoAway(true);
+        if (shown_) shown_->SetVideoAway(true);
         return true;
     }
     // Selection and directory notifications can both request the same preview.
     // A second Open would replace the position restored by the first one with the poster.
-    if (session_ && player_ && content_ && NativeFile(Entry) && Matches(current_, Entry)
-        && playPending_.isEmpty() && loadingKey_.isEmpty() && !Restore
+    if (session_ && !hidden() && player_ && content_ && NativeFile(Entry) && Matches(current_, Entry)
+        && playPending_.isEmpty() && loadingKey_.isEmpty() && !Told
         && session_->Snapshot().state_ != State::Failed && session_->Snapshot().state_ != State::Idle) {
         const auto Previous = content_->Describe();
         if (Previous.id_ == Entry.id_ && Previous.size_ == Entry.size_ && Previous.modifiedUtcMs_ == Entry.modifiedUtcMs_)
@@ -640,11 +691,13 @@ bool QuickVideo::Preview(Source Content, std::shared_ptr<IWritableStorage> Write
     size_ = qint64(Entry.size_);
     prepare(Content, false, [this, Content, Restore = std::move(Restore)](Request Media, Lease File) mutable {
         loadingKey_.clear();
+        yield();
         content_ = Content;
         const auto Action = settings_.value("quickAction");
         Media.start_ = std::exchange(playPending_, {}) == Media.itemKey_ ? Start::Play
             : !client_->PipId().isEmpty() ? Start::Still
             : Action == "play" ? Start::Play : Action == "mutedPlay" ? Start::MutedPlay : Start::Still;
+        if (Restore && Media.temporary_) Restore->target_ = Media.path_;
         resume_ = std::move(Restore);
         display(Media, File);
     }, [this, Content, Writer] {
@@ -655,7 +708,7 @@ bool QuickVideo::Preview(Source Content, std::shared_ptr<IWritableStorage> Write
             if (UseVideo()) Control(Action::Toggle);
             else owner_->audio_->PlayPause();
         }
-        owner_->quick_->SetContent(*owner_->viewers_, Content, Writer);
+        owner_->quick().view_->SetContent(*owner_->viewers_, Content, Writer);
     });
     return true;
 }
@@ -707,7 +760,7 @@ void QuickVideo::prepare(Source Content, bool Pip, std::function<void(Request, L
     if (!Pip && Media.temporary_) {
         auto* Timer = new QTimer(Watch);
         connect(Timer, &QTimer::timeout, Watch, [this, Token, Progress] {
-            if (!Token.stop_requested() && owner_->quick_) owner_->quick_->ShowVideoProgress({}, Progress->load());
+            if (!Token.stop_requested() && owner_->quick().view_) owner_->quick().view_->ShowVideoProgress({}, Progress->load());
         });
         connect(Watch, &QFutureWatcher<Result>::finished, Timer, &QTimer::stop);
         Timer->start(100);
@@ -715,7 +768,7 @@ void QuickVideo::prepare(Source Content, bool Pip, std::function<void(Request, L
     connect(Watch, &QFutureWatcher<Result>::finished, this, [this, Watch, Token, Ready, NotVideo, Media, Pip]() mutable {
         const auto Output = Watch->result();
         Watch->deleteLater();
-        if (Token.stop_requested() || (!Pip && !owner_->quick_)) return;
+        if (Token.stop_requested() || (!Pip && !owner_->quick().view_)) return;
         (Pip ? pipLoadingPath_ : loadingPath_).clear();
         if (!Output.matched_) {
             if (NotVideo) NotVideo();
@@ -724,7 +777,7 @@ void QuickVideo::prepare(Source Content, bool Pip, std::function<void(Request, L
         if (Media.temporary_ && !Output.file_) {
             const auto Message = tr("동영상을 꺼낼 수 없습니다. %1").arg(hc::ui::ErrorText(Output.error_));
             if (Pip) owner_->statusMessage(Message);
-            else owner_->quick_->SetInformation(Message);
+            else owner_->quick().view_->SetInformation(Message);
             return;
         }
         if (Output.file_) Media.path_ = QString::fromStdString(Output.file_->LocalPath());
@@ -752,8 +805,9 @@ void QuickVideo::prepare(Source Content, bool Pip, std::function<void(Request, L
 
 void QuickVideo::display(Request Media, Lease File, bool Take, bool Pause)
 {
-    auto* Quick = owner_->quick_.data();
+    auto* Quick = owner_->quick().view_.data();
     if (!Quick) return;
+    yield();
     const auto Expected = Take ? client_->PipId() : QString{};
     if (Take) {
         Quick->CloseView();
@@ -761,6 +815,7 @@ void QuickVideo::display(Request Media, Lease File, bool Take, bool Pause)
     }
     const bool New = !session_;
     if (New) session_ = Take ? client_->TakePip(Place::Panel, Expected) : client_->CreateSession();
+    shown_ = Quick;
     current_ = Media;
     lease_ = File;
     const auto Entry = content_ ? content_->Describe() : EntrySnapshot{};
@@ -771,23 +826,24 @@ void QuickVideo::display(Request Media, Lease File, bool Take, bool Pause)
         wire();
         configure(!Take);
     }
-    if (owner_->quick_) owner_->quick_->SetVideoAway(false);
+    Quick->SetVideoAway(false);
+    // 받는 동안 다른 워크스페이스로 바꿀 수 있다. 영상을 받은 화면이 보이는지로 정한다.
     if (Take) {
         const auto Taken = session_;
         const auto Token = loading_.get_token();
         connect(Taken, &Session::PipTaken, this, [this, Taken, Pause, Token](const Request& Actual) {
             if (session_ != Taken || Token.stop_requested()) return;
             current_ = Actual;
-            if (Pause || !owner_->quick_ || !owner_->quick_->isVisible()) Taken->Pause();
+            if (Pause || !shown_ || !shown_->isVisible()) Taken->Pause();
         });
         connect(Taken, &Session::PipUnavailable, this, [this, Taken, Media, Pause, Token] {
             if (session_ != Taken || Token.stop_requested() || blocked(Media.path_)) return;
             auto Original = Media;
-            if (Pause || !owner_->quick_ || !owner_->quick_->isVisible()) Original.start_ = Start::Still;
+            if (Pause || !shown_ || !shown_->isVisible()) Original.start_ = Start::Still;
             Taken->Open(Original);
         });
     } else if ((sending_ || !pipId_.isEmpty()) && Media.itemKey_ == pip_.itemKey_) {
-        if (owner_->quick_) owner_->quick_->SetVideoAway(true);
+        Quick->SetVideoAway(true);
     } else {
         if (auto Saved = std::exchange(resume_, {}); Saved && Normalized(Saved->target_) == Normalized(Media.path_)) {
             const auto S = Saved->state_;
@@ -815,7 +871,7 @@ void QuickVideo::wire()
     connect(player_, &Player::OpenCancelled, this, [this] {
         const auto Token = loading_.get_token();
         QTimer::singleShot(0, this, [this, Token] {
-            if (!Token.stop_requested() && owner_->quick_) emit owner_->quick_->VideoCancelled();
+            if (!Token.stop_requested() && shown_) emit shown_->VideoCancelled();
         });
     });
     connect(player_, &Player::ConvertRequested, this, [this] {
@@ -834,12 +890,13 @@ void QuickVideo::wire()
             step(1, false, current_);
     });
     connect(session_, &Session::SnapshotChanged, this, [this](const Snapshot& S) {
-        if (S.place_ == Place::Pip && player_ && owner_->quick_) owner_->quick_->SetVideoAway(true);
-        // Play may have been queued just before the close button was clicked.
-        if (S.place_ == Place::Panel && Playing(S) && !sending_ && owner_->main_ && owner_->main_->isHidden()) {
+        if (S.place_ == Place::Pip && player_ && shown_) shown_->SetVideoAway(true);
+        // Play may have been queued just before the close button was clicked, or the workspace was left.
+        if (S.place_ == Place::Panel && Playing(S) && !sending_ && owner_->main_ && (owner_->main_->isHidden() || hidden())) {
             session_->Pause();
             return;
         }
+        if (S.state_ != State::Idle && S.state_ != State::Opening && S.state_ != State::Failed && !hidden()) left_.remove(shown_.data());
         // Starting the new selection replaces our PIP. A ControlLast(Pause)
         // here would pause the player that just started on the host.
         if (S.state_ == State::Playing && S.place_ == Place::Panel && client_->OwnsPip()
@@ -859,14 +916,15 @@ void QuickVideo::send()
     if (!player_ || !session_ || sending_ || session_->Snapshot().place_ == Place::Pip
         || session_->Snapshot().state_ == State::Idle || session_->Snapshot().state_ == State::Failed) return;
     if (player_->Fullscreen()) player_->ToggleFullscreen();
-    pipSource_ = owner_->quickSource_;
+    const auto* State = stateOf(shown_);
+    pipSource_ = State ? State->source_.data() : nullptr;
     pip_ = current_;
     pipSize_ = size_;
     pipLease_ = lease_;
     pipContent_ = content_;
     sending_ = true;
     client_->SendToPip(session_);
-    if (owner_->quick_) owner_->quick_->SetVideoAway(true);
+    if (shown_) shown_->SetVideoAway(true);
     owner_->returnQuickFocus();
 }
 
@@ -886,6 +944,41 @@ void QuickVideo::HiddenToTray()
     if (!session_ || sending_ || session_->Snapshot().place_ == Place::Pip) return;
     const auto& StateNow = session_->Snapshot();
     if (Playing(StateNow) || StateNow.state_ == State::Opening) session_->Pause();
+}
+
+void QuickVideo::Leave()
+{
+    HiddenToTray();
+    // 다 읽지 못한 파일은 돌아왔을 때 다시 연다.
+    if (!loadingKey_.isEmpty()) {
+        loading_.request_stop();
+        loadingKey_.clear();
+        loadingPath_.clear();
+        owner_->quick().key_.clear();
+    }
+}
+
+void QuickVideo::Enter()
+{
+    const auto* Quick = owner_->quick().view_.data();
+    if (Quick && left_.contains(Quick)) resume_ = left_.value(Quick);
+    owner_->refreshAudioActions();
+}
+
+void QuickVideo::yield()
+{
+    if (!hidden()) return;
+    auto* Old = shown_.data();
+    const auto& StateNow = session_->Snapshot();
+    // 아직 첫 장면도 열지 못했으면 적을 자리가 없다. 돌아왔을 때 처음부터 열거나, 앞서 적어 둔 자리가 있으면 그것을 쓴다.
+    if (StateNow.state_ != State::Idle && StateNow.state_ != State::Failed && StateNow.state_ != State::Opening) {
+        auto& Left = left_[Old] = Resume{current_.path_, StateNow, current_, {}, content_, size_};
+        // 멈추라는 명령의 답이 아직 오지 않았을 수 있다. 돌아왔을 때 저절로 재생하지 않는다.
+        Left.state_.state_ = State::Paused;
+    }
+    if (auto* Home = stateOf(Old)) Home->key_.clear();
+    drop();
+    Old->CloseView();
 }
 
 void QuickVideo::requestTake(bool Pause)
@@ -917,10 +1010,20 @@ void QuickVideo::take(Request Media, bool Pause)
     }
     if (Main->isMinimized()) Main->showNormal();
     if (!Main->isVisible()) return;
-    auto* Panel = owner_->quick_ ? owner_->quickSource_.data() : pipSource_ ? pipSource_.data() : owner_->activePanel_.data();
-    if (!Panel || (!owner_->quick_ && !owner_->openQuick(Panel))) return;
-    const auto Quick = owner_->quick_;
-    const auto Target = owner_->quickPanel_;
+    // 숨은 워크스페이스에서 띄운 영상은 그 화면으로 돌아간다. 대화상자가 떠 있으면 그 뒤의 화면을 바꾸지 않고 작은 창에 둔다.
+    const auto* State = current_.itemKey_ == Media.itemKey_ ? stateOf(shown_) : nullptr;
+    const auto* Home = CPanelSet::Owner(State ? State->source_.data() : pipSource_.data());
+    if (Home && Home != owner_->panels()) {
+        const auto* Window = qobject_cast<QMainUI*>(Main);
+        if (!Window || QApplication::activeModalWidget()) return;
+        for (auto* Page : Window->Workspaces()->Pages())
+            if (Page->Panels() == Home) { Window->Workspaces()->Switch(Page->Id()); break; }
+        if (Home != owner_->panels()) return;
+    }
+    auto* Panel = owner_->quick().view_ ? owner_->quick().source_.data() : pipSource_ ? pipSource_.data() : owner_->activePanel_.data();
+    if (!Panel || (!owner_->quick().view_ && !owner_->openQuick(Panel))) return;
+    const auto Quick = owner_->quick().view_;
+    const auto Target = owner_->quick().panel_;
     if (!Quick || !Target) return;
     if (Target->GetFocusView(Target->CurrentTabIndex()) != Quick) {
         for (int I = 0; I < Target->TabCount(); ++I) {
@@ -933,7 +1036,7 @@ void QuickVideo::take(Request Media, bool Pause)
     if (!Quick->isVisible()) {
         if (auto* Solo = owner_->solo()) Solo->ShowBoth();
     }
-    if (!Quick || !Quick->isVisible() || owner_->quick_ != Quick) return;
+    if (!Quick || !Quick->isVisible() || owner_->quick().view_ != Quick) return;
     if (Quick->IsPinned() && !Quick->RequestClose()) return;
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
@@ -944,7 +1047,7 @@ void QuickVideo::take(Request Media, bool Pause)
             const auto Index = SourceRow(Rows->getRow(Row));
             const auto Item = Index.isValid() ? Model->GetFileInfo(Index) : nullptr;
             if (!Item || !Item->storageEntry_ || !Matches(Media, *Item->storageEntry_)) continue;
-            owner_->quickKey_ = PreviewKey(Model, *Item->storageEntry_);
+            owner_->quick().key_ = PreviewKey(Model, *Item->storageEntry_);
             size_ = qint64(Item->storageEntry_->size_);
             Grid->RestoreSelection({}, hc::workspace::SelectionKey(*Item->storageEntry_));
             break;
@@ -953,7 +1056,7 @@ void QuickVideo::take(Request Media, bool Pause)
         // Keep following the cursor from its current position.
         const auto Focus = SourceRow(Rows->focusedRow());
         const auto Item = Focus.isValid() ? Model->GetFileInfo(Focus) : nullptr;
-        if (Item && Item->storageEntry_) owner_->quickKey_ = PreviewKey(Model, *Item->storageEntry_);
+        if (Item && Item->storageEntry_) owner_->quick().key_ = PreviewKey(Model, *Item->storageEntry_);
     }
     pipLoading_.request_stop();
     pipId_.clear();
@@ -979,8 +1082,8 @@ void QuickVideo::step(int Direction, bool Pip, Request Current)
 {
     if (Direction != -1 && Direction != 1) return;
     const auto Expected = Pip ? client_->PipId() : QString{};
-    if (Pip && (sending_ || Expected.isEmpty() || !client_->OwnsPip() || pipId_ != Expected)) return;
-    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quickSource_ ? owner_->quickSource_.data() : owner_->activePanel_.data();
+    if (Pip ? sending_ || Expected.isEmpty() || !client_->OwnsPip() || pipId_ != Expected : hidden()) return;
+    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel_.data();
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
     struct Choice { QPersistentModelIndex index_; Source content_; };
@@ -1039,7 +1142,7 @@ void QuickVideo::step(int Direction, bool Pip, Request Current)
         const auto Key = hc::workspace::SelectionKey(Entry);
         View->RestoreSelection({}, Key);
         if (!Pip) {
-            owner_->quickKey_ = PreviewKey(Model, Entry);
+            owner_->quick().key_ = PreviewKey(Model, Entry);
             playPending_ = ItemKey(Entry);
             Preview(Choice.content_, {});
         } else {
@@ -1105,7 +1208,8 @@ QJsonObject QuickVideo::Handoff(CmpPanel* Panel, const EntrySnapshot& Entry)
 
 QModelIndex QuickVideo::viewerRow() const
 {
-    auto* Grid = GridFor(owner_->quickSource_);
+    const auto* State = stateOf(shown_);
+    auto* Grid = GridFor(State ? State->source_.data() : nullptr);
     if (!Grid || !Grid->BaseView()) return {};
     const auto Index = SourceRow(Grid->BaseView()->focusedRow());
     const auto* Model = qobject_cast<const CFSModel*>(Index.model());
@@ -1162,8 +1266,8 @@ std::function<void(const std::string&)> QuickVideo::Release(const QStringList& P
     // nested event loop can dispatch a preview or a second file operation.
     const auto Ticket = "preparing:" + std::to_string(++token_);
     auto& Change = mutations_[Ticket];
-    Change.view_ = owner_->quick_;
-    Change.selection_ = owner_->quickKey_;
+    Change.view_ = owner_->quick().view_;
+    Change.selection_ = owner_->quick().key_;
     const auto Bind = [Guard = QPointer<QuickVideo>(this), Ticket](const std::string& Job) {
         if (!Guard) return;
         if (Job.empty()) return Guard->Finished(Ticket, false);
@@ -1191,17 +1295,20 @@ std::function<void(const std::string&)> QuickVideo::Release(const QStringList& P
     if (Affected(loadingPath_)) {
         Change.pending_ = true;
         loading_.request_stop();
-        if (owner_->quick_) owner_->quick_->CloseView();
+        if (owner_->quick().view_) owner_->quick().view_->CloseView();
     }
     const bool Away = !pipId_.isEmpty() && pip_.itemKey_ == current_.itemKey_;
+    const bool Hidden = hidden();
+    bool Leave = false;
     const bool ReleasePip = client_->OwnsPip() && !pipId_.isEmpty() && (Affected(pip_.path_) || SourceAffected(pipContent_));
     if (session_ && !Away) {
         const auto& Tracks = session_->Info().subtitles_;
         if (Affected(current_.path_) || SourceAffected(content_) ||
             std::any_of(Tracks.cbegin(), Tracks.cend(), [&](const auto& Track) { return Affected(Track.path_); })) {
-            Change.panel_ = Resume{current_.path_, session_->Snapshot(), current_, lease_, content_, size_};
+            Leave = Hidden;
+            if (!Hidden) Change.panel_ = Resume{current_.path_, session_->Snapshot(), current_, lease_, content_, size_};
             if (current_.temporary_ && IsMediaPath(current_.path_)) Targets.append(current_.path_);
-            loading_.request_stop();
+            if (!Hidden) loading_.request_stop();
         }
     }
     QEventLoop Loop;
@@ -1242,8 +1349,16 @@ std::function<void(const std::string&)> QuickVideo::Release(const QStringList& P
     }
     // Queue the host release before closing the panel proxy, so the release
     // acknowledgement covers the file users of that session as well.
-    if ((Change.panel_ || (ReleasePip && Away)) && Change.view_ && owner_->quick_ == Change.view_
-        && owner_->quickKey_ == Change.selection_) Change.view_->CloseView();
+    if (Hidden && (Leave || (ReleasePip && Away))) {
+        // 숨은 화면은 돌아왔을 때 다시 연다. 작업하는 동안 돌아왔으면 끝난 뒤에 연다.
+        if (auto* State = Change.pending_ ? nullptr : stateOf(shown_)) {
+            Change.view_ = shown_;
+            Change.selection_ = State->key_;
+            Change.pending_ = true;
+        }
+        yield();
+    } else if ((Change.panel_ || (ReleasePip && Away)) && Change.view_ && owner_->quick().view_ == Change.view_
+        && owner_->quick().key_ == Change.selection_) Change.view_->CloseView();
     Timer.start(2000);
     if (!Pending.isEmpty()) Loop.exec(QEventLoop::ExcludeUserInputEvents);
     if (Taking) Taking->deleteLater();
@@ -1256,6 +1371,8 @@ void QuickVideo::Rename(const std::string& Job, const QString& From, const QStri
     const auto Found = mutations_.find(Job);
     if (Found == mutations_.end()) return;
     auto& Change = Found->second;
+    for (auto& Left : left_)
+        if (Normalized(Left.target_) == Normalized(From)) Left.target_ = To;
     for (auto* Item : {&Change.panel_, &Change.pip_}) {
         if (!*Item || Normalized((*Item)->target_) != Normalized(From)) continue;
         (*Item)->target_ = To;
@@ -1265,7 +1382,8 @@ void QuickVideo::Rename(const std::string& Job, const QString& From, const QStri
     // A directory notification can expose the destination before the job result.
     Change.paths_.append(Normalized(To));
     if (!Change.pip_ || current_.itemKey_.isEmpty()) {
-        auto* Grid = GridFor(owner_->quickSource_);
+        const auto* State = stateOf(Change.view_);
+        auto* Grid = GridFor(State ? State->source_.data() : owner_->quick().source_.data());
         auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
         if (Model) owner_->createdFileFocus_[Job] = {Model->property("hc.tabId").toString().toStdString(),
             Model->WorkspaceLocation(), Model, QFileInfo(To).fileName(), false};
@@ -1308,7 +1426,7 @@ void QuickVideo::Finished(const std::string& Job, bool Success)
     auto Found = mutations_.extract(Job);
     if (!Found) return;
     auto& Change = Found.mapped();
-    const bool SameView = Change.view_ && Change.view_ == owner_->quick_;
+    const bool SameView = Change.view_ && Change.view_ == owner_->quick().view_;
     if (Change.pip_ && (!Success || Change.renamed_) && !sending_ && client_->PipId().isEmpty()
         && Change.pip_->state_.state_ != State::Idle) {
         const auto& Saved = *Change.pip_;
@@ -1338,16 +1456,26 @@ void QuickVideo::Finished(const std::string& Job, bool Success)
             client_->SendToPip(Restored);
         }
     }
-    if (!SameView) return;
+    if (!SameView) {
+        // 작업하는 동안 다른 워크스페이스로 옮겨 갔다. 돌아왔을 때 다시 연다.
+        auto* State = stateOf(Change.view_);
+        if (State && Change.panel_ && (!Success || Change.renamed_)) {
+            if (!Success) Change.panel_->target_ = Change.panel_->media_.path_;
+            left_[Change.view_] = *Change.panel_;
+        }
+        if (State && State->key_ == Change.selection_) State->key_.clear();
+        return;
+    }
     if (Success && (Change.renamed_ || Change.pending_)) {
         // During a model reset the selection key may be empty or already refer to
         // the blocked destination. Retry that preview only when no other one is open.
-        if (!owner_->quick_->HasVideo()) owner_->quickKey_.clear();
-    } else if (Change.selection_ != owner_->quickKey_) return;
+        if (!owner_->quick().view_->HasVideo()) owner_->quick().key_.clear();
+    } else if (Change.selection_ != owner_->quick().key_) return;
     if (Change.panel_ && (!Success || Change.renamed_)) {
         auto Saved = *Change.panel_;
         if (!Success) Saved.target_ = Saved.media_.path_;
         if (blocked(Saved.target_)) return;
+        if (!Success) yield();
         resume_ = Saved;
         if (!Success) {
             content_ = Saved.content_;
@@ -1361,10 +1489,10 @@ void QuickVideo::Finished(const std::string& Job, bool Success)
         size_ = pipSize_;
         content_ = pipContent_;
         display(pip_, pipLease_);
-        if (player_ && owner_->quick_) owner_->quick_->SetVideoAway(true);
+        if (player_ && shown_) shown_->SetVideoAway(true);
     }
     if (!Success && Change.pending_) {
-        owner_->quickKey_.clear();
+        owner_->quick().key_.clear();
         owner_->refreshPreview();
     }
 }

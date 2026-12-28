@@ -4,6 +4,7 @@
 /// 모듈
 /// UIs
 #include "HyperCommander/UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentDetailView.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
@@ -63,7 +64,8 @@ CmpPanel* EnvironmentCommands::detailPanel() const
     auto* Panel = active_ ? active_() : nullptr; if (!Panel || !main_) return nullptr;
     if (qobject_cast<CEnvironmentDetailView*>(Panel->GetFocusView(Panel->CurrentTabIndex()))) return Panel;
     auto* View = Panel->EnvironmentView(); if (!View) return nullptr;
-    for (auto* Candidate : main_->findChildren<CmpPanel*>())
+    const auto* Set = CPanelSet::Of(main_);
+    for (auto* Candidate : Set ? Set->Shown() : QList<CmpPanel*>{})
         if (auto* Detail = qobject_cast<CEnvironmentDetailView*>(Candidate->GetFocusView(Candidate->CurrentTabIndex())); Detail && Detail->Source() == View) return Candidate;
     return nullptr;
 }
@@ -75,8 +77,10 @@ CEnvironmentView* EnvironmentCommands::Open(const QVariant& Argument)
     auto* Panel = active_ ? active_() : nullptr; if (!Panel) return nullptr;
     const auto Options = Argument.toMap();
     if (Options.contains("pid")) {
-        auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel");
-        if (Left && Right) Panel = Panel == Left ? Right : Left;
+        // 프로세스 목록 옆에서 본다. 패널이 하나뿐이면 새 탭이다.
+        const auto* Set = CPanelSet::Of(main_);
+        if (auto* Other = Set ? Set->Target(Panel) : nullptr) Panel = Other;
+        else if (!Panel->AddTabOrTell()) return nullptr;
     }
     auto* View = Panel->ShowEnvironmentView(); if (!View) return nullptr;
     if (Options.contains("scope")) View->SetScope(EnvironmentViewScope(Options["scope"].toInt()));
@@ -87,11 +91,11 @@ CEnvironmentView* EnvironmentCommands::Open(const QVariant& Argument)
     }
     return View;
 }
-CEnvironmentDetailView* EnvironmentCommands::openDetail(CEnvironmentView* View)
+CEnvironmentDetailView* EnvironmentCommands::openDetail(CEnvironmentView* View, CmpPanel* Into)
 {
     if (!View || !main_) return nullptr;
-    auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel");
-    auto* Other = Left && Left->EnvironmentView() == View ? Right : Left; if (!Other) return nullptr;
+    auto* Set = CPanelSet::Owner(View);
+    auto* Other = !Set ? nullptr : Into ? Into : Set->TargetOrTemporary(Set->PanelOf(View)); if (!Other) return nullptr;
     auto* Detail = Other->OpenEnvironmentDetailView(Other->UseFileTab(), View); if (!Detail) return nullptr;
     if (!Detail->property("hc.environment.connected").toBool()) {
         Detail->setProperty("hc.environment.connected", true);
@@ -292,7 +296,8 @@ void EnvironmentCommands::follow(CEnvironmentView* View)
         if (const auto& Snapshot = View->Session()->Snapshot(); Row->value_->type_ == ValueType::ExpandString)
             Path = QString::fromStdWString(ExpandAtStage(Path.toStdWString(), Row->value_->scope_ == Scope::System ? Snapshot.merged_.afterSystemStrings_ : Snapshot.merged_.beforeUserExpansion_));
         if (Path.contains('%') || !QDir::isAbsolutePath(Path)) { View->ShowNotice(tr("해결되지 않았거나 상대적인 경로입니다.")); return; }
-        Panel->AddTab(); Panel->RevealFile(Path); return;
+        if (Panel->AddTabOrTell()) Panel->RevealFile(Path);
+        return;
     }
     Scope Source = Row->value_->scope_;
     if (Source != Scope::System && Source != Scope::User) {
@@ -302,7 +307,8 @@ void EnvironmentCommands::follow(CEnvironmentView* View)
     }
     if (Source != Scope::System && Source != Scope::User) { View->ShowNotice(tr("이 값은 레지스트리의 환경 변수 항목에서 온 값이 아닙니다.")); return; }
     const auto Name = QString::fromStdWString(Row->value_->name_); const auto Location = EnvironmentLocation(Source);
-    Panel->AddTab(); if (auto* Registry = Panel->ShowRegistryView()) Registry->Navigate(Location.Path(), Name);
+    if (!Panel->AddTabOrTell()) return;
+    if (auto* Registry = Panel->ShowRegistryView()) Registry->Navigate(Location.Path(), Name);
 }
 void EnvironmentCommands::transfer(CEnvironmentView* View, bool Import)
 {
@@ -369,7 +375,7 @@ bool EnvironmentCommands::Execute(const QString& Command, const QVariant& Argume
         Add(tr("HyperCommander"), EnvironmentApplication::Shared()->OwnEnvironment(), QDir::currentPath().toStdWString());
         if (View->ProcessKey()) Add(tr("선택한 프로세스"), View->ProcessValues(), View->ProcessDirectory());
         const auto Path = FindEnvironmentCommand(main_, Contexts, View->PathProbe());
-        if (!Path.isEmpty()) if (auto* Panel = active_()) { Panel->AddTab(); Panel->RevealFile(Path); }
+        if (!Path.isEmpty()) if (auto* Panel = active_(); Panel && Panel->AddTabOrTell()) Panel->RevealFile(Path);
         return true;
     }
     if (Command == "hc.environment.openOrigin") {
@@ -439,9 +445,10 @@ void EnvironmentCommands::RefreshState()
 }
 bool EnvironmentCommands::eventFilter(QObject* Watched, QEvent* Event)
 {
-    if (Watched == main_ && Event->type() == QEvent::Close) {
-        if (busy_) { main_->statusBar()->showMessage(tr("환경 변수 저장이 끝난 뒤 닫을 수 있습니다.")); static_cast<QCloseEvent*>(Event)->ignore(); return true; }
-        for (auto* Detail : main_->findChildren<CEnvironmentDetailView*>()) if (!Detail->RequestClose()) { static_cast<QCloseEvent*>(Event)->ignore(); return true; }
+    if (Watched == main_ && Event->type() == QEvent::Close && busy_) {
+        main_->statusBar()->showMessage(tr("환경 변수 저장이 끝난 뒤 닫을 수 있습니다."));
+        static_cast<QCloseEvent*>(Event)->ignore();
+        return true;
     }
     return QObject::eventFilter(Watched, Event);
 }

@@ -14,6 +14,10 @@ namespace hc::tag
         Q_OBJECT
     public:
         explicit TagForm(TagGridModel* Model,bool Vertical=false,QWidget* Parent=nullptr);
+        static QJsonObject CaptureRow(const TagRow& Row);
+        static bool RestoreRow(TagRow& Row,const QJsonObject& Item);
+        QJsonObject CaptureInput() const;
+        void RestoreInput(const QJsonObject& Input);
         void Bind(const QList<int>& Rows,bool Force=false);
         void SetQuickFields(const QStringList& Keys);
         void DisplayArt(const QImage& Image,const QString& Info,bool Enabled);
@@ -41,6 +45,7 @@ namespace hc::tag
         void extract();
         void replaceCover();
         void edited();
+        void caretChanged();
     private:
         void rebuild(const QStringList& Keys);
         void updateField(const QString& Key);

@@ -5,6 +5,8 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "cmpPanelGit.hpp"
+#include "panelTree.hpp"
 #include "previewFullscreen.hpp"
 #include "soloTabBar.hpp"
 #include "Components/cmpEnvironmentDetailView.hpp"
@@ -79,86 +81,141 @@ QString PreviewFullscreenKey()
 }
 }
 
-CSoloMode::CSoloMode( QMainWindow* Window, CPanelSplitter* Splitter, CmpPanel* Left, CmpPanel* Right )
-    : QObject( Window ), window_( Window ), splitter_( Splitter ), panels_{ Left, Right }
+bool CSoloMode::Plan::operator==( const Plan& Other ) const
+{
+    return shape_ == Other.shape_ && main_ == Other.main_ && side_ == Other.side_ && width_ == Other.width_ && narrow_ == Other.narrow_;
+}
+
+CSoloMode::CSoloMode( QMainWindow* Window, CPanelSet* Set )
+    : QObject( Window ), window_( Window ), set_( Set ), current_( Set->Active() )
 {
     setObjectName( "hc.soloMode" );
-    fullscreen_ = new CPreviewFullscreen( Window, panels_ );
+    fullscreen_ = new CPreviewFullscreen( Window, Set );
     connect( fullscreen_, &CPreviewFullscreen::activeChanged, this, [this] {
         Relayout();
         syncPreviews();
         emit changed();
     } );
-    connect( splitter_, &QSplitter::splitterMoved, this, [this] { rememberDetailWidth(); } );
-    connect( splitter_, &CPanelSplitter::sigHandleDoubleClicked, this, [this] {
+    auto* Tree = set_->Tree();
+    connect( Tree, &CPanelTree::handleMoved, this, &CSoloMode::rememberDetailWidth );
+    connect( Tree, &CPanelTree::handleDoubleClicked, this, [this] {
         if( plan_.shape_ != Shape::Detail ) return;
         widths_.remove( plan_.width_ );
         const auto Applied = plan_;
         apply( Applied );
     } );
-    for( const int Index : { 0, 1 } ) buildTabBar( Index );
+    connect( Tree, &CPanelTree::fitsChanged, this, &CSoloMode::Relayout );
+    // 숨길 패널에 있던 포커스는 숨기기 전에 옮긴다. 숨기면서 Qt 가 고르는 다음 위젯은 명령 줄일 수 있다.
+    connect( Tree, &CPanelTree::aboutToHide, this, [this]( QWidget* Hidden ) {
+        auto* Focus = QApplication::focusWidget();
+        if( !Focus || !( Focus == Hidden || Hidden->isAncestorOf( Focus ) ) ) return;
+        for( auto* Panel : { current_.data(), set_->Active(), set_->At( 0 ) } )
+            if( Panel && Panel != Hidden && !Panel->isHidden() ) { Panel->SetFocusView( Panel->CurrentTabIndex() ); return; }
+    } );
     connect( this, &CSoloMode::changed, this, &CSoloMode::syncTabBars );
     connect( TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CSoloMode::syncTabBars );
-    syncTabBars();
 }
 
-void CSoloMode::buildTabBar( int Index )
+void CSoloMode::Bind( CmpPanel* Panel )
 {
-    auto* Strip = panel( Index )->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" );
+    auto& Item = bound_[Panel];
+    connect( Panel, &CmpPanel::sigContentChanged, this, [this, Panel] { ContentChanged( Panel ); } );
+    auto* Strip = Panel->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" );
     if( !Strip ) return;
-    auto* Bar = bars_[Index] = new CSoloTabBar;
+    auto* Bar = new CSoloTabBar;
+    Item.bar_ = Bar;
     Strip->setTrailingWidget( Bar );
-    // 두 패널은 자리를 바꿀 수 있다. 순번은 부를 때 다시 구한다.
-    auto* Panel = panel( Index );
-    connect( Bar, &CSoloTabBar::wideRequested, this, [this, Panel] { ShowOnly( indexOf( Panel ) ); } );
+    connect( Bar, &CSoloTabBar::wideRequested, this, [this, Panel] { ShowOnly( Panel ); } );
     connect( Bar, &CSoloTabBar::bothRequested, this, &CSoloMode::ShowBoth );
     connect( Bar, &CSoloTabBar::swapRequested, this, &CSoloMode::switchRequested );
     connect( Bar, &CSoloTabBar::fullscreenRequested, this, &CSoloMode::ToggleFullscreen );
-    connect( Bar, &CSoloTabBar::fileDrag, this, [this, Panel]( QEvent* Event, QWidget* At ) { panel( 1 - indexOf( Panel ) )->FileDragEvent( Event, At ); } );
+    connect( Bar, &CSoloTabBar::fileDrag, this, [this, Panel]( QEvent* Event, QWidget* At ) { if( auto* Into = other( Panel ) ) Into->FileDragEvent( Event, At ); } );
     connect( Panel, &CmpPanel::sig_NotifyCurrentDirectory, this, &CSoloMode::syncTabBars );
-    connect( Panel, &CmpPanel::sigFileRevealed, this, [this, Panel] { if( IsHidden( Panel ) ) emit panelRequested( indexOf( Panel ) ); } );
+    connect( Panel, &CmpPanel::sigFileRevealed, this, [this, Panel] { if( IsHidden( Panel ) ) emit panelRequested( Panel ); } );
+    syncTabBars();
+}
+
+void CSoloMode::Release( CmpPanel* Panel )
+{
+    bound_.remove( Panel );
+    if( current_ == Panel ) current_ = set_->Active();
+    if( parkedMain_ == Panel ) parked_.clear();
+}
+
+void CSoloMode::PanelsChanged()
+{
+    // 패널이 하나 남으면 단독 모드가 할 일이 없다. 임시 칸의 미리 보기가 스스로 켠 것은 그 화면과 함께 끝난다.
+    if( active_ && !automatic_ && set_->Count() < 2 ) { setActive( false ); return; }
+    Relayout();
+    syncPaused( plan_ );
+    emit changed();
+}
+
+void CSoloMode::SetAway( bool On )
+{
+    if( std::exchange( away_, On ) != On ) syncPaused( plan_ );
+}
+
+void CSoloMode::syncPaused( const Plan& Next )
+{
+    for( auto* Panel : set_->Shown() ) Panel->SetPaused( away_ || ( Next.shape_ != Shape::Both && Panel != Next.main_ && Panel != Next.side_ ) );
+}
+
+CmpPanel* CSoloMode::other( const CmpPanel* Panel ) const
+{
+    auto* Next = set_->Target( Panel );
+    return Next || Panel == set_->Temporary() ? Next : set_->Temporary();
 }
 
 bool CSoloMode::previewOpen() const
 {
-    return qobject_cast<CQuickView*>( view( panels_[0] ) ) || qobject_cast<CQuickView*>( view( panels_[1] ) );
+    return std::ranges::any_of( set_->Shown(), []( const CmpPanel* Panel ) { return qobject_cast<CQuickView*>( view( Panel ) ) != nullptr; } );
 }
 
 void CSoloMode::syncTabBars()
 {
-    for( const int Index : { 0, 1 } )
+    const auto Shown = set_->Shown();
+    const bool Several = Shown.size() > 2;
+    for( auto* Panel : Shown )
     {
-        auto* Bar = bars_[Index];
+        auto* Bar = bound_.value( Panel ).bar_.data();
         if( !Bar ) continue;
         CSoloTabBar::Look Look;
-        const auto* Quick = qobject_cast<CQuickView*>( view( panel( Index ) ) );
+        const auto* Quick = qobject_cast<CQuickView*>( view( Panel ) );
         if( plan_.shape_ == Shape::Both )
         {
             // 미리 보기 옆의 목록에는 단추를 두지 않는다. 미리 보기 쪽의 전체 화면 단추 하나로 충분하다.
             Look.fullscreen_ = Quick;
             Look.fullscreenKey_ = KeyText( "hc.viewer.fullscreen" );
-            Look.wide_ = !previewOpen();
+            Look.wide_ = !previewOpen() && set_->Count() > 1;
             Look.wideKey_ = KeyText( "hc.panel.toggleSolo" );
         }
         else if( plan_.shape_ == Shape::Preview )
         {
-            Look.fullscreen_ = Look.both_ = Index == plan_.side_;
+            Look.fullscreen_ = Panel == plan_.side_;
+            Look.both_ = Look.fullscreen_ && !plan_.narrow_;
             Look.fullscreenKey_ = PreviewFullscreenKey();
             Look.bothKey_ = KeyText( "hc.panel.toggleSolo", true );
         }
-        else if( Index == plan_.main_ )
+        else if( Panel == plan_.main_ )
         {
-            Look.swap_ = Look.both_ = true;
-            Look.hiddenRight_ = Index == 0;
-            Look.hiddenPath_ = panel( 1 - Index )->PlaceText();
-            Look.swapKey_ = KeyText( panel( Index )->Terminal() ? "hc.terminal.toggle" : "hc.panel.switch" );
-            Look.bothKey_ = panel( Index )->Terminal() ? KeyText( "hc.panel.toggleSolo", true ) : KeyText( "hc.panel.toggleSolo" );
+            const auto* Next = other( Panel );
+            Look.swap_ = Next && Next != set_->Temporary();
+            Look.both_ = true;
+            Look.hiddenRight_ = set_->IndexOf( Panel ) < set_->IndexOf( Next );
+            // 셋 이상이면 복사가 받는 폴더를 보인다. 터미널이나 미리 보기가 그 폴더를 덮고 있을 수 있다.
+            Look.hiddenPath_ = !Next ? QString{} : set_->Count() > 2 ? Next->TargetText() : Next->PlaceText();
+            Look.swapKey_ = KeyText( Panel->Terminal() ? "hc.terminal.toggle" : "hc.panel.switch" );
+            Look.bothKey_ = Panel->Terminal() ? KeyText( "hc.panel.toggleSolo", true ) : KeyText( "hc.panel.toggleSolo" );
         }
         else if( Quick )
         {
             Look.fullscreen_ = true;
             Look.fullscreenKey_ = KeyText( "hc.viewer.fullscreen" );
         }
+        // 미리 보기가 덮은 목록도 보이지 않는 패널이다.
+        if( Several && plan_.shape_ != Shape::Both ) Look.hidden_ = int( Shown.size() ) - ( plan_.shape_ == Shape::Detail ? 2 : 1 );
+        Look.narrow_ = plan_.narrow_;
         if( Quick && Quick->HasVideo() && !Quick->CanFullscreen() ) Look.fullscreen_ = false;
         Bar->SetLook( Look );
     }
@@ -166,16 +223,15 @@ void CSoloMode::syncTabBars()
 
 void CSoloMode::SetHiddenProgress( const CmpPanel* Target, std::optional<double> Value )
 {
-    for( const int Index : { 0, 1 } )
-        if( bars_[Index] ) bars_[Index]->SetProgress( panel( 1 - Index ) == Target ? Value : std::nullopt );
+    for( auto It = bound_.cbegin(); It != bound_.cend(); ++It )
+        if( It->bar_ ) It->bar_->SetProgress( Target && It.key() != Target ? Value : std::nullopt );
 }
 
 bool CSoloMode::ParkDetail()
 {
-    if( plan_.shape_ != Shape::Detail || plan_.width_ == PreviewWidth || current_ != plan_.main_ ) return true;
-    auto*     Side = panel( plan_.side_ );
-    const int Main = plan_.main_;
-    QPointer<QWidget> Source = view( panel( Main ) );
+    if( plan_.shape_ != Shape::Detail || plan_.width_ == PreviewWidth || current_ != plan_.main_ || !plan_.side_ ) return true;
+    const QPointer<CmpPanel> Side = plan_.side_, Main = plan_.main_;
+    QPointer<QWidget> Source = view( Main );
     if( !Side->CloseQuickView( Side->CurrentTabIndex() ) ) return false;
     parked_ = Source;
     parkedMain_ = Main;
@@ -199,46 +255,80 @@ QString CSoloMode::target( const CmpPanel* Panel )
     return Panel->HasSystemToolView() ? "systemTools" : QString{};
 }
 
+QList<CmpPanel*> CSoloMode::Hidden() const
+{
+    QList<CmpPanel*> Result;
+    if( plan_.shape_ != Shape::Both )
+        for( auto* Panel : set_->Shown() ) if( Panel != plan_.main_ && Panel != plan_.side_ ) Result.append( Panel );
+    return Result;
+}
+
 CmpPanel* CSoloMode::HiddenPanel() const
 {
-    return plan_.shape_ == Shape::List ? panel( 1 - plan_.main_ ) : nullptr;
+    const auto List = Hidden();
+    auto*      Next = plan_.main_ ? other( plan_.main_ ) : nullptr;
+    if( List.contains( Next ) ) return Next;
+    return set_->Count() > 2 ? nullptr : List.value( 0 );
+}
+
+const QWidget* CSoloMode::DetailSource( const CViewT* View ) { return DetailOf( View ).source_; }
+
+bool CSoloMode::IsHidden( const CmpPanel* Panel ) const
+{
+    return Panel && plan_.shape_ != Shape::Both && Panel != plan_.main_ && Panel != plan_.side_;
+}
+
+CmpPanel* CSoloMode::sourceOf( const CmpPanel* Side ) const
+{
+    const auto Shown = set_->Shown();
+    // 둘이면 짝은 언제나 다른 쪽이다.
+    if( Shown.size() == 2 ) return Shown[Shown[0] == Side ? 1 : 0];
+    if( const auto Info = DetailOf( view( Side ) ); Info.source_ ) return set_->PanelOf( Info.source_ );
+    for( auto* Panel : Shown ) if( Panel != Side && view( Side ) && Panel->Git() && Panel->Git()->Preview() == view( Side ) ) return Panel;
+    auto& Quick = set_->Quick();
+    return Quick.panel_ == Side ? Quick.source_.data() : nullptr;
 }
 
 CSoloMode::Plan CSoloMode::wanted() const
 {
-    // 전체 화면은 양쪽 보기에서도 미리 보기 하나만 보인다.
+    // 전체 화면은 모두 보는 화면에서도 미리 보기 하나만 보인다.
     if( fullscreen_->Active() )
-        if( const int Side = fullscreen_->PreviewPanel(); Side >= 0 ) return { Shape::Preview, 1 - Side, Side, {} };
-    if( !active_ ) return {};
+        if( auto* Side = fullscreen_->PreviewPanel() )
+        {
+            auto* Main = sourceOf( Side );
+            if( !Main && current_ != Side ) Main = current_;
+            return { Shape::Preview, Main, Side, {} };
+        }
+    const bool Narrow = !active_ && !set_->Tree()->Fits();
+    if( !active_ && !Narrow ) return {};
     // 미리 보기나 상세에 들어가 있으면 그 원본 목록이 있는 패널이 기준이다.
-    for( const int Side : { 1 - current_, current_ } )
+    auto Sides = set_->Shown();
+    Sides.removeAll( current_ );
+    Sides.append( current_ );
+    for( auto* Side : Sides )
     {
-        const int Main = 1 - Side;
-        auto* Shown = view( panel( Side ) );
-        auto* List = view( panel( Main ) );
-        if( !Shown || !List || panel( Side )->IsToolTab() ) continue;
+        auto* Main = sourceOf( Side );
+        if( !Main || Main == Side || ( Side != current_ && Main != current_ ) ) continue;
+        auto* Shown = view( Side );
+        auto* List = view( Main );
+        if( !Shown || !List || Side->IsToolTab() ) continue;
         const bool GitPreview = Shown->objectName() == "hc.git.preview";
         if( qobject_cast<CQuickView*>( Shown ) || GitPreview )
         {
-            // 차이 보기는 이력 탭의 선택에서도 열린다.
-            if( List->GetViewMode() != CViewT::VM_GRID && !(GitPreview && List->objectName() == "hc.git.page") ) continue;
-            if( hc::solo::CurrentSettings().previewBeside_ ) return { Shape::Detail, Main, Side, PreviewWidth };
-            return { Shape::Preview, Main, Side, {} };
+            // 원본 패널이 파일 목록이 아니면 미리 보기는 그 화면과 상관이 없다. 차이 보기만 이력 탭의 선택에서도 열린다.
+            if( List->GetViewMode() != CViewT::VM_GRID && !( GitPreview && List->objectName() == "hc.git.page" ) ) continue;
+            if( hc::solo::CurrentSettings().previewBeside_ ) return { Shape::Detail, Main, Side, PreviewWidth, Narrow };
+            return { Shape::Preview, Main, Side, {}, Narrow };
         }
-        if( const auto Info = DetailOf( Shown ); Info.source_ && Info.source_ == List ) return { Shape::Detail, Main, Side, Info.key_ };
+        if( const auto Info = DetailOf( Shown ); Info.source_ && Info.source_ == List ) return { Shape::Detail, Main, Side, Info.key_, Narrow };
     }
-    return { Shape::List, current_, -1, {} };
-}
-
-void CSoloMode::captureBoth()
-{
-    bothState_ = splitter_->saveState();
-    bothSizes_ = splitter_->sizes();
+    return { Shape::List, current_, {}, {}, Narrow };
 }
 
 void CSoloMode::rememberDetailWidth()
 {
-    if( plan_.shape_ == Shape::Detail && !applying_ && splitter_->DetailWidth() > 0 ) widths_[plan_.width_] = splitter_->DetailWidth();
+    const int Width = set_->Tree()->DetailWidth();
+    if( plan_.shape_ == Shape::Detail && !applying_ && Width > 0 ) widths_[plan_.width_] = Width;
 }
 
 void CSoloMode::Relayout()
@@ -255,56 +345,21 @@ void CSoloMode::Relayout()
 void CSoloMode::apply( const Plan& Next )
 {
     const QScopedValueRollback Applying( applying_, true );
-    if( plan_.shape_ == Shape::Both && Next.shape_ != Shape::Both ) captureBoth();
-    auto* Main = panel( Next.main_ );
-    auto* Side = panel( 1 - Next.main_ );
-    // 숨길 패널에 있던 포커스는 숨기기 전에 옮긴다. 숨기면서 Qt 가 고르는 다음 위젯은 명령 줄일 수 있다.
-    const auto Release = [&]( CmpPanel* Hidden, CmpPanel* Shown ) {
-        auto* Focus = QApplication::focusWidget();
-        if( Focus && ( Focus == Hidden || Hidden->isAncestorOf( Focus ) ) ) Shown->SetFocusView( Shown->CurrentTabIndex() );
-    };
-    if( Next.shape_ != Shape::Detail ) splitter_->SetDetail( nullptr, 0, 0, 0 );
-    if( Next.shape_ == Shape::List )
+    auto*      Tree = set_->Tree();
+    const auto Shown = set_->Shown();
+    if( Next.shape_ == Shape::List ) Tree->ShowSingle( Next.main_ );
+    else if( Next.shape_ == Shape::Preview ) Tree->ShowCover( Next.side_, Next.main_ );
+    else if( Next.shape_ == Shape::Detail )
     {
-        Main->show();
-        Release( Side, Main );
-        Side->hide();
-        splitter_->Cover( nullptr );
-        // 손잡이는 다음 LayoutRequest 에야 숨는다. 지금 맞추지 않으면 손잡이 너비만큼 비었다가 넓어진다.
-        splitter_->refresh();
-        splitter_->setSizes( { 1, 1 } );
+        const int Half = qMax( hc::defaults::SoloDetailWidth, Tree->width() / 2 );
+        Tree->ShowDetail( Next.main_, Next.side_, widths_.value( Next.width_, Next.width_ == PreviewWidth ? Half : hc::defaults::SoloDetailWidth ),
+            hc::defaults::SoloDetailMinimum, hc::defaults::SoloListMinimum );
     }
-    else if( Next.shape_ == Shape::Preview )
-    {
-        // 순서: 목록을 옮기기 전에 미리 보기가 먼저 보여야 빈 화면이 스치지 않는다.
-        Side->show();
-        Main->show();
-        splitter_->refresh();
-        splitter_->Cover( Main );
-    }
-    else
-    {
-        splitter_->Cover( nullptr );
-        Main->show();
-        Side->show();
-        splitter_->refresh();
-        if( Next.shape_ == Shape::Detail )
-        {
-            const int Half = qMax( hc::defaults::SoloDetailWidth, splitter_->width() / 2 );
-            splitter_->SetDetail( Side, widths_.value( Next.width_, Next.width_ == PreviewWidth ? Half : hc::defaults::SoloDetailWidth ),
-                hc::defaults::SoloDetailMinimum, hc::defaults::SoloListMinimum );
-        }
-        else
-        {
-            if( splitter_->indexOf( panels_[0] ) != 0 ) { splitter_->insertWidget( 0, panels_[0] ); splitter_->refresh(); }
-            splitter_->setSizes( bothSizes_.size() == 2 && bothSizes_[0] + bothSizes_[1] > 0 ? bothSizes_ : QList<int>{ 1, 1 } );
-        }
-    }
-    Main->SetPaused( false );
-    Side->SetPaused( Next.shape_ == Shape::List );
-    syncColumns( Next );
+    else Tree->ShowAll();
     const bool Pane = Next.shape_ == Shape::Detail && Next.width_ != PreviewWidth;
-    for( const int Index : { 0, 1 } ) panel( Index )->SetDetailPane( Pane && Index == Next.side_ );
+    syncPaused( Next );
+    for( auto* Panel : Shown ) Panel->SetDetailPane( Pane && Panel == Next.side_ );
+    syncColumns( Next );
     plan_ = Next;
     syncPreviews();
     emit changed();
@@ -319,15 +374,15 @@ void CSoloMode::ReloadSettings()
 void CSoloMode::syncColumns( const Plan& Next )
 {
     const bool Wide = active_ && hc::solo::CurrentSettings().wideColumns_;
-    if( Next.shape_ == Shape::List ) panel( Next.main_ )->SetWideColumns( Wide );
+    if( Next.shape_ == Shape::List ) { if( Next.main_ ) Next.main_->SetWideColumns( Wide ); }
     // 단독 모드의 미리 보기는 목록을 덮을 뿐이다. 닫으면 다시 보일 목록이라 열을 그대로 둔다.
     else if( Next.shape_ != Shape::Preview || !active_ )
-        for( auto* Panel : panels_ ) Panel->SetWideColumns( false );
+        for( auto* Panel : set_->Shown() ) Panel->SetWideColumns( false );
 }
 
 void CSoloMode::syncPreviews()
 {
-    for( auto* Panel : panels_ )
+    for( auto* Panel : set_->Shown() )
     {
         auto* Quick = qobject_cast<CQuickView*>( view( Panel ) );
         if( Quick ) Quick->SetSolo( plan_.shape_ == Shape::Preview );
@@ -349,9 +404,10 @@ void CSoloMode::setActive( bool Active )
 
 void CSoloMode::Toggle()
 {
-    // 전체 화면에서는 이 키 하나로 양쪽 보기까지 되돌아간다.
+    // 전체 화면에서는 이 키 하나로 모두 보는 화면까지 되돌아간다.
     const bool Leaving = fullscreen_->Active();
     if( Leaving ) fullscreen_->Leave();
+    if( !Leaving && !active_ && set_->Count() < 2 ) { emit noticeRequested( tr( "패널이 하나뿐입니다" ) ); return; }
     setActive( !Leaving && !active_ );
 }
 
@@ -391,6 +447,8 @@ QString CSoloMode::PreviewTitle() const
 
 void CSoloMode::bindPreview( CQuickView* View )
 {
+    // 다른 탭에 갔다가 돌아오면 같은 미리 보기를 다시 받는다. 겹쳐 이으면 단추 하나가 여러 번 듣는다.
+    disconnect( View, nullptr, this, nullptr );
     // 단추가 겹치지 않게, 미리 보기 안에서 온 요청은 언제나 미리 보기를 보고 있는 것으로 친다.
     connect( View, &CQuickView::SoloKeyPressed, this, &CSoloMode::PressKey );
     connect( View, &CQuickView::ShowBothRequested, this, &CSoloMode::ShowBoth );
@@ -403,35 +461,21 @@ void CSoloMode::bindPreview( CQuickView* View )
     connect( View, &CQuickView::Changed, this, &CSoloMode::changed );
 }
 
-void CSoloMode::ShowOnly( int Index )
+void CSoloMode::ShowOnly( CmpPanel* Panel )
 {
-    const int Before = current_;
+    if( !Panel ) return;
+    const QPointer<CmpPanel> Before = current_;
     fullscreen_->Leave();
-    if( Index != Before ) emit panelRequested( Index );
-    setActive( true );
+    if( Panel != Before ) emit panelRequested( Panel );
+    if( set_->Count() < 2 ) emit noticeRequested( tr( "패널이 하나뿐입니다" ) );
+    else setActive( true );
 }
 
-bool CSoloMode::CanExchange() const { return !active_ && !fullscreen_->Active() && plan_.shape_ == Shape::Both; }
+bool CSoloMode::CanExchange() const { return !active_ && !fullscreen_->Active() && plan_.shape_ == Shape::Both && set_->Count() > 1; }
 
-void CSoloMode::ExchangePanels()
+void CSoloMode::SetCurrentPanel( CmpPanel* Panel )
 {
-    std::swap( panels_[0], panels_[1] );
-    std::swap( bars_[0], bars_[1] );
-    seen_[0].swap( seen_[1] );
-    fullscreen_->ExchangePanels();
-    current_ = 1 - current_;
-    parkedMain_ = 1 - parkedMain_;
-    auto Sizes = splitter_->sizes();
-    std::reverse( Sizes.begin(), Sizes.end() );
-    splitter_->insertWidget( 0, panels_[0] );
-    splitter_->refresh();
-    splitter_->setSizes( Sizes );
-    emit changed();
-}
-
-void CSoloMode::SetCurrentPanel( int Index )
-{
-    current_ = Index == 1 ? 1 : 0;
+    current_ = Panel;
     Relayout();
     if( !active_ || !parked_ || current_ != parkedMain_ ) return;
     // 포커스를 옮기는 도중일 수 있다. 옮기기가 끝난 뒤에 상세를 연다.
@@ -439,42 +483,37 @@ void CSoloMode::SetCurrentPanel( int Index )
         if( !parked_ || !active_ || current_ != parkedMain_ ) return;
         QPointer<QWidget> Source = parked_;
         parked_.clear();
-        if( Source && Source == view( panel( current_ ) ) ) emit detailRequested( Source );
+        if( Source && Source == view( current_ ) ) emit detailRequested( Source );
     } );
 }
 
 void CSoloMode::ContentChanged( CmpPanel* Panel )
 {
-    const int Index = indexOf( Panel );
     auto* View = view( Panel );
-    const bool Fresh = seen_[Index] != View;
-    seen_[Index] = View;
+    auto& Seen = bound_[Panel].seen_;
+    const bool Fresh = Seen != View;
+    Seen = View;
     if( auto* Quick = qobject_cast<CQuickView*>( View ); Quick && Fresh ) bindPreview( Quick );
     fullscreen_->ContentChanged();
     // 자동으로 켠 단독 모드는 그 화면이 닫히거나 다른 탭 뒤로 가면 끝난다.
-    if( automatic_ && automatic_ != view( panels_[0] ) && automatic_ != view( panels_[1] ) )
+    if( automatic_ && std::ranges::none_of( set_->Shown(), [this]( const CmpPanel* Each ) { return automatic_ == view( Each ); } ) )
     {
         setActive( false );
         return;
     }
     if( !active_ && Fresh && View && !Panel->IsRestoring() )
-        if( const auto Name = target( Panel ); !Name.isEmpty() && hc::solo::CurrentSettings().Opens( Name ) )
+        if( const auto Name = target( Panel ); !Name.isEmpty() && hc::solo::CurrentSettings().Opens( Name ) && ( set_->Count() > 1 || Name == "quickView" ) )
         {
             active_ = true;
             automatic_ = View;
             // 도구를 연 패널이 앞에 와야 한다. 미리 보기는 목록에 포커스를 남긴다.
-            if( Name != "quickView" && Index != current_ ) emit panelRequested( Index );
+            if( Name != "quickView" && Panel != current_ ) emit panelRequested( Panel );
             Relayout();
             emit changed();
             return;
         }
     Relayout();
     syncPreviews();
-}
-
-QByteArray CSoloMode::SplitterState() const
-{
-    return plan_.shape_ == Shape::Both || bothState_.isEmpty() ? splitter_->saveState() : bothState_;
 }
 
 QJsonObject CSoloMode::Capture() const
@@ -491,7 +530,7 @@ void CSoloMode::Restore( const QJsonObject& Saved )
     const auto Widths = Saved.value( "detailWidths" ).toObject();
     for( auto It = Widths.begin(); It != Widths.end(); ++It )
         if( const int Width = It.value().toInt(); Width >= hc::defaults::SoloDetailMinimum && Width <= 10000 ) widths_[It.key()] = Width;
-    setActive( Saved.value( "active" ).toBool() && hc::solo::CurrentSettings().rememberState_ );
+    setActive( Saved.value( "active" ).toBool() && hc::solo::CurrentSettings().rememberState_ && set_->Count() > 1 );
 }
 
 CQuickView* CSoloMode::InsidePreview() const
@@ -504,9 +543,21 @@ QString CSoloMode::FullscreenKeyText() { return PreviewFullscreenKey(); }
 
 QString CSoloMode::StatusText() const
 {
-    const auto Side = current_ ? tr( "오른쪽 패널" ) : tr( "왼쪽 패널" );
-    if( !active_ ) return ( previewOpen() ? tr( "양쪽 보기 · %1 · 미리 보기 열림" ) : tr( "양쪽 보기 · %1" ) ).arg( Side );
+    const auto Side = set_->DisplayName( current_ );
+    if( !active_ )
+    {
+        // 창이 좁아 하나만 보인다.
+        if( plan_.narrow_ ) return tr( "%1 · 숨은 패널 %2개" ).arg( Side ).arg( Hidden().size() );
+        if( set_->Count() < 2 ) return previewOpen() ? tr( "패널 하나 · 미리 보기 열림" ) : tr( "패널 하나" );
+        if( const auto* Next = set_->Count() > 2 ? set_->Target() : nullptr )
+        {
+            const auto Folder = Next->TargetText();
+            return Folder.isEmpty() ? tr( "복사 · 이동의 대상: %1" ).arg( set_->DisplayName( Next ) ) : tr( "복사 · 이동의 대상: %1 (%2)" ).arg( set_->DisplayName( Next ), Folder );
+        }
+        return ( previewOpen() ? tr( "양쪽 보기 · %1 · 미리 보기 열림" ) : tr( "양쪽 보기 · %1" ) ).arg( Side );
+    }
     if( plan_.shape_ == Shape::Detail ) return ( plan_.width_ == PreviewWidth ? tr( "단독 모드 · %1 · 미리 보기 열림" ) : tr( "단독 모드 · %1 · 상세 열림" ) ).arg( Side );
+    if( plan_.shape_ == Shape::List && set_->Count() > 2 ) return tr( "단독 모드 · %1 · 숨은 패널 %2개" ).arg( Side ).arg( Hidden().size() );
     if( plan_.shape_ != Shape::Preview ) return tr( "단독 모드 · %1" ).arg( Side );
     auto Result = current_ == plan_.side_ ? tr( "단독 모드 · 키 입력: 문서 안" ) : tr( "단독 모드 · 미리 보기 · ↑↓로 파일 넘기기" );
     if( const auto Key = KeyText( "hc.viewer.returnFocus" ); current_ == plan_.side_ && !Key.isEmpty() ) Result += tr( " · %1 파일 패널로" ).arg( Key );

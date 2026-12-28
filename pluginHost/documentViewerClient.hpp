@@ -3,6 +3,7 @@
 #include "UniqueLibs/document/documentHostBroker.hpp"
 #include <QSet>
 #include <map>
+#include <functional>
 namespace hc::plugins
 {
     class ImageArchiveBroker;
@@ -10,7 +11,11 @@ namespace hc::plugins
     class DocumentViewerClient final
     {
     public:
-        explicit DocumentViewerClient(PluginProcess& Host) : host_(Host) {}
+        using Channel = std::function<storage::Result<QJsonObject>(QJsonObject, storage::OperationContext)>;
+        explicit DocumentViewerClient(Channel Transport) : channel_(std::move(Transport)) {}
+        explicit DocumentViewerClient(PluginProcess& Host, bool Panel = false) : channel_([&Host](QJsonObject Request, storage::OperationContext Context) {
+            return Host.ViewerCall(WireKind::DocumentCommand, std::move(Request), std::move(Context));
+        }), panel_(Panel) {}
         storage::Result<storage::Unit> Hello(storage::OperationContext Context);
         storage::Result<QJsonObject> Call(QString Type, QJsonObject Payload = {}, QString Document = {}, QString Generation = {}, storage::OperationContext Context = {});
         storage::Result<QJsonObject> Execute(QJsonObject Request, storage::OperationContext Context = {});
@@ -19,6 +24,8 @@ namespace hc::plugins
             storage::ProviderContentSource::ArchiveWriteback Writeback, std::shared_ptr<storage::IMaterializedFileLease> Lease, QByteArray Hash, bool EnableArchiveNavigation);
         bool HasArchiveFolder(const QString& Token) const { return archiveImages_.contains(Token); }
         void Close() { broker_.Close(); }
+        bool ViewerSessions() const { return viewerSessions_; }
+        bool NetworkSessions() const { return viewerSessions_ && networkSessions_; }
     private:
         struct ArchiveFolder {
             std::shared_ptr<storage::IStorageProvider> provider_;
@@ -33,12 +40,14 @@ namespace hc::plugins
         storage::Result<QJsonObject> prepareArchiveImage(const QString& Token, int Direction, storage::IMaterializer& Materializer,
             storage::OperationContext Context);
 
-        PluginProcess& host_;
+        Channel channel_;
+        bool panel_ = false;
         QSet<QString> imageExtensions_;
         std::map<QString, ArchiveImage> archiveImages_;
         document::DocumentHostBroker broker_;
         QString workspace_;
         quint64 sequence_ = 0;
+        bool viewerSessions_ = false, networkSessions_ = false;
         QJsonObject state_;
     };
 }

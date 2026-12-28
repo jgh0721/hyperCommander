@@ -128,6 +128,7 @@ include(cmake/TagXmp.cmake)
 include(cmake/TagExifTool.cmake)
 set(HC_SELECTED_SCRIPT_RUNTIME "sol2")
 add_subdirectory(commonLibs/remote)
+add_subdirectory(UniqueLibs/workspace)
 qt_add_library(hc_remote_ui STATIC UniqueLibs/remote/ui/questions.cpp
     UniqueLibs/remote/ui/connections.cpp UniqueLibs/remote/ui/connections.hpp)
 target_compile_options(hc_remote_ui PRIVATE /utf-8)

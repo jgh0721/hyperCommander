@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "tagForm.hpp"
+#include <QCryptographicHash>
 
 /// 모듈
 /// UIs
@@ -293,6 +294,9 @@ namespace hc::tag
                 });
                 Menu->exec(Edit->mapToGlobal(At));
             });
+            connect(Edit,&QLineEdit::cursorPositionChanged,this,[this,Key] {
+                if (Key==draft_ || invalid_.contains(Key)) emit caretChanged();
+            });
             connect(Edit,&QLineEdit::textEdited,this,[this,Key](const QString& Text){edit(Key,Text,false);});
             connect(Edit,&QLineEdit::editingFinished,this,[this,Key,Edit] {
                 if (Edit->text().isEmpty() && !invalid_.contains(Key)) updateField(Key);
@@ -559,5 +563,83 @@ namespace hc::tag
         }
         revert_->setEnabled(!quick_.isEmpty() || Dirty || !Valid());
         save_->setEnabled(Dirty && Valid());
+    }
+}
+
+namespace hc::tag
+{
+    QJsonObject TagForm::CaptureRow(const TagRow& Row)
+    {
+        FieldMap Before;
+        QJsonObject Images;
+        for (auto It=Row.pending_.cbegin();It!=Row.pending_.cend();++It) {
+            Before.insert(It.key(),Row.original_.fields_.value(It.key()));
+            if (It.key()=="tag.artwork") for (const auto& Item : It.value())
+                if (const auto* Ref=std::get_if<meta::BinaryRef>(&Item.value_))
+                    Images.insert(QString::fromLatin1(Ref->sha256_.toHex()),QString::fromLatin1(Row.images_.value(Ref->sha256_).toBase64()));
+        }
+        return {{"path",Row.path_},{"key",meta::FileJson(Row.original_.key_)},{"before",EncodeFields(Before)},
+                {"changes",EncodeFields(Row.pending_)},{"lyrics",Row.pendingLrc_},{"images",Images}};
+    }
+
+    bool TagForm::RestoreRow(TagRow& Row,const QJsonObject& Item)
+    {
+        // 경로가 같아도 파일이 교체되었거나 수정됐으면 현재 내용에 이전 편집을 덧씌우지 않는다.
+        if (!Row.Media() || Row.missing_ || !Row.detailed_ || Row.Dirty() || Row.original_.truncated_ ||
+            Row.original_.state_!=meta::ReadState::Hit || !Row.original_.key_.IsValid() ||
+            Item["path"].toString()!=Row.path_ || Item["key"].toObject()!=meta::FileJson(Row.original_.key_)) return false;
+        const auto Changes=DecodeFields(Item["changes"].toObject());
+        if (!Changes) return false;
+        const auto Before=Item["before"].toObject();
+        QHash<QByteArray,QByteArray> Images;
+        for (auto It=Changes->cbegin();It!=Changes->cend();++It) {
+            if (!Supports(Row.path_,It.key())) return false;
+            if (It.key()!="tag.artwork") {
+                if (Before[It.key()]!=EncodeFields({{It.key(),Row.original_.fields_.value(It.key())}}).value(It.key())) return false;
+                continue;
+            }
+            for (const auto& Value : It.value()) {
+                const auto& Ref=std::get<meta::BinaryRef>(Value.value_);
+                const auto Data=QByteArray::fromBase64(Item["images"].toObject()[QString::fromLatin1(Ref.sha256_.toHex())].toString().toLatin1());
+                if (Data.size()!=Ref.size_ || QCryptographicHash::hash(Data,QCryptographicHash::Sha256)!=Ref.sha256_) return false;
+                Images.insert(Ref.sha256_,Data);
+            }
+        }
+        if (Changes->contains("tag.artwork")) {
+            const auto Original=DecodeFields({{"tag.artwork",Before["tag.artwork"]}});
+            if (!Original) return false;
+            Row.original_.fields_["tag.artwork"]=Original->value("tag.artwork");
+            Row.images_=Images;
+            Row.artworkLoaded_=true;
+        }
+        Row.pending_=*Changes;
+        Row.pendingLrc_=Item["lyrics"].toString();
+        return true;
+    }
+
+    QJsonObject TagForm::CaptureInput() const
+    {
+        QJsonObject Fields;
+        for (auto It=edits_.cbegin();It!=edits_.cend();++It)
+            if (It.key()==draft_ || invalid_.contains(It.key()))
+                Fields[It.key()]=QJsonObject{{"text",It.value()->text()},{"cursor",It.value()->cursorPosition()},
+                                             {"invalid",invalid_.contains(It.key())}};
+        return {{"fields",Fields},{"field",draft_},{"extended",extended_}};
+    }
+
+    void TagForm::RestoreInput(const QJsonObject& Input)
+    {
+        SetExtended(Input["extended"].toBool());
+        const auto Fields=Input["fields"].toObject();
+        for (auto It=Fields.begin();It!=Fields.end();++It) {
+            auto* Edit=edits_.value(It.key());
+            if (!Edit || !Edit->isEnabled()) continue;
+            const auto Field=It.value().toObject();
+            Edit->setText(Field["text"].toString());
+            Edit->setCursorPosition(std::clamp(Field["cursor"].toInt(),0,int(Edit->text().size())));
+            if (Field["invalid"].toBool()) invalid_.insert(It.key());
+        }
+        draft_=Input["field"].toString();
+        if (!Valid()) notice_->setText(tr("입력을 확인하세요."));
     }
 }

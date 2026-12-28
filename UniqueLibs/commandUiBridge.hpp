@@ -12,6 +12,7 @@
 #include "commonLibs/commands/commandBus.hpp"
 #include "commonLibs/commands/automation.hpp"
 #include "commonLibs/scripting/scriptApi.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 
 class QWidget;
 class CmpPanel;
@@ -23,6 +24,7 @@ class CQuickView;
 class QuickVideo;
 class CSoloMode;
 class CTabManager;
+class CWorkspaceUi;
 class QAction;
 class QJsonArray;
 class QVBoxLayout;
@@ -30,8 +32,9 @@ namespace fm::ui { class FunctionKeyBar; }
 namespace hc::tag { class TagView; }
 namespace hc::document { class DocumentOpenController; }
 namespace hc::audio { class AudioSession; }
-namespace hc::ui { class AudioPopover; }
+namespace hc::ui { class AudioPopover; struct FileOperationDialogRequest; }
 namespace hc::ui { class UserMenu; }
+namespace hc::ui { class QuickFindController; }
 namespace hc::sys { class SystemCommands; }
 namespace hc::registry { class RegistryCommands; }
 namespace hc::environment { class EnvironmentCommands; }
@@ -50,6 +53,9 @@ class CommandUiBridge : public QObject
 public:
     explicit CommandUiBridge(QWidget* Main);
     ~CommandUiBridge() override;
+    // 패널 하나의 신호를 받는다. 처음 패널은 만들어질 때 받고, 나중에 생긴 패널은 메인 창이 알린다. 없어지기 직전에는 놓는다.
+    void BindPanel(CmpPanel* Panel);
+    void ReleasePanel(CmpPanel* Panel);
     void OpenMediaDialogForFile(const QString& Path) { showMediaDialog({}, {Path}); }
     hc::storage::Task<hc::commands::CommandOutcome> Dispatch(const QString& Id, const QVariantMap& Parameters,
         const QString& Source, const QModelIndex& Index = {});
@@ -65,11 +71,18 @@ public:
     void AllowInternetBlock(const QModelIndex& Index = {});
     void PromptMedia(const QModelIndex& Index);
     void PromptArchive(bool Extract, const QModelIndex& Index = {});
+    // 패널이 하나뿐이고 폴더 하나를 골랐으면 그 폴더만 들어 있다. 비교할 폴더는 실행할 때 묻는다.
     hc::storage::Result<QStringList> CompareArguments(const QModelIndex& Index = {});
     // 단독 전환 키. 같은 명령이라도 F11 처럼 혼자 누르는 키는 미리 보기에서 전체 화면 키가 된다.
     bool PressSoloKey(bool Modified);
     // Ctrl+Tab. 전환 창이 맡았으면 true.
     bool StepTab(int Delta);
+    // 워크스페이스 화면이 새로 생기면 그 단독 모드의 신호를 잇는다.
+    void BindSolo(CSoloMode* Mode);
+    // 워크스페이스를 떠나기 직전과 다른 워크스페이스가 앞에 온 뒤.
+    void LeaveWorkspace();
+    void EnterWorkspace();
+    CWorkspaceUi* Workspaces() const { return workspaces_; }
     bool ExecuteCommand(const QString& Id, const QModelIndex& Index = {});
     void OpenRegistryImport(CFSModel* Model, const QModelIndex& Index);
     void OpenRegistrySourceEditor(const QString& Path);
@@ -115,7 +128,12 @@ public:
     bool HasAudioPreview() const;
     // 프로세스·서비스 명령. Source는 명령을 부른 시스템 보기나 상세 보기(없으면 활성 패널).
     bool ExecuteSystemCommand(const QString& Id, const QVariant& Argument = {}, QObject* Source = nullptr);
+    // 레지스트리 · 환경 변수 · 프로세스 · 서비스 화면의 상세를 Into 에 연다. 되살릴 때 쓰며 키 입력은 옮기지 않는다.
+    bool OpenToolDetail(QWidget* Tool, CmpPanel* Into);
     hc::sys::SystemCommands* System() const { return system_; }
+    QtViewerHost* Viewers() const { return viewers_; }
+    // Source 의 목록 옆에 보관해 둔 문서를 연다. 지금 보이는 워크스페이스에만 연다.
+    bool ResumeDocument(CmpPanel* Source, CmpPanel* Into, const hc::storage::Locator& At, const QString& Session);
     hc::environment::EnvironmentCommands* Environment() const { return environmentCommands_; }
     hc::comic::ComicUi* Comics() const { return comics_; }
     std::shared_ptr<hc::commands::EventHub> Events() const { return events_; }
@@ -188,6 +206,14 @@ private:
     void submitOnPeer(hc::remote::panel::PeerWork Work, const hc::storage::CommandContext& Context, const QString& Title, std::vector<hc::storage::Locator> Affected);
     void openSearch();
     CFSModel* findModel(const std::string& TabId) const;
+    CPanelSet* panels() const;
+    // 보이는 워크스페이스의 열린 빠른 보기.
+    CPanelSet::QuickState& quick() const;
+    // Model 의 패널에서 파일을 보낼 폴더의 목록(대상 패널). 쓸 폴더가 없으면 nullptr.
+    CFSModel* targetFolder(CFSModel* Model) const;
+    void FillCopyTargets(hc::ui::FileOperationDialogRequest& Request, const CmpPanel* From) const;
+    std::optional<hc::storage::Locator> CopyTarget(const QString& WorkspaceId, const QString& PanelId, QString* TabId) const;
+    hc::storage::Result<hc::commands::CommandOutcome> startCompare(const QStringList& Arguments);
     // 시스템 보기가 덮은 현재 탭에 온 탭 명령(hc.tab.*)인가
     bool systemTabCommand(const hc::commands::CommandInvocation& Invocation) const;
     hc::storage::Result<hc::commands::CommandOutcome> execute(const hc::commands::CommandInvocation& Invocation);
@@ -212,7 +238,8 @@ private:
     void rememberJobSelection(const std::string& Id, const hc::storage::CommandContext& Context);
     friend class QuickVideo;
     QuickVideo* video_ = nullptr;
-    bool openQuick(CmpPanel* SourcePanel);
+    CWorkspaceUi* workspaces_ = nullptr;
+    bool openQuick(CmpPanel* SourcePanel, CmpPanel* Into = nullptr);
     void closeQuick();
     void returnQuickFocus();
     QPointer<QWidget> main_;
@@ -239,9 +266,7 @@ private:
     void refreshAudioActions();
     void refreshNowPlayingAnimation();
     hc::document::DocumentOpenController* documents_ = nullptr;
-    QPointer<CmpPanel> quickSource_, quickPanel_;
-    QPointer<CQuickView> quick_;
-    QString quickKey_;
+    hc::ui::QuickFindController* quickFind_ = nullptr;
     QHash<QString, QPointer<QAction>> actions_;
     hc::ui::UserMenu* userMenu_ = nullptr;
     hc::sys::SystemCommands* system_ = nullptr;

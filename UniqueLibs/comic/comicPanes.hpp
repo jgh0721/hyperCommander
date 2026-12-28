@@ -56,7 +56,8 @@ namespace hc::comic
     // "…에 저장하지 않은 변경이 있습니다. 저장하시겠습니까?"
     QString UnsavedText(const QStringList& Paths);
     // Asks about unsaved changes of all books; false keeps the place open. The changes are gone or saved afterwards.
-    bool LeaveSession(QWidget* Parent, ComicSession& Session);
+    // Thrown: discarded books are listed there and keep their changes. The caller reverts them once the place really closes.
+    bool LeaveSession(QWidget* Parent, ComicSession& Session, QStringList* Thrown = nullptr);
     // F5, F6 and F8 copy, move and delete the files of the active panel. Not from inside a form.
     bool KeepFileKeys(QEvent* Event);
     // The buttons "팝업 · 패널 아래 · 반대 패널".

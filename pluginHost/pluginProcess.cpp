@@ -16,6 +16,7 @@
 #include "archiveCodec.hpp"
 #include <cstring>
 #include "commonLibs/Qt/sha256.hpp"
+#include "commonLibs/storage/nativeNetworkPath.hpp"
 #include <QScopeGuard>
 #include <QJsonArray>
 #include <sddl.h>
@@ -407,6 +408,15 @@ namespace hc::plugins
         if (S.helpers_ && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1")
             Variables << "HC_DOCUMENT_CONFIG_DIR=" + hc::settings::DocumentPaths().directory_;
         if(S.documentViewer_ && Inspected.Value().manifest_.id_=="builtin.hyperviewer") {
+            // 휴대용 설정 자체가 공유 폴더여도 보관본은 이 PC에서만 읽고 쓴다. 설정별로 폴더를 나눈다.
+            const auto Config = hc::settings::DocumentPaths().directory_;
+            if (native::NetworkLocation({LocatorKind::Local, Config.toStdString()})) {
+                const auto Local = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+                if (Local.isEmpty() || native::NetworkLocation({LocatorKind::Local, Local.toStdString()}))
+                    return HostError("document-local-recovery-unavailable");
+                const auto Key = hc::crypto::Sha256::Hash(QDir::cleanPath(Config).toCaseFolded().toUtf8()).toHex();
+                Variables << "HC_VIEWER_LOCAL_RECOVERY=" + Local + "/HyperCommander/viewer/" + QString::fromLatin1(Key) + "/recovery";
+            }
 #ifdef HC_TEST_VIEWER_SCALE
             const auto Scale = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble();
             if (Scale >= 0.5 && Scale <= 4.0)

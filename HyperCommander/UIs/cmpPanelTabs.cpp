@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
 #include "cmpPanelGit.hpp"
+#include "panelSet.hpp"
+#include "tabTransfer.hpp"
 
 /// 모듈
 
@@ -12,6 +14,7 @@
 #include "Components/cmpSystemView.hpp"
 #include "Components/cmpView.hpp"
 #include "Components/terminalPage.hpp"
+#include "Components/documentPage.hpp"
 
 /// 기타 헤더파일
 
@@ -23,11 +26,13 @@
 #include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/recycle/recycleProvider.hpp"
 #include "UniqueLibs/recycle/recycleView.hpp"
+#include "UniqueLibs/remote/linkFailure.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/tabs/tabSettings.hpp"
 #include "UniqueLibs/tag/tagView.hpp"
 
 /// 공통 라이브러리
+#include "commonLibs/columns/columnProfileStorage.hpp"
 
 /// 외부 라이브러리
 #include <fmstyle/StylePaint.h>
@@ -42,7 +47,9 @@
 #include <QDir>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMainWindow>
 #include <QPainter>
+#include <QStatusBar>
 #include <QTabBar>
 #include <QTimer>
 #include <QUuid>
@@ -58,8 +65,6 @@ using hc::storage::Locator;
 using hc::storage::LocatorKind;
 using hc::workspace::TabLockKind;
 using hc::workspace::TabState;
-
-constexpr int MaxTabs = 64;
 
 QJsonObject ConnectionProfiles()
 {
@@ -161,6 +166,13 @@ private:
 
 QString CmpPanel::ToolTitle( const TabState& Tab )
 {
+    if( Tab.provider_ == "hc.document" ) return QFileInfo( QString::fromStdString( Tab.location_.root_ ) ).fileName();
+    if( const auto Shell = hc::workspace::TerminalOf( Tab ) )
+    {
+        // 저장한 뒤에 연결의 이름을 바꿨을 수 있다. 지운 연결이면 그때의 이름이다.
+        const auto Name = RemotePanel::Describe( Shell->connection_, ConnectionProfiles() ).name_;
+        return !Name.isEmpty() ? Name : Shell->profile_.isEmpty() ? tr( "터미널" ) : Shell->profile_;
+    }
     const auto Kind = SystemKind( Tab );
     return Kind == "processes" ? tr( "프로세스" ) : Kind == "services" ? tr( "서비스" ) : Kind == "environment" ? tr( "환경 변수" )
         : Kind == "registry" ? tr( "레지스트리" ) : Kind == "git" ? Tab.view_.value( "system" ).toObject()["title"].toString( tr( "Git 이력" ) ) : QString{};
@@ -187,6 +199,65 @@ QString CmpPanel::PlaceTitle( const TabState& Tab )
     return Label.isEmpty() ? QDir::toNativeSeparators( Path ) : Label;
 }
 
+// 명령 줄에서만 쓰는 위치다. 문서 탭 아래의 파일 목록은 다른 폴더일 수 있다.
+// 상대 경로 cd도 같은 폴더를 기준으로 삼도록 호출자가 가진 문서 위치를 부모 위치로 바꾼다.
+QString CmpPanel::CommandLinePath( hc::storage::Locator* Location ) const
+{
+    const int Index = CurrentTabIndex();
+    return isDocument( Index ) ? documentFolder( Index, Location ) : CurrentPath();
+}
+
+QString CmpPanel::documentFolder( int Index, Locator* Location ) const
+{
+    const auto* Page = Document( Index );
+    auto At = Page ? Page->Document()->Location() : vecTabStates[Index]->workspace_.location_;
+    QString Folder;
+    if( RemotePanel::IsRemote( At ) )
+    {
+        const auto Parent = RemotePanel::Up( At );
+        if( !Parent ) return {};
+        At = *Parent;
+        Folder = RemotePanel::Path( At );
+    }
+    else if( At.kind_ == LocatorKind::Archive && !At.nesting_.empty() )
+    {
+        auto& Member = At.nesting_.back().entry_;
+        const auto End = Member.rfind( '/' );
+        Member = End == std::string::npos || End == 0 ? "/" : Member.substr( 0, End );
+        TabState Parent;
+        Parent.location_ = At;
+        Folder = PlaceText( Parent );
+    }
+    else if( At.nesting_.empty() && ( At.kind_ == LocatorKind::Local || At.kind_ == LocatorKind::Smb ) )
+    {
+        const auto File = QDir::fromNativeSeparators( QString::fromStdString( At.root_ ) );
+        if( !QDir::isAbsolutePath( File ) ) return {};
+        Folder = QDir::toNativeSeparators( QFileInfo( File ).absolutePath() );
+        At.root_ = Folder.toStdString();
+    }
+    if( Location ) *Location = std::move( At );
+    return Folder;
+}
+
+TabState CmpPanel::CopyAsFolder( int Index ) const
+{
+    auto Saved = CaptureWorkspace( Index ).tabs_.value( 0 );
+    if( !isDocument( Index ) )
+    {
+        hc::workspace::SetDetail( Saved, {} );
+        hc::workspace::SetViewerSession( Saved, {} );
+        return Saved;
+    }
+    // 문서 탭에는 그것이 덮은 화면( Git 이력 · 태그 )과 문서의 세션이 함께 들어 있다. 폴더의 것만 골라 담는다.
+    TabState Result;
+    Result.id_ = Saved.id_;
+    if( documentFolder( Index, &Result.location_ ).isEmpty() )
+        Result.location_ = { LocatorKind::Local, QDir::toNativeSeparators( QDir::homePath() ).toStdString() };
+    for( const auto* Key : { "columnOrderV2", "groupingLevelsV1", "groupingBySetV1", "groupingV1", "listPresentation", "mode", "hiddenSystem", hc::columns::WorkspaceKey } )
+        if( const auto Value = std::as_const( Saved.view_ )[Key]; !Value.isUndefined() ) Result.view_[Key] = Value;
+    return Result;
+}
+
 QString CmpPanel::PlaceText( const TabState& Tab )
 {
     if( !ToolTitle( Tab ).isEmpty() ) return tr( "도구" );
@@ -205,6 +276,8 @@ fm::style::Glyph CmpPanel::PlaceGlyph( const TabState& Tab )
 {
     using fm::style::Glyph;
     if( const auto Kind = SystemKind( Tab ); Kind == "tag" ) return Glyph::Tag;
+    if( Tab.provider_ == "hc.document" ) return Glyph::File;
+    if( hc::workspace::TerminalOf( Tab ) ) return Glyph::Terminal;
     if( !ToolTitle( Tab ).isEmpty() ) return Glyph::None;
     const auto& At = Tab.location_;
     const auto Root = QString::fromStdString( At.root_ );
@@ -247,7 +320,8 @@ fm::style::Glyph CmpPanel::tabGlyph( int Index ) const
     if( const auto* Quick = qobject_cast<const CQuickView*>( State.QuickView ); Quick && !Quick->Title().isEmpty() )
         return Quick->IsModified() || Quick->IsDocument() ? Glyph::File : Glyph::Eye;
     if( State.QuickView && State.QuickView->objectName() == QLatin1String( "hc.git.preview" ) ) return Glyph::Eye;
-    if( Terminal( Index ) ) return Glyph::Terminal;
+    if( Document( Index ) || State.workspace_.provider_ == "hc.document" ) return Glyph::File;
+    if( Terminal( Index ) || hc::workspace::TerminalOf( State.workspace_ ) ) return Glyph::Terminal;
     const auto Pending = pendingSystemKind( Index );
     if( State.tool_ || TagEditor( Index ) || Pending == "tag" ) return Glyph::Tag;
     if( State.SystemView || !Pending.isEmpty() || qobject_cast<const CRegistryDetailView*>( State.QuickView ) || qobject_cast<const CEnvironmentDetailView*>( State.QuickView ) )
@@ -265,6 +339,8 @@ QString CmpPanel::tabCaption( int Index, QString* Note ) const
 {
     const auto State = vecTabStates.value( Index );
     if( !State ) return {};
+    if( const auto* Page = Document( Index ) ) return Page->Header();
+    if( State->workspace_.provider_ == "hc.document" ) return ToolTitle( State->workspace_ );
     const auto Folder = ui.tabWidget->tabText( Index );
     const auto& Tab = State->workspace_;
     if( !State->tool_ && !State->SystemView && !State->QuickView && awayFromLock( State ) )
@@ -275,7 +351,18 @@ QString CmpPanel::tabCaption( int Index, QString* Note ) const
         Place.location_ = Tab.lock_.location_;
         return PlaceTitle( Place );
     }
-    return Tab.name_.isEmpty() ? Folder : Tab.name_;
+    // 표시는 보일 때만 붙인다. 탭 이름을 저장하거나 고칠 때 섞이지 않게 한다.
+    return ( Tab.name_.isEmpty() ? Folder : Tab.name_ ) + ( draftTitle( Index ) ? QStringLiteral( " •" ) : QString{} );
+}
+
+std::optional<QString> CmpPanel::draftTitle( int Index ) const
+{
+    const auto State = vecTabStates.value( Index );
+    if( !State ) return {};
+    std::optional<hc::workspace::Draft> Item;
+    if( const auto* Registry = qobject_cast<const CRegistryDetailView*>( State->QuickView ) ) Item = Registry->CaptureDraft();
+    else if( const auto* Environment = qobject_cast<const CEnvironmentDetailView*>( State->QuickView ) ) Item = Environment->CaptureDraft();
+    return Item ? std::optional( Item->title_ ) : std::nullopt;
 }
 
 QString CmpPanel::tabTip( int Index ) const
@@ -314,7 +401,8 @@ CmpPanel::TabInfo CmpPanel::DescribeTab( int Index ) const
     Info.color_ = State->workspace_.color_;
     Info.lock_ = State->workspace_.lock_.kind_;
     Info.away_ = !Info.tool_ && !Info.preview_ && awayFromLock( State );
-    if( Info.tool_ ) Info.place_ = tr( "도구" );
+    if( Document( Index ) || State->workspace_.provider_ == "hc.document" ) Info.place_ = tr( "문서" );
+    else if( Info.tool_ ) Info.place_ = tr( "도구" );
     else
     {
         TabState Place;
@@ -337,7 +425,7 @@ std::pair<QString, QString> CmpPanel::DescribeName( int Index ) const
 void CmpPanel::ActivateTab( int Index )
 {
     if( Index < 0 || Index >= vecTabStates.size() ) return;
-    // 처음 보는 탭은 화면을 새로 만든다. 그 사이에 목록을 떠난 포커스가 반대 패널로 넘어가지 않게 되찾는다.
+    // 처음 보는 탭은 화면을 새로 만든다. 그 사이에 목록을 떠난 포커스가 다른 패널로 넘어가지 않게 되찾는다.
     const auto* Focus = QApplication::focusWidget();
     const bool Held = Focus && ui.tabWidget->isAncestorOf( Focus );
     ui.tabWidget->setCurrentIndex( Index );
@@ -393,7 +481,7 @@ void CmpPanel::stepTab( int Delta )
 
 bool CmpPanel::CanCloseTab( int Index ) const
 {
-    if( ui.tabWidget->count() <= 1 || Index < 0 || Index >= vecTabStates.size() ) return false;
+    if( Index < 0 || Index >= vecTabStates.size() ) return false;
     return vecTabStates[Index]->tool_ || fileTabCount() > 1;
 }
 
@@ -432,12 +520,14 @@ void CmpPanel::ClearLockNotice()
     lockNotice_.clear();
 }
 
-int CmpPanel::CloseTabs( const QStringList& Ids )
+int CmpPanel::CloseTabs( const QStringList& Ids, const hc::ui::UnsavedItems* Confirmed )
 {
+    hc::ui::UnsavedItems Approved;
+    if( !Confirmed && !ConfirmDocuments( { { this, Ids } }, Approved ) ) return 0;
     int Closed = 0;
     setUpdatesEnabled( false );
     for( const auto& Id : Ids )
-        if( const int Index = FindTab( Id ); Index >= 0 && vecTabStates[Index]->workspace_.lock_.kind_ == TabLockKind::None && closeTabAt( Index ) ) ++Closed;
+        if( const int Index = FindTab( Id ); Index >= 0 && vecTabStates[Index]->workspace_.lock_.kind_ == TabLockKind::None && closeTabAt( Index, Confirmed ? Confirmed : &Approved ) ) ++Closed;
     setUpdatesEnabled( true );
     return Closed;
 }
@@ -495,7 +585,7 @@ void CmpPanel::moveTab( int From, int To )
 
 int CmpPanel::InsertTab( TabState Tab, int At, bool Show )
 {
-    if( vecTabStates.size() >= MaxTabs ) return -1;
+    if( vecTabStates.size() >= TabLimit() ) return -1;
     const int Count = int( vecTabStates.size() );
     At = At < 0 ? Count : std::min( At, Count );
     // 화면과 목록은 탭을 처음 볼 때 만든다. 다시 켰을 때 되살린 탭과 같다.
@@ -503,6 +593,8 @@ int CmpPanel::InsertTab( TabState Tab, int At, bool Show )
     State->workspace_ = std::move( Tab );
     State->workspace_.id_ = QUuid::createUuid().toString( QUuid::WithoutBraces );
     State->pending_ = State->restoreSelection_ = true;
+    prepareTerminal( State );
+    prepareDocument( State );
     {
         QSignalBlocker Blocker( ui.tabWidget );
         ui.tabWidget->insertTab( At, new QWidget( this ), QString{} );
@@ -520,7 +612,7 @@ void CmpPanel::DuplicateTab( int Index )
 {
     if( Index < 0 || Index >= vecTabStates.size() ) return;
     if( Index == CurrentTabIndex() ) { AddTab(); return; }
-    auto Copy = CaptureWorkspace( Index ).tabs_.value( 0 );
+    auto Copy = CopyAsFolder( Index );
     Copy.name_.clear(); Copy.color_ = 0; Copy.lock_ = {};
     // 새 탭과 같다. 보기 방식은 패널의 기본값을 쓴다.
     Copy.view_ = {};
@@ -755,7 +847,7 @@ TabState CmpPanel::lockedState( const TySpTabState& State ) const
 void CmpPanel::splitLockedTab( const TySpTabState& State )
 {
     int Index = int( vecTabStates.indexOf( State ) );
-    if( Index < 0 || vecTabStates.size() >= MaxTabs ) return;
+    if( Index < 0 || vecTabStates.size() >= TabLimit() ) return;
     auto Holder = std::make_shared<TyTabState>();
     // 잠근 탭이 제자리와 id 를 지킨다. 떠난 목록이 새 탭이다.
     Holder->workspace_ = lockedState( State );
@@ -856,87 +948,28 @@ void CmpPanel::RelockHere( int Index )
 
 // ---------------------------------------------------------------- 패널 사이
 
+bool CmpPanel::MoveCurrentTabTo( CmpPanel* Target )
+{
+    return CTabTransfer::Move( this, Target, CurrentTabIndex(), -1 ).isEmpty();
+}
+
 bool CmpPanel::MoveTabTo( CmpPanel* Target, int Index, int At )
 {
-    const auto State = vecTabStates.value( Index );
-    if( !Target || !State || State->tool_ ) return false;
-    if( Target == this )
-    {
-        if( At >= 0 )
-        {
-            // 놓을 자리는 탭을 빼기 전의 순번이다.
-            const int To = std::min( At > Index ? At - 1 : At, TabCount() - 1 );
-            moveTab( Index, To );
-            syncPanelChrome();
-            emit sigViewSettingsChanged();
-        }
-        return true;
-    }
-    if( Target->TabCount() >= MaxTabs ) return false;
+    return CTabTransfer::Move( this, Target, Index, At, true ).isEmpty();
+}
 
-    // 마지막 탭도 원본을 옮긴다. 새 탭의 삽입 위치는 설정에 따라 달라진다.
-    if( fileTabCount() == 1 )
-    {
-        if( Index != CurrentTabIndex() ) ui.tabWidget->setCurrentIndex( Index );
-        AddTab();
-    }
-    const int From = int( vecTabStates.indexOf( State ) );
-    if( From < 0 || TabCount() <= 1 ) return false;
-    const bool Front = From == CurrentTabIndex();
-    auto* Page = ui.tabWidget->widget( From );
-    const auto Title = ui.tabWidget->tabText( From );
-    const auto Tip = ui.tabWidget->tabToolTip( From );
-    ClearLockNotice();
-    {
-        QSignalBlocker SourceBlock( ui.tabWidget ), TargetBlock( Target->ui.tabWidget );
-        ui.tabWidget->removeTab( From );
-        vecTabStates.removeAt( From );
-        renumberTabs();
-        if( Front ) ui.tabWidget->setCurrentIndex( tabAfterClose( From ) );
-        const int To = At < 0 ? Target->TabCount() : std::min( At, Target->TabCount() );
-        Target->vecTabStates.insert( To, State );
-        Target->ui.tabWidget->insertTab( To, Page, Title );
-        Target->ui.tabWidget->setTabToolTip( To, Tip );
-        Target->ui.tabWidget->setCurrentIndex( To );
-        Target->renumberTabs();
-
-        // 시스템 보기에 가려진 목록도 같은 탭에 속한다. 모델과 뷰 사이의 연결은 유지한다. 아직 열지 않은 탭에는 둘 다 없다.
-        if( State->Model ) State->Model->disconnect( this );
-        for( auto* View : { State->View, State->SystemView, State->QuickView } )
-        {
-            if( !View ) continue;
-            View->disconnect( this );
-            if( View != Page ) View->setParent( Page->parentWidget() );
-        }
-        if( State->View ) Target->bindTabViews( State );
-        if( Target->TagEditor( To ) ) Target->bindTagView( State );
-        else if( State->SystemView ) Target->bindSystemView( State->SystemView );
-        if( State->QuickView )
-            connect( State->QuickView, &CViewT::sig_NotifyViewActivated, Target, &CmpPanel::sig_NotifyPanelActivated );
-        if( auto* Quick = qobject_cast<CQuickView*>( State->QuickView ) ) connect( Quick, &CQuickView::Changed, Target, &CmpPanel::syncPanelChrome );
-    }
-    on_tabWidget_currentChanged( CurrentTabIndex() );
-    Target->on_tabWidget_currentChanged( Target->CurrentTabIndex() );
-    // 단독 모드에서 숨은 패널로 보냈으면 보던 화면에 남는다.
-    if( Target->isHidden() ) SetFocusView( CurrentTabIndex() ); else Target->SetFocusView( Target->CurrentTabIndex() );
-    emit Target->sigViewSettingsChanged();
-    return true;
+bool CmpPanel::AddTabOrTell( bool Navigate )
+{
+    if( AddTab( Navigate ) ) return true;
+    const auto* Set = CPanelSet::Owner( this );
+    if( const auto* Window = qobject_cast<QMainWindow*>( window() ) )
+        Window->statusBar()->showMessage( tr( "%1에는 탭을 %2개까지 열 수 있습니다." ).arg( Set ? Set->DisplayName( this ) : QString{} ).arg( MaxTabs ), 8000 );
+    return false;
 }
 
 bool CmpPanel::CopyTabTo( CmpPanel* Target, int Index, int At )
 {
-    const auto State = vecTabStates.value( Index );
-    if( !Target || !State || State->tool_ || State->SystemView || !pendingSystemKind( Index ).isEmpty() || Target->TabCount() >= MaxTabs ) return false;
-    auto Copy = CaptureWorkspace( Index ).tabs_.value( 0 );
-    Copy.lock_ = {};
-    if( Target->InsertTab( Copy, At, true ) < 0 ) return false;
-    // 보던 패널에서 계속 일한다.
-    if( Target != this )
-    {
-        emit sig_NotifyPanelActivated();
-        SetFocusView( CurrentTabIndex() );
-    }
-    return true;
+    return CTabTransfer::Copy( this, Target, Index, At ).isEmpty();
 }
 
 void CmpPanel::SetTabEmphasis( int Index, fm::style::TabEmphasis Emphasis )

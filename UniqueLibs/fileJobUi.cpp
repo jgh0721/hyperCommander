@@ -36,6 +36,7 @@
 #include <QGridLayout>
 #include "qtJobJournal.hpp"
 #include "HyperCommander/UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 #include "HyperCommander/UIs/Components/cmpView.hpp"
 #include "commonLibs/columns/builtInColumns.hpp"
 #include "nativeWritableStorage.hpp"
@@ -477,10 +478,8 @@ namespace
 
     QString Toward(const QString& Name)
     {
-        // 받침이 있으면 '으로'. ㄹ 받침과 받침이 없는 이름은 '로'.
-        const auto Last = Name.isEmpty() ? 0 : Name.back().unicode();
-        const int Final = Last >= 0xAC00 && Last <= 0xD7A3 ? (Last - 0xAC00) % 28 : 0;
-        return Final && Final != 8 ? QObject::tr("%1으로").arg(Name) : QObject::tr("%1로").arg(Name);
+        // 번역한 문장은 조사가 없어 두 문장을 따로 둔다.
+        return hc::ui::DirectionParticle(Name) == QStringLiteral("으로") ? QObject::tr("%1으로").arg(Name) : QObject::tr("%1로").arg(Name);
     }
     // 여러 개를 고른 작업은 첫 항목보다 고른 폴더의 이름이 알아보기 쉽다. 드라이브 맨 위에서 골랐으면 첫 항목으로 부른다.
     std::string CountedLabel(const std::string& First, const Locator& At, uint64_t Count)
@@ -537,7 +536,7 @@ namespace
                 const auto Id = Endpoint.section('/', 2, 2);
                 connection_ = R::Profile(Profiles, Id);
                 const auto Name = connection_["name"].toString(Id);
-                note_ = upload_ ? QObject::tr("%1로").arg(Name) : QObject::tr("%1에서").arg(Name);
+                note_ = upload_ ? Toward(Name) : QObject::tr("%1에서").arg(Name);
                 if (auto L = R::ParsePath(Endpoint, R::Charset(connection_))) {
                     Endpoint = R::Label(*L, Profiles);
                     const auto Folder = R::Label(*L, Profiles, true);
@@ -1603,7 +1602,7 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     // Register before any UI signal or queue warning can pump job completions.
     if (Bind && *Bind) std::exchange(*Bind, {})(Handle.id_);
     hc::columns::FormatOptions SizeFormat; SizeFormat.size_=hc::columns::SizeFormat::Adaptive; SizeFormat.precision_=1;
-    for (auto* Panel:main_->findChildren<CmpPanel*>()) if (Panel->property("hc.activePanel").toBool())
+    if (const auto* Set=CPanelSet::Of(main_)) if (auto* Panel=Set->Active())
         if (auto* Grid=qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())))
             for (const auto& Column:Grid->ColumnProfile().columns_) if (Column.fieldId_=="file.size" && Column.template_.isEmpty()) { SizeFormat=Column.format_; break; }
     sizeFormats_[Handle.id_]=QJsonObject{{"size",int(SizeFormat.size_)},{"precision",SizeFormat.precision_},{"grouping",SizeFormat.grouping_}};
@@ -2390,7 +2389,17 @@ void FileJobUi::updateJobs()
     if (dialog_->isVisible() || manager_->isVisible()) updateSelection();
     updateRemoteJobs(Snapshots);
     updateInteractions(Snapshots);
-    if (closing_ && !blocksClosing() && main_ && !passwordDialogOpen_) { timer_->stop(); main_->close(); }
+    if (closing_ && !blocksClosing() && main_ && !passwordDialogOpen_) {
+        timer_->stop();
+        const QPointer<FileJobUi> Alive = this;
+        const auto Retry = std::exchange(retryClose_, {});
+        const bool Closed = Retry ? Retry() : main_->close();
+        // 다른 까닭으로 창이 남았으면 새 작업을 다시 받는다. 뷰어를 기다리는 닫기는 아직 이어진다.
+        if (Alive && !Closed && main_ && !main_->property("hc.viewer.closePending").toBool()) {
+            closing_ = false; timer_->start();
+            if (stayed_) stayed_();
+        }
+    }
 }
 
 void FileJobUi::updateSelection()
@@ -2927,9 +2936,41 @@ void FileJobUi::updateManager()
     for (const auto Control : {JobControl::Pause, JobControl::Resume, JobControl::Cancel})
         manager_->findChild<QAction*>("hc.jobs.all." + QString::number(static_cast<int>(Control)))->setEnabled(Eligible[Control] > 0);
     clearHistory_->setEnabled(!clearingHistory_ && preparingRetry_.empty() && !results_.empty());
-    if (indicator_) indicator_->setText(tr("파일 작업 %1 · 응답 필요 %2").arg(Active).arg(Waiting));
+    if (indicator_) {
+        indicatorText_ = tr("파일 작업 %1 · 응답 필요 %2").arg(Active).arg(Waiting);
+        indicatorShort_ = QStringLiteral("%1 · %2").arg(Active).arg(Waiting);
+        indicator_->setText(indicatorCompact_ ? indicatorShort_ : indicatorText_);
+        indicator_->setToolTip(indicatorCompact_ ? indicatorText_ : QString{});
+        indicator_->setAccessibleName(indicatorText_);
+    }
     const auto Current = Snapshots.find(selectedId());
     updateManagerSelection(Current == Snapshots.end() ? nullptr : &Current->second);
+}
+
+void FileJobUi::SetIndicatorCompact(bool On)
+{
+    if (!indicator_ || std::exchange(indicatorCompact_, On) == On) return;
+    static_cast<fm::ui::Button*>(indicator_)->setGlyph(On ? fm::ui::glyph::Clock : fm::ui::glyph::None);
+    // 그림 없음으로 바꾸어도 단추는 앞서 그린 그림을 지우지 않는다.
+    if (!On) indicator_->setIcon({});
+    indicator_->setText(On ? indicatorShort_ : indicatorText_);
+    indicator_->setToolTip(On ? indicatorText_ : QString{});
+}
+
+int FileJobUi::IndicatorWidth(bool Compact) const
+{
+    if (!indicator_) return 0;
+    QStyleOptionButton Option;
+    Option.initFrom(indicator_);
+    Option.text = Compact ? indicatorShort_ : indicatorText_.isEmpty() ? indicator_->text() : indicatorText_;
+    Option.iconSize = indicator_->iconSize();
+    // QPushButton::sizeHint 와 같은 셈이다. 그림과 글자 사이에 4를 둔다.
+    auto Size = indicator_->fontMetrics().size(Qt::TextShowMnemonic, Option.text);
+    if (Compact) {
+        Option.icon = fm::style::glyphIcon(fm::style::Glyph::Clock, fm::style::themeColorsFor(indicator_)[fm::style::Token::Fg], Option.iconSize.width());
+        Size = {Size.width() + Option.iconSize.width() + 4, qMax(Size.height(), Option.iconSize.height())};
+    }
+    return indicator_->style()->sizeFromContents(QStyle::CT_PushButton, &Option, Size, indicator_).width();
 }
 
 void FileJobUi::loadResultPage(const std::string& Id)
@@ -3237,6 +3278,21 @@ bool FileJobUi::blocksClosing() const
     return std::ranges::any_of(pending_, [this](const auto& One) { return !peers_->Continues(One.first); });
 }
 
+void FileJobUi::Reopen()
+{
+    if (!closing_ || blocksClosing()) return;
+    closing_ = false; timer_->start();
+}
+
+QList<JobSnapshot> FileJobUi::ClosingJobs() const
+{
+    QList<JobSnapshot> Result;
+    for (const auto& [Id, Handle] : pending_)
+        if (!peers_->Continues(Id))
+            if (const auto Job = scheduler_.Snapshot(Id); Job.HasValue() && !IsTerminal(Job.Value().state_)) Result.append(Job.Value());
+    return Result;
+}
+
 bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == concurrency_ && (Event->type() == QEvent::Show || Event->type() == QEvent::FontChange))
@@ -3281,7 +3337,7 @@ bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
             });
         }
     }
-    if (Object == main_ && Event->type() == QEvent::Close && blocksClosing())
+    if (Object == main_ && Event->type() == QEvent::Close && !keepOnClose_ && blocksClosing())
     {
         closing_ = true;
         for (const auto& [Id, Handle] : pending_) if (!peers_->Continues(Id)) scheduler_.Cancel(Id);

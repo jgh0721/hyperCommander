@@ -68,6 +68,8 @@ class CSoloTabBar : public QWidget
         bool    fullscreen_ = false; // 전체 화면
         bool    both_ = false;       // 양쪽 보기
         bool    hiddenRight_ = true;
+        int     hidden_ = 0;         // 패널이 셋 이상일 때 숨은 패널의 수
+        bool    narrow_ = false;     // 단독 모드가 아니라 창이 좁아서 숨었다
         QString hiddenPath_;
         QString wideKey_, swapKey_, fullscreenKey_, bothKey_;
         bool operator==( const Look& ) const = default;

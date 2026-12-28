@@ -3,6 +3,8 @@
 
 /// 모듈
 /// UIs
+#include "registryPathCaret.hpp"
+#include "registryDetailLayout.hpp"
 /// 기타 헤더파일
 /// 고유 라이브러리
 #include "UniqueLibs/system/environmentModel.hpp"
@@ -13,9 +15,11 @@
 #include <fmwidgets/ValueInputs.h>
 #include <fmwidgets/Label.h>
 #include <fmwidgets/Button.h>
+#include <fmwidgets/ContentStack.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QStackedWidget>
+#include <QJsonArray>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QScopedValueRollback>
@@ -31,8 +35,9 @@ EnvironmentValueEditor::EnvironmentValueEditor(QWidget* Parent) : QWidget(Parent
     auto* Layout = new QVBoxLayout(this); Layout->setContentsMargins(0, 0, 0, 0);
     type_ = new fm::ui::ChoiceBox(this); type_->setObjectName("hc.environment.valueType");
     type_->addItems({"REG_SZ", "REG_EXPAND_SZ"}); Layout->addWidget(type_);
-    pages_ = new QStackedWidget(this); Layout->addWidget(pages_, 1);
+    pages_ = new fm::ui::ContentStack(this); Layout->addWidget(pages_);
     text_ = new fm::ui::TextField(this); text_->setMaxLength(32766); text_->setMonospace(true); text_->setObjectName("hc.environment.text");
+    fm::style::bindMonoFont(text_, 3);
     folder_ = new fm::ui::PathEdit(this); folder_->setHistoryVisible(false); folder_->lineEdit()->setMaxLength(32766); folder_->setObjectName("hc.environment.folder");
     expanded_ = new fm::ui::ExpandableValueEdit(this); expanded_->setMaxLength(32766); expanded_->setObjectName("hc.environment.expanded");
     list_ = new hc::ui::PathListEditor(this); list_->setObjectName("hc.environment.pathList");
@@ -45,9 +50,10 @@ EnvironmentValueEditor::EnvironmentValueEditor(QWidget* Parent) : QWidget(Parent
     folderTimer_.setSingleShot(true); folderTimer_.setInterval(180);
     connect(&folderTimer_, &QTimer::timeout, this, &EnvironmentValueEditor::resolveFolder);
     message_ = new fm::ui::Label({}, fm::ui::Label::Help, this); message_->setWordWrap(true); Layout->addWidget(message_);
-    auto* Actions = new QHBoxLayout; Layout->addLayout(Actions);
-    save_ = new fm::ui::Button(tr("저장"), this); save_->setObjectName("hc.environment.save"); Actions->addWidget(save_);
-    auto* DiscardButton = new fm::ui::Button(tr("초안 버리기"), this); DiscardButton->setObjectName("hc.environment.discard"); Actions->addWidget(DiscardButton); Actions->addStretch();
+    message_->hide();
+    save_ = new fm::ui::Button(tr("저장"), this); save_->setObjectName("hc.environment.save");
+    auto* DiscardButton = new fm::ui::Button(tr("초안 버리기"), this); DiscardButton->setObjectName("hc.environment.discard");
+    hc::ui::ValueEditorActions(Layout, save_, DiscardButton);
     connect(save_, &QPushButton::clicked, this, [this] { if (!busy_ && !readOnly_ && IsModified() && !ValidateValue(Draft())) emit SaveRequested(original_, Draft()); });
     connect(DiscardButton, &QPushButton::clicked, this, [this] { if (!busy_) { Discard(); emit CancelRequested(); } });
     connect(type_, &QComboBox::currentIndexChanged, this, [this] { changed(); });
@@ -59,6 +65,8 @@ EnvironmentValueEditor::EnvironmentValueEditor(QWidget* Parent) : QWidget(Parent
     connect(tokens_, &fm::ui::OrderedTokenEdit::valueChanged, this, [this] { changed(); });
     connect(known_, &QComboBox::currentTextChanged, this, [this] { changed(); });
     connect(masked_, &fm::ui::MaskedValueEdit::textChanged, this, [this] { changed(); });
+    for (auto* Field : pages_->findChildren<QLineEdit*>())
+        connect(Field, &QLineEdit::cursorPositionChanged, this, [this] { if (!loading_ && loaded_) emit caretChanged(); });
     changed();
 }
 bool EnvironmentValueEditor::SetValue(const Value& Original, bool ReadOnly, bool Hide, const QStringList& KnownValues, bool FolderHint)
@@ -78,12 +86,14 @@ bool EnvironmentValueEditor::SetValue(const Value& Original, bool ReadOnly, bool
         SameName(Original.name_, L"RUSTUP_HOME") || SameName(Original.name_, L"DOTNET_ROOT")) page_ = Folder;
     else if (Original.type_ == ValueType::ExpandString) page_ = Expanded;
     else page_ = Text;
-    folderStatus_->setVisible(page_ == Folder);
+    folderStatus_->hide();
+    hc::ui::FitValueEditor(pages_, page_ == List || page_ == Tokens);
     pages_->setCurrentIndex(page_); setDraft(QString::fromStdWString(Original.raw_));
     type_->setCurrentIndex(Original.type_ == ValueType::ExpandString ? 1 : 0);
     type_->setEnabled(!readOnly_); pages_->setEnabled(!readOnly_ || page_ == Masked); masked_->editor()->setReadOnly(readOnly_);
     message_->setText(readOnly_ ? tr("이 범위는 읽기 전용입니다. 원본을 따라가서 편집하세요.") : QString());
-    save_->setEnabled(false); emit ModifiedChanged(false); return true;
+    message_->setVisible(readOnly_);
+    hc::ui::EnableValueSave(save_, false); emit ModifiedChanged(false); return true;
 }
 void EnvironmentValueEditor::setDraft(const QString& Raw)
 {
@@ -106,11 +116,57 @@ Value EnvironmentValueEditor::Draft() const
     Result.raw_ = Raw.toStdWString(); Result.type_ = type_->currentIndex() == 1 ? ValueType::ExpandString : ValueType::String; return Result;
 }
 bool EnvironmentValueEditor::IsModified() const { return loaded_ && Draft() != original_; }
+QLineEdit* EnvironmentValueEditor::inputLine() const
+{
+    switch (page_) {
+    case Text: return text_;
+    case Expanded: return expanded_;
+    case Folder: return folder_->lineEdit();
+    case Known: return known_->lineEdit();
+    case Masked: return masked_->editor();
+    default: return nullptr;
+    }
+}
+QJsonObject EnvironmentValueEditor::CaptureInput() const
+{
+    const auto Value = Draft();
+    const auto* Line = inputLine();
+    QJsonArray Choices;
+    if (page_ == Known)
+        for (int I = 0; I < known_->count(); ++I) Choices.append(known_->itemText(I));
+    return {{"choices", Choices}, {"folder", page_ == Folder}, {"name", QString::fromStdWString(original_.name_)}, {"scope", int(original_.scope_)},
+        {"type", int(original_.type_)}, {"before", QString::fromStdWString(original_.raw_)},
+        {"caret", page_ == List ? hc::ui::CapturePathCaret(list_) : QJsonObject{}},
+        {"masked", page_ == Masked}, {"text", QString::fromStdWString(Value.raw_)},
+        {"expand", Value.type_ == ValueType::ExpandString}, {"cursor", Line ? Line->cursorPosition() : 0}};
+}
+bool EnvironmentValueEditor::RestoreInput(const QJsonObject& Input)
+{
+    const auto Where = Scope(Input["scope"].toInt(-1));
+    if ((Where != Scope::System && Where != Scope::User) || !Input["before"].isString() || !Input["text"].isString()) return false;
+    const Value Initial{Input["name"].toString().toStdWString(), Input["before"].toString().toStdWString(), ValueType(Input["type"].toInt()), Where};
+    QStringList Choices;
+    for (const auto& Choice : Input["choices"].toArray()) Choices.append(Choice.toString());
+    if (!SetValue(Initial, false, Input["masked"].toBool(), Choices, Input["folder"].toBool())) return false;
+    {
+        const QScopedValueRollback Guard(loading_, true);
+        setDraft(Input["text"].toString());
+        type_->setCurrentIndex(Input["expand"].toBool() ? 1 : 0);
+        if (page_ == List) hc::ui::RestorePathCaret(list_, Input["caret"].toObject());
+        if (auto* Line = inputLine()) Line->setCursorPosition(std::clamp(Input["cursor"].toInt(), 0, int(Line->text().size())));
+    }
+    changed();
+    return QString::fromStdWString(Draft().raw_) == Input["text"].toString();
+}
+void EnvironmentValueEditor::Rebase(const Value& Current)
+{
+    original_ = Current; changed();
+}
 void EnvironmentValueEditor::changed()
 {
     if (loading_) return;
     const bool Modified = IsModified();
-    save_->setEnabled(loaded_ && Modified && !readOnly_ && !busy_ && !ValidateValue(Draft()));
+    hc::ui::EnableValueSave(save_, loaded_ && Modified && !readOnly_ && !busy_ && !ValidateValue(Draft()));
     if (page_ == Folder && resolver_) { ++folderGeneration_; folderTimer_.start(); }
     emit ModifiedChanged(Modified);
 }
@@ -131,6 +187,7 @@ void EnvironmentValueEditor::resolveFolder()
         if (Generation != folderGeneration_ || page_ != Folder) return;
         const auto State = Result.status == hc::ui::PathResolution::Status::Exists ? tr("폴더 확인")
             : Result.status == hc::ui::PathResolution::Status::Missing ? tr("폴더 없음") : tr("확인하지 못함");
+        folderStatus_->show();
         folderStatus_->setText(State + " · " + Result.expanded + (Result.warning.isEmpty() ? QString() : "\n" + Result.warning));
     });
     Watcher->setFuture(QtConcurrent::run([Resolve, Raw] { return Resolve(Raw); }));
@@ -139,9 +196,9 @@ void EnvironmentValueEditor::Discard()
 {
     if (!loaded_ || busy_) return;
     { QScopedValueRollback Guard(loading_, true); setDraft(QString::fromStdWString(original_.raw_)); type_->setCurrentIndex(original_.type_ == ValueType::ExpandString ? 1 : 0); }
-    message_->clear(); changed();
+    message_->clear(); message_->hide(); changed();
 }
 void EnvironmentValueEditor::AcceptSaved(const Value& Saved) { original_ = Saved; busy_ = false; loaded_ = true; SetBusy(false); changed(); }
 void EnvironmentValueEditor::FocusEditor() { pages_->currentWidget()->setFocus(Qt::ShortcutFocusReason); }
-void EnvironmentValueEditor::ShowError(const QString& Error) { message_->setText(Error); }
+void EnvironmentValueEditor::ShowError(const QString& Error) { message_->setText(Error); message_->setVisible(!Error.isEmpty()); }
 }

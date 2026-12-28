@@ -396,7 +396,7 @@ namespace hc::document
             text_ = new QTextView(this); view_ = text_;
             if (property("hc.compactPreview").toBool()) {
                 text_->setProperty("hc.compactPreview", true);
-                text_->setProperty("documentReadOnlySource", true);
+                text_->setProperty("documentReadOnlySource", !property("hc.documentTab").toBool());
                 // setRulerVisible은 사용자 기본 설정까지 저장하므로 이 인스턴스만 숨긴다.
                 if (auto* Ruler = text_->findChild<QWidget*>("columnRuler")) Ruler->hide();
             }
@@ -613,8 +613,18 @@ namespace hc::document
                 pdf_->setZoomMode(QPDFView::FitWidth);
             }
             if (image_) image_->setFitMode(QImageView::FitToWindow);
-            if (text_) SetReadOnly(true);
-            if (HasPreview()) SetPreviewOnly(true);
+            if (property("hc.documentTab").toBool()) {
+                if (markdown_ && !markdown_->IsHtmlReader()) markdown_->Run("markdown.split");
+                if (rst_) rst_->Run("rst.split");
+                if (text_) {
+                    auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
+                    Backend->Send(SCI_SETEDGEMODE, EDGE_NONE);
+                    Backend->Send(SCI_SETWRAPVISUALFLAGS, SC_WRAPVISUALFLAG_NONE);
+                }
+            } else {
+                if (text_) SetReadOnly(true);
+                if (HasPreview()) SetPreviewOnly(true);
+            }
             for (auto* Bar : findChildren<QToolBar*>()) Bar->hide();
         }
         contribution_.menuActions_=toolbar_->actions();applyTheme();return true;
@@ -1418,7 +1428,7 @@ namespace hc::document
         SetFocus(Native);
         return GetFocus()==Native;
     }
-    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || video_ || (text_ && property("hc.compactPreview").toBool()) || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
+    void DocumentViewPane::SetReadOnly(bool Enabled){Enabled=Enabled || video_ || (text_ && property("hc.compactPreview").toBool() && !property("hc.documentTab").toBool()) || (markdown_ && markdown_->IsHtmlReader());readOnly_=Enabled;if(markdown_)markdown_->SetReadOnly(Enabled);if(rst_)rst_->SetReadOnly(Enabled);if(text_)text_->setReadOnly(Enabled);if(view_&&!text_)view_->setEnabled(!Enabled);}
     void DocumentViewPane::SetClipboardBroker(bool Enabled)
     {
         sqliteBroker_=Enabled;if(sqlite_)sqlite_->SetClipboardBrokered(Enabled);
@@ -1502,6 +1512,11 @@ namespace hc::document
                 Font.setPixelSize(Theme.monoFontPx()); text_->setEditorFont(Font);
             }
             text_->ReloadPreferences();
+            if (property("hc.documentTab").toBool()) {
+                auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend());
+                Backend->Send(SCI_SETEDGEMODE, EDGE_NONE);
+                Backend->Send(SCI_SETWRAPVISUALFLAGS, SC_WRAPVISUALFLAG_NONE);
+            }
         }
     }
     QList<DocumentStatusField> DocumentViewPane::StatusFields() const
@@ -1696,7 +1711,16 @@ namespace hc::document
         }
         if(markdown_)State["markdown"]=markdown_->State();
         if(rst_)State["rst"]=rst_->State();
-        if(text_){State["encoding"]=encoding_;State["bom"]=bom_;State["language"]=text_->currentLanguage();State["readOnly"]=text_->isReadOnly();State["lineCount"]=text_->lineCount();}
+        if (text_) {
+            State["encoding"] = encoding_; State["bom"] = bom_; State["language"] = text_->currentLanguage();
+            State["readOnly"] = text_->isReadOnly(); State["lineCount"] = text_->lineCount();
+            if (auto* Backend = static_cast<ScintillaQtDirectBackend*>(text_->Backend())) {
+                const auto Position = Backend->Send(SCI_GETCURRENTPOS);
+                State["line"] = int(Backend->Send(SCI_LINEFROMPOSITION, Position)) + 1;
+                State["column"] = int(Backend->Send(SCI_GETCOLUMN, Position)) + 1;
+            }
+            State["eol"] = statusEol_;
+        }
         if(pdf_){State["page"]=pdf_->currentPage();State["pageCount"]=pdf_->totalPageCount();State["formsSupported"]=false;State["searchCount"]=pdf_->totalSearchResultCount();State["searching"]=pdf_->IsSearching();}
         if(image_){State["filter"]=image_->DisplayFilter();State["width"]=image_->ContentSize().width();State["height"]=image_->ContentSize().height();State["rendering"]=image_->IsRendering();State["renderError"]=image_->RenderError();}
         if (image_) State["imageFormat"] = image_->imageFormatName();
@@ -1789,6 +1813,11 @@ namespace hc::document
         if(Action.startsWith("rst.")) {
             if(Action=="rst.zoomSet" && Request.contains("value"))return rst_ && rst_->Run(Action,Request["value"])?QJsonObject{{"accepted",true}}:Error("rst-command-unavailable");
             return RunViewCommand(Action)?QJsonObject{{"accepted",true}}:Error("rst-command-unavailable");
+        }
+        // 메뉴 줄에서 받은 검색어는 소스에서 찾는다. 미리보기만 보일 때는 결과를 볼 수 있게 나란히 연다.
+        if (Action == "text.find" && Request["panelSearch"].toBool() && property("hc.documentTab").toBool()) {
+            if (rst_ && !rst_->SourceVisible()) rst_->Run("rst.split");
+            if (markdown_ && !markdown_->SourceVisible()) markdown_->Run("markdown.split");
         }
         if(Action=="text.find"&&rst_&&!rst_->SourceVisible()){rst_->Run("rst.find");return {{"accepted",true}};}
         if(Action.startsWith("markdown."))return RunViewCommand(Action)?QJsonObject{{"accepted",true}}:Error("markdown-command-unavailable");

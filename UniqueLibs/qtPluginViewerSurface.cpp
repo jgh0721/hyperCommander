@@ -104,6 +104,7 @@ QtPluginViewerController::~QtPluginViewerController()
 Result<std::shared_ptr<HostedViewerSession>> QtPluginViewerController::Prepare(QWidget* Anchor, PluginViewerOptions Options)
 {
     if (!Anchor || !service_) return Error{ErrorCategory::InvalidRequest, "viewer-parent-required", {"wlx"}};
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing", {"wlx"}};
     auto Prepared = service_->Prepare(std::move(Options), QString::number(Anchor->winId(), 16),
         qRound(Anchor->width() * Anchor->devicePixelRatioF()), qRound(Anchor->height() * Anchor->devicePixelRatioF()));
     if (Prepared.HasValue()) records_.push_back({Anchor, Prepared.Value()});
@@ -112,6 +113,7 @@ Result<std::shared_ptr<HostedViewerSession>> QtPluginViewerController::Prepare(Q
 Result<std::shared_ptr<HostedViewerSession>> QtPluginViewerController::Open(QWidget* Anchor, PluginViewerOptions Options, std::shared_ptr<IContentSource> Source)
 {
     if (!Anchor || !service_) return Error{ErrorCategory::InvalidRequest, "viewer-parent-required", {"wlx"}};
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing", {"wlx"}};
     auto Opened = service_->Open(std::move(Options), std::move(Source), QString::number(Anchor->winId(), 16),
         qRound(Anchor->width() * Anchor->devicePixelRatioF()), qRound(Anchor->height() * Anchor->devicePixelRatioF()));
     if (Opened.HasValue()) records_.push_back({Anchor, Opened.Value()});
@@ -121,6 +123,7 @@ Result<std::shared_ptr<HostedViewerSession>> QtPluginViewerController::OpenAutom
     std::vector<PluginViewerOptions> Candidates, std::shared_ptr<IContentSource> Source, PluginViewerSelectionPolicy Policy)
 {
     if (!Anchor || !service_) return Error{ErrorCategory::InvalidRequest, "viewer-parent-required", {"wlx"}};
+    if (closing_) return Error{ErrorCategory::Cancelled, "window-closing", {"wlx"}};
     auto Opened = service_->OpenAutomatic(std::move(Candidates), std::move(Source), QString::number(Anchor->winId(), 16),
         qRound(Anchor->width() * Anchor->devicePixelRatioF()), qRound(Anchor->height() * Anchor->devicePixelRatioF()), std::move(Policy));
     if (Opened.HasValue()) records_.push_back({Anchor, Opened.Value()});
@@ -187,7 +190,7 @@ QtPluginViewerController::CachedPreview QtPluginViewerController::TakePreview(co
     // Clear and replacement are serialized on the same worker. Waiting for an empty
     // snapshot prevents a failed close from becoming an implicit discard. A preview that
     // was never entered has nothing to discard: its next document replaces the pending clear.
-    if (previewInteracted_ && (Details.commandSequence_ < previewClearSequence_ || !Details.documentState_["documents"].toArray().isEmpty())) return {};
+    if (previewInteracted_ && (!Details.HasDocumentState(previewClearSequence_) || !Details.documentState_["documents"].toArray().isEmpty())) return {};
     previewOptions_.reset(); previewIdle_.invalidate();
     return std::exchange(previewCache_, {});
 }
@@ -205,7 +208,7 @@ void QtPluginViewerController::collect()
     if (previewCache_.session_) {
         const auto Details = previewCache_.session_->Details();
         const bool Cleared = Details.commandSequence_ >= previewClearSequence_;
-        if (Cleared && !Details.commandError_ && Details.documentState_["documents"].toArray().isEmpty() && !held() && !previewIdle_.isValid()) previewIdle_.start();
+        if (Cleared && (!previewInteracted_ || Details.HasDocumentState(previewClearSequence_)) && !Details.commandError_ && Details.documentState_["documents"].toArray().isEmpty() && !held() && !previewIdle_.isValid()) previewIdle_.start();
         if (Details.idle_ || (Cleared && Details.commandError_) || (previewIdle_.isValid() && previewIdle_.elapsed() >= previewIdleMs_)) {
             Retire(previewCache_.anchor_, previewCache_.session_); previewCache_ = {}; previewOptions_.reset(); previewIdle_.invalidate();
         }
@@ -278,13 +281,26 @@ void QtPluginViewerSurface::Prepare(PluginViewerOptions Options)
 { open({std::move(Options)}, {}, {}, true); }
 void QtPluginViewerSurface::Open(PluginViewerOptions Options, std::shared_ptr<IContentSource> Source)
 { open({std::move(Options)}, std::move(Source), {}); }
+void QtPluginViewerSurface::OpenDocument(PluginViewerOptions Options, std::shared_ptr<IContentSource> Source)
+{
+    // 네이티브 자식 창과 편집 도구는 그대로 사용하고 선택 변경용 캐시는 공유하지 않는다.
+    Options.purpose_ = ViewerPurpose::QuickPreview;
+    Options.compactPreview_ = Options.documentTab_ = true;
+    Options.followSelection_ = false;
+    open({std::move(Options)}, std::move(Source), {}, false, true);
+}
+void QtPluginViewerSurface::ForceStop()
+{
+    if (session_) session_->ForceStop();
+}
 void QtPluginViewerSurface::OpenAutomatic(std::vector<PluginViewerOptions> Candidates, std::shared_ptr<IContentSource> Source, PluginViewerSelectionPolicy Policy)
 { open(std::move(Candidates), std::move(Source), std::move(Policy)); }
 PluginViewerDetails QtPluginViewerSurface::Details() const
 { return session_ ? session_->Details() : PluginViewerDetails{}; }
-void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, std::shared_ptr<IContentSource> Source, std::optional<PluginViewerSelectionPolicy> Policy, bool Preparing)
+void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, std::shared_ptr<IContentSource> Source, std::optional<PluginViewerSelectionPolicy> Policy, bool Preparing, bool Document)
 {
     Close();
+    documentTab_ = Document;
     preparing_ = Preparing;
     const auto& Theme = fm::style::ThemeManager::instance();
     for (auto& Candidate : Candidates)
@@ -296,13 +312,16 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
     beginPreparation(Source ? QString::fromStdString(Source->Describe().name_) : QString{});
     previewOptions_.reset();
     if (preview_ && !Candidates.empty() && Candidates.front().approval_.reviewed_.id_ == "builtin.hyperviewer") previewOptions_ = Candidates.front();
-    if (previewOptions_) previewFiles_ = PreviewFiles(*previewOptions_);
-    auto Cached = previewOptions_ ? controller_->TakePreview(*previewOptions_) : QtPluginViewerController::CachedPreview{};
+    if (previewOptions_ && !documentTab_) previewFiles_ = PreviewFiles(*previewOptions_);
+    auto Cached = !documentTab_ && previewOptions_ ? controller_->TakePreview(*previewOptions_) : QtPluginViewerController::CachedPreview{};
     auto* Anchor = Cached.anchor_ ? static_cast<WlxAnchor*>(Cached.anchor_.data()) : new WlxAnchor(this);
     if (Cached.anchor_) Anchor->setParent(this);
     anchor_ = Anchor; anchor_->setObjectName("hc.wlx.native-parent");
     Anchor->interactionRequested_ = [this](quintptr Child) {
-        if (session_ && session_->Details().child_ == QString::number(Child, 16)) interacted_ = true;
+        if (session_ && session_->Details().child_ == QString::number(Child, 16)) {
+            interacted_ = true;
+            if (documentTab_) QMetaObject::invokeMethod(this, [this] { emit DocumentActivated(); }, Qt::QueuedConnection);
+        }
     };
     Anchor->pressed_ = [this](QPoint Screen, bool Right) { return pressThrough(Screen, Right); };
     Anchor->returnRequested_ = [this](quintptr Child) {
@@ -329,7 +348,7 @@ void QtPluginViewerSurface::open(std::vector<PluginViewerOptions> Candidates, st
     static_cast<QStackedLayout*>(layout())->setCurrentWidget(preparation_);layout()->activate();
     if (Cached.session_) {
         session_ = std::move(Cached.session_); ready_ = true; observe();
-        if (OpenPrepared({{Source, previewOptions_->writer_}})) { SetReturnKey(returnKey_); return; }
+        if (OpenPrepared({{Source, previewOptions_->writer_, previewOptions_->video_, previewOptions_->sessionId_}})) { SetReturnKey(returnKey_); return; }
         Close(); open(std::move(Candidates), std::move(Source), std::move(Policy)); return;
     }
     auto Opened = Preparing ? controller_->Prepare(anchor_, std::move(Candidates.front()))
@@ -354,7 +373,7 @@ void QtPluginViewerSurface::observe()
 }
 void QtPluginViewerSurface::Close()
 {
-    const bool Cache = preview_ && previewOptions_ && session_ && (ready_ || session_->CanReplace()) && previewFiles_ == PreviewFiles(*previewOptions_);
+    const bool Cache = !documentTab_ && preview_ && previewOptions_ && session_ && (ready_ || session_->CanReplace()) && previewFiles_ == PreviewFiles(*previewOptions_);
     const bool Interacted = interacted_;
     // Ends a running notification before this surface lets go of the session.
     if (session_) session_->SetObserver({}); notified_.reset();
@@ -394,7 +413,7 @@ bool QtPluginViewerSurface::ReusePreview(const PluginViewerOptions& Options, std
         || Previous.approval_.granted_ != Options.approval_.granted_ || Previous.applicationRule_ != Options.applicationRule_
         || Previous.detectionOverride_ != Options.detectionOverride_ || Previous.flags_ != Options.flags_
         || Previous.compactPreview_ != Options.compactPreview_) return false;
-    if (!OpenPrepared({{std::move(Source), Options.writer_}})) return false;
+    if (!OpenPrepared({{std::move(Source), Options.writer_, Options.video_, Options.sessionId_}})) return false;
     previewOptions_ = Options; previewOptions_->purpose_ = ViewerPurpose::QuickPreview; return true;
 }
 bool QtPluginViewerSurface::OpenPrepared(std::vector<HostedViewerSession::DocumentInput> Inputs)
@@ -516,7 +535,7 @@ void QtPluginViewerSurface::poll()
     }
     if (Details.documentChannel_) {
         // A recycled viewer still reports the old close until the replacing open completes.
-        if (Details.commandSequence_ >= preparedSequence_ && Details.documentState_["closeRequested"].toBool()) {
+        if (Details.HasDocumentState(preparedSequence_) && Details.documentState_["closeRequested"].toBool()) {
             timer_->stop();
             emit CloseRequested();
             return;
@@ -550,7 +569,7 @@ void QtPluginViewerSurface::poll()
         }
     }
     const bool Extracting = Details.frontSequence_ && Details.frontSequence_ == preparedSequence_ && !Details.frontImage_.isEmpty();
-    if (!ready_ && Details.documentChannel_ && (Details.commandSequence_ >= preparedSequence_ || Extracting)
+    if (!ready_ && Details.documentChannel_ && (Details.HasDocumentState(preparedSequence_) || Extracting)
         && preparationImage_->isHidden()) {
         const auto Image = Extracting ? hc::document::DecodeLoadingImageFrame(Details.frontImage_, hc::document::FrontImageExtent)
             : hc::document::DecodeLoadingImageFrame(Details.documentState_["loadingImage"].toObject());
@@ -560,7 +579,7 @@ void QtPluginViewerSurface::poll()
             hc::document::ImageTraceSpan FirstImage("viewer.first-image-preview");
         }
     }
-    if (!ready_ && Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_ && !Details.child_.isEmpty()) {
+    if (!ready_ && Details.documentChannel_ && Details.HasDocumentState(preparedSequence_) && !Details.child_.isEmpty()) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {
             if (!Item.toObject()["textPresentationReady"].toBool()) continue;
             if (std::exchange(preparedShown_, true)) break;
@@ -569,12 +588,16 @@ void QtPluginViewerSurface::poll()
             break;
         }
     }
-    bool ContentReady=Details.viewer_.status_==ViewerStatus::Ready && Details.commandSequence_ >= preparedSequence_;
-    if (preparedSequence_ && Details.commandSequence_ >= preparedSequence_ && Details.commandError_) {
+    bool ContentReady = Details.viewer_.status_ == ViewerStatus::Ready
+        && (Details.documentChannel_ ? Details.HasDocumentState(preparedSequence_) : Details.commandSequence_ >= preparedSequence_);
+    // 문서를 연 뒤에 거절된 명령(고친 문서 닫기 등)은 여는 데 실패한 것이 아니다. 고치던 화면을 그대로 둔다.
+    // 화면이 준비되기 전에도 문서가 열려 있으면 마찬가지다.
+    const bool Unopened = Details.commandSequence_ == preparedSequence_ || Details.documentState_["documents"].toArray().isEmpty();
+    if (!ready_ && preparedSequence_ && Details.commandSequence_ >= preparedSequence_ && Details.commandError_ && Unopened) {
         preparedSequence_ = 0; timer_->stop(); progress_->hide(); preparationDetail_->clear(); status_->setText(tr("문서를 열 수 없습니다.")); showPreparation();
         emit Failed(QString::fromStdString(Details.commandError_->code_)); return;
     }
-    if (Details.documentChannel_ && Details.commandSequence_ >= preparedSequence_) {
+    if (Details.documentChannel_ && Details.HasDocumentState(preparedSequence_)) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {
             const auto Record = Item.toObject();
             const auto Failure = Record["error"].toString();
@@ -607,7 +630,8 @@ void QtPluginViewerSurface::poll()
             const bool EpubSource=Record["view"].toObject()["viewId"]=="epub" && Record["sourceReady"].toBool()
                 && !Record["canSave"].toBool() && !Record["canSaveAs"].toBool();
             // Retired-tab recovery cleanup must not hide an already attached text document.
-            ContentReady &= !Record["sourceToken"].toString().isEmpty() && (EpubSource || Record["imagePresentationReady"].toBool() ||
+            const bool Detached = !Record["sessionId"].toString().isEmpty() && !Record["originalComparison"].toString().isEmpty();
+            ContentReady &= (Detached || !Record["sourceToken"].toString().isEmpty()) && (EpubSource || Record["imagePresentationReady"].toBool() ||
                 ((Record["view"].toObject()["viewId"] == "text" || Details.documentState_["idle"].toBool())
                     && !Record["loading"].toBool() && Record["lifecycle"].toString()=="ready"));
         }
@@ -669,10 +693,11 @@ bool QtPluginViewerSurface::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == anchor_)
     {
-        if (Event->type() == QEvent::Resize || Event->type() == QEvent::DevicePixelRatioChange) resizeNative();
+        if (Event->type() == QEvent::Resize || Event->type() == QEvent::DevicePixelRatioChange
+            || (documentTab_ && Event->type() == QEvent::Show)) resizeNative();
         // 명시적으로 들어가기 전까지 네이티브 자식은 비활성이다. 이때 부모에 도착한
         // 휠과 쪽 키만 전달한다. 연속 입력은 뷰어의 최신 쪽을 기준으로 이동한다.
-        if (session_ && ready_ && previewOptions_ && previewOptions_->compactPreview_
+        if (session_ && ready_ && !documentTab_ && previewOptions_ && previewOptions_->compactPreview_
             && (Event->type() == QEvent::Wheel || Event->type() == QEvent::KeyPress)) {
             const auto Kind = lastView_["viewId"].toString();
             int Delta = 0;

@@ -66,7 +66,7 @@ namespace hc::document::recovery
         QString preview_;        // bounded UTF-8 excerpt decoded while the snapshot is available
         QString applyBlocker_;   // archive copies: why HyperEditor cannot write it back itself (empty: it can)
     };
-    std::vector< Item > ListItems( const QString& Root, const Policy& Settings, const QDateTime& Now );
+    std::vector< Item > ListItems( const QString& Root, const Policy& Settings, const QDateTime& Now, const QString& Profile = {} );
     /// Removes one listed copy and its entry in a session that would reopen it. Returns an error code.
     QString RemoveCopy( const QString& Root, const Item& Entry );
 

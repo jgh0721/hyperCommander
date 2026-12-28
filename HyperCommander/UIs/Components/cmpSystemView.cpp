@@ -573,7 +573,7 @@ void CSystemView::ApplyColorScheme( const TyColorScheme& )
 void CSystemView::EnsureKeyboardFocusOnView() const
 {
     grid_->viewport()->setFocus( Qt::OtherFocusReason );
-    if( view_->focusedRowIndex() < 0 && view_->getRowCount() > 0 )
+    if( missingSelection_.isEmpty() && pendingRows_.isEmpty() && view_->focusedRowIndex() < 0 && view_->getRowCount() > 0 )
         view_->setFocusedRowIndex( 0 );
 }
 
@@ -690,11 +690,12 @@ void CSystemView::sample()
                                processes_->Apply( Value );
                                if( !expandedOnce_ && processes_->ProcessCount() > 0 )
                                {
-                                   view_->expandAll();
+                                   if( pendingRows_.isEmpty() ) view_->expandAll();
                                    expandedOnce_ = true;
                                    if( view_->focusedRowIndex() < 0 && view_->getRowCount() > 0 )
                                        view_->setFocusedRowIndex( 0 );
                                }
+                               restoreRows();
                                updateBar();
                                emit sigSummaryChanged();
                            } );
@@ -703,6 +704,12 @@ void CSystemView::sample()
 
 void CSystemView::updateNotice()
 {
+    if( !missingSelection_.isEmpty() )
+    {
+        noticeRow_->show();
+        notice_->setText( missingSelection_ );
+        return;
+    }
     noticeRow_->setVisible( !hc::permissions::Elevated() );
     auto Text = hc::sys::AdminStatus();
     if( !hc::sys::AdminSessionConnected() )
@@ -977,6 +984,7 @@ void CSystemView::startMonitor()
             Self->queueRefresh( [Self, List = std::move( List )]() mutable {
                 if( !Self->includeDrivers_ ) std::erase_if( List, []( const auto& Item ) { return Item.driver; } );
                 Self->services_->Apply( std::move( List ) );
+                Self->restoreRows();
             } );
         }, Qt::QueuedConnection );
     } );
@@ -1057,7 +1065,7 @@ ProcessRef CSystemView::refOf( const hc::sys::ProcessNode& Node ) const
 
 std::optional<ProcessRef> CSystemView::CurrentProcess() const
 {
-    if( !processes_ )
+    if( !processes_ || !missingSelection_.isEmpty() || !pendingRows_.isEmpty() || restoringRows_ )
         return {};
     const auto* Node = processes_->Node( focusedSource() );
     if( !Node || Node->pseudo )
@@ -1068,7 +1076,7 @@ std::optional<ProcessRef> CSystemView::CurrentProcess() const
 QVector<ProcessRef> CSystemView::SelectedProcesses() const
 {
     QVector<ProcessRef> Result;
-    if( !processes_ )
+    if( !processes_ || !missingSelection_.isEmpty() || !pendingRows_.isEmpty() || restoringRows_ )
         return Result;
     auto* Selection = view_->selection();
     for( const auto& Index : Selection ? Selection->selectedRowIndexes() : QModelIndexList{} )
@@ -1090,7 +1098,7 @@ QVector<ProcessRef> CSystemView::TreeOf( const hc::system::ProcessKey& Root ) co
 
 QString CSystemView::CurrentService() const
 {
-    if( !services_ )
+    if( !services_ || !missingSelection_.isEmpty() || !pendingRows_.isEmpty() || restoringRows_ )
         return {};
     return focusedSource().data( ServiceListModel::NameRole ).toString();
 }
@@ -1098,7 +1106,7 @@ QString CSystemView::CurrentService() const
 QStringList CSystemView::SelectedServices() const
 {
     QStringList Result;
-    if( !services_ )
+    if( !services_ || !missingSelection_.isEmpty() || !pendingRows_.isEmpty() || restoringRows_ )
         return Result;
     auto* Selection = view_->selection();
     for( const auto& Index : Selection ? Selection->selectedRowIndexes() : QModelIndexList{} )
@@ -1131,6 +1139,7 @@ void CSystemView::SelectProcessKey( const hc::system::ProcessKey& Key )
     const auto Row = view_->getRow( Proxy );
     if( Row.isValid() )
     {
+        resumeSelection();
         view_->setFocusedRowIndex( Row.rowIndex() );
         view_->scrollToIndex( Proxy, false );
     }
@@ -1144,6 +1153,7 @@ void CSystemView::SelectService( const QString& Name )
     const auto Row = view_->getRow( Proxy );
     if( Row.isValid() )
     {
+        resumeSelection();
         view_->setFocusedRowIndex( Row.rowIndex() );
         view_->scrollToIndex( Proxy, false );
     }
@@ -1263,10 +1273,14 @@ QJsonObject CSystemView::CaptureState() const
         State["drivers"] = includeDrivers_;
         State["stateFilter"] = stateFilter_ ? stateFilter_->currentIndex() : 0;
     }
+    State["search"] = Search();
+    if( !pendingRows_.isEmpty() ) State["rows"] = pendingRows_;
+    if( !view_ || !view_->getColumnCount() || !view_->modelController() ) return State;
     QJsonArray Columns;
     for( int Index = 0; Index < view_->getColumnCount(); ++Index )
     {
         auto* Column = static_cast<Qtitan::GridTableColumn*>( view_->getColumn( Index ) );
+        if( !Column || !Column->dataBinding() ) continue;
         // 글자 열은 패널 너비에 맞춘 값이 아니라 비율의 기준(선호 너비)을 남긴다. 좁을 때 저장해도 비율을 잃지 않는다.
         const int Model = Column->dataBinding()->column();
         // 숫자 열은 사용자가 바꾼 너비만 남긴다. 나머지는 자리에 맞춰 다시 정한다.
@@ -1274,6 +1288,22 @@ QJsonObject CSystemView::CaptureState() const
                                      { "order", Column->visualIndex() }, { "sort", int( Column->sortOrder() ) } } );
     }
     State["columns"] = Columns;
+    if( pendingRows_.isEmpty() && missingSelection_.isEmpty() && view_->getRowCount() )
+    {
+        QJsonArray Expanded, Selected;
+        if( processes_ && !Flat() )
+            for( int I = 0; I < view_->getRowCount(); ++I )
+            {
+                const auto Row = view_->getRow( I );
+                if( Row.isValid() && view_->modelController()->isRowExpanded( Row ) )
+                    Expanded.append( rowIdentity( Row.modelIndex( 0 ) ) );
+            }
+        if( auto* Selection = view_->selection() )
+            for( const auto& Index : Selection->selectedRowIndexes() ) Selected.append( rowIdentity( Index ) );
+        const auto Row = view_->focusedRow();
+        State["rows"] = QJsonObject{{"cursor", Row.isValid() ? rowIdentity( Row.modelIndex( 0 ) ) : QJsonObject{}},
+                                    {"selected", Selected}, {"open", Expanded}, {"scroll", view_->verticalScrollBar()->value()}};
+    }
     return State;
 }
 
@@ -1326,6 +1356,105 @@ void CSystemView::RestoreState( const QJsonObject& State )
         autoFlat_ = State["autoFlat"].toBool() && processes_->Flat();
         updateAutoFlatTag();
     }
+    SetSearch( State["search"].toString() );
+    resumeSelection();
+    pendingRows_ = State["rows"].toObject();
+    restoreRows();
+}
+
+QJsonObject CSystemView::rowIdentity( const QModelIndex& Index ) const
+{
+    const auto Source = sourceIndex( Index );
+    if( services_ ) return {{"service", Source.data( ServiceListModel::NameRole ).toString()}};
+    const auto* Node = processes_->Node( Source );
+    if( !Node || Node->pseudo ) return {};
+    return {{"pid", qint64( Node->key.pid )}, {"created", QString::number( Node->key.createTime )}, {"name", Node->name}};
+}
+
+QModelIndex CSystemView::rowFor( const QJsonObject& Identity ) const
+{
+    if( services_ )
+    {
+        const int I = services_->IndexOfName( Identity["service"].toString() );
+        return I < 0 ? QModelIndex{} : serviceProxy_->mapFromSource( services_->index( I, 0 ) );
+    }
+    const auto Pid = Identity["pid"].toInteger( -1 );
+    const auto Created = Identity["created"].toString().toULongLong();
+    if( Pid < 0 || Pid > UINT32_MAX || !Created ) return {};
+    const hc::system::ProcessKey Key{quint32( Pid ), Created};
+    const auto* Node = processes_->Find( Key );
+    if( !Node || Node->exiting || Node->key != Key ) return {};
+    return processProxy_->mapFromSource( processes_->IndexOf( Key ) );
+}
+
+void CSystemView::restoreRows()
+{
+    if( pendingRows_.isEmpty() || restoringRows_ || ( processes_ ? !processes_->ProcessCount() : !services_->rowCount() ) ) return;
+    restoringRows_ = true;
+    const auto Rows = std::exchange( pendingRows_, QJsonObject{} );
+    if( processes_ && !Flat() )
+    {
+        // Qtitan의 collapseAll은 그룹에만 작용하므로 실제 트리 행을 아래에서부터 접는다.
+        for( int I = view_->getRowCount() - 1; I >= 0; --I )
+        {
+            const auto Row = view_->getRow( I );
+            if( Row.isValid() && view_->modelController()->isRowExpanded( Row ) ) view_->collapseRow( Row );
+        }
+        for( const auto& Entry : Rows["open"].toArray() )
+            if( const auto Index = rowFor( Entry.toObject() ); Index.isValid() ) view_->expand( Index );
+    }
+    const auto Cursor = Rows["cursor"].toObject();
+    const auto Index = rowFor( Cursor );
+    view_->deselectAll();
+    if( !Cursor.isEmpty() && !Index.isValid() )
+    {
+        // 그리드가 새 표본의 첫 행으로 커서를 옮겨도 명령의 대상으로 돌려주지 않는다.
+        view_->options().setKeepFocusedRow( false );
+        view_->setFocusedRowIndex( -1 );
+        missingSelection_ = processes_ ? tr( "보던 %1 (PID %2)는 끝났습니다" ).arg( Cursor["name"].toString() ).arg( Cursor["pid"].toInteger() )
+                                       + "\n" + tr( "엉뚱한 프로세스를 끝내지 않도록, 이름이 같아도 다른 것을 대신 고르지 않습니다." )
+                                      : tr( "보던 서비스(%1)를 찾을 수 없습니다." ).arg( Cursor["service"].toString() );
+        if( processes_ )
+        {
+            const hc::system::ProcessKey Key{quint32( Cursor["pid"].toInteger() ), Cursor["created"].toString().toULongLong()};
+            if( const auto* Node = processes_->Find( Key ); Node && !Node->exiting && Node->key == Key && Key.createTime )
+                missingSelection_ = tr( "보던 %1 (PID %2)는 현재 거르기 조건에 맞지 않습니다." ).arg( Node->name ).arg( Key.pid );
+        }
+        else if( services_->IndexOfName( Cursor["service"].toString() ) >= 0 )
+            missingSelection_ = tr( "보던 서비스(%1)는 현재 거르기 조건에 맞지 않습니다." ).arg( Cursor["service"].toString() );
+        updateNotice();
+    }
+    else
+    {
+        if( Index.isValid() )
+        {
+            QModelIndexList Ancestors;
+            for( auto Parent = Index.parent(); Parent.isValid(); Parent = Parent.parent() ) Ancestors.prepend( Parent );
+            for( const auto& Parent : Ancestors ) view_->expand( Parent );
+            const auto Row = view_->getRow( Index );
+            if( Row.isValid() ) view_->setFocusedRowIndex( Row.rowIndex() );
+        }
+        view_->deselectAll();
+        for( const auto& Entry : Rows["selected"].toArray() )
+        {
+            const auto Selected = rowFor( Entry.toObject() );
+            if( !Selected.isValid() ) continue;
+            const auto Row = view_->getRow( Selected );
+            if( Row.isValid() ) view_->selectRow( Row.rowIndex() );
+        }
+    }
+    view_->verticalScrollBar()->setValue( Rows["scroll"].toInt() );
+    restoringRows_ = false;
+    emit sigCursorChanged();
+}
+
+void CSystemView::resumeSelection()
+{
+    pendingRows_ = {};
+    if( missingSelection_.isEmpty() ) return;
+    view_->options().setKeepFocusedRow( true );
+    missingSelection_.clear();
+    updateNotice();
 }
 
 QString CSystemView::PathText() const
@@ -1463,6 +1592,15 @@ bool CSystemView::eventFilter( QObject* Watched, QEvent* Event )
 {
     if( Event->type() == QEvent::KeyPress || Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::Wheel )
         lastInput_.start();
+    if( Watched == grid_->viewport() && Event->type() == QEvent::MouseButtonPress
+        && grid_->hitInfo( static_cast<QMouseEvent*>( Event )->position().toPoint() ).info() == Qtitan::GridHitInfo::Cell )
+        resumeSelection();
+    if( Event->type() == QEvent::KeyPress )
+    {
+        const int Key = static_cast<QKeyEvent*>( Event )->key();
+        if( Key == Qt::Key_Up || Key == Qt::Key_Down || Key == Qt::Key_Home || Key == Qt::Key_End || Key == Qt::Key_PageUp || Key == Qt::Key_PageDown )
+            resumeSelection();
+    }
     if( Watched == grid_->viewport() && Event->type() == QEvent::Resize )
         fitTimer_.start();
     // Ctrl+클릭은 커서를 옮기며 그 행의 표시를 바꾼다(파일 목록과 같다).
@@ -1835,4 +1973,16 @@ void CSystemDetailView::showService( const QString& Name )
     for( const auto& Dependent : dependents_ )
         new QTreeWidgetItem( Users, { QString::fromStdWString( Dependent.name ) + " — " + QString::fromStdWString( Dependent.displayName ), hc::sys::ServiceStateText( Dependent.state ) } );
     dependencies_->expandAll();
+}
+
+QJsonObject CSystemDetailView::CaptureView() const
+{
+    return {{"kind", source_ ? CSystemView::KindKey( source_->ViewKind() ) : QString{}}, {"tab", tabs_->currentIndex()}};
+}
+
+void CSystemDetailView::RestoreView( const QJsonObject& State )
+{
+    const int Tab = State["tab"].toInt();
+    if( source_ && State["kind"].toString() == CSystemView::KindKey( source_->ViewKind() )
+        && Tab >= 0 && Tab < tabs_->count() && tabs_->isTabVisible( Tab ) ) tabs_->setCurrentIndex( Tab );
 }

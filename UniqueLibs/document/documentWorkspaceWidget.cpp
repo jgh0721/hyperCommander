@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentWorkspaceWidget.hpp"
+#include "documentPanelBar.hpp"
 #include "videoDocument.hpp"
 #include "remoteDocument.hpp"
 #include "remoteSaveIssues.hpp"
@@ -35,6 +36,7 @@
 #include "UniqueLibs/document/sqlite/sqliteKeyStore.hpp"
 #include "epubRestoreConflictDialog.hpp"
 #include "documentRecoveryMaintenance.hpp"
+#include "viewerRecovery.hpp"
 #include "recoveryManagerDialog.hpp"
 #include "recoveryTextFiles.hpp"
 #include "text/TextDocumentLoader.h"
@@ -44,6 +46,7 @@
 #include <QMimeData>
 #include <QCursor>
 #include <QDeadlineTimer>
+#include <QThread>
 #include <QElapsedTimer>
 #include <QLocale>
 #include <QPainter>
@@ -428,6 +431,7 @@ namespace hc::document
         QList<DocumentToolPanelItem> toolPanels_;
         QString id_ = QUuid::createUuid().toString(QUuid::Id128), path_, error_;
         QString sourceToken_, pendingToken_, recoveredName_, temporarySource_, displayName_;
+        viewerRecovery::Session viewer_;
         // "새 문서 N" / "새 이미지 N" while the document has no file of its own; 0 otherwise.
         int untitledNumber_ = 0;
         bool untitledImage_ = false;
@@ -477,6 +481,7 @@ namespace hc::document
 
         std::shared_ptr<std::stop_source> cancellation_ = std::make_shared<std::stop_source>();
         bool loading_ = true, saving_ = false, hostSlot_ = false, broker_ = false;
+        bool editorAfterSave_ = false;
         bool navigating_ = false, closeRequested_ = false, choosingSavePath_ = false;
         bool archivePending_ = false, archiveUpdating_ = false, archiveDiscard_ = false;
         QString archiveDraft_;
@@ -534,7 +539,7 @@ namespace hc::document
         InitializePortedViewResources();
         setWindowIcon(QIcon(Hosted ? ":/icons/app/hyperviewer.svg" : ":/icons/app/hypereditor.svg"));
         recovery_ = std::make_shared<DocumentRecoveryStore>(recoveryRoot_);
-        // A hosted viewer publishes no session, but its lock still marks the snapshots it writes as in use
+        // A legacy hosted viewer publishes no session, but its lock still marks the snapshots it writes as in use
         // for the recovery list and the retention clean-up of other processes sharing the folder.
         if (QDir().mkpath(recoveryRoot_ + "/sessions")) {
             hotExitLock_ = std::make_shared<QLockFile>(recovery_->SessionLockPath(workspaceId_));
@@ -565,7 +570,12 @@ namespace hc::document
         PlaceStatus(); connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, StatusRow, PlaceStatus);
         StatusLayout->addWidget(statusSlot_, 1);
         statusBar_ = new DocumentStatusBar(statusSlot_); SlotLayout->addWidget(statusBar_);
-        statusBar_->activated_ = [this](const QString& Id) { if(auto Tab=active())Tab->pane_->RunStatusCommand(Id); };
+        statusBar_->activated_ = [this](const QString& Id) {
+            if (auto Tab = active()) {
+                if (Id == "compareSessionOriginal") compareSessionOriginal(Tab);
+                else Tab->pane_->RunStatusCommand(Id);
+            }
+        };
         statusBar_->pickerRequested_ = [this](const QString& Id, QWidget* Anchor) { if(auto Tab=active();Tab&&!Tab->loading_)Tab->pane_->OpenStatusPicker(Id,Anchor); };
         statusBar_->returnFocus_ = [this] { if(auto Tab=active())Tab->pane_->Focus(); };
         progressOverlay_ = new DocumentProgressOverlay(statusBar_); progressOverlay_->setObjectName("documentProgress");
@@ -1243,6 +1253,7 @@ namespace hc::document
     }
     DocumentWorkspaceWidget::~DocumentWorkspaceWidget()
     {
+        if (panelBar_ && qApp) qApp->removeNativeEventFilter(this);
         // 사라지는 창이 다른 창의 라우팅(열린 워크스페이스 고르기)에 잡히지 않게 먼저 푼다.
         workspace::Registry::Instance().Unbind(this);
         windowSize_->Save();
@@ -2033,7 +2044,7 @@ namespace hc::document
         if (Value.input_.recoveryOrigin_) {
             const auto Origin = QString::fromStdString(Value.input_.recoveryOrigin_->localPath_);
             if (!Origin.isEmpty() && QFileInfo(Origin).isAbsolute()) {
-                if (QFileInfo(QFileInfo(Origin).absolutePath()).isDir()) Folder = QFileInfo(Origin).absolutePath();
+                if (!Value.viewer_.detached_ && QFileInfo(QFileInfo(Origin).absolutePath()).isDir()) Folder = QFileInfo(Origin).absolutePath();
                 if (Name.isEmpty()) Name = QFileInfo(Origin).fileName();
             }
         }
@@ -2142,12 +2153,29 @@ namespace hc::document
         Watcher->setFuture(QtConcurrent::run([Current, Baseline] { return Current.EqualSerialized(Baseline); }));
     }
     QJsonObject DocumentWorkspaceWidget::open(const QString& Path, bool HostSlot, const QString& SourceToken, bool Broker,
-        const QString& RecoveryPath, const QString& DisplayName, QJsonObject ReadPrefix, UntitledKind Untitled)
+        const QString& RecoveryPath, const QString& DisplayName, QJsonObject ReadPrefix, UntitledKind Untitled,
+        bool LocalOriginal, const QString& SessionId)
     {
         if (hotExitClosing_) return Error("document-hotexit-closing");
         const bool Remote = RemotePath(Path);
         if ((!Remote && !QFileInfo(Path).isAbsolute()) || Path.contains(QChar::Null)) return Error("document-open-path");
+        viewerRecovery::Session Viewer;
+        const bool Network = ReadPrefix.take("networkOriginal").toBool() || QDir::fromNativeSeparators(Path).startsWith("//");
+        const bool CopyOnly = ReadPrefix.take("networkCopyOnly").toBool();
+        if (CopyOnly && (SessionId.isEmpty() || !Network)) return Error("document-session-unavailable");
+        if (viewerSessions_ && LocalOriginal && !Remote && RecoveryPath.isEmpty() && hotExitEnabled()) {
+            if (Network) Viewer.networkPath_ = Path;
+            Viewer.copyOnly_ = CopyOnly;
+            Viewer.id_ = SessionId.isEmpty() ? QUuid::createUuid().toString(QUuid::Id128) : SessionId;
+            Viewer.lock_ = viewerRecovery::Acquire(*recovery_, Viewer.id_);
+            if (!Viewer.lock_) Viewer.id_.clear();
+        }
+        if (!SessionId.isEmpty() && !Viewer.lock_) return Error("document-session-unavailable");
         for (const auto& Tab : documents_) if (Tab->hostSlot_ && HostSlot) {
+            if (Tab->archivePending_ || Tab->archiveUpdating_) return Error("document-close-dirty");
+            // SDK용 교체 대기열에는 복원할 세션의 잠금과 소유권이 없다.
+            if (!SessionId.isEmpty() && (!Tab->CloseError().isEmpty() || Tab->loading_ || Tab->navigating_
+                || Tab->pane_->IsBusy() || Tab->pane_->IsProcessDocument())) return Error("document-session-busy");
             if(Tab->pane_->IsProcessDocument()&&!Tab->pane_->RequestClose()) {
                 pendingHostOpen_={{"path",Path},{"sourceToken",SourceToken},{"broker",Broker},{"displayName",DisplayName},{"readPrefix",ReadPrefix}};
                 return {{"replacing",true},{"documentId",Tab->id_}};
@@ -2168,13 +2196,19 @@ namespace hc::document
             }
             retire(Tab, true); break;
         }
-        for (const auto& Tab : documents_) if (!HostSlot && (Remote ? Tab->path_ == Path :
+        for (const auto& Tab : documents_) if (!HostSlot && (Remote || Network || !Tab->viewer_.networkPath_.isEmpty()
+            ? QDir::fromNativeSeparators(Tab->path_) == QDir::fromNativeSeparators(Path) :
             !RemotePath(Tab->path_) && !QFileInfo(Path).canonicalFilePath().isEmpty() &&
             QFileInfo(Tab->path_).canonicalFilePath() == QFileInfo(Path).canonicalFilePath()) && Tab->broker_ == Broker && Tab->sourceToken_ == SourceToken) {
-            activate(Tab); return {{"documentId", Tab->id_}, {"duplicate", true}};
+            if (!SessionId.isEmpty()) return Error("document-session-duplicate");
+            activate(Tab);
+            QJsonObject Reply{{"documentId", Tab->id_}, {"duplicate", true}};
+            if (Tab->viewer_.lock_) Reply["sessionId"] = Tab->viewer_.id_;
+            return Reply;
         }
         if ((!hosted_ && documents_.size() >= 16) || (!tabbed_ && !documents_.empty())) return Error("document-workspace-limit");
         auto Tab = std::make_shared<DocumentWorkspaceWidget::Tab>(); Tab->path_ = Path; Tab->readPrefix_ = std::move(ReadPrefix);
+        Tab->viewer_ = std::move(Viewer);
         Tab->videoHandoff_ = Tab->readPrefix_.take("video").toObject();
         Tab->temporaryVideo_ = Tab->readPrefix_.take("temporary").toBool();
         Tab->session_->SetUnlimitedBytes(hosted_);
@@ -2214,6 +2248,7 @@ namespace hc::document
             Pane->setFont(Body);
         }
         if (property("hc.compactPreview").toBool()) Pane->setProperty("hc.compactPreview", true);
+        if (panelBar_) Pane->setProperty("hc.documentTab", true);
         Pane->setProperty("hc.previewPath", Path);
         connect(Pane, &DocumentViewPane::ToolPanelRequested, this, [this, Tab](const QString& Kind) {
             if (Tab->closed_ || active() != Tab || !toolAvailable(Kind)) return;
@@ -2347,7 +2382,12 @@ namespace hc::document
         documents_.push_back(Tab); workspace_.Add(Tab->session_);
         Dock->setWidget(Pane, DockWidget::InsertMode::ForceNoScrollArea);
         docks_->addDockWidgetToCentral(Dock);
-        activate(Tab); load(Tab, false, RecoveryPath); return {{"documentId", Tab->id_}, {"loading", true}};
+        activate(Tab);
+        if (SessionId.isEmpty()) load(Tab, false, RecoveryPath);
+        else restoreViewerSession(Tab);
+        QJsonObject Reply{{"documentId", Tab->id_}, {"loading", true}};
+        if (Tab->viewer_.lock_) Reply["sessionId"] = Tab->viewer_.id_;
+        return Reply;
     }
     void DocumentWorkspaceWidget::navigateImage(const std::shared_ptr<Tab>& Tab, ImageNavigation Target)
     {
@@ -2453,6 +2493,29 @@ namespace hc::document
         }));
         update();
     }
+    // Windows의 공유 경로 열기는 취소 요청 뒤에도 오래 걸릴 수 있다. 읽기 작업은 창이나 사본을 참조하지 않는다.
+    static storage::Result<TextInput> readNetworkOriginal(const QString& Path, const QString& Encoding,
+        LargeTextOptions Large, std::stop_token Stop)
+    {
+        std::stop_source Cancel;
+        const auto End = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        auto Read = QtConcurrent::run([Path, Encoding, Large, End, Token = Cancel.get_token()] {
+            storage::OperationContext Context;
+            Context.stopToken_ = Token;
+            Context.deadline_ = End;
+            if (auto Failure = Context.Check({"document"})) return storage::Result<TextInput>{*Failure};
+            return ReadDocumentFile(Path, Context, true, {}, {}, {}, {}, false, Encoding, Large);
+        });
+        while (!Read.isFinished()) {
+            if (Stop.stop_requested() || std::chrono::steady_clock::now() >= End) {
+                Cancel.request_stop();
+                return viewerRecovery::Failure("document-network-original-unavailable");
+            }
+            QThread::msleep(10);
+        }
+        return Read.takeResult();
+    }
+
     void DocumentWorkspaceWidget::load(const std::shared_ptr<Tab>& Tab, bool Discard, const QString& RecoveryPath)
     {
         if (Tab->choosingSavePath_ || Tab->saving_ || Tab->navigating_ || !Tab->pendingToken_.isEmpty()) return;
@@ -2482,6 +2545,7 @@ namespace hc::document
         refreshProgress(Tab);
         auto* Watcher = new QFutureWatcher<storage::Result<TextInput>>(this);
         struct PreviewState {
+            bool networkChanged_ = false;
             std::mutex mutex_;
             std::atomic_bool published_{false};
             QImage image_;
@@ -2630,7 +2694,10 @@ namespace hc::document
                     }
                     Tab->originalAuthority_ = Tab->remote_ || Tab->input_.recoveryOriginalMatched_;
                     Tab->recovered_ = !Tab->originalAuthority_;
-                    if (!Tab->originalAuthority_) Tab->temporarySource_ = Tab->path_;
+                    if (!Tab->originalAuthority_) {
+                        Tab->temporarySource_ = Tab->path_;
+                        if (Tab->viewer_.lock_) Tab->broker_ = false;
+                    }
                 }
                 if (Tab->input_.recoveryOrigin_) Tab->recoveredName_ = tr("복구 · ") + QFileInfo(QString::fromStdString(Tab->input_.recoveryOrigin_->localPath_)).fileName();
                 const bool Hwp=hc::document::IsWebDocumentFormat(Tab->input_.viewId_);
@@ -2647,6 +2714,7 @@ namespace hc::document
                 // Shown in part: there is no complete text to write back.
                 const bool PartialText = Tab->input_.prefixTotal_ >= 0 || Tab->input_.parts_;
                 Tab->originalSave_ = !Hwp && !Sqlite && !Video && !CompositeOnly && !PartialText && Tab->originalAuthority_ && !Tab->input_.book_ && !Tab->recovered_ && !(Tab->input_.source_.attributes_ & 1u);
+                if (Tab->viewer_.lock_ && !Tab->sourceToken_.isEmpty()) Tab->originalSave_ = false;
                 if(Hwp || Sqlite || Video || Tab->input_.viewId_=="epub")Tab->broker_=false;
                 if (Tab->input_.book_ || CompositeOnly || PartialText) Tab->broker_ = false;
                 SourceIdentity Source{Tab->input_.source_, {}, Tab->path_.toUtf8().toStdString(), Tab->sourceToken_.toStdString(),
@@ -2709,7 +2777,7 @@ namespace hc::document
                         if (PdfRecovery) {
                             Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
                             Tab->session_->MarkRecovered();
-                            if (Tab->hotExitRestore_) { auto Origin = *Tab->input_.recoveryRecord_; Origin.bytes_.clear(); restoredOriginals_.push_back(std::move(Origin)); }
+                            if (Tab->hotExitRestore_ && !hosted_) { auto Origin = *Tab->input_.recoveryRecord_; Origin.bytes_.clear(); restoredOriginals_.push_back(std::move(Origin)); }
                             Tab->input_.recoveryRecord_->bytes_.clear();
                             Tab->recoveryNotice_ = Tab->originalAuthority_ ? tr("저장하지 않은 주석을 복구했습니다. 원본 파일은 변경하지 않았습니다.")
                                 : tr("복구 내용을 별도 문서로 열었습니다. 원본 파일은 변경하지 않았습니다.");
@@ -2730,7 +2798,7 @@ namespace hc::document
                                 Tab->session_->Execute("document.setText", Serialized.bytes_.toStdString());
                             }
                             Tab->session_->MarkRecovered();
-                            if (Tab->hotExitRestore_) { auto Origin = Record; Origin.bytes_.clear(); Origin.native_.reset(); restoredOriginals_.push_back(std::move(Origin)); }
+                            if (Tab->hotExitRestore_ && !hosted_) { auto Origin = Record; Origin.bytes_.clear(); Origin.native_.reset(); restoredOriginals_.push_back(std::move(Origin)); }
                             Tab->input_.recoveryRecord_->bytes_.clear(); Tab->input_.recoveryRecord_->native_.reset();
                             // D8: an untitled document keeps its number (and .md, from the restored copy's extension).
                             if (Record.text_->untitled_) nameUntitled(Tab, false, int(Record.text_->untitledNumber_));
@@ -2743,6 +2811,21 @@ namespace hc::document
                             Tab->error_ = "document-recovery-text-restore"; Tab->originalSave_ = Tab->broker_ = false;
                             Tab->pane_->LockText();
                             if (Tab->hotExitRestore_) restorationIncomplete_ = true;
+                        }
+                    }
+                    if (Tab->viewer_.lock_ && Tab->hotExitRestore_ && Tab->recovered_) {
+                        auto& Session = Tab->viewer_;
+                        if (Session.networkPath_.isEmpty()) {
+                            Tab->recoveryNotice_.prepend(tr("원본 파일이 바뀌었거나 원본을 확인할 수 없습니다.") + "\n");
+                        } else {
+                            Session.detached_ = true;
+                            Session.comparison_ = Progress->networkChanged_ ? "changed" : "unavailable";
+                            const auto& Record = *Tab->input_.recoveryRecord_;
+                            Session.baseline_ = QByteArray::fromHex(Record.text_
+                                ? QByteArray::fromStdString(Record.text_->baselineSha256_) : Tab->recoveryBaseline_.toLatin1());
+                            Tab->recoveryNotice_ = (Progress->networkChanged_ ? tr("네트워크 원본이 바뀌어 별도 사본으로 열었습니다.")
+                                : tr("네트워크 원본을 확인할 수 없어 이 PC에 보관한 사본을 열었습니다."))
+                                + "\n" + Session.networkPath_ + "\n" + tr("이 항목을 누르면 원본을 다시 비교합니다.");
                         }
                     }
                     if (Tab->remote_ && !Video) {
@@ -2801,7 +2884,7 @@ namespace hc::document
         Large.longLines_ = Tab->longLinesConfirmed_;
         if (!Tab->remote_) Tab->readPrefix_["videoSettings"] = appliedPreferences_["video"];
         const bool TakePip = Tab->videoHandoff_.contains("takePip") && !Tab->videoHandoff_["pipKey"].toString().isEmpty();
-        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, Private=qApp->property("privateReading").toBool(), DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, Remote=Tab->remote_, Confirmed=Tab->largeTextConfirmed_, TakePip, ReadPrefix=Tab->remote_ ? QJsonObject{} : std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
+        Watcher->setFuture(QtConcurrent::run([Path, Cancellation, RecoveryPath, Recovery, Progress, FirstPreview, PreviewBounds, Private=qApp->property("privateReading").toBool(), DetectChapter, AllowTextPreview, AutoRestore=Tab->hotExitRestore_, Network=!Tab->viewer_.networkPath_.isEmpty(), CopyOnly=Tab->viewer_.copyOnly_, Baseline=Tab->recoveryBaseline_, Unlimited=hosted_, Override=Tab->encodingOverride_, Large, Remote=Tab->remote_, Confirmed=Tab->largeTextConfirmed_, TakePip, ReadPrefix=Tab->remote_ ? QJsonObject{} : std::exchange(Tab->readPrefix_, {})]()->storage::Result<TextInput> {
             const auto Read=[&]()->storage::Result<TextInput> {
                 storage::OperationContext Context; Context.stopToken_ = Cancellation->get_token(); Context.progressClock_ = std::make_shared<storage::ProgressClock>(std::chrono::seconds(30));
                 if (Private) Context.contentCache_.emplace().privateReading_ = true;
@@ -2820,10 +2903,21 @@ namespace hc::document
                         return storage::Error{storage::ErrorCategory::Unavailable, "document-memory"};
                     };
                     if (auto Stop = Context.Check({"document"})) return storage::Result<TextInput>{*Stop};
+                    const auto OriginalFile = [&](bool Text) -> storage::Result<TextInput> {
+                        const auto Origin = QString::fromStdString(Record.Value().document_.source_.localPath_);
+                        if (CopyOnly) return viewerRecovery::Failure("document-network-original-unavailable");
+                        if (Network) {
+                            auto Result = readNetworkOriginal(Origin, Override, Whole, Context.stopToken_);
+                            Progress->networkChanged_ = Result.HasValue();
+                            return Result;
+                        }
+                        if (Text) return ReadDocumentFile(Origin, Context, Unlimited, {}, {}, {}, {}, false, Override, Whole);
+                        return ReadDocumentFile(Origin, Context, Unlimited);
+                    };
                     if (Record.Value().text_ && AutoRestore && !RemotePath(QString::fromStdString(Record.Value().document_.source_.localPath_))
                         && !Record.Value().text_->untitled_
                         && !Record.Value().text_->baselineSha256_.empty() && Record.Value().document_.source_.sourceToken_.empty()) {
-                        auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited, {}, {}, {}, {}, false, Override, Whole);
+                        auto Original = OriginalFile(true);
                         if (Original.HasValue() && Original.Value().viewId_ == "text" && Original.Value().hash_.toHex().toStdString() == Record.Value().text_->baselineSha256_) {
                             Original.Value().recoveryRecord_ = Record.Value(); Original.Value().recoveryOriginalMatched_ = true; return Attach(std::move(Original));
                         }
@@ -2833,7 +2927,7 @@ namespace hc::document
                     if (!Record.Value().text_ && Record.Value().viewId_ == "pdf" && AutoRestore && !Baseline.isEmpty()
                         && !RemotePath(QString::fromStdString(Record.Value().document_.source_.localPath_))
                         && Record.Value().document_.source_.sourceToken_.empty() && !Record.Value().document_.source_.localPath_.empty()) {
-                        auto Original = ReadDocumentFile(QString::fromStdString(Record.Value().document_.source_.localPath_), Context, Unlimited);
+                        auto Original = OriginalFile(false);
                         if (Original.HasValue() && Original.Value().viewId_ == "pdf" && QString::fromLatin1(Original.Value().hash_.toHex()) == Baseline) {
                             auto Preserved = Record.Value(); const auto Annotated = QByteArray::fromStdString(Preserved.bytes_);
                             Preserved.bytes_ = Original.Value().pdfBacking_ ?
@@ -2858,6 +2952,7 @@ namespace hc::document
                     }
                     return Input;
                 }
+                if (Network && AutoRestore) return readNetworkOriginal(Path, Override, Large, Context.stopToken_);
                 const auto Notify = [Progress, FirstPreview] {
                     if (!Progress->published_.exchange(true)) FirstPreview->finish();
                 };
@@ -3134,6 +3229,7 @@ namespace hc::document
                 }
                 Tab->originalAuthority_=true;Tab->originalSave_=(RemotePath(Destination) || Result.Value().source_.id_.revision_.has_value()) && !(Result.Value().source_.attributes_ & 1u);
                 Tab->recoveryNotice_.clear();
+                if (!Tab->viewer_.detached_) Tab->viewer_.networkPath_.clear();
                 Tab->recovered_=false;Tab->recoveredName_.clear();Tab->broker_=false;Tab->sourceToken_.clear();
                 Tab->checkpointedRevision_=std::numeric_limits<std::uint64_t>::max();
                 // The file no longer holds the text it was read from. A base file that exists stays in use.
@@ -3373,10 +3469,19 @@ namespace hc::document
         const auto Id = Tab->id_.toStdString(); const auto Generation = Tab->session_->Snapshot().generation_;
         const auto Original = Tab->hotExitRestore_ ? std::optional<RecoverySnapshot>{} : Tab->input_.recoveryRecord_;
         const auto Text = Tab->closed_ ? Tab->recoveryText_ : nullptr;
-        Watcher->setFuture(QtConcurrent::run([Recovery, Id, Generation, ThroughRevision, Original, Text]()->storage::Result<storage::Unit> {
+        auto Session = Tab->viewer_;
+        // 분리한 사본을 닫거나 다른 이름으로 저장해도 서버와 비교할 때 쓸 보관본을 남긴다.
+        if (Session.detached_ || Tab->error_ == "document-recovery-text-restore" || !Tab->everReady_) Session = {};
+        const bool RemoveSession = Tab->closed_ && Session.lock_ && (Session.published_ || Tab->everReady_);
+        Watcher->setFuture(QtConcurrent::run([Recovery, Id, Generation, ThroughRevision, Original, Text, Session, RemoveSession]()->storage::Result<storage::Unit> {
             // An open document keeps its base file for the next edits; a closed one leaves nothing behind.
             if (Text) Text->Close();
             auto Removed = Recovery->RemoveThrough(Id, Generation, ThroughRevision); if (!Removed.HasValue()) return Removed.Failure();
+            if (RemoveSession && !Recovery->RemoveSession(Session.id_)) return viewerRecovery::Failure("document-hotexit-session-retire");
+            if (!Session.previous_.isEmpty()) {
+                auto Removed = Recovery->Drop({Session.previous_});
+                if (!Removed.HasValue()) return Removed.Failure();
+            }
             if (Original) return Recovery->RemoveThrough(Original->document_.id_, Original->document_.generation_, Original->document_.revision_);
             return storage::Unit{};
         }));
@@ -3409,6 +3514,222 @@ namespace hc::document
         });
         Watcher->setFuture(QtConcurrent::run([Recovery = recovery_, Text] { return Recovery->CompleteText(Text); }));
     }
+    void DocumentWorkspaceWidget::compareSessionOriginal(const std::shared_ptr<Tab>& Tab)
+    {
+        auto& Session = Tab->viewer_;
+        if (!Session.detached_ || !Tab->recovered_ || Session.comparison_ == "checking" || Session.baseline_.size() != 32) return;
+        Session.comparison_ = "checking";
+        update();
+        auto* Watcher = new QFutureWatcher<QByteArray>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher] {
+            const auto Hash = Watcher->result();
+            Watcher->deleteLater();
+            if (Tab->closed_ || !Tab->recovered_) return;
+            auto& Session = Tab->viewer_;
+            Session.comparison_ = Hash.isEmpty() ? "unavailable" : Hash == Session.baseline_ ? "unchanged" : "changed";
+            Tab->recoveryNotice_ = (Hash.isEmpty() ? tr("네트워크 원본을 확인할 수 없습니다.")
+                : Hash == Session.baseline_ ? tr("원본은 편집을 시작할 때와 같습니다.") : tr("편집을 시작한 뒤 원본이 바뀌었습니다."))
+                + "\n" + Session.networkPath_ + "\n" + tr("사본은 그대로 유지합니다. 이 항목을 누르면 다시 비교합니다.");
+            update();
+        });
+        Watcher->setFuture(QtConcurrent::run([Path = Session.networkPath_] {
+            QFile File(Path);
+            hc::crypto::Sha256 Hash;
+            return File.open(QIODevice::ReadOnly) && Hash.AddData(&File) ? Hash.Result() : QByteArray{};
+        }));
+    }
+
+    bool DocumentWorkspaceWidget::viewerParkable(const std::shared_ptr<Tab>& Tab) const
+    {
+        if (!Tab || Tab->viewer_.detached_ || Tab->error_ == "document-recovery-text-restore" || !Tab->viewer_.lock_ || !hotExitEnabled() || !Tab->everReady_ || Tab->closed_
+            || Tab->loading_ || Tab->navigating_ || Tab->remote_ || Tab->recovered_ || !Tab->temporarySource_.isEmpty()
+            || Tab->input_.hash_.size() != 32 || Tab->input_.prefixTotal_ >= 0 || Tab->input_.parts_ || Tab->archivePending_
+            || Tab->session_->Snapshot().lifecycle_ != DocumentLifecycle::Ready) return false;
+        if (Tab->pane_->ViewId() == "pdf") return !Tab->serializationError_;
+        if (Tab->pane_->ViewId() != "text") return false;
+        QByteArray Unused;
+        return Tab->pane_->CaptureTextRecovery(Unused, false).has_value();
+    }
+
+    void DocumentWorkspaceWidget::restoreViewerSession(const std::shared_ptr<Tab>& Tab)
+    {
+        Tab->loading_ = true;
+        auto* Watcher = new QFutureWatcher<storage::Result<QJsonObject>>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher] {
+            auto Result = Watcher->result();
+            Watcher->deleteLater();
+            if (Tab->closed_) return;
+            Tab->loading_ = false;
+            if (!Result.HasValue()) {
+                Tab->error_ = QString::fromStdString(Result.Failure().code_);
+                Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(Tab->error_, Tab->path_));
+                update(); tryFinishClose(); return;
+            }
+            const auto Item = Result.Value();
+            const auto Snapshot = Item["snapshot"].toString();
+            if (Item["networkOriginal"].toBool()) Tab->viewer_.networkPath_ = Item["path"].toString();
+            if (Snapshot.isEmpty() && Tab->viewer_.copyOnly_) {
+                Tab->error_ = "document-session-unavailable";
+                Tab->pane_->ShowOpenError(hc::ui::DescribeDocumentScreen(Tab->error_, Tab->path_));
+                update(); tryFinishClose(); return;
+            }
+            Tab->viewer_.previous_ = Item["documentId"].toString();
+            Tab->hotExitRestore_ = true;
+            const auto Position = Item["position"].toObject();
+            if (Item["kind"] == "pdf") {
+                Tab->recoveryBaseline_ = Item["baselineSha256"].toString();
+                Tab->restorePosition_ = Position;
+            } else if (Snapshot.isEmpty()) {
+                TextRecoveryState Text;
+                Text.anchor_ = Position["anchor"].toInteger();
+                Text.caret_ = Position["caret"].toInteger();
+                Text.firstLine_ = Position["firstLine"].toInteger();
+                Text.firstSubLine_ = Position["firstSubLine"].toInteger();
+                Text.xOffset_ = Position["xOffset"].toInteger();
+                Tab->cleanRestoreState_ = Text;
+            }
+            // 해시가 다른 경우 load가 이 경로에만 별도 사본을 만든다.
+            if (!Snapshot.isEmpty()) {
+                Tab->path_ = recoveryRoot_ + "/restored-" + QUuid::createUuid().toString(QUuid::Id128)
+                    + (Item["kind"] == "pdf" ? ".pdf" : ".txt");
+                load(Tab, false, recoveryRoot_ + "/" + Snapshot);
+            } else load(Tab);
+        });
+        Watcher->setFuture(QtConcurrent::run([Store = recovery_, Id = Tab->viewer_.id_, Path = Tab->path_, Lock = Tab->viewer_.lock_] {
+            return viewerRecovery::Read(*Store, Id, Path);
+        }));
+    }
+
+    // 창 전체를 닫는 편집기와 달리, 한 탭이 끝나도 같은 뷰어가 다른 탭을 계속 보일 수 있다.
+    void DocumentWorkspaceWidget::publishViewerSession(const std::shared_ptr<Tab>& Tab, bool Closing)
+    {
+        auto& Session = Tab->viewer_;
+        RecoverySnapshot Capture;
+        QJsonObject Item{{"documentId", Tab->id_}, {"path", Tab->path_}};
+        if (!Session.networkPath_.isEmpty()) {
+            Item["path"] = Session.networkPath_;
+            Item["networkOriginal"] = true;
+        }
+        // 사본을 쓰느라 올리기 전의 편집 번호다. 보관을 청한 쪽이 버려도 된다고 답한 내용인지 견준다.
+        std::uint64_t Edited = 0;
+        if (Closing) {
+            QGuiApplication::inputMethod()->commit();
+            Edited = Tab->Revision();
+            if (Tab->Dirty()) Tab->session_->AdvanceRecoveryRevision();
+        }
+        Capture.document_ = Tab->session_->Snapshot();
+        Capture.viewId_ = Tab->pane_->ViewId().toStdString();
+        if (Capture.viewId_ == "pdf") {
+            Item["kind"] = "pdf";
+            Item["baselineSha256"] = QString::fromLatin1(Tab->input_.hash_.toHex());
+            Item["position"] = Tab->pane_->PdfPosition();
+            if (Tab->Dirty()) Capture.bytes_ = Tab->session_->Text();
+        } else {
+            const auto Native = Tab->session_->NativeText();
+            QByteArray Bytes;
+            Capture.text_ = Tab->pane_->CaptureTextRecovery(Bytes, Tab->Dirty() && !Native);
+            if (!Capture.text_) {
+                if (Closing) viewerResult_ = Error("document-session-incomplete");
+                return;
+            }
+            auto& Text = *Capture.text_;
+            Text.baselineSha256_ = Tab->input_.hash_.toHex().toStdString();
+            Item["position"] = QJsonObject{{"anchor", double(Text.anchor_)}, {"caret", double(Text.caret_)},
+                {"firstLine", double(Text.firstLine_)}, {"firstSubLine", double(Text.firstSubLine_)}, {"xOffset", double(Text.xOffset_)}};
+            if (Native) passRecoveryText(Tab, Capture);
+            else Capture.bytes_ = Bytes.toStdString();
+        }
+        Session.parking_ = Closing;
+        if (Closing) Tab->pane_->setEnabled(false);
+        Tab->checkpointing_ = true;
+        const auto Revision = Tab->Revision();
+        const auto Generation = Capture.document_.generation_;
+        auto* Watcher = new QFutureWatcher<storage::Result<RecoverySnapshot>>(this);
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Tab, Watcher, Closing, Revision, Generation, Edited, Dirty = Capture.document_.dirty_] {
+            auto Result = Watcher->result();
+            Watcher->deleteLater();
+            Tab->checkpointing_ = false;
+            auto& Session = Tab->viewer_;
+            Session.parking_ = false;
+            Tab->recordRetry_.Record(Result.HasValue());
+            const bool Current = Revision == Tab->Revision() && Generation == Tab->session_->Snapshot().generation_;
+            if (Result.HasValue()) {
+                Session.published_ = true;
+                Session.previous_.clear();
+                if (Current) Tab->checkpointedRevision_ = Revision;
+            } else if (Current && Tab->Dirty()) {
+                // 사본만 쓰고 세션 교체에 실패했을 수 있으므로 다음 쓰기는 새 버전으로 한다.
+                Tab->session_->AdvanceRecoveryRevision();
+            }
+            if (Closing) {
+                if (!Result.HasValue()) viewerResult_ = Error(QString::fromStdString(Result.Failure().code_));
+                else if (!Current || (Tab->Dirty() && !Tab->session_->AuthorizeRecoveryClose(Result.Value())))
+                    viewerResult_ = Error("document-session-changed");
+                else {
+                    retire(Tab, false, true);
+                    if (Tab->closed_) {
+                        viewerResult_ = {{"parked", true}, {"sessionId", Session.id_}, {"dirty", Dirty}, {"revision", QString::number(Edited)}};
+                        Session.lock_.reset();
+                    } else viewerResult_ = Error("document-session-close");
+                }
+                if (!Tab->closed_) Tab->pane_->setEnabled(true);
+            } else if (Tab->closed_ || (!Tab->Dirty() && !Current)) {
+                cleanupRecovery(Tab, Tab->closed_ ? Tab->Revision() : Tab->session_->Snapshot().savedRevision_);
+            }
+            update(); tryFinishClose();
+        });
+        Watcher->setFuture(QtConcurrent::run([Store = recovery_, Id = Session.id_, Previous = Session.previous_, Lock = Session.lock_,
+            Item, Closing, Capture = std::move(Capture)]() mutable {
+            return viewerRecovery::Publish(*Store, Id, Item, std::move(Capture), Closing, Previous);
+        }));
+    }
+
+    QJsonObject DocumentWorkspaceWidget::viewerSessionCommand(const QJsonObject& Request)
+    {
+        if (!viewerSessions_) return Error("document-session-unsupported");
+        const auto Action = Request["action"].toString();
+        if (Action == "sessionResult") return viewerResult_.isEmpty() ? Error("document-session-missing") : viewerResult_;
+        if (viewerResult_["pending"].toBool()) return Error("document-session-busy");
+        auto Id = Request["sessionId"].toString();
+        if (Id.isEmpty() && Action == "park") {
+            const auto Target = Request.contains("documentId") ? find(Request["documentId"].toString()) : active();
+            if (Target) Id = Target->viewer_.id_;
+        }
+        if (recovery_->SessionLockPath(Id).isEmpty()) return Error("document-hotexit-session-id");
+        if (Action == "park") {
+            for (const auto& Tab : documents_) if (Tab->viewer_.id_ == Id) {
+                if (Request.contains("documentId") && Request["documentId"] != Tab->id_) return Error("document-stale-id");
+                if (Request.contains("generation") && Request["generation"] != QString::number(Tab->session_->Snapshot().generation_))
+                    return Error("document-stale-generation");
+                if (Request["ifClean"].toBool()) {
+                    // 숨은 탭을 정리하기로 결정한 뒤 편집이 들어왔으면 화면을 유지한다.
+                    if (Tab->Dirty() || Tab->archivePending_) return Error("document-session-changed");
+                }
+                if (Tab->checkpointing_) return Error("document-session-checkpoint");
+                if (!viewerParkable(Tab)) return Error("document-session-unavailable");
+                if (!Tab->CloseError(true).isEmpty() || Tab->pane_->IsBusy() || Tab->closeRequested_ || closingWorkspace_)
+                    return Error("document-session-busy");
+                viewerResult_ = {{"pending", true}, {"sessionId", Id}};
+                publishViewerSession(Tab, true);
+                return viewerResult_;
+            }
+            return Error("document-session-missing");
+        }
+        viewerResult_ = {{"pending", true}, {"sessionId", Id}};
+        auto* Watcher = new QFutureWatcher<storage::Result<storage::Unit>>(this);
+        ++recoveryWorkers_;
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Id] {
+            auto Result = Watcher->result();
+            Watcher->deleteLater(); --recoveryWorkers_;
+            viewerResult_ = Result.HasValue() ? QJsonObject{{"discarded", true}, {"sessionId", Id}}
+                : Error(QString::fromStdString(Result.Failure().code_));
+            update(); tryFinishClose();
+        });
+        Watcher->setFuture(QtConcurrent::run([Store = recovery_, Id, OnlyClean = Action == "closeCleanSession"] {
+            return viewerRecovery::Discard(*Store, Id, OnlyClean);
+        }));
+        return viewerResult_;
+    }
     void DocumentWorkspaceWidget::Checkpoint()
     {
         hc::startup::Span InputTrace("input.recovery.checkpoint");
@@ -3426,6 +3747,12 @@ namespace hc::document
         for (const auto& Tab : documents_) {
             // EPUB source drafts are tokens, not a recovery archive. Never persist them as EPUB bytes.
             if(Tab->pane_->IsEpub()){Tab->pane_->CheckpointEpub();continue;}
+            if (viewerParkable(Tab) && pendingHostOpen_.isEmpty()) {
+                if (!Tab->checkpointing_ && !Tab->saving_ && Tab->pendingToken_.isEmpty() && Tab->recordRetry_.Due()
+                    && (!Tab->viewer_.published_ || Tab->checkpointedRevision_ != Tab->Revision()))
+                    publishViewerSession(Tab, false);
+                continue;
+            }
             if (Tab->Dirty() && !Tab->loading_) completeRecoveryText(Tab);
             if (Tab->loading_ || Tab->navigating_ || Tab->closed_ || Tab->checkpointing_ || !Tab->Dirty() || Tab->checkpointedRevision_ == Tab->Revision()) continue;
             // A replacement of the host slot waits for this record, so it does not wait for the next retry.
@@ -3499,7 +3826,14 @@ namespace hc::document
                         Visible.append(Name.isEmpty() ? QString::fromLatin1(Widget->metaObject()->className()) : Name);
                 }
                 View["visibleChrome"] = Visible;
-                Capability.save_ = Capability.saveAs_ = false;
+                if (panelBar_) {
+                    View["panelControls"] = panelBar_->Controls();
+                    View["checkpointCurrent"] = Tab->viewer_.published_ && Tab->checkpointedRevision_ == Tab->Revision();
+                    if (panelKeySerial_) View["panelKey"] = QJsonObject{{"serial", panelKeySerial_}, {"step", panelKeyStep_}};
+                    if (!panelExitToken_.isEmpty() && !closingWorkspace_ && !viewerCloseRequested_)
+                        View["exitCancelled"] = panelExitToken_;
+                    View["outlineOpen"] = tools_.value("outline") && !tools_.value("outline")->isClosed();
+                } else Capability.save_ = Capability.saveAs_ = false;
             }
             if (Tab->input_.sheet_ || Tab->input_.prefixTotal_ >= 0) Capability.save_ = Capability.saveAs_ = false;
             const bool MarkdownPending = State.lifecycle_ == DocumentLifecycle::Ready
@@ -3516,13 +3850,15 @@ namespace hc::document
             const auto Code = !Tab->error_.isEmpty() ? Tab->error_ : State.error_ ? QString::fromStdString(State.error_->code_) : !State.cleanupErrors_.empty() ? QString("document-saved-cleanup-warning") : QString{};
             QJsonArray Cleanup; for (const auto& Issue : State.cleanupErrors_) Cleanup.append(QString::fromStdString(Issue.code_));
             Tabs.append(QJsonObject{{"documentId", Tab->id_}, {"path", Tab->path_},
+                {"sessionId", Tab->viewer_.id_}, {"parkable", viewerParkable(Tab)}, {"recoveryNotice", Tab->recoveryNotice_},
+                {"networkOriginal", Tab->viewer_.networkPath_}, {"originalComparison", Tab->viewer_.comparison_},
                 {"displayName", documentName(*Tab)}, {"inputSha256", InputHash},
                 {"sourceReady", (Tab->pane_->IsEpub() || MarkdownPending) && !Tab->loading_ && !Tab->closeRequested_ && !closingWorkspace_ && !Tab->input_.hash_.isEmpty() && Tab->error_.isEmpty()},
                 {"textPresentationReady", Tab->loading_ && !Tab->closeRequested_ && Tab->pane_->HasTextLoadingPreview()},
                 {"imagePresentationReady", !Tab->closeRequested_ && !closingWorkspace_ && Code.isEmpty()
                     && (Tab->loading_ || Tab->navigating_ ? Tab->pane_->HasLoadingPreview() : Tab->pane_->ImagePresentationReady())},
                 {"archivePending", Tab->archivePending_}, {"archiveUpdating", Tab->archiveUpdating_}, {"archiveDiscard", Tab->archiveDiscard_}, {"dirty", State.dirty_}, {"loading", Tab->loading_ || Tab->navigating_ || MarkdownPending || (Tab->pane_->IsProcessDocument()&&State.lifecycle_==DocumentLifecycle::Opening)},
-                {"saving", Tab->saving_ || !Tab->pendingToken_.isEmpty()}, {"saveQueued", bool(Tab->queuedSave_)}, {"revision", QString::number(State.revision_)},
+                {"checkpointing", Tab->checkpointing_}, {"saving", Tab->saving_ || !Tab->pendingToken_.isEmpty()}, {"saveQueued", bool(Tab->queuedSave_)}, {"revision", QString::number(State.revision_)},
                 {"savedRevision", QString::number(State.savedRevision_)}, {"generation", QString::number(State.generation_)}, {"recoveryOff", Tab->RecoveryOff()},
                 {"lifecycle", Life(State.lifecycle_)}, {"saveState", SaveState(State.saveState_)}, {"error", Code},
                 {"errorCategory", State.error_ ? int(State.error_->category_) : -1}, {"cleanupWarnings", Cleanup},
@@ -3536,6 +3872,7 @@ namespace hc::document
         const auto Active = active();
         return {{"protocolVersion", int(HostVersion)}, {"workspaceId", workspaceId_}, {"documents", Tabs}, {"pendingSaves", Pending},
             {"clipboard", clipboardRequest_}, {"editRequest",editRequest_}, {"recoveryList", recoveryList_}, {"activeDocumentId", Active ? Active->id_ : QString{}}, {"idle", IsIdle()},
+            {"sessionId", Active ? Active->viewer_.id_ : QString{}}, {"parkable", viewerParkable(Active)}, {"sessionResult", viewerResult_},
             {"loadingImage", Active && Active->loading_ && !Active->closeRequested_ ? Active->loadingImage_ : QJsonObject{}},
             {"memoryPrivateBytes", QString::number(Memory.PrivateUsage)}, {"memoryPeakWorkingSetBytes", QString::number(Memory.PeakWorkingSetSize)}, {"memoryPeakPrivateBytes", QString::number(Memory.PeakPagefileUsage)},
             {"hotExitClosing", hotExitClosing_}, {"hotExitEnabled", hotExitEnabled()}, {"shellError", shellError_}, {"recoveryRoot", recoveryRoot_}, {"dpr", devicePixelRatioF()}, {"tabbed", tabbed_}, {"chrome", chrome_->Settings()},
@@ -3565,7 +3902,13 @@ namespace hc::document
             // Negotiating the existing broker channel keeps clipboard commands
             // on the parent side even when RHWP needs an unrestricted native UI.
             SetClipboardBroker(true);
-            negotiated_ = true; return Reply({{"capabilities", QJsonArray{"mixedTabs", "saveStream", "clipboardBroker", "recovery"}},
+            viewerSessions_ = hosted_ && Payload["capabilities"].toArray().contains("viewerSessions");
+            QJsonArray Capabilities{"mixedTabs", "saveStream", "clipboardBroker", "recovery"};
+            if (viewerSessions_) {
+                Capabilities.append("viewerSessions");
+                if (Payload["capabilities"].toArray().contains("networkSessions")) Capabilities.append("networkSessions");
+            }
+            negotiated_ = true; return Reply({{"capabilities", Capabilities},
                 {"maxDocumentBytes", hosted_?0:int(DocumentByteLimit)}, {"maxChunkBytes", int(HostChunkLimit)}, {"maxTabs", hosted_?0:16},
                 {"imageExtensions", QJsonArray::fromStringList(ImageExtensions())}}, "Ready");
         }
@@ -3589,7 +3932,10 @@ namespace hc::document
             QJsonArray Results; for (const auto& Input : Inputs) {
                 const auto Item = Input.toObject();
                 bool Bound = false;
-                if(Item["bindExistingHost"].toBool() && Item["hostSlot"].toBool() && Item["sourceToken"].toString().size()==32) {
+                const auto SessionId = Item["sessionId"].toString();
+                const bool Local = Item["localOriginal"].toBool() && !Item["copyOnly"].toBool() && !Item["archiveFolder"].toBool()
+                    && Item["readingSource"].toObject()["entry"].toString().isEmpty();
+                if(SessionId.isEmpty() && Item["bindExistingHost"].toBool() && Item["hostSlot"].toBool() && Item["sourceToken"].toString().size()==32) {
                     for(const auto& Tab:documents_) if(Tab->hostSlot_ && Tab->sourceToken_.isEmpty() && !Tab->loading_ && !Tab->saving_
                         && !Tab->closeRequested_ && !closingWorkspace_ && !Tab->Dirty()
                         && (!Tab->pane_->IsBusy() || Tab->pane_->IsEpub() || (Tab->pane_->ImagePresentationReady() && !Tab->pane_->IsEditing()))
@@ -3609,11 +3955,27 @@ namespace hc::document
                         SourceIdentity Source{Tab->input_.source_,{},Tab->path_.toUtf8().toStdString(),Tab->sourceToken_.toStdString(),Tab->broker_};
                         {auto Serialized=Tab->pane_->SerializeSession();Tab->serializationError_=Serialized.error_;Tab->session_->CompleteOpen(Begun.Value(),OpenedDocument{std::move(Source),Serialized.bytes_.toStdString()});}
                         if (Tab->pane_->ViewId() == "text") Tab->session_->AdoptTextSnapshot(Tab->pane_->CaptureTextSnapshot());
-                        Results.append(QJsonObject{{"documentId",Tab->id_},{"boundExistingHost",true}});
+                        QJsonObject Result{{"documentId", Tab->id_}, {"boundExistingHost", true}};
+                        if (Local && viewerSessions_ && hotExitEnabled() && !Tab->remote_
+                            && (Tab->pane_->ViewId() == "text" || Tab->pane_->ViewId() == "pdf")) {
+                            const auto Id = QUuid::createUuid().toString(QUuid::Id128);
+                            Tab->viewer_.lock_ = viewerRecovery::Acquire(*recovery_, Id);
+                            if (Tab->viewer_.lock_) {
+                                Result["sessionId"] = Tab->viewer_.id_ = Id;
+                                if (Item["networkOriginal"].toBool()) Tab->viewer_.networkPath_ = Item["path"].toString();
+                            }
+                        }
+                        Results.append(Result);
                         update();Bound=true;break;
                     }
                 }
-                if(!Bound)Results.append(open(Item["path"].toString(),Item["hostSlot"].toBool(),Item["sourceToken"].toString(),Item["broker"].toBool(),{},Item["displayName"].toString(),Item["readPrefix"].toObject()));
+                if (!Bound) {
+                    auto Prefix = Item["readPrefix"].toObject();
+                    Prefix["networkOriginal"] = Item["networkOriginal"].toBool();
+                    Prefix["networkCopyOnly"] = Item["networkCopyOnly"].toBool();
+                    Results.append(open(Item["path"].toString(), Item["hostSlot"].toBool(), Item["sourceToken"].toString(),
+                        Item["broker"].toBool(), {}, Item["displayName"].toString(), Prefix, UntitledKind::None, Local, SessionId));
+                }
                 const auto Origin=Item["readingSource"].toObject();
                 const bool Archive = Item["archiveFolder"].toBool();
                 if (Archive || QFileInfo(Origin["path"].toString()).isAbsolute()) for (const auto& Tab : documents_) if (Tab->sourceToken_ == Item["sourceToken"].toString() && !Tab->sourceToken_.isEmpty()) {
@@ -3650,6 +4012,7 @@ namespace hc::document
         if (Action == "setDocumentAppearance") return epubui::ApplyAppearance(Request["appearance"].toObject(), !hosted_)
             ? QJsonObject{{"accepted", true}} : Error("document-appearance-invalid");
         if (Action == "state") return Snapshot();
+        if (Action == "park" || Action == "discardSession" || Action == "closeCleanSession" || Action == "sessionResult") return viewerSessionCommand(Request);
         if (Action == "hostFullscreen") {
             if (!inHostPreview()) return Error("document-not-hosted");
             setHostFullscreen(Request["active"].toBool(), Request["key"].toString());
@@ -3674,7 +4037,10 @@ namespace hc::document
         }
         if (Action == "requestViewerClose") {
             if (!hosted_) return Error("document-not-hosted");
-            QTimer::singleShot(0, this, [this] { RequestViewerClose(); });
+            QTimer::singleShot(0, this, [this, Token = Request["exitToken"].toString().left(32)] {
+                RequestViewerClose();
+                if (panelBar_) { panelExitToken_ = Token; emit StateChanged(); }
+            });
             return {{"accepted", true}};
         }
         if (Action == "present" || Action == "conceal") return {{"accepted", hosted_}};
@@ -3728,7 +4094,9 @@ namespace hc::document
         if (Action == "open" || Action == "openHost") {
             // 넘겨받은 미리 보기 창은 보통 모습에서 시작한다. 전체 화면이면 파일 관리자가 다시 알린다.
             if (Action == "openHost") setHostFullscreen(false, {});
-            const auto Reply=open(Request["path"].toString(), Action == "openHost", Request["sourceToken"].toString(), Request["broker"].toBool(), {}, {}, Request["readPrefix"].toObject());
+            const bool Local = Action == "open" && Request["localOriginal"].toBool(Request["sourceToken"].toString().isEmpty() && !Request["broker"].toBool()) && !Request["copyOnly"].toBool();
+            const auto Reply = open(Request["path"].toString(), Action == "openHost", Request["sourceToken"].toString(), Request["broker"].toBool(),
+                {}, {}, Request["readPrefix"].toObject(), UntitledKind::None, Local, Request["sessionId"].toString());
             if(!hosted_ && Request["copyOnly"].toBool())if(auto Tab=find(Reply["documentId"].toString())){Tab->originalAuthority_=false;Tab->originalSave_=false;}
             // 사용자가 연 파일(명령줄 · 두 번째 프로세스): 위 폴더의 워크스페이스를 찾는다(설계 6.3).
             if(!hosted_ && Action=="open" && !Reply.contains("error") && !Reply["duplicate"].toBool() && Request.contains("ancestors"))
@@ -3746,7 +4114,11 @@ namespace hc::document
             else if((editRequest_["format"]=="epub-new" || editRequest_["format"]=="hwpx-new" || editRequest_["format"]=="explorer")&&!Request["accepted"].toBool())ShowShellError(tr("HyperEditor를 시작하지 못했습니다."));
             editRequest_={};update();return {{"accepted",true}};
         }
-        if (Action == "prepareClose") { for (const auto& Tab : documents_) if (Tab->Dirty()) return {{"canClose", false}}; return {{"canClose", IsIdle()}}; }
+        if (Action == "prepareClose") {
+            // 임시 파일에 저장한 뒤에도 압축 원본에 반영할지는 닫을 때 사용자가 정한다.
+            for (const auto& Tab : documents_) if (!Tab->CloseError().isEmpty()) return {{"canClose", false}};
+            return {{"canClose", IsIdle()}};
+        }
         if (Action == "recoveryList") {
             if (recoveryList_["loading"].toBool()) return recoveryList_;
             recoveryList_ = {{"loading", true}};
@@ -3782,6 +4154,12 @@ namespace hc::document
         auto Tab = find(Request["documentId"].toString()); if (!Tab) return Error("document-stale-id");
         if (Request.contains("generation") && Request["generation"].toString() != QString::number(Tab->session_->Snapshot().generation_)) return Error("document-stale-generation");
         if (Request.contains("revision") && Action != "commitSave" && Action != "saveRead" && Request["revision"].toString() != QString::number(Tab->Revision())) return Error("document-stale-revision");
+        if (Tab->viewer_.parking_) return Error("document-session-busy");
+        if (Action == "compareSessionOriginal") {
+            if (!Tab->viewer_.detached_ || !Tab->recovered_) return Error("document-session-unavailable");
+            compareSessionOriginal(Tab);
+            return {{"accepted", true}};
+        }
         if (Action == "archiveImageResult") {
             if (Tab->archiveImageStep_.isEmpty() || Request["request"] != Tab->archiveImageStep_["request"]) return {{"accepted", false}};
             Tab->archiveImageStep_ = {};
@@ -3806,7 +4184,7 @@ namespace hc::document
             retire(Tab, Request["discard"].toBool()); update(); return {{"accepted", true}};
         }
         if (Tab->loading_ || Tab->navigating_ || !Tab->pane_) return Error("document-not-ready");
-        if (property("hc.compactPreview").toBool()) {
+        if (!panelBar_ && property("hc.compactPreview").toBool()) {
             static const QSet<QString> Navigation{"activate", "selectAll", "text.find", "pdf.page", "pdf.step", "pdf.search", "office.step"};
             if (!Navigation.contains(Action) && !(Action == "clipboard" && Request["mode"] == "copy"))
                 return Error("document-edit-unavailable");
@@ -3829,6 +4207,11 @@ namespace hc::document
             if (Tab->broker_) return prepareSave(Tab);
             if(Tab->activeSave_)save(Tab,Tab->activeSave_->destination_,Tab->activeSave_->overwrite_,Tab->activeSave_->original_ && Tab->pane_->CanEditEpub());
             else save(Tab,Tab->path_,Tab->pane_->IsEpub()?false:Request["overwrite"].toBool(),Tab->pane_->CanEditEpub());
+        }
+        else if (Action == "chooseSaveAs" && hosted_) {
+            auto* SaveAs = findChild<QAction*>("saveDocumentAs");
+            if (!SaveAs || !SaveAs->isEnabled()) return Error("document-edit-unavailable");
+            SaveAs->trigger();
         }
         else if (Action == "saveAs") save(Tab, Request["path"].toString(), Request["overwrite"].toBool());
         else if (Action == "prepareSave") return prepareSave(Tab);
@@ -3871,6 +4254,12 @@ namespace hc::document
             Tab->pendingToken_.clear(); Tab->pendingBytes_.clear(); Tab->pending_.reset();
             if (Request["committed"].toBool()) {
                 Tab->archivePending_ = Request["archivePending"].toBool(); Tab->archiveDraft_ = Request["draftPath"].toString();
+                // 저장 중에 들어온 선택 따라가기 요청도 원본 반영을 건너뛰고 문서를 교체할 수 없다.
+                if (Tab->hostSlot_ && Tab->archivePending_) pendingHostOpen_ = {};
+                if (Tab->viewer_.lock_) {
+                    Tab->input_.hash_ = QByteArray::fromHex(Tab->pendingHash_);
+                    Tab->recoveryNotice_.clear();
+                }
                 Tab->checkpointedRevision_ = std::numeric_limits<std::uint64_t>::max();
                 cleanupRecovery(Tab, Revision);
                 if (Tab->closeAfterSave_ && !Tab->Dirty()) { Tab->closeAfterSave_ = false; closeTab(int(std::distance(documents_.begin(), std::find(documents_.begin(), documents_.end(), Tab)))); } else Tab->closeAfterSave_ = false;
@@ -4019,12 +4408,13 @@ namespace hc::document
                 Action->setEnabled(tabbed_ && Open > 1);
             }
         }
-        if (property("hc.compactPreview").toBool() || (Tab && Tab->pane_->IsVideo())) {
+        if ((!panelBar_ && property("hc.compactPreview").toBool()) || (Tab && Tab->pane_->IsVideo())) {
             for (const auto* Name : {"saveDocument", "saveDocumentAs", "editHwpDocument", "epubEdit", "undoDocument", "redoDocument"})
                 if (auto* Action = findChild<QAction*>(Name, Qt::FindDirectChildrenOnly)) Action->setEnabled(false);
         }
         refreshStatusFields();
         placeStartPage(); syncToolbarRow();
+        if (panelBar_) syncPanelBar();
         if (auto* Beside = findChild<QAction*>("view.previewBeside", Qt::FindDirectChildrenOnly))
             Beside->setEnabled(Tab && !Tab->loading_ && tabbed_ && (Tab->pane_->CanTakePreview() || Tab->previewDock_));
         findChild<ImageFullscreen*>("imageFullscreen")->UpdateStatus();
@@ -4092,6 +4482,12 @@ namespace hc::document
             else if(State.saveState_==DocumentSaveState::Conflict){MessageText=tr("⚠ 원본 변경 충돌");Detail=Message("external-changed");}
             else if(!Code.isEmpty()){MessageText=State.saveState_==DocumentSaveState::Failed?tr("⚠ 저장 실패"):tr("⚠ 문서 오류");Detail=Message(Code);}
             else if(Tab->RecoveryOff()){MessageText=tr("⚠ 복구 꺼짐");Detail=Message("document-recovery-off");}
+            else if (Tab->viewer_.detached_ && Tab->recovered_) {
+                const auto& State = Tab->viewer_.comparison_;
+                MessageText = State == "checking" ? tr("원본 비교 중…") : State == "changed" ? tr("원본 변경 · 사본")
+                    : State == "unchanged" ? tr("원본 일치 · 사본") : tr("원본 확인 불가 · 사본");
+                Detail = Tab->recoveryNotice_;
+            }
             else if(!Tab->recoveryNotice_.isEmpty()){MessageText=tr("복구된 변경");Detail=Tab->recoveryNotice_;}
             else if((Tab->loading_||Tab->navigating_) && !Overlaid)MessageText=tr("여는 중…");
             else if(Tab->composingSave_)MessageText=tr("한글 조합 완료 후 저장…");
@@ -4102,6 +4498,7 @@ namespace hc::document
             if (Tab->Dirty()) MessageText += MessageText.isEmpty() ? Unsaved : tr(" · 미저장");
             if (EpubEditing || !MessageText.isEmpty()) {
                 DocumentStatusField Status{"state", MessageText, {}, Detail, {}, true, true};
+                if (Tab->viewer_.detached_ && Tab->recovered_) Status.command_ = "compareSessionOriginal";
                 // Keep the right-hand fields in place on the first edit and when undo makes the book clean again.
                 if (EpubEditing) Status.widthSamples_.append(Unsaved);
                 Fields.append(std::move(Status));
@@ -4255,6 +4652,88 @@ namespace hc::document
             }
         };
     }
+    void DocumentWorkspaceWidget::panelCommand(const QString& Id)
+    {
+        auto Tab = active();
+        if (!panelBar_ || !Tab || Tab->loading_) return;
+        auto* Pane = Tab->pane_.data();
+        if (Id == "editor") {
+            if (!editRequest_.isEmpty()) return;
+            if (Tab->Dirty()) {
+                hc::ui::MessageDialog Dialog(QMessageBox::Question, tr("HyperEditor로 열기"),
+                    tr("저장하지 않은 변경이 있습니다. 마지막 저장본을 열면 변경 내용은 이 탭에 남습니다."),
+                    QMessageBox::Cancel, this);
+                auto* Save = Dialog.addButton(tr("저장하고 열기(&S)"), QMessageBox::AcceptRole);
+                auto* Saved = Dialog.addButton(tr("마지막 저장본 열기(&O)"), QMessageBox::ActionRole);
+                auto* Action = findChild<QAction*>("saveDocument", Qt::FindDirectChildrenOnly);
+                Save->setEnabled(Action && Action->isEnabled() && (Tab->broker_ || Tab->originalSave_));
+                Dialog.exec();
+                if (Tab->closed_ || Tab != active()) return;
+                if (Dialog.clickedButton() == Save && Action) {
+                    // 저장 응답이 돌아와 변경 표시가 사라져야 편집기를 연다.
+                    Tab->editorAfterSave_ = true;
+                    Action->trigger();
+                    update();
+                    return;
+                }
+                if (Dialog.clickedButton() != Saved) return;
+            }
+            if (Pane->IsEpub()) { editEpub(Tab); return; }
+            if (Pane->UsesDocumentWebHelper()) { editHwp(Tab); return; }
+            editRequest_ = {{"format", "panel"}, {"token", QUuid::createUuid().toString(QUuid::Id128)},
+                {"documentId", Tab->id_}, {"generation", QString::number(Tab->session_->Snapshot().generation_)}};
+        } else if (Id == "outline") {
+            for (const auto& Item : Tab->toolPanels_)
+                if (Item.kind_ == "outline" && Item.toggle_) {
+                    panelOutline_ = !panelOutline_;
+                    Item.toggle_->setChecked(panelOutline_);
+                    syncPreviewTools();
+                    break;
+                }
+        } else if (Id == "source" || Id == "preview" || Id == "split") {
+            Pane->RunViewCommand((Pane->IsRst() ? "rst." : "markdown.") + Id);
+        } else if (Id == "previous" || Id == "next") {
+            const int Delta = Id == "next" ? 1 : -1;
+            if (Pane->ViewId() == "pdf") Pane->Execute({{"action", "pdf.step"}, {"delta", Delta}});
+            else if (Pane->IsEpub()) Pane->Execute({{"action", "epub.reader." + Id}});
+            else Pane->Execute({{"action", "office.step"}, {"delta", Delta}});
+        } else if (Id == "text.find") {
+            if (auto* Action = shortcutRouter_->Find(Id)) Action->trigger();
+        } else if (Id.startsWith("view.")) Pane->RunViewCommand(Id);
+        else if (auto* Action = findChild<QAction*>(Id, Qt::FindDirectChildrenOnly); Action && Action->isEnabled())
+            Action->trigger();
+        update();
+    }
+
+    void DocumentWorkspaceWidget::syncPanelBar()
+    {
+        const auto Tab = active();
+        const bool Shown = Tab && !Tab->loading_ && !hostFullscreen_ && !Tab->pane_->IsVideo();
+        panelBar_->setVisible(Shown);
+        if (!Shown) return;
+        if (Tab->editorAfterSave_ && !Tab->saving_ && !Tab->composingSave_ && !Tab->choosingSavePath_
+            && Tab->pendingToken_.isEmpty() && !Tab->queuedSave_) {
+            Tab->editorAfterSave_ = false;
+            if (!Tab->Dirty() && !Tab->archivePending_) QTimer::singleShot(0, this, [this, Tab] {
+                if (!Tab->closed_ && active() == Tab && !Tab->Dirty()) panelCommand("editor");
+            });
+        }
+        const auto* Pane = Tab->pane_.data();
+        const auto Kind = Pane->IsRst() ? QStringLiteral("rst") : Pane->IsMarkdown() ? QStringLiteral("markdown") : Pane->ViewId();
+        bool HasOutline = false;
+        for (const auto& Item : Tab->toolPanels_) if (Item.kind_ == "outline" && Item.toggle_) {
+            HasOutline = true;
+            break;
+        }
+        const auto Enabled = [this](const char* Id) {
+            auto* Action = findChild<QAction*>(QLatin1String(Id), Qt::FindDirectChildrenOnly);
+            return Action && Action->isEnabled();
+        };
+        const auto Mode = Pane->HasPreview() ? Pane->ViewState()[Kind].toObject()["mode"].toString() : QString{};
+        panelBar_->Sync(Kind, Mode, HasOutline, panelOutline_, Tab->Dirty() || Tab->archivePending_,
+            Enabled("saveDocument"), Enabled("undoDocument"), Enabled("reloadDocument"), editRequest_.isEmpty() && !Tab->editorAfterSave_);
+    }
+
     void DocumentWorkspaceWidget::syncToolbarRow()
     {
         if (!chrome_ || !toolbar_) return;
@@ -4494,7 +4973,7 @@ namespace hc::document
         if(Tab->everReady_ && !Tab->loading_)recordRecent(Tab);
         if(editRequest_["documentId"]==Tab->id_)editRequest_={};
         // An EPUB keeps its edits in the EPUB draft (kept by PreserveRecovery); its session closes as discarded.
-        const auto Disposition = PreserveRecovery && hotExitReady_ && Tab->Dirty() && !Tab->pane_->IsEpub() ? CloseDisposition::PreserveSnapshot
+        const auto Disposition = PreserveRecovery && (hotExitReady_ || (Tab->viewer_.lock_ && !Discard)) && Tab->Dirty() && !Tab->pane_->IsEpub() ? CloseDisposition::PreserveSnapshot
             : Discard ? CloseDisposition::Discard : CloseDisposition::KeepChanges;
         if (!workspace_.Remove(Tab->id_.toStdString(), Disposition).HasValue()) return;
         const bool HadDocumentFocus = currentDock_ == Tab->dock_ && (Tab->dock_->isAncestorOf(QApplication::focusWidget()) || Tab->pane_->Owns(QApplication::focusWidget()));
@@ -4624,6 +5103,28 @@ namespace hc::document
         }
         return nullptr;
     }
+    bool DocumentWorkspaceWidget::nativeEventFilter(const QByteArray& Type, void* Message, qintptr* Result)
+    {
+        // 편집기나 웹 자식 창이 단축키를 먼저 쓰면 Qt 키 이벤트까지 오지 않는다.
+        if (!panelBar_ || (Type != "windows_generic_MSG" && Type != "windows_dispatcher_MSG")) return false;
+        const auto* Key = static_cast<MSG*>(Message);
+        if (Key->message != WM_KEYDOWN || (Key->wParam != VK_TAB && Key->wParam != 'W')
+            || !(GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)
+            || ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000)) return false;
+        const bool Shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        if ((Shift && Key->wParam == 'W') || QApplication::activePopupWidget() || QApplication::activeModalWidget()
+            || (preferences_ && preferences_->isVisible())) return false;
+        auto* Focus = QApplication::focusWidget();
+        if (!Focus || (Focus != this && !isAncestorOf(Focus)) || Key->hwnd != GetFocus()) return false;
+        if (!(Key->lParam & (1LL << 30))) {
+            panelKeyStep_ = Key->wParam == 'W' ? 2 : Shift ? -1 : 1;
+            ++panelKeySerial_;
+            emit StateChanged();
+        }
+        if (Result) *Result = 0;
+        return true;
+    }
+
     bool DocumentWorkspaceWidget::eventFilter(QObject* Watched, QEvent* Event)
     {
         if (Event->type() == QEvent::MouseButtonPress && inHostPreview())
@@ -4636,7 +5137,7 @@ namespace hc::document
         if (Event->type() == QEvent::MouseButtonRelease && clicked_ && inHostPreview()) clickedAt_.start();
         // 간결 보기는 본문 이동과 선택·복사만 제공한다. 숨은 작업 공간 명령이
         // 편집기·주석 도구나 찾기 패널을 다시 열지 않게 한다.
-        if (property("hc.compactPreview").toBool()) {
+        if (!panelBar_ && property("hc.compactPreview").toBool()) {
             if (Event->type() == QEvent::Shortcut || Event->type() == QEvent::ContextMenu) {
                 for (auto* Owner = Watched; Owner; Owner = Owner->parent())
                     if (Owner == this) return true;
@@ -4680,6 +5181,20 @@ namespace hc::document
         if (Event->type() == QEvent::ShortcutOverride || Event->type() == QEvent::KeyPress) {
             auto* Key = static_cast<QKeyEvent*>(Event);
             auto* Widget = qobject_cast<QWidget*>(Watched);
+            // 문서 호스트의 탭을 바꾼다. 별도 프로세스이므로 키를 그대로 보내지 않고 정해진 동작만 알린다.
+            if (panelBar_ && Widget && (Widget == this || isAncestorOf(Widget))
+                && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()
+                && !(preferences_ && preferences_->isVisible())
+                && (Key->modifiers() == Qt::ControlModifier || Key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))
+                && (Key->key() == Qt::Key_Tab || Key->key() == Qt::Key_Backtab
+                    || (Key->key() == Qt::Key_W && Key->modifiers() == Qt::ControlModifier))) {
+                if (Event->type() == QEvent::KeyPress && !Key->isAutoRepeat()) {
+                    panelKeyStep_ = Key->key() == Qt::Key_W ? 2 : Key->modifiers().testFlag(Qt::ShiftModifier) ? -1 : 1;
+                    ++panelKeySerial_;
+                    emit StateChanged();
+                }
+                Event->accept(); return true;
+            }
             if (Key->key() == Qt::Key_Escape && Key->modifiers() == Qt::NoModifier && !Key->isAutoRepeat()
                 && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()
                 && !(preferences_ && preferences_->isVisible())
@@ -4694,6 +5209,14 @@ namespace hc::document
                 // Search takes precedence even when focus has returned to the document.
                 if (Text && Text->IsFindBarVisible()) {
                     if (Event->type() == QEvent::KeyPress) Text->hideFindBar();
+                    Event->accept(); return true;
+                }
+                if (panelBar_) {
+                    if (Event->type() == QEvent::KeyPress) {
+                        panelKeyStep_ = 0;
+                        ++panelKeySerial_;
+                        emit StateChanged();
+                    }
                     Event->accept(); return true;
                 }
                 if (hosted_ && closeViewerOnEscape_ && Event->type() == QEvent::KeyPress) {
@@ -4721,6 +5244,7 @@ namespace hc::document
             Open->Reload(); Open->raise(); Open->activateWindow(); return;
         }
         RecoveryManagerDialog::Hooks Hooks;
+        Hooks.profile_ = viewerSessions_ ? viewerRecovery::Profile : qApp->property("documentRecoveryProfile").toString();
         // This window's own documents are in use even before the next session publication says so.
         Hooks.inUse_ = [this](const recovery::Item& Entry) {
             if (Entry.kind_ == recovery::Kind::Epub) {
@@ -4758,7 +5282,8 @@ namespace hc::document
     bool DocumentWorkspaceWidget::hotExitEnabled() const
     {
         const auto Text = appliedPreferences_["documentViews"].toObject()["textView"].toObject();
-        return !hosted_ && Text["hotExitPolicyVersion"].toInt() == 1 && Text["hotExitEnabled"].toBool(true);
+        if (hosted_) return viewerSessions_ && Text["hotExitEnabled"].toBool(true);
+        return Text["hotExitPolicyVersion"].toInt() == 1 && Text["hotExitEnabled"].toBool(true);
     }
     bool DocumentWorkspaceWidget::sessionPublishing() const
     {
@@ -5099,8 +5624,10 @@ namespace hc::document
             const auto Geometry = QByteArray::fromBase64(Manifest["geometry"].toString().toLatin1());
             if (!Geometry.isEmpty() && isWindow()) hc::ui::RestoreWindowGeometry(*this, Geometry);
         });
-        Watcher->setFuture(QtConcurrent::run([Store, SessionId]()->storage::Result<QJsonObject> {
+        const auto Profile = qApp->property("documentRecoveryProfile").toString();
+        Watcher->setFuture(QtConcurrent::run([Store, SessionId, Profile]()->storage::Result<QJsonObject> {
             auto Session = Store->ReadSession(SessionId); if (!Session.HasValue()) return Session.Failure();
+            if (Session.Value()["profileId"].toString() != Profile) return viewerRecovery::Failure("document-session-owner");
             auto Latest = Store->List(); if (!Latest.HasValue()) return Latest.Failure();
             auto Json = Session.Value(); auto Items = Json["documents"].toArray();
             for (qsizetype At = 0; At < Items.size(); ++At) {
@@ -5482,6 +6009,7 @@ fm::dock::DockWidget* DocumentWorkspaceWidget::makeTool(const QString& Kind, con
     Dock->setProperty("hc.toolKind", Kind);
     connect(Dock, &DockWidget::viewToggled, this, [this, Kind](bool Open) {
         if (toolSyncing_ || !docks_ || docks_->isRestoringState()) return;
+        if (panelBar_ && Kind == "outline" && !Open) panelOutline_ = false;
         if (!hosted_ && toolHosts_.contains(Kind)) {
             if (!toolAvailable(Kind)) { if (Open) showTool(Kind, false); return; }
             if (Kind == QLatin1String("output")) outputToolOpen_ = Open;
@@ -5559,6 +6087,15 @@ void DocumentWorkspaceWidget::collectToolPanels()
         for (const auto& Item : Items) {
             auto* Host = toolHosts_.value(Item.kind_); if (!Host || !Item.widget_) continue;
             Host->Add(Tab->id_, Name, Item.widget_, Item.label_);
+            if (panelBar_ && Item.toggle_) {
+                const QSignalBlocker Block(Item.toggle_);
+                Item.toggle_->setChecked(false);
+                if (Item.kind_ == "outline") connect(Item.toggle_.data(), &QAction::triggered, this, [this](bool On) {
+                    if (toolSyncing_) return;
+                    panelOutline_ = On;
+                    syncPreviewTools();
+                });
+            }
             // 화면의 켜기 · 끄기(개요 단추 · 진단 패널 · 책 구조 패널)는 이 문서가 포커스일 때 도구 창을 연다 · 닫는다.
             if (Item.toggle_) connect(Item.toggle_.data(), &QAction::toggled, this, [this, Kind = Item.kind_, Id = Tab->id_](bool On) {
                 if (toolSyncing_) return;
@@ -5599,7 +6136,7 @@ void DocumentWorkspaceWidget::syncPreviewTools()
     using namespace fm::dock;
     const auto Tab = active();
     // 다음 문서를 읽는 동안에는 앞 문서의 배치를 둔다. 전체 화면은 도구 창을 모두 감추고, 나올 때 다시 부른다.
-    if (!inHostPreview() || property("hc.compactPreview").toBool() || hostFullscreen_ || readingFullscreenDocks_ || toolSyncing_
+    if (!inHostPreview() || (!panelBar_ && property("hc.compactPreview").toBool()) || hostFullscreen_ || readingFullscreenDocks_ || toolSyncing_
         || docks_->isRestoringState() || !Tab || Tab->loading_) return;
     const QScopedValueRollback Guard(toolSyncing_, true);
     previewWide_ = previewToolsWide();
@@ -5627,6 +6164,16 @@ void DocumentWorkspaceWidget::syncPreviewTools()
     };
     const auto Pinned = [this](const char* Kind) { return previewWide_ || previewPinned_.contains(QLatin1String(Kind)); };
     const bool Outline = Checked("outline"), Problems = Checked("problems");
+    if (panelBar_) {
+        // 패널 탭은 뷰어의 개요 기본값을 읽거나 덮어쓰지 않는다. 테마 변경 때도 이 탭에서 고른 상태를 쓴다.
+        for (const auto& Item : Tab->toolPanels_) {
+            if (Item.kind_ != "outline" || !Item.toggle_) continue;
+            const QSignalBlocker Block(Item.toggle_);
+            Item.toggle_->setChecked(panelOutline_);
+        }
+        Place("outline", SideBarLocation::Left, panelOutline_, panelOutline_, 260);
+        return;
+    }
     Place("outline", SideBarLocation::Left, Source, Outline && Pinned("outline"), 260);
     Place("problems", SideBarLocation::Bottom, Problems, Pinned("problems"), qBound(120, height() / 5, 220));
     // 사용자가 탭이나 아래로 옮긴 찾기 창은 그대로 둔다.
@@ -5911,6 +6458,13 @@ bool DocumentWorkspaceWidget::event(QEvent* Event)
         statusSlot_->parentWidget()->hide();
         for (auto* Tool : std::as_const(tools_)) Tool->toggleView(false);
         searchTool_->toggleView(false);
+        if (!panelBar_ && inHostPreview() && qApp->property("hc.documentTab").toBool()) {
+            panelBar_ = new DocumentPanelBar(this, [this](const QString& Id) { panelCommand(Id); });
+            qApp->installNativeEventFilter(this);
+            auto* Rows = static_cast<QVBoxLayout*>(layout());
+            Rows->insertWidget(Rows->indexOf(docks_), panelBar_);
+            panelBar_->hide();
+        }
     }
     // Ctrl+Q 빠른 보기에는 탐색기가 없다(설계 5.1): 창을 만든 뒤 hc.quickPreview 를 붙이면 여기서 뺀다.
     if (Event->type() == QEvent::DynamicPropertyChange && explorerTool_

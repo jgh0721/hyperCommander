@@ -11,6 +11,8 @@ if(HC_ENABLE_LOCAL_TEST_TOOLS)
     endif()
 endif()
 
+add_subdirectory(workspace)
+
 function(hc_add_tag_test Target Source Test)
     qt_add_executable(${Target} ${Source}.cpp ${Source}.hpp)
     target_include_directories(${Target} PRIVATE "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs" "${PROJECT_SOURCE_DIR}/HyperCommanderAdmin")

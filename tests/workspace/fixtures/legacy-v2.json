@@ -1,0 +1,3082 @@
+{
+    "appearance": {
+        "fonts": {
+            "areas": {
+                "code": "mono",
+                "documentChrome": "screen",
+                "header": "list",
+                "otherColumns": "listMinus1",
+                "systemGrid": "screen",
+                "thumbnailCaption": "list"
+            },
+            "dialog": {
+                "family": "Malgun Gothic",
+                "pixelSize": 15,
+                "pointSize": 11
+            },
+            "list": {
+                "family": "D2Coding ligature",
+                "mode": "custom",
+                "pixelSize": 21,
+                "pointSize": 16
+            },
+            "menu": {
+                "family": "Malgun Gothic",
+                "mode": "screen",
+                "offset": 0,
+                "pixelSize": 15,
+                "pointSize": 11
+            }
+        },
+        "inverseCursor": false,
+        "inverseSelection": false
+    },
+    "automation": {
+        "scripts": [
+        ],
+        "version": 2
+    },
+    "columns": {
+        "ColumnsV2/AutoSelection": {
+            "enabled": true,
+            "rules": [
+                {
+                    "enabled": true,
+                    "group": "",
+                    "path": "*\\$Recycle.Bin",
+                    "percent": 50,
+                    "profile": "1f1c5a52-6c0e-4a2f-9d0b-6b4f3f0f7a61"
+                },
+                {
+                    "enabled": true,
+                    "group": "",
+                    "path": "{374DE290-123F-4565-9164-39C4925E467B}\\*",
+                    "percent": 50,
+                    "profile": "eb944f3e-dc9f-4f93-9a6c-f441dacde45a"
+                },
+                {
+                    "enabled": false,
+                    "group": "default.audio",
+                    "path": "*",
+                    "percent": 60,
+                    "profile": "320b34db-2b47-4822-b18e-23e71c9d42f6"
+                }
+            ],
+            "version": 1
+        },
+        "ColumnsV2/FlatProfiles": {
+            "3c6f2a9e-5d1b-4f0e-9b7a-2e8c4d6f1a35": {
+                "columnsFrom": "origin",
+                "id": "3c6f2a9e-5d1b-4f0e-9b7a-2e8c4d6f1a35",
+                "presentation": {
+                    "columnLast": false,
+                    "expand": "all",
+                    "group": {
+                        "field": "file.modified",
+                        "mode": "relativeDate",
+                        "order": "descending"
+                    },
+                    "groupOrderRecent": false,
+                    "groupTitleLeaf": false,
+                    "lines": 1,
+                    "location": "prefix",
+                    "prefixDim": true,
+                    "prefixSortPath": true,
+                    "secondRight": "modified",
+                    "structure": "none",
+                    "tile": {
+                        "folderChip": true,
+                        "size": 96
+                    },
+                    "title": {
+                        "count": true,
+                        "latest": false,
+                        "size": false
+                    },
+                    "tree": {
+                        "expandLevel": -1,
+                        "folderTotal": true,
+                        "lines": true
+                    },
+                    "view": "list"
+                },
+                "title": "경로 접두",
+                "version": 1
+            }
+        },
+        "ColumnsV2/FlatSelection": {
+            "defaultProfile": "3c6f2a9e-5d1b-4f0e-9b7a-2e8c4d6f1a35",
+            "enabled": true,
+            "rules": [
+            ],
+            "version": 1
+        },
+        "ColumnsV2/Migrations": [
+            "downloads-set-1",
+            "flat-sets-1",
+            "recycle-set-1",
+            "tag-audio-1"
+        ],
+        "ColumnsV2/Profiles": {
+            "1f1c5a52-6c0e-4a2f-9d0b-6b4f3f0f7a61": {
+                "columns": [
+                    {
+                        "alignment": "left",
+                        "field": "file.name",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "5b0a4b2e-1a5e-4f0d-8f5c-0f6a3f7f5d11",
+                        "sortField": "",
+                        "template": "",
+                        "title": "이름",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.recycle.folder",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "c0f2a6b8-2b57-4c55-9a7e-6a0c4f2d9e22",
+                        "sortField": "",
+                        "template": "",
+                        "title": "원래 위치",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 35
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 54
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 54
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.recycle.deleted",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "e7d8b9c3-3c68-4d66-8b8f-7b1d5a3e0f33",
+                        "sortField": "",
+                        "template": "",
+                        "title": "삭제한 날짜",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 19
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 28
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 28
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "right",
+                        "field": "file.size",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 1,
+                            "providerDisplay": true,
+                            "size": 1,
+                            "utc": false
+                        },
+                        "id": "9a6e7f14-4d79-4e77-9c90-8c2e6b4f1a44",
+                        "sortField": "",
+                        "template": "",
+                        "title": "크기",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.recycle.owner",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "3c4d5e6f-5e8a-4f88-ada1-9d3f7c5a2b55",
+                        "sortField": "",
+                        "template": "",
+                        "title": "지운 사용자",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 14
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 16
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 16
+                            }
+                        }
+                    }
+                ],
+                "id": "1f1c5a52-6c0e-4a2f-9d0b-6b4f3f0f7a61",
+                "mode": "details",
+                "primaryName": "5b0a4b2e-1a5e-4f0d-8f5c-0f6a3f7f5d11",
+                "scripts": [
+                ],
+                "sorts": [
+                    {
+                        "column": "e7d8b9c3-3c68-4d66-8b8f-7b1d5a3e0f33",
+                        "order": "descending"
+                    },
+                    {
+                        "column": "5b0a4b2e-1a5e-4f0d-8f5c-0f6a3f7f5d11",
+                        "order": "ascending"
+                    }
+                ],
+                "title": "휴지통",
+                "version": 1
+            },
+            "320b34db-2b47-4822-b18e-23e71c9d42f6": {
+                "columns": [
+                    {
+                        "alignment": "left",
+                        "field": "file.name",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "40f5ec90-1f5c-59cf-8d68-d4a4f1dd356f",
+                        "sortField": "",
+                        "template": "",
+                        "title": "이름",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36.25954198473283
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36.25954198473283
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36.25954198473283
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "tag.title",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "b25740ce-3731-50ae-a575-cd72c78d26ac",
+                        "sortField": "",
+                        "template": "",
+                        "title": "제목",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 22.900763358778626
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 22.900763358778626
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 22.900763358778626
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "tag.artist",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "6fcc492c-a581-5b95-98cf-afc2cf706810",
+                        "sortField": "",
+                        "template": "",
+                        "title": "아티스트",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 19.083969465648856
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 19.083969465648856
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 19.083969465648856
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "right",
+                        "field": "tag.duration",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "5f485c3a-5814-58cb-bd03-a75b0d1d2be1",
+                        "sortField": "",
+                        "template": "",
+                        "title": "길이",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 9.541984732824428
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 9.541984732824428
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 9.541984732824428
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "right",
+                        "field": "file.size",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 1,
+                            "utc": false
+                        },
+                        "id": "0c382935-a5e1-5c9e-8736-fba73a2c7f4d",
+                        "sortField": "",
+                        "template": "",
+                        "title": "크기",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12.213740458015268
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12.213740458015268
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12.213740458015268
+                            }
+                        }
+                    }
+                ],
+                "id": "320b34db-2b47-4822-b18e-23e71c9d42f6",
+                "mode": "details",
+                "primaryName": "40f5ec90-1f5c-59cf-8d68-d4a4f1dd356f",
+                "scripts": [
+                ],
+                "sorts": [
+                    {
+                        "column": "40f5ec90-1f5c-59cf-8d68-d4a4f1dd356f",
+                        "order": "ascending"
+                    }
+                ],
+                "title": "태그 · 오디오",
+                "version": 1
+            },
+            "a4ea8e7c-b621-4db7-bc79-b37dab6e7b8d": {
+                "columns": [
+                    {
+                        "alignment": "left",
+                        "field": "file.name",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                        "sortField": "",
+                        "template": "",
+                        "title": "이름",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 46
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "right",
+                        "field": "file.size",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 1,
+                            "utc": false
+                        },
+                        "id": "81404f28-d586-4c19-99e7-f0bcabac3299",
+                        "sortField": "",
+                        "template": "",
+                        "title": "크기",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 15
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.created",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "e09a576b-14c3-4680-9bea-a0745bcdb9e3",
+                        "sortField": "",
+                        "template": "",
+                        "title": "만든 날짜",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 30
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.attributes",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "5753b771-d0a5-4a8b-a00e-f41ba091275a",
+                        "sortField": "",
+                        "template": "",
+                        "title": "속성",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 9
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.modified",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "db962c8f-412a-442b-8cc8-a46f3cd4e7f8",
+                        "sortField": "",
+                        "template": "",
+                        "title": "수정 날짜",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 30
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.extension",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "050d3fe3-b4ce-4a03-b42c-b78d207d3623",
+                        "sortField": "",
+                        "template": "",
+                        "title": "확장자",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "pixels",
+                                "value": 100
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.stem",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e",
+                        "sortField": "",
+                        "template": "",
+                        "title": "이름 (확장자 제외)",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "pixels",
+                                "value": 100
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.type",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "128c32c8-1a12-4c9b-bb90-fad63f676f25",
+                        "sortField": "",
+                        "template": "",
+                        "title": "종류",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "pixels",
+                                "value": 100
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            }
+                        }
+                    }
+                ],
+                "id": "a4ea8e7c-b621-4db7-bc79-b37dab6e7b8d",
+                "mode": "details",
+                "primaryName": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                "scripts": [
+                ],
+                "sorts": [
+                    {
+                        "column": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                        "order": "ascending"
+                    }
+                ],
+                "title": "자세히",
+                "version": 1
+            },
+            "eb944f3e-dc9f-4f93-9a6c-f441dacde45a": {
+                "columns": [
+                    {
+                        "alignment": "left",
+                        "field": "file.name",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "2e2ee6e9-df5f-4866-a399-43fb8e3a053b",
+                        "sortField": "",
+                        "template": "",
+                        "title": "이름",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 46
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 100
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.modified",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "8128e900-abd9-4e3c-a184-63d09652ea35",
+                        "sortField": "",
+                        "template": "",
+                        "title": "수정한 날짜",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 24
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 36
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "left",
+                        "field": "file.type",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "0a3cb16b-0e85-43b2-b5e2-be2990668d4e",
+                        "sortField": "",
+                        "template": "",
+                        "title": "종류",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 34
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "right",
+                        "field": "file.size",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 1,
+                            "providerDisplay": true,
+                            "size": 1,
+                            "utc": false
+                        },
+                        "id": "75af229d-085a-417f-954a-52aa243cf468",
+                        "sortField": "",
+                        "template": "",
+                        "title": "크기",
+                        "widths": {
+                            "details": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 12
+                            },
+                            "name-first": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            },
+                            "name-last": {
+                                "hidden": false,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 18
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.extension",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "fee1aa9e-f0c2-4ea8-a9f7-9b513dbfc95d",
+                        "sortField": "",
+                        "template": "",
+                        "title": "확장자",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            }
+                        }
+                    },
+                    {
+                        "alignment": "center",
+                        "field": "file.alternateDataStream.zone",
+                        "firstOrder": "field",
+                        "format": {
+                            "date": "yyyy-MM-dd HH:mm:ss",
+                            "grouping": false,
+                            "plus": false,
+                            "precision": 2,
+                            "providerDisplay": true,
+                            "size": 0,
+                            "utc": false
+                        },
+                        "id": "d366e688-b09a-4d52-b19d-6b2257b7b7e4",
+                        "sortField": "",
+                        "template": "",
+                        "title": "인터넷 존",
+                        "widths": {
+                            "details": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            },
+                            "name-first": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            },
+                            "name-last": {
+                                "hidden": true,
+                                "mode": "flexible",
+                                "unit": "percent",
+                                "value": 0
+                            }
+                        }
+                    }
+                ],
+                "grouping": {
+                    "expand": "all",
+                    "folderPolicy": "withinGroup",
+                    "groupsHeader": false,
+                    "hideGroupedColumn": false,
+                    "levels": [
+                        {
+                            "columnId": "8128e900-abd9-4e3c-a184-63d09652ea35",
+                            "mode": "relativeDate",
+                            "order": "descending"
+                        }
+                    ],
+                    "title": {
+                        "count": true,
+                        "latest": false,
+                        "sizeTotal": false
+                    },
+                    "version": 1
+                },
+                "id": "eb944f3e-dc9f-4f93-9a6c-f441dacde45a",
+                "mode": "details",
+                "primaryName": "2e2ee6e9-df5f-4866-a399-43fb8e3a053b",
+                "scripts": [
+                ],
+                "sorts": [
+                    {
+                        "column": "8128e900-abd9-4e3c-a184-63d09652ea35",
+                        "order": "descending"
+                    },
+                    {
+                        "column": "2e2ee6e9-df5f-4866-a399-43fb8e3a053b",
+                        "order": "ascending"
+                    }
+                ],
+                "title": "다운로드",
+                "version": 1
+            }
+        }
+    },
+    "connections": {
+        "accept": {
+            "atLogon": false,
+            "enabled": false,
+            "externalAddress": "",
+            "externalPort": 42022,
+            "internet": false,
+            "port": 42022
+        },
+        "folders": [
+        ],
+        "items": [
+        ],
+        "peers": [
+        ],
+        "version": 1
+    },
+    "editors": {
+        "items": [
+        ]
+    },
+    "favorites": {
+        "drivesOn": "none",
+        "items": [
+        ]
+    },
+    "fileSets": [
+    ],
+    "general": {
+        "audioPreview": {
+            "animateNowPlaying": true,
+            "autoNext": true,
+            "extensions": "mp3,m4a,aac,flac,wav,ogg,oga,opus,wma,ape,wv,aif,aiff,mka,mp2,ac3,dts,amr,caf,mpc,dsf,dff,tak,cue",
+            "materializeLimitMiB": 1024,
+            "muted": false,
+            "normalize": true,
+            "normalizeMethod": "measure",
+            "normalizeNetwork": true,
+            "normalizeScope": "auto",
+            "normalizeTarget": -16,
+            "repeat": "off",
+            "shuffle": false,
+            "version": 4,
+            "volume": 70
+        },
+        "closeToTray": false,
+        "darkTitleBar": true,
+        "directoryStyle": "plain",
+        "explorerDefaultIcons": true,
+        "filePanel": {
+            "autoClippedPercent": 25,
+            "autoWidthDip": 640,
+            "defaultMode": "auto",
+            "density": "normal",
+            "nameBelow": false,
+            "nameElide": "keep-extension",
+            "networkFieldConditions": "builtIn",
+            "oneLineSeparator": "none",
+            "rightClickMenu": "hc",
+            "twoLineSeparator": "line",
+            "version": 1
+        },
+        "focusPreviousDirectory": true,
+        "functionBars": {
+            "processView": {
+                "captions": [
+                ],
+                "commands": [
+                    "hc.process.properties",
+                    "hc.process.openLocation",
+                    "hc.navigate.refresh",
+                    "hc.process.priority",
+                    "hc.process.run",
+                    "hc.process.terminate",
+                    "hc.process.terminateTree",
+                    "hc.process.suspendToggle",
+                    "hc.viewer.quick"
+                ]
+            },
+            "serviceView": {
+                "captions": [
+                ],
+                "commands": [
+                    "hc.service.properties",
+                    "hc.service.openLocation",
+                    "hc.navigate.refresh",
+                    "hc.service.restart",
+                    "hc.service.start",
+                    "hc.service.stop",
+                    "hc.service.pauseToggle",
+                    "hc.service.startType",
+                    "hc.viewer.quick"
+                ]
+            },
+            "systemEnvironmentView": {
+                "captions": [
+                ],
+                "commands": [
+                    "hc.systemEnvironment.describe",
+                    "hc.systemEnvironment.edit",
+                    "hc.navigate.refresh",
+                    "hc.systemEnvironment.moveScope",
+                    "hc.systemEnvironment.addEntry",
+                    "hc.systemEnvironment.delete",
+                    "hc.systemEnvironment.moveUp",
+                    "hc.systemEnvironment.moveDown",
+                    "hc.viewer.quick"
+                ]
+            }
+        },
+        "functionCaptions": [
+        ],
+        "functionCommands": [
+            "hc.file.rename",
+            "hc.viewer.open",
+            "hc.file.edit",
+            "hc.file.copy",
+            "hc.file.move",
+            "hc.file.mkdir",
+            "hc.file.delete",
+            "hc.file.new",
+            "hc.file.batchRename"
+        ],
+        "iconMode": "standard",
+        "iconOverlays": true,
+        "menuMigrations": [
+            "tag-menu-1",
+            "search-window-1",
+            "media-tools-1",
+            "media-file-1",
+            "audio-1",
+            "audio-tools-label-1",
+            "solo-mode-1",
+            "tab-menu-1",
+            "system-1",
+            "environment-1"
+        ],
+        "monoFontFamily": "Cascadia Mono",
+        "monoFontPx": 12,
+        "newTabPosition": "last",
+        "processService": {
+            "allUsers": true,
+            "autoStartHelper": false,
+            "colors": {
+            },
+            "confirmSingleTerminate": true,
+            "cpuMethod": "auto",
+            "followDebounceMs": 300,
+            "gracefulClose": true,
+            "gracefulWaitSec": 5,
+            "helperIdleMinutes": 10,
+            "highlightCycles": 2,
+            "pauseWhenHidden": true,
+            "refreshMs": 1000,
+            "serviceProblemExcludesDelayed": true,
+            "showInterrupts": true,
+            "treeLines": true,
+            "version": 1
+        },
+        "quickFind": {
+            "activation": "ctrl-alt",
+            "enabled": true,
+            "everythingDisplayIntervalMs": 500,
+            "everythingKorean": true,
+            "highlight": true,
+            "match": "starts",
+            "result": "cursor",
+            "scope": "panel"
+        },
+        "refresh": {
+            "appendNewEntries": false,
+            "excludedDrives": "",
+            "fallbackEnabled": false,
+            "fallbackSeconds": 15,
+            "metadata": true,
+            "names": true,
+            "pauseInBackground": true,
+            "updateFooter": true,
+            "updateHeader": true
+        },
+        "restoreWorkspace": true,
+        "search": {
+            "composing": true,
+            "endMatch": "stem",
+            "hideInaccessible": true,
+            "pageSize": 1000,
+            "syntax": "hc"
+        },
+        "shortcutPreset": "legacy",
+        "showCommandLine": true,
+        "showFunctionBar": true,
+        "showMainToolbar": false,
+        "singleInstance": false,
+        "sizeInFooter": "adaptive2",
+        "sizeInHeader": "adaptive2",
+        "solo": {
+            "autoOpen": [
+            ],
+            "columns": "wide",
+            "quickPlacement": "full",
+            "rememberState": true,
+            "version": 1
+        },
+        "sortCaseSensitive": false,
+        "sortLocaleAware": true,
+        "sortNumericAware": true,
+        "specialFolderIcons": true,
+        "tabs": {
+            "afterClose": "previous",
+            "closedCount": 20,
+            "doubleClick": "solo",
+            "emptyDoubleClick": "newTab",
+            "lockedClose": "notify",
+            "lockedNavigate": "newTab",
+            "middleClick": "close",
+            "openExisting": false,
+            "order": "position",
+            "switcher": true,
+            "version": 1
+        },
+        "tags": {
+            "auto": {
+                "background": false,
+                "maximum": 5000,
+                "retention": 30,
+                "runAtLogon": false
+            },
+            "cache": {
+                "artwork256": true,
+                "indexerNotify": true,
+                "maxBytes": 1073741824,
+                "missingDays": 30,
+                "offlineVolumeDays": 90
+            },
+            "edit": {
+                "backup": false,
+                "confirmRange": true,
+                "id3": 0,
+                "keepRecovery": 0,
+                "keepV1": false,
+                "layout": 0,
+                "policy": 0,
+                "preserveTime": true,
+                "recoveryDays": 7,
+                "removeApe": false,
+                "separator": 0,
+                "taken": 0,
+                "threshold": 2
+            },
+            "enabled": true,
+            "engine": {
+                "hosts": 2
+            },
+            "online": {
+                "days": 30,
+                "language": 0,
+                "plex": false
+            },
+            "quick": {
+                "audio": [
+                    "tag.title",
+                    "tag.artist",
+                    "tag.album",
+                    "tag.track",
+                    "tag.year",
+                    "tag.genre",
+                    "tag.rating"
+                ],
+                "enter": 0,
+                "leave": 0,
+                "menu": true,
+                "photo": [
+                    "tag.photo.taken",
+                    "tag.title",
+                    "tag.comment",
+                    "tag.keywords",
+                    "tag.rating",
+                    "tag.copyright",
+                    "tag.photo.gps"
+                ],
+                "video": [
+                    "tag.title",
+                    "tag.year",
+                    "tag.genre",
+                    "tag.comment",
+                    "tag.video.season",
+                    "tag.video.episode"
+                ]
+            },
+            "version": 1
+        },
+        "themeMode": "light",
+        "thumbnails": {
+            "autoPercent": 70,
+            "autoSwitch": false,
+            "badges": true,
+            "cacheMb": 16,
+            "fill": false,
+            "info": 1,
+            "method": 2,
+            "nameLines": 2,
+            "size": 96,
+            "skipSlow": true,
+            "targets": 15,
+            "threads": 2,
+            "version": 1
+        },
+        "useBuiltInShortcuts": true,
+        "videoPlayer": {
+            "atEnd": "stop",
+            "audioDevice": "",
+            "audioLanguage": "",
+            "autoSubtitle": true,
+            "extensions": "mp4,m4v,mkv,webm,avi,mov,wmv,asf,flv,ts,m2ts,mts,mpg,mpeg,vob,3gp,ogv,divx,rm,rmvb",
+            "hardwareDecoding": "auto",
+            "materializeLimitMiB": 1024,
+            "muted": false,
+            "pauseAudioPreview": true,
+            "pipCorner": "bottomRight",
+            "pipOnExit": "close",
+            "pipOnMinimize": false,
+            "pipSize": "normal",
+            "pipSnap": true,
+            "pipTopmost": true,
+            "posterPercent": 10,
+            "quickAction": "still",
+            "resume": true,
+            "stepSeconds": 5,
+            "subtitle": {
+                "assNative": true,
+                "background": "#00000000",
+                "bold": true,
+                "bottom": 6,
+                "color": "#FFFFFF",
+                "encoding": "auto",
+                "font": "맑은 고딕",
+                "outline": 2,
+                "size": 100
+            },
+            "subtitleLanguages": "ko,en",
+            "viewerStart": "play",
+            "volume": 70
+        },
+        "virtualFolderIcons": true
+    },
+    "options": {
+        "allowElevation": true,
+        "audioOpenInternally": false,
+        "columnSortApplyMs": 1000,
+        "columnValueCacheMaxMB": 256,
+        "columnValueCacheMinutes": 10,
+        "companions": {
+            "copy": true,
+            "delete": true,
+            "groups": [
+                "photoEdit",
+                "subtitle",
+                "lyrics"
+            ],
+            "match": "all",
+            "move": true,
+            "rename": true,
+            "shared": "copyOnly"
+        },
+        "copyAcl": false,
+        "copyMetadata": true,
+        "copyPattern": "*",
+        "copySpeedMiB": 0,
+        "copyStreams": false,
+        "copyVerify": false,
+        "delayedFileWrites": true,
+        "deleteToRecycle": true,
+        "deleteWhileListing": true,
+        "enableJobRecovery": false,
+        "fileColorRules": {
+            "groups": [
+            ],
+            "mode": "first",
+            "version": 2
+        },
+        "fileConflict": "ask",
+        "folderSizeBeforeOperations": false,
+        "folderSizeMode": "everything",
+        "folderSizeOnSpace": true,
+        "folderSizeUseEverything": true,
+        "jobCloseOnSuccess": true,
+        "jobConcurrency": 4,
+        "jobDetailed": false,
+        "jobGraphAxis": "progress",
+        "jobManagerAutoSize": true,
+        "jobNotification": "attention",
+        "queueInsertion": "last",
+        "recycleConflict": "ask",
+        "recycleFavorite": "all",
+        "recycleLocationMenu": true,
+        "recycleView": true,
+        "renameInDialog": true,
+        "renameOnSlowClick": true,
+        "renameSelectExtension": false,
+        "saveJobProgress": false,
+        "serverSideCopy": true,
+        "showJobDetails": false,
+        "verifyPackagesOnOpen": false
+    },
+    "plugins": {
+        "dopusVfs": [
+        ],
+        "dopusViewer": [
+        ],
+        "preferBuiltinEdit": true,
+        "preferBuiltinView": true,
+        "viewerSelection": "manual",
+        "wcx": [
+        ],
+        "wdx": [
+        ],
+        "wfx": [
+        ],
+        "wlx": [
+        ]
+    },
+    "schemaVersion": 1,
+    "shortcuts": {
+    },
+    "tabGroups": {
+        "items": [
+            {
+                "left": [
+                    {
+                        "id": "e7d32d5c-931c-47b4-8619-d17d2faeb5e0",
+                        "location": {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                        },
+                        "name": "왼쪽",
+                        "nativeRoot": "",
+                        "provider": "",
+                        "view": {
+                        }
+                    }
+                ],
+                "name": "모아 두기",
+                "open": "replace",
+                "right": [
+                    {
+                        "id": "6888e4d8-765a-4766-be9a-8d64ecf439ed",
+                        "location": {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                        },
+                        "name": "오른쪽",
+                        "nativeRoot": "",
+                        "provider": "",
+                        "view": {
+                        }
+                    }
+                ]
+            }
+        ],
+        "version": 1
+    },
+    "workspace": {
+        "activePane": 0,
+        "commandHistory": [
+            "dir /b"
+        ],
+        "defaults": {
+        },
+        "geometry": "AdnQywADAAAAAABEAAAAhAAABdMAAAPbAAAARAAAAIQAAAXTAAAD2wAAAAAAAAAAB4AAAABEAAAAhAAABdMAAAPb",
+        "id": "default",
+        "layout": "AAAA/wAAAAEAAAACAAAA8AAAAPAA/////wEAAAABAA==",
+        "left": {
+            "active": 0,
+            "tabs": [
+                {
+                    "focus": "",
+                    "history": [
+                        {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                        }
+                    ],
+                    "historyConnections": {
+                        "{\"kind\":0,\"nesting\":[],\"root\":\"C:\\\\hc-ui-20261228025223\\\\profile-1\\\\A\"}": {
+                            "nativeRoot": "",
+                            "provider": ""
+                        }
+                    },
+                    "historyIndex": 0,
+                    "id": "e7d32d5c-931c-47b4-8619-d17d2faeb5e0",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                    },
+                    "name": "왼쪽",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "columnLayoutV2": {
+                            "definition": {
+                                "columns": [
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.name",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "이름",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 46
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 100
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 100
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "right",
+                                        "field": "file.size",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 1,
+                                            "utc": false
+                                        },
+                                        "id": "81404f28-d586-4c19-99e7-f0bcabac3299",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "크기",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 15
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 18
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 18
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.created",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "e09a576b-14c3-4680-9bea-a0745bcdb9e3",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "만든 날짜",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 30
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.attributes",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "5753b771-d0a5-4a8b-a00e-f41ba091275a",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "속성",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 9
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 12
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 12
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.modified",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "db962c8f-412a-442b-8cc8-a46f3cd4e7f8",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "수정 날짜",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 30
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 36
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 36
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.extension",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "050d3fe3-b4ce-4a03-b42c-b78d207d3623",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "확장자",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.stem",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "이름 (확장자 제외)",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.type",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "128c32c8-1a12-4c9b-bb90-fad63f676f25",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "종류",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    }
+                                ],
+                                "id": "a4ea8e7c-b621-4db7-bc79-b37dab6e7b8d",
+                                "mode": "details",
+                                "primaryName": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                "scripts": [
+                                ],
+                                "sorts": [
+                                    {
+                                        "column": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                        "order": "ascending"
+                                    }
+                                ],
+                                "title": "자세히",
+                                "version": 1
+                            },
+                            "manualSelection": false,
+                            "mode": "details",
+                            "profiles": {
+                                "details": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 46
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 9
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 15
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 30
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 30
+                                    }
+                                },
+                                "name-first": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 100
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 12
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 18
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 36
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    }
+                                },
+                                "name-last": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 100
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 12
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 18
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 36
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    }
+                                }
+                            },
+                            "version": 1
+                        },
+                        "columnOrderV2": [
+                            {
+                                "id": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                "position": 0,
+                                "priority": 0,
+                                "sort": 1
+                            },
+                            {
+                                "id": "81404f28-d586-4c19-99e7-f0bcabac3299",
+                                "position": 1,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "e09a576b-14c3-4680-9bea-a0745bcdb9e3",
+                                "position": 2,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "5753b771-d0a5-4a8b-a00e-f41ba091275a",
+                                "position": 3,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "db962c8f-412a-442b-8cc8-a46f3cd4e7f8",
+                                "position": 4,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "050d3fe3-b4ce-4a03-b42c-b78d207d3623",
+                                "position": 5,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e",
+                                "position": 6,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "128c32c8-1a12-4c9b-bb90-fad63f676f25",
+                                "position": 7,
+                                "priority": -1,
+                                "sort": 0
+                            }
+                        ],
+                        "groupingBySetV1": [
+                        ],
+                        "groupingLevelsV1": [
+                        ],
+                        "groupingV1": {
+                            "columnId": "00000000-0000-0000-0000-000000000000",
+                            "enabled": false,
+                            "folderPolicy": "withinGroup",
+                            "mode": "value",
+                            "order": "ascending",
+                            "version": 1
+                        },
+                        "hiddenSystem": false,
+                        "listPresentation": {
+                            "mode": "inherit",
+                            "version": 1
+                        },
+                        "mode": "details",
+                        "search": "",
+                        "searchMatch": ""
+                    }
+                },
+                {
+                    "color": 3,
+                    "focus": "",
+                    "history": [
+                        {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                        }
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": 0,
+                    "id": "ff7a30c0-7920-4264-98a8-a72b350803a1",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                    },
+                    "lock": {
+                        "focus": "",
+                        "kind": "closed",
+                        "location": {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\A"
+                        },
+                        "nativeRoot": "",
+                        "provider": ""
+                    },
+                    "name": "고정 폴더",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "72328cad-2928-4518-b3e5-b9864b2c970b",
+                    "location": {
+                        "kind": 3,
+                        "nesting": [
+                            {
+                                "entry": "docs",
+                                "provider": "zip"
+                            }
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\pack.zip"
+                    },
+                    "name": "압축 안",
+                    "nativeRoot": "",
+                    "provider": "zip",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "46838893-9e17-4434-ac70-4ff566c81ac8",
+                    "location": {
+                        "kind": 4,
+                        "nesting": [
+                        ],
+                        "root": "sftp://46f0d417-e930-46b8-badd-fd26cd0bb3b2/work"
+                    },
+                    "name": "원격",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "06577fe2-1943-4e39-a75b-994c6bf00d88",
+                    "location": {
+                        "kind": 1,
+                        "nesting": [
+                        ],
+                        "root": "::{645FF040-5081-101B-9F08-00AA002F954E}"
+                    },
+                    "name": "휴지통",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "ee448ba2-dbdd-4ae8-8a45-c16bb6767bce",
+                    "location": {
+                        "kind": 4,
+                        "nesting": [
+                        ],
+                        "root": "git://fe3d5d8f-79ec-4265-8692-6bfa9b3a177e/commit/0123456789012345678901234567890123456789/src/"
+                    },
+                    "name": "커밋",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                }
+            ]
+        },
+        "right": {
+            "active": 0,
+            "tabs": [
+                {
+                    "focus": "",
+                    "history": [
+                        {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                        }
+                    ],
+                    "historyConnections": {
+                        "{\"kind\":0,\"nesting\":[],\"root\":\"C:\\\\hc-ui-20261228025223\\\\profile-1\\\\B\"}": {
+                            "nativeRoot": "",
+                            "provider": ""
+                        }
+                    },
+                    "historyIndex": 0,
+                    "id": "6888e4d8-765a-4766-be9a-8d64ecf439ed",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                    },
+                    "name": "오른쪽",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "columnLayoutV2": {
+                            "definition": {
+                                "columns": [
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.name",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "이름",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 46
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 100
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 100
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "right",
+                                        "field": "file.size",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 1,
+                                            "utc": false
+                                        },
+                                        "id": "81404f28-d586-4c19-99e7-f0bcabac3299",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "크기",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 15
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 18
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 18
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.created",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "e09a576b-14c3-4680-9bea-a0745bcdb9e3",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "만든 날짜",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 30
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.attributes",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "5753b771-d0a5-4a8b-a00e-f41ba091275a",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "속성",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 9
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 12
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 12
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "center",
+                                        "field": "file.modified",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "db962c8f-412a-442b-8cc8-a46f3cd4e7f8",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "수정 날짜",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 30
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 36
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 36
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.extension",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "050d3fe3-b4ce-4a03-b42c-b78d207d3623",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "확장자",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.stem",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "이름 (확장자 제외)",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "alignment": "left",
+                                        "field": "file.type",
+                                        "firstOrder": "field",
+                                        "format": {
+                                            "date": "yyyy-MM-dd HH:mm:ss",
+                                            "grouping": false,
+                                            "plus": false,
+                                            "precision": 2,
+                                            "providerDisplay": true,
+                                            "size": 0,
+                                            "utc": false
+                                        },
+                                        "id": "128c32c8-1a12-4c9b-bb90-fad63f676f25",
+                                        "sortField": "",
+                                        "template": "",
+                                        "title": "종류",
+                                        "widths": {
+                                            "details": {
+                                                "hidden": true,
+                                                "mode": "flexible",
+                                                "unit": "pixels",
+                                                "value": 100
+                                            },
+                                            "name-first": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            },
+                                            "name-last": {
+                                                "hidden": false,
+                                                "mode": "flexible",
+                                                "unit": "percent",
+                                                "value": 34
+                                            }
+                                        }
+                                    }
+                                ],
+                                "id": "a4ea8e7c-b621-4db7-bc79-b37dab6e7b8d",
+                                "mode": "details",
+                                "primaryName": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                "scripts": [
+                                ],
+                                "sorts": [
+                                    {
+                                        "column": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                        "order": "ascending"
+                                    }
+                                ],
+                                "title": "자세히",
+                                "version": 1
+                            },
+                            "manualSelection": false,
+                            "mode": "details",
+                            "profiles": {
+                                "details": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "pixels",
+                                        "value": 100
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 46
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 9
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 15
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 30
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 30
+                                    }
+                                },
+                                "name-first": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 100
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 12
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 18
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 36
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    }
+                                },
+                                "name-last": {
+                                    "050d3fe3-b4ce-4a03-b42c-b78d207d3623": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "128c32c8-1a12-4c9b-bb90-fad63f676f25": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    },
+                                    "519c8fbd-8d4a-4160-b742-bfeaf5ea9918": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 100
+                                    },
+                                    "5753b771-d0a5-4a8b-a00e-f41ba091275a": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 12
+                                    },
+                                    "81404f28-d586-4c19-99e7-f0bcabac3299": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 18
+                                    },
+                                    "db962c8f-412a-442b-8cc8-a46f3cd4e7f8": {
+                                        "hidden": false,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 36
+                                    },
+                                    "e09a576b-14c3-4680-9bea-a0745bcdb9e3": {
+                                        "hidden": true,
+                                        "mode": "flexible",
+                                        "unit": "percent",
+                                        "value": 34
+                                    }
+                                }
+                            },
+                            "version": 1
+                        },
+                        "columnOrderV2": [
+                            {
+                                "id": "519c8fbd-8d4a-4160-b742-bfeaf5ea9918",
+                                "position": 0,
+                                "priority": 0,
+                                "sort": 1
+                            },
+                            {
+                                "id": "81404f28-d586-4c19-99e7-f0bcabac3299",
+                                "position": 1,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "e09a576b-14c3-4680-9bea-a0745bcdb9e3",
+                                "position": 2,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "5753b771-d0a5-4a8b-a00e-f41ba091275a",
+                                "position": 3,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "db962c8f-412a-442b-8cc8-a46f3cd4e7f8",
+                                "position": 4,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "050d3fe3-b4ce-4a03-b42c-b78d207d3623",
+                                "position": 5,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "0c00423a-e4b7-4e90-8cf2-706b0f2b0a6e",
+                                "position": 6,
+                                "priority": -1,
+                                "sort": 0
+                            },
+                            {
+                                "id": "128c32c8-1a12-4c9b-bb90-fad63f676f25",
+                                "position": 7,
+                                "priority": -1,
+                                "sort": 0
+                            }
+                        ],
+                        "groupingBySetV1": [
+                        ],
+                        "groupingLevelsV1": [
+                        ],
+                        "groupingV1": {
+                            "columnId": "00000000-0000-0000-0000-000000000000",
+                            "enabled": false,
+                            "folderPolicy": "withinGroup",
+                            "mode": "value",
+                            "order": "ascending",
+                            "version": 1
+                        },
+                        "hiddenSystem": false,
+                        "listPresentation": {
+                            "mode": "inherit",
+                            "version": 1
+                        },
+                        "mode": "details",
+                        "search": "",
+                        "searchMatch": ""
+                    }
+                },
+                {
+                    "color": 4,
+                    "focus": "",
+                    "history": [
+                        {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                        }
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": 0,
+                    "id": "510fa8f3-dedf-4ad8-9d36-244410a21a30",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                    },
+                    "lock": {
+                        "focus": "",
+                        "kind": "open",
+                        "location": {
+                            "kind": 0,
+                            "nesting": [
+                            ],
+                            "root": "C:\\hc-ui-20261228025223\\profile-1\\B"
+                        },
+                        "nativeRoot": "",
+                        "provider": ""
+                    },
+                    "name": "아래 이동",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "cc5b4d73-9d61-4da3-afe9-7028dbc21067",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\C"
+                    },
+                    "name": "태그 폴더",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "system": {
+                            "kind": "tag"
+                        }
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "66210061-c163-46cc-a8f4-334d2a73ec23",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\D"
+                    },
+                    "name": "레지스트리",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "system": {
+                            "kind": "registry"
+                        }
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "bec11c41-39ae-479d-8d0e-83871319fffa",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\D"
+                    },
+                    "name": "환경 변수",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "system": {
+                            "kind": "environment"
+                        }
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "04f510e6-3d9d-4cf3-9636-ab61698d1e9e",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\D"
+                    },
+                    "name": "프로세스",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "system": {
+                            "kind": "processes"
+                        }
+                    }
+                },
+                {
+                    "focus": "",
+                    "history": [
+                    ],
+                    "historyConnections": {
+                    },
+                    "historyIndex": -1,
+                    "id": "fe48fd26-fb7b-4b36-b7a7-c71fda9f7f6b",
+                    "location": {
+                        "kind": 0,
+                        "nesting": [
+                        ],
+                        "root": "C:\\hc-ui-20261228025223\\profile-1\\D"
+                    },
+                    "name": "서비스",
+                    "nativeRoot": "",
+                    "provider": "",
+                    "selection": [
+                    ],
+                    "view": {
+                        "system": {
+                            "kind": "services"
+                        }
+                    }
+                }
+            ]
+        },
+        "solo": {
+            "active": true,
+            "detailWidths": {
+                "registry": 480
+            }
+        },
+        "version": 2
+    }
+}

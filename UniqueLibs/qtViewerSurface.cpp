@@ -26,7 +26,9 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QDir>
 #include <QJsonArray>
+#include <QSet>
 #include <qt_windows.h>
 #include "qtMessageDialog.hpp"
 
@@ -177,8 +179,13 @@ struct QtViewerSurface::State
     std::vector<PluginViewerChoice> previewChoices_;
     bool automaticPlugin_ = false;
     mutable bool previewPinned_ = false;
-    bool closeApproved_ = false;
+    bool closeApproved_ = false, resumed_ = false;
+    // 선택 따라가기가 문서를 닫아도 되는지 기다린다. 그사이에 닫기를 고르면 다시 열지 않고 닫는다.
+    bool resuming_ = false, leaving_ = false;
     std::optional<PluginViewerChoice> selectedPlugin_;
+    // 창을 닫기 전에 보낸 요청의 번호와, 보관하는 문서의 세션.
+    std::uint64_t exit_ = 0, retire_ = 0, check_ = 0;
+    QString exitSession_;
     std::vector<QAction*> builtinActions_;
     QToolBar* toolbar_ = nullptr;
     QTimer* slow_ = nullptr;
@@ -493,6 +500,7 @@ void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> S
         state_->request_.source_ = std::move(Source); state_->ready_ = false;
         state_->request_.provider_ = "preview-builtin";
         state_->selectedPlugin_ = Choices.front(); state_->previewChoices_ = std::move(Choices);
+        forgetSession();
         state_->SetStatus(tr("파일을 읽는 중…")); state_->SyncChrome(); return;
     }
     state_->previewChoices_ = std::move(Choices);
@@ -501,6 +509,14 @@ void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> S
     state_->request_.purpose_ = ViewerPurpose::QuickPreview;
     state_->request_.provider_ = BuiltinFirst ? "preview-builtin" : Mode == PluginViewerSelectionMode::Force ? "wlx-force" : "wlx-auto";
     reopen();
+    forgetSession();
+}
+// 보관본은 한 번만 연다. 같은 파일을 다른 방식으로 다시 열 때 이미 쓰는 세션을 또 요구하지 않게 한다.
+void QtViewerSurface::forgetSession()
+{
+    state_->resumed_ = std::ranges::any_of(state_->previewChoices_, [](const auto& Choice) { return !Choice.options_.sessionId_.isEmpty(); });
+    for (auto& Choice : state_->previewChoices_) Choice.options_.sessionId_.clear();
+    if (state_->selectedPlugin_) state_->selectedPlugin_->options_.sessionId_.clear();
 }
 void QtViewerSurface::Close()
 {
@@ -559,6 +575,170 @@ bool QtViewerSurface::CanUnpin() const
     }
     return true;
 }
+std::optional<hc::ui::UnsavedDocument> QtViewerSurface::Unsaved() const
+{
+    const auto& S = *state_;
+    const auto Record = activeDocument();
+    if (S.request_.purpose_ != ViewerPurpose::QuickPreview || !S.request_.source_ || !Record["dirty"].toBool()
+        || !Record["parkable"].toBool() || Record["sessionId"].toString().isEmpty() || Record["documentId"].toString().isEmpty()) return {};
+    const auto Details = S.pluginViewer_->Details();
+    if (!Details.viewerSessions_ || Details.documentState_["documents"].toArray().size() != 1) return {};
+    auto At = S.request_.source_->Describe().locator_;
+    // 다른 이름으로 저장했으면 그 파일이 원본이다.
+    const auto Path = Record["path"].toString();
+    if (!Path.isEmpty() && Record["sourceToken"].toString().isEmpty() && Record["canSave"].toBool() && Record["recoveryNotice"].toString().isEmpty())
+        At = {QDir::fromNativeSeparators(Path).startsWith("//") ? hc::storage::LocatorKind::Smb : hc::storage::LocatorKind::Local,
+            QDir::toNativeSeparators(Path).toStdString()};
+    if ((At.kind_ != hc::storage::LocatorKind::Local && At.kind_ != hc::storage::LocatorKind::Smb) || !At.nesting_.empty() || At.root_.empty()) return {};
+    return hc::ui::UnsavedDocument{std::move(At), Record["sessionId"].toString()};
+}
+bool QtViewerSurface::HasChanges() const
+{
+    if (!state_->pluginViewer_) return false;
+    const auto Details = state_->pluginViewer_->Details();
+    return Details.documentChannel_ && std::ranges::any_of(Details.documentState_["documents"].toArray(), [](const QJsonValue& Item) {
+        const auto Record = Item.toObject();
+        return Record["dirty"].toBool() || Record["saving"].toBool() || Record["archivePending"].toBool() || Record["archiveUpdating"].toBool();
+    });
+}
+bool QtViewerSurface::AsksToClose() const
+{
+    const auto& S = *state_;
+    if (S.closeApproved_ || !S.pluginViewer_) return false;
+    const auto Details = S.pluginViewer_->Details();
+    if (!Details.externalArchive_ && !Details.directOriginal_ && (Details.idle_ || Details.viewer_.status_ != ViewerStatus::Ready)) return false;
+    if (!Details.documentChannel_) return Details.externalArchive_ || (!Details.externalArchiveClosed_ && IsPinned());
+    return HasChanges();
+}
+QString QtViewerSurface::DirtyName() const
+{
+    const auto& S = *state_;
+    if (!AsksToClose() || !S.request_.source_) return {};
+    const auto Details = S.pluginViewer_->Details();
+    if (!Details.documentChannel_ || Details.directOriginal_ || Details.externalArchive_) return {};
+    bool Dirty = false;
+    for (const auto& Item : Details.documentState_["documents"].toArray()) {
+        const auto Record = Item.toObject();
+        if (Record["saving"].toBool() || Record["archivePending"].toBool() || Record["archiveUpdating"].toBool()) return {};
+        Dirty |= Record["dirty"].toBool();
+    }
+    return Dirty ? QString::fromStdString(S.request_.source_->Describe().name_) : QString{};
+}
+bool QtViewerSurface::PrepareExit()
+{
+    auto& S = *state_;
+    S.exit_ = 0; S.exitSession_.clear();
+    QJsonObject Request{{"action", "prepareClose"}};
+    if (const auto Document = Unsaved()) {
+        const auto Record = activeDocument();
+        S.exitSession_ = Document->session_;
+        Request = {{"action", "park"}, {"sessionId", Document->session_}, {"documentId", Record["documentId"]}, {"generation", Record["generation"]}};
+    } else if (!CanUnpin()) return false;
+    const auto Sent = S.pluginViewer_->SendDocument(std::move(Request));
+    if (!Sent.HasValue()) return false;
+    S.exit_ = Sent.Value();
+    return true;
+}
+QtViewerSurface::Exit QtViewerSurface::ExitState() const
+{
+    const auto& S = *state_;
+    const bool Keeping = !S.exitSession_.isEmpty();
+    const auto Details = S.pluginViewer_->Details();
+    // 뷰어가 끝났으면 마지막으로 쓴 복구 사본이 남아 있다.
+    if (Details.idle_ || !Details.documentChannel_) return Keeping ? Exit::Kept : Exit::Clean;
+    if (!Details.HasDocumentState(S.exit_)) return Exit::Waiting;
+    const bool Same = Details.commandSequence_ == S.exit_;
+    if (!Keeping) return Same && !Details.commandError_ && Details.documentReply_["canClose"].toBool() ? Exit::Clean : Exit::Retry;
+    // 다른 요청이 답을 덮었거나 5초 안에 끝나지 않았으면 상태에 남은 결과를 본다.
+    const bool Late = !Same || (Details.commandError_ && Details.commandError_->code_ == "document-session-timeout");
+    const auto Reply = Late ? Details.documentState_["sessionResult"].toObject() : Details.documentReply_;
+    if (Reply["pending"].toBool()) return Exit::Waiting;
+    if (Reply["parked"].toBool() && Reply["sessionId"] == S.exitSession_) return Exit::Kept;
+    const auto Code = !Late && Details.commandError_ ? QString::fromStdString(Details.commandError_->code_) : Reply["error"].toString();
+    // 복구 사본을 쓰는 중이었거나 그 사이에 더 고쳤다.
+    static const QSet<QString> Again{"document-session-checkpoint", "document-session-busy", "document-session-changed",
+        "document-recovery-locked", "document-stale-generation"};
+    return Again.contains(Code) ? Exit::Retry : Exit::Refused;
+}
+std::optional<hc::ui::UnsavedItem> QtViewerSurface::Content() const
+{
+    const auto Record = heldDocument();
+    if (Record.isEmpty()) return {};
+    return hc::ui::UnsavedItem{hc::ui::UnsavedItem::Kind::Document, Record["documentId"].toString(), Record["revision"].toString()};
+}
+hc::ui::CloseReply QtViewerSurface::Check(const hc::ui::UnsavedItem& Approved)
+{
+    using hc::ui::CloseReply;
+    auto& S = *state_;
+    if (!S.pluginViewer_) return CloseReply::Closed;
+    const auto Details = S.pluginViewer_->Details();
+    if (Details.idle_ || !Details.documentChannel_) return CloseReply::Closed;
+    if (!S.check_) {
+        // 이 요청을 처리한 뒤의 상태에는 그 전에 친 글자가 모두 들어 있다.
+        if (const auto Sent = S.pluginViewer_->SendDocument({{"action", "prepareClose"}}); Sent.HasValue()) S.check_ = Sent.Value();
+        return CloseReply::Waiting;
+    }
+    if (!Details.HasDocumentState(S.check_)) return CloseReply::Waiting;
+    S.check_ = 0;
+    const auto Now = Content();
+    return !Now || *Now == Approved ? CloseReply::Closed : CloseReply::Refused;
+}
+bool QtViewerSurface::NeedsReply() const
+{
+    const auto& S = *state_;
+    if (!S.pluginViewer_) return false;
+    const auto Details = S.pluginViewer_->Details();
+    if (!Details.documentChannel_ || Details.idle_ || Details.viewer_.status_ != ViewerStatus::Ready) return false;
+    if (HasChanges() || (S.resumed_ && !activeDocument().isEmpty())) return true;
+    // 사용자가 들어간 문서는 마지막 편집이 아직 상태에 나타나지 않았을 수 있다. 읽는 중에는 고칠 수 없다.
+    const auto Record = heldDocument();
+    return !Record.isEmpty() && !Record["loading"].toBool() && IsPinned();
+}
+hc::ui::CloseReply QtViewerSurface::Retire(const std::optional<hc::ui::UnsavedItem>& Approved)
+{
+    using hc::ui::CloseReply;
+    auto& S = *state_;
+    // 따라가기가 답을 기다리는 중이면 그것부터 마친다.
+    if (S.resuming_) return CloseReply::Waiting;
+    if (!S.pluginViewer_) return CloseReply::Closed;
+    const auto Details = S.pluginViewer_->Details();
+    if (Details.idle_ || !Details.documentChannel_ || Details.viewer_.status_ != ViewerStatus::Ready) return CloseReply::Closed;
+    const bool Empty = Details.documentState_["documents"].toArray().isEmpty();
+    if (!S.retire_) {
+        const auto Record = heldDocument();
+        if (Record.isEmpty()) return Empty ? CloseReply::Closed : CloseReply::Waiting;
+        QJsonObject Request{{"action", "close"}, {"documentId", Record["documentId"]}};
+        // 지금 상태의 편집 번호를 읽어 보내면 답한 뒤에 고친 것까지 버린다. 답한 것을 그대로 보내고 뷰어가 견준다.
+        if (Approved) {
+            Request["documentId"] = Approved->id_;
+            Request["discard"] = true;
+            Request["revision"] = Approved->version_;
+        }
+        if (const auto Sent = S.pluginViewer_->SendDocument(std::move(Request)); Sent.HasValue()) S.retire_ = Sent.Value();
+        return CloseReply::Waiting;
+    }
+    if (!Details.HasDocumentState(S.retire_)) return CloseReply::Waiting;
+    if (Empty) return CloseReply::Closed;
+    const bool Same = Details.commandSequence_ == S.retire_;
+    if (Same && !Details.commandError_) return CloseReply::Waiting;
+    S.retire_ = 0;
+    // 다른 요청이 답을 덮었거나, 저장하거나 복구 사본을 쓰는 중이었다. 다시 청한다.
+    return !Same || Details.commandError_->code_ == "document-close-busy" || Details.commandError_->code_ == "document-session-busy"
+        ? CloseReply::Waiting : CloseReply::Refused;
+}
+void QtViewerSurface::KeepOpen()
+{
+    state_->closeApproved_ = false;
+    state_->retire_ = 0;
+}
+bool QtViewerSurface::Settled(QString& Error) const
+{
+    const auto Record = activeDocument();
+    if (Record.isEmpty() || Record["loading"].toBool()) return false;
+    if (Record["lifecycle"] == "ready") return true;
+    Error = Record["error"].toString();
+    return !Error.isEmpty();
+}
 bool QtViewerSurface::Unpin()
 {
     auto& S = *state_;
@@ -579,16 +759,32 @@ void QtViewerSurface::ResumeFollowing()
         if (RequestClose()) { Close(); emit FollowSelectionRequested(); }
         return;
     }
+    // 앞의 따라가기가 답을 기다리는 중이면 그것이 마친다. 그 사이에 누른 닫기도 그쪽이 기억한다.
+    if (S.resuming_) return;
     const auto Id = S.pluginViewer_->Snapshot().id_;
     const auto Sent = S.pluginViewer_->SendDocument({{"action", "prepareClose"}});
     if (!Sent.HasValue()) return;
+    S.resuming_ = true; S.leaving_ = false;
     auto* Timer = new QTimer(this); Timer->setInterval(25);
     connect(Timer, &QTimer::timeout, this, [this, Timer, Id, Sequence = Sent.Value(), Attempts = 0]() mutable {
         const auto Details = state_->pluginViewer_->Details();
-        if (Details.viewer_.id_ != Id || ++Attempts > 400) { Timer->stop(); Timer->deleteLater(); return; }
-        if (Details.commandSequence_ < Sequence) return;
+        const bool Gone = Details.viewer_.id_ != Id || ++Attempts > 400;
+        if (!Gone && !Details.HasDocumentState(Sequence)) return;
         Timer->stop(); Timer->deleteLater();
-        if (!Details.commandError_ && Details.documentReply_["canClose"].toBool()) {
+        state_->resuming_ = false;
+        // 답한 뒤에 고쳤거나 압축 파일에 아직 넣지 않은 것이 있으면 문서를 바꾸지 않는다.
+        const bool Clean = !Gone && Details.commandSequence_ == Sequence && !Details.commandError_ && Details.documentReply_["canClose"].toBool()
+            && !std::ranges::any_of(Details.documentState_["documents"].toArray(), [](const QJsonValue& Item) {
+                const auto Record = Item.toObject();
+                return Record["dirty"].toBool() || Record["saving"].toBool() || Record["archivePending"].toBool() || Record["archiveUpdating"].toBool();
+            });
+        // 닫을지는 문서를 가진 뷰어가 지금 상태로 정한다.
+        if (std::exchange(state_->leaving_, false)) {
+            if (RequestClose()) emit CloseRequested();
+            return;
+        }
+        if (Gone) return;
+        if (Clean) {
             Close(); emit FollowSelectionRequested();
         } else state_->Notice(tr("미저장 변경 또는 진행 중인 작업이 있습니다. 저장을 마친 뒤 선택 따라가기를 누르십시오."));
     });
@@ -615,6 +811,12 @@ bool QtViewerSurface::RequestClose()
         S.closeApproved_ = true;
         return true;
     }
+    // 같은 뷰어로 다른 문서를 여는 중이면, 보낸 닫기 요청을 새 문서가 지워 영영 닫히지 않는다. 고친 것이 없으면 바로 닫는다.
+    // 들어간 적이 없는 미리 보기도 답을 기다리는 사이에 고른 파일로 바뀔 수 있다. 고칠 수 없었으므로 물을 것이 없다.
+    const bool Following = S.request_.purpose_ == ViewerPurpose::QuickPreview && !IsPinned();
+    if ((!S.pluginViewer_->IsReady() || Following) && !S.resumed_ && !Details.externalArchive_ && !Details.directOriginal_ && !AsksToClose()) return true;
+    // 지금 보내면 따라가기가 문서를 다시 열면서 이 요청까지 버린다.
+    if (S.resuming_) { S.leaving_ = true; return false; }
     // The helper owns saving and its modal confirmation. Never block the GUI on IPC.
     const auto Sent = S.pluginViewer_->SendDocument({{"action", "requestViewerClose"}});
     if (!Sent.HasValue()) S.Notice(tr("문서 닫기를 요청할 수 없습니다. 문서 상태를 확인하십시오."));
@@ -771,7 +973,12 @@ void QtViewerSurface::RunDocumentKey(const QString& Id)
 
 QJsonObject QtViewerSurface::activeDocument() const
 {
-    if (!state_->ready_ || !state_->selectedPlugin_ || !state_->pluginViewer_) return {};
+    return state_->ready_ && state_->selectedPlugin_ ? heldDocument() : QJsonObject{};
+}
+
+QJsonObject QtViewerSurface::heldDocument() const
+{
+    if (!state_->pluginViewer_) return {};
     const auto State = state_->pluginViewer_->Details().documentState_;
     for (const auto& Entry : State["documents"].toArray()) {
         const auto Record = Entry.toObject();

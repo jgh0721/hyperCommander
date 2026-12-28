@@ -17,9 +17,7 @@ inline void RegistryFocusSmoke(QMainUI* Main, const std::function<bool(HWND)>& A
     QVERIFY(Left); QVERIFY(Right);
     const auto Saved = Main->CaptureWorkspace();
     WinRegistryBackend Backend;
-    const auto Base = RegistryLocation::Parse("HKCU\\Software\\HyperCommanderTests").value();
-    QCOMPARE(Backend.Create(Base), quint32(0));
-    const auto Key = Base.Child("RegistryEditor-task_4ceba737038e-" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto Key = RegistryLocation::Parse("HKCU\\Software\\HyperCommanderTest-" + QUuid::createUuid().toString(QUuid::WithoutBraces)).value();
     QCOMPARE(Backend.Create(Key), quint32(0));
     QPointer<CRegistryDetailView> Detail;
     const auto Cleanup = qScopeGuard([&] {

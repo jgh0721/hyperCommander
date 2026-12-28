@@ -35,6 +35,8 @@ public:
     bool DetailOpen() const;
     bool Active() const;
     void ToggleDetail();
+    // Into 가 없으면 대상 패널에 연다. 키 입력은 옮기지 않는다.
+    CRegistryDetailView* OpenDetail(CRegistryView* View, CmpPanel* Into) { return openDetail(View, Into); }
     bool CloseDetail();
     bool Busy() const { return busy_; }
 protected:
@@ -51,7 +53,7 @@ private:
     void runMutation(CRegistryView* View, std::function<RegistryMutationResult(RegistryMutation&)> Work,
         std::function<void(CRegistryView*, const QString&)> Done = {});
     CmpPanel* currentDetailPanel() const;
-    CRegistryDetailView* openDetail(CRegistryView* View);
+    CRegistryDetailView* openDetail(CRegistryView* View, CmpPanel* Into = nullptr);
     void savePolicy(CRegistryDetailView* Detail);
     void saveValue(CRegistryDetailView* Detail, const RegistryLocation& Location, const RegistryValue& Original, const RegistryValue& Draft);
     QPointer<QMainWindow> main_;

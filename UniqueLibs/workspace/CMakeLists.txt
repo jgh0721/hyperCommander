@@ -1,0 +1,16 @@
+# 워크스페이스. hc_workspace는 화면 없는 자료 · 저장, hc_workspace_ui는 HyperCommander 창에 끼우는 위젯이다.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Concurrent Svg Widgets)
+qt_add_library(hc_workspace STATIC stdafx.h)
+include(core.cmake)
+target_include_directories(hc_workspace PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/commonLibs)
+target_link_libraries(hc_workspace PUBLIC Qt6::Core PRIVATE Qt6::Concurrent crypt32)
+target_compile_options(hc_workspace PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+target_precompile_headers(hc_workspace PRIVATE stdafx.h)
+
+qt_add_library(hc_workspace_ui STATIC ui/stdafx.h)
+include(ui/manager.cmake)
+include(ui/panel.cmake)
+target_include_directories(hc_workspace_ui PUBLIC ${PROJECT_SOURCE_DIR} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui ${PROJECT_SOURCE_DIR}/commonLibs)
+target_link_libraries(hc_workspace_ui PUBLIC hc_workspace Qt6::Widgets PRIVATE Fm::widgets Fm::style Qt6::Svg)
+target_compile_options(hc_workspace_ui PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+target_precompile_headers(hc_workspace_ui PRIVATE ui/stdafx.h)

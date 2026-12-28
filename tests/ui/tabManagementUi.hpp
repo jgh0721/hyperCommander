@@ -115,13 +115,19 @@ struct DragArrival : QObject
     explicit DragArrival( QWidget* To ) : Target( To ) { qApp->installEventFilter( this ); }
     bool eventFilter( QObject* Object, QEvent* Event ) override
     {
-        if( Object == Target && ( Event->type() == QEvent::DragEnter || Event->type() == QEvent::DragMove ) ) Entered = true;
+        if( Event->type() == QEvent::DragEnter || Event->type() == QEvent::DragMove )
+        {
+            // 패널 가운데에 놓을 때는 목록의 뷰포트가 먼저 받는다. 탭 줄은 지정한 위젯에 도착해야 한다.
+            auto* Widget = qobject_cast<QWidget*>( Object );
+            if( Object == Target || ( Widget && qobject_cast<CmpPanel*>( Target ) && Target->isAncestorOf( Widget ) ) ) Entered = true;
+        }
         return false;
     }
 };
 // 진짜 마우스로 끌어 놓는다. 끌기는 놓을 때까지 돌아오지 않으므로 다른 스레드가 마우스를 움직인다.
 inline bool NativeDrag( QWidget* From, const QPoint& Press, QWidget* To, const QPoint& Drop, const std::function<void()>& Over = {}, bool Control = false,
-    QWidget* Last = nullptr, const QPoint& LastAt = {} )
+    QWidget* Last = nullptr, const QPoint& LastAt = {}, int DwellMs = 0,
+    const std::function<std::pair<QWidget*, QPoint>()>& Via = {} )
 {
     const auto Physical = []( QWidget* Widget, const QPoint& At ) {
         POINT Point{ LONG( qRound( At.x() * Widget->devicePixelRatioF() ) ), LONG( qRound( At.y() * Widget->devicePixelRatioF() ) ) };
@@ -137,6 +143,9 @@ inline bool NativeDrag( QWidget* From, const QPoint& Press, QWidget* To, const Q
     POINT Before{};
     GetCursorPos( &Before );
     std::atomic<bool> Done{ false }, Hovering{ false }, Captured{ !Over };
+    // 끌기가 시작된 뒤에야 보이는 목록의 위치는 GUI 스레드에서 구한다.
+    std::atomic<bool> ViaReady{ false };
+    POINT ViaPoint{};
     DragArrival Arrival( To );
     // 같은 줄에서 순서만 바꿀 때는 Qt가 마우스로 옮긴다. 끌어 놓기 신호가 없다.
     if( From == To ) Arrival.Entered = true;
@@ -153,9 +162,14 @@ inline bool NativeDrag( QWidget* From, const QPoint& Press, QWidget* To, const Q
         for( int Step = 1; Step <= 16; ++Step ) Move( { Start.x + ( End.x - Start.x ) * Step / 16, Start.y + ( End.y - Start.y ) * Step / 16 } );
         // 끌기가 시작되기 전에 단추를 떼면 끌기 루프가 다음 마우스 입력을 끝없이 기다린다.
         for( int Wait = 0; Wait < 100 && !Arrival.Entered; ++Wait ) Move( { End.x + Wait % 2, End.y } );
+        if( Via )
+            for( int Wait = 0; Wait < 80 && !ViaReady; ++Wait ) { Move( { End.x + Wait % 2, End.y } ); Sleep( 15 ); }
+        const auto Stay = ViaReady ? ViaPoint : End;
+        // 머무는 동안 실제 끌기 루프에서 이동과 타이머를 처리한 다음 결과를 관찰한다.
+        for( int Ms = 0; Ms < DwellMs; Ms += 40 ) { Move( { Stay.x + ( Ms / 40 ) % 2, Stay.y } ); Sleep( 15 ); }
         Hovering = true;
-        for( int Wait = 0; Wait < 100 && !Captured; ++Wait ) { Move( End ); Sleep( 20 ); }
-        if( Last ) for( int Step = 1; Step <= 8; ++Step ) Move( { End.x + ( Finish.x - End.x ) * Step / 8, End.y + ( Finish.y - End.y ) * Step / 8 } );
+        for( int Wait = 0; Wait < 100 && !Captured; ++Wait ) { Move( Stay ); Sleep( 20 ); }
+        if( Last ) for( int Step = 1; Step <= 8; ++Step ) Move( { Stay.x + ( Finish.x - Stay.x ) * Step / 8, Stay.y + ( Finish.y - Stay.y ) * Step / 8 } );
         Sleep( 100 );
         Send( MOUSEEVENTF_LEFTUP );
         for( int Nudge = 0; Nudge < 4; ++Nudge ) Move( { Finish.x + Nudge % 2, Finish.y } );
@@ -164,7 +178,14 @@ inline bool NativeDrag( QWidget* From, const QPoint& Press, QWidget* To, const Q
         Done = true;
     } );
     QTimer Watch;
-    QObject::connect( &Watch, &QTimer::timeout, qApp, [&] { if( Hovering && !Captured ) { Over(); Captured = true; } } );
+    QObject::connect( &Watch, &QTimer::timeout, qApp, [&] {
+        if( Via && Arrival.Entered && !ViaReady )
+        {
+            const auto [List, Point] = Via();
+            if( List ) { ViaPoint = Physical( List, Point ); ViaReady = true; }
+        }
+        if( Hovering && !Captured ) { Over(); Captured = true; }
+    } );
     Watch.start( 20 );
     const bool Ended = QTest::qWaitFor( [&] { return Done.load(); }, 15000 );
     Hand.join();

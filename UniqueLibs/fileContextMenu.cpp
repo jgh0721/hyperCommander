@@ -246,6 +246,8 @@ namespace hc::ui
         if (target_.totalCount_ == 1 && target_.items_.size() == 1 && target_.items_.front().directory_) {
             addCommand(this, "hc.tab.openFolder", QObject::tr("새 탭에서 열기"), 'W', {});
             addCommand(this, "hc.tab.openFolderOther", QObject::tr("반대 패널의 새 탭에서 열기"), 'B', {});
+        } else if (target_.totalCount_ == 1 && target_.items_.size() == 1) {
+            addCommand(this, "hc.tab.openDocument", QObject::tr("패널 탭에서 열기"), 'W', {});
         }
         if (defaultAction_) setDefaultAction(defaultAction_);
         section_ = addSection(QObject::tr("제안")); section_->setObjectName("hc.fileContext.suggestions");

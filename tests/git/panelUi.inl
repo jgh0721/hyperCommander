@@ -291,7 +291,7 @@ void exerciseGitPanel()
     QCOMPARE(History.tabs_[History.active_].view_["system"].toObject()["kind"].toString(), QString("git"));
     QVERIFY(main_->SwapPanels());
     QVERIFY(main_->SwapPanels());
-    main_->Solo()->ShowOnly(Peer->objectName() == "cmpRightPanel" ? 1 : 0);
+    main_->Solo()->ShowOnly(Peer);
     main_->Solo()->ShowBoth();
     Peer->CloseTab();
     QCOMPARE(Peer->TabCount(), Tabs);

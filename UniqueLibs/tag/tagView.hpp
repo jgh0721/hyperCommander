@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "HyperCommander/UIs/Components/cmpView.hpp"
 #include "tagForm.hpp"
+#include "UniqueLibs/workspace/draftStore.hpp"
+namespace hc::ui { class DraftNotice; }
 #include <QButtonGroup>
 #include <QApplication>
 #include "UniqueLibs/meta/safeTagWriter.hpp"
@@ -37,6 +39,13 @@ namespace hc::tag
         void ApplyColorScheme(const TyColorScheme& Colors) override;
         void EnsureKeyboardFocusOnView() const override;
         bool RequestClose();
+        bool Park() const { return !saving_ && !submitting_ && !batchJobs_; }
+        QJsonObject CaptureView() const;
+        void RestoreView(const QJsonObject& State);
+        std::optional<workspace::Draft> CaptureDraft() const;
+        bool RestoreDraft(const workspace::Draft& Item);
+        void ShowExpired(const workspace::Draft& Item,int Days);
+        void ShowUnreadable(int Count);
         bool Save();
         void Revert();
         void RefreshForm() { if (active_) active_->Bind(selected_,true); }
@@ -54,6 +63,8 @@ namespace hc::tag
         bool IsEditing() const override { return Dirty(); }
     signals:
         void selectionChanged();
+        void draftChanged();
+        void removeUnreadableRequested();
         void summaryChanged();
         void lookupRequested(bool Video);
         void folderRequested(const QString& Path);
@@ -71,6 +82,10 @@ namespace hc::tag
         bool eventFilter(QObject* Watched,QEvent* Event) override;
         void resizeEvent(QResizeEvent* Event) override;
     private:
+        void checkDraft();
+        hc::ui::DraftNotice* recovery_;
+        std::optional<workspace::Draft> pending_;
+        bool wasDirty_=false;
         void selection();
         void focusList();
         void editCell();

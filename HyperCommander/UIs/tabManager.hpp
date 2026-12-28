@@ -4,6 +4,7 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "panelSet.hpp"
 #include "tabPopups.hpp"
 
 /// 기타 헤더파일
@@ -17,6 +18,8 @@
 
 /// 선언 헤더파일들
 class CSoloMode;
+class CPanelCommands;
+namespace hc::ui::workspace { class TabDropOverlay; }
 class QDropEvent;
 class QMenu;
 namespace fm::ui { class Menu; }
@@ -29,11 +32,9 @@ namespace fm::ui { class Menu; }
 #include <QPointer>
 #include <QTimer>
 
-#include <array>
-#include <functional>
 
 // 탭 관리: 탭 메뉴와 탭 줄 메뉴, 닫은 탭, 탭 묶음, 탭 목록과 전환 창, 끌어 놓기.
-// 탭 하나하나의 동작은 CmpPanel(cmpPanelTabs.cpp)이 하고, 여기는 두 패널을 아우르는 일과 화면을 맡는다.
+// 탭 하나하나의 동작은 CmpPanel(cmpPanelTabs.cpp)이 하고, 여기는 여러 패널을 아우르는 일과 화면을 맡는다.
 class CTabManager : public QObject
 {
     Q_OBJECT
@@ -46,8 +47,22 @@ public:
         int                     index_ = 0;
     };
 
-    // Active 는 지금 쓰는 패널을 돌려준다.
-    CTabManager( QMainWindow* Window, CSoloMode* Solo, CmpPanel* Left, CmpPanel* Right, std::function<CmpPanel*()> Active );
+    CTabManager( QMainWindow* Window, CSoloMode* Solo, CPanelSet* Set );
+    // '왼쪽 패널로'.
+    static QString Toward( const QString& PanelName );
+    // 패널을 받아들이고 놓는다. 메인 창이 패널을 더하거나 뺄 때 한 번씩 부른다.
+    void        Bind( CmpPanel* Panel );
+    void        Release( CmpPanel* Panel );
+    // 패널 등록과 단독 보기 줄이 준비된 뒤에 만든다. 작업공간별 연결은 SetHooks로 받는다.
+    CPanelCommands* Commands() const;
+
+    // 다루는 워크스페이스를 바꾼다. 닫은 탭 기록은 워크스페이스마다 따로다.
+    void        Use( CSoloMode* Solo, CPanelSet* Set );
+    // 보고 있던 워크스페이스를 떠난다. 떠 있는 목록과 메뉴, 끌던 것을 거둔다.
+    void        Leave();
+
+    // 없앤 워크스페이스의 탭을 닫은 탭에 넣는다. 다시 열면 그때 보고 있는 패널에 연다.
+    void        Remember( const QList<hc::workspace::TabState>& Tabs );
 
     // 이 클래스가 실행하는 명령. 예전부터 있던 새 탭 · 닫기 · 옮기기 명령은 브리지가 그대로 처리한다.
     static bool Handles( const QString& Id );
@@ -69,14 +84,14 @@ public:
     void        OpenList( CmpPanel* Panel );
     void        OpenName( CmpPanel* Panel, int Index );
     void        Reopen( int Which = 0 );
-    // 묶음의 탭을 양쪽 패널에 연다. 연 탭 수를 돌려준다.
+    // 묶음의 왼쪽 탭은 첫째 패널에, 오른쪽 탭은 대상 패널에 연다. 연 탭 수를 돌려준다.
     int         OpenGroup( const hc::tabs::Group& Group );
     const QList<ClosedTab>& ClosedTabs() const { return closed_; }
     hc::ui::TabSwitcher&    Switcher() const { return *switcher_; }
 
 signals:
-    // 그 패널( 0 왼쪽, 1 오른쪽 )을 앞에 두고 키 입력을 옮겨 달라는 요청.
-    void        panelRequested( int Index );
+    // 그 패널을 앞에 두고 키 입력을 옮겨 달라는 요청.
+    void        panelRequested( CmpPanel* Panel );
     void        settingsRequested();
     // 새 목록이 생겼을 수 있다.
     void        tabsOpened();
@@ -86,10 +101,13 @@ protected:
 
 private:
     enum class Side { Others, Left, Right };
-    CmpPanel*   other( const CmpPanel* Panel ) const { return panels_[Panel == panels_[0] ? 1 : 0]; }
-    CmpPanel*   left() const { return panels_[panels_[0]->IsLeft() ? 0 : 1]; }
+    // 보내고 여는 대상. 패널이 하나뿐이면 nullptr.
+    CmpPanel*   other( const CmpPanel* Panel ) const { return set_->Target( Panel ); }
+    // 묶음의 왼쪽 · 오른쪽 탭이 갈 패널: 첫째 패널과, 첫째에서 본 대상 패널. 하나뿐이면 둘 다 그 패널이다.
+    // 탭을 여는 동안 활성이 바뀌면 대상도 달라진다. 시작할 때 한 번만 정한다.
+    struct GroupPanels { CmpPanel *left_ = nullptr, *right_ = nullptr; };
+    GroupPanels groupPanels() const;
     CmpPanel*   panelOf( const QObject* Widget ) const;
-    void        bindStrip( CmpPanel* Panel );
     void        run( const QString& Id, CmpPanel* Panel, int Index, const QModelIndex& Item = {} );
     bool        can( const QString& Id, CmpPanel* Panel, int Index, const QModelIndex& Item = {} ) const;
     QStringList closable( CmpPanel* Panel, int Index, Side Which ) const;
@@ -115,17 +133,24 @@ private:
 
     QMainWindow*               window_;
     CSoloMode*                 solo_;
-    std::array<CmpPanel*, 2>   panels_;
-    std::function<CmpPanel*()> active_;
+    CPanelSet*                 set_;
     QList<ClosedTab>           closed_;
+    // 지금 보지 않는 워크스페이스에서 닫은 탭.
+    QHash<const QObject*, QList<ClosedTab>> closedElsewhere_;
     QHash<QString, QPointer<QMenu>> sections_;
     hc::ui::TabSwitcher*       switcher_ = nullptr;
     QPointer<hc::ui::TabListPopup> list_;
     // 끌고 있는 탭과 놓은 자리. 옮기기는 끌기가 끝난 뒤에 한다.
     QPointer<CmpPanel>         dragPanel_, dropPanel_;
     QString                    dragTab_;
+    // 열려 있는 탭 메뉴와 그 메뉴가 다루는 패널.
+    QPointer<QMenu>            menu_;
+    QPointer<CmpPanel>         menuPanel_;
     int                        dropAt_ = -1;
     bool                       dropCopy_ = false;
+    std::optional<hc::workspace::Edge> dropSide_;
+    QString                    dropWorkspace_;
+    QPointer<hc::ui::workspace::TabDropOverlay> overlay_;
     // 파일을 끌고 머무는 탭.
     QPointer<CmpPanel>         hoverPanel_;
     QString                    hoverTab_;

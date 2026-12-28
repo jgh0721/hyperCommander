@@ -70,13 +70,26 @@ private slots:
         const auto Token = Broker.Bind(Entry.Value(), {}, {}, QCryptographicHash::hash("original", QCryptographicHash::Sha256),
             [&](const std::string& Path, OperationContext Context) { ++Updates; return Callback(Path, Context); });
         DocumentWorkspaceWidget Window(Root.filePath("recovery"), true); Window.show();
-        const auto Open = Window.Handle({{"action", "open"}, {"path", Root.filePath("inside.txt")}, {"sourceToken", Token}, {"broker", true}});
+        const auto Open = Window.Handle({{"action", Nested ? "openHost" : "open"}, {"path", Root.filePath("inside.txt")}, {"sourceToken", Token}, {"broker", true}});
         const auto Id = Open["documentId"].toString(); QVERIFY(!Id.isEmpty());
         QTRY_VERIFY_WITH_TIMEOUT(!Document(Window)["loading"].toBool(), 10000);
+        const auto PrepareClose = [&] { return Window.Handle({{"action", "prepareClose"}}).value("canClose"); };
+        QTRY_VERIFY(PrepareClose().toBool());
         QVERIFY(!Window.Handle({{"action", "replaceText"}, {"documentId", Id}, {"text", "edited"}}).contains("error"));
         auto Prepared = Window.Handle({{"action", "prepareSave"}, {"documentId", Id}}); Prepared["documentId"] = Id;
         auto Saved = Worker([&] { return Broker.Commit(Prepared); }); QVERIFY(Saved["committed"].toBool());
+        const QJsonObject Follow{{"action", "openHost"}, {"path", Root.filePath("keep.txt")}};
+        if (Nested) QVERIFY(Window.Handle(Follow)["replacing"].toBool());
         QVERIFY(!Window.Handle(Saved).contains("error")); QVERIFY(Document(Window)["archivePending"].toBool());
+        QTRY_VERIFY(Window.IsIdle());
+        QVERIFY(!Document(Window)["dirty"].toBool());
+        QVERIFY(!PrepareClose().toBool(true));
+        if (Nested) {
+            // 저장 도중에 예약된 교체와 저장 뒤에 들어온 교체 모두 임시 편집본을 남긴다.
+            Window.Checkpoint();
+            QCOMPARE(Window.Handle(Follow)["error"].toString(), QStringLiteral("document-close-dirty"));
+            QCOMPARE(Window.Snapshot()["activeDocumentId"].toString(), Id);
+        }
         const auto Draft = Saved["draftPath"].toString(); QVERIFY(QFileInfo::exists(Draft)); QCOMPARE(Updates, 0); QCOMPARE(Read(ArchivePath), Before);
         // Closing cancellation must keep both the tab and its saved draft.
         QTimer Answer; Answer.setInterval(10); int Choice = QMessageBox::Cancel; int Prompts = 0;
@@ -85,7 +98,10 @@ private slots:
                 if (auto* Button = Box->button(QMessageBox::StandardButton(Choice))) { ++Prompts; Button->click(); }
             }
         }); Answer.start();
-        QVERIFY(!Window.RequestViewerClose()); QVERIFY(Prompts > 0); QVERIFY(!Document(Window)["archiveUpdating"].toBool()); QVERIFY(QFileInfo::exists(Draft));
+        QVERIFY(Window.Handle({{"action", "requestViewerClose"}})["accepted"].toBool());
+        QTRY_VERIFY(Prompts > 0);
+        QVERIFY(!PrepareClose().toBool(true));
+        QVERIFY(!Document(Window)["archiveUpdating"].toBool()); QVERIFY(QFileInfo::exists(Draft));
         Choice = Decision; QVERIFY(!Window.RequestViewerClose()); QVERIFY(Document(Window)["archiveUpdating"].toBool());
         QCOMPARE(Document(Window)["archiveDiscard"].toBool(), Decision == QMessageBox::No);
         auto Result = Worker([&] { return Broker.CommitArchive(Token, Decision == QMessageBox::No); });

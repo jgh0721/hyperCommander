@@ -532,6 +532,10 @@ public:
     void                            SetFilePath( const QString& FilePath );
     void                            SetContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
                                         std::shared_ptr<hc::storage::IWritableStorage> Writer = {});
+    // 보관해 둔, 저장하지 않은 문서를 연다. 원본에 닿지 않아도 사본을 연다. 결과는 Resumed 로 알린다.
+    void                            Resume(QtViewerHost& Host, const hc::storage::Locator& At, const QString& Session);
+    std::optional<hc::ui::UnsavedDocument> Unsaved() const;
+    bool                            Shows(const QtViewerSurface* Surface) const { return Surface && surface_ == Surface; }
     void                            SetInformation(const QString& Information);
     hc::video::VideoPlayerWidget* SetVideo(hc::video::IVideoSession* Session, const QString& Name, qint64 Size, bool Network,
         const hc::storage::EntrySnapshot* Entry = nullptr);
@@ -550,6 +554,19 @@ public:
     // 탭에 보이는 이름과 고침 표시.
     QString                         Title() const { return title_; }
     bool                            IsModified() const { return modified_; }
+    // 닫으면 잃을 것이 있는가. 고침 표시는 뷰어의 상태를 0.25초마다 읽어 늦으므로, 지우기 전에는 이것으로 묻는다.
+    bool                            HasChanges() const;
+    // 고친 것이 없음을 뷰어의 상태로 안다. 저장 상태를 알리지 않는 플러그인은 언제나 false.
+    bool                            IsClean() const;
+    // 닫아도 되는지 그 화면만 물을 수 있다. 저장 상태를 알리지 않는 플러그인에 들어갔을 때다.
+    bool                            AsksItself() const;
+    // 아래 넷은 QtViewerSurface 의 것과 같다.
+    std::optional<hc::ui::UnsavedItem> Content() const;
+    bool                            NeedsReply() const;
+    hc::ui::CloseReply              Retire(const std::optional<hc::ui::UnsavedItem>& Approved);
+    void                            KeepOpen();
+    // 보관해 둔 문서를 다시 여는 중이거나 그 문서를 보이고 있다.
+    bool                            IsResumed() const { return held_; }
     // 그림이 아니라 읽는 문서다. 다음 파일을 읽는 동안에는 앞 파일의 값이다.
     bool                            IsDocument() const { return document_; }
     // 미리 보기 안으로 들어가면 할 수 있는 일. 그림 한 장처럼 따로 할 일이 없으면 비어 있다.
@@ -586,6 +603,10 @@ signals:
     void                            CloseRequested();
     void                            ReturnFocusRequested();
     void                            FollowSelectionRequested();
+    // 보관해 둔 문서를 다 읽었다. 열지 못했으면 Error 가 비어 있지 않다.
+    void                            Resumed(const QString& Error);
+    // 되살린 문서를 사용자가 닫았거나 다시 선택을 따라가게 했다.
+    void                            Released();
     void VideoCancelled();
     void VideoClosed();
     void VideoViewerRequested();
@@ -640,7 +661,12 @@ private:
     void                            cancelProbe();
     void                            showInformation(const QString& Information);
     void                            openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
-                                        std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent);
+                                        std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent, const QString& Session = {});
+    // 되살린 문서가 있다. 선택이 바뀌어도 다른 파일로 바꾸지 않는다.
+    bool                            held_ = false;
+    QTimer                          resume_;
+    void                            finishResume(const QString& Error);
+    void                            release();
     void                            refreshKeys();
     CInternalViewer*                internalViewer_ = nullptr;
     CExternalViewer*                externalViewer_ = nullptr;

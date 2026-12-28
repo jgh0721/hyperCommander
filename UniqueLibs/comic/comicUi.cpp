@@ -4,6 +4,7 @@
 /// 모듈
 /// UIs
 #include "HyperCommander/UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 /// 기타 헤더파일
 /// 고유 라이브러리
 #include "comicBatchView.hpp"
@@ -257,15 +258,20 @@ namespace hc::comic
             Source->SetBottomPane(bar_);
         }
         if (!Same && Where == OpenPlace::Opposite) {
-            CmpPanel* Target = nullptr;
-            for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel != Source && Panel->isVisibleTo(main_)) Target = Panel;
-            const bool FromLeft = Source->objectName() == QStringLiteral("cmpLeftPanel");
-            view_ = new ComicDetailView(Session, FromLeft);
+            // With one panel the page is a new tab beside the list.
+            auto* Set = CPanelSet::Owner(Source);
+            auto* Target = !Set ? nullptr : Set->Count() < 2 ? Source : Set->Target(Source);
+            if (Target && !Target->isVisibleTo(main_)) Target = nullptr;
+            const auto Place = [this, Set = QPointer<CPanelSet>(Set)] { return Set && source_ ? Set->DisplayName(source_) : QString{}; };
+            view_ = new ComicDetailView(Session, Set ? Set->DisplayName(Source) : QString{});
             if (!Target || Target->OpenToolTab(view_, tr("만화 정보")) < 0) {
                 delete view_;
                 hc::ui::MessageDialog::information(main_, tr("만화 정보"), tr("반대 패널에 탭을 열 수 없습니다. 패널 아래에 엽니다."));
                 show(OpenPlace::Below, Source, Paths, Session); return;
             }
+            connect(Set, &CPanelSet::panelsChanged, view_, [this, Place, View = view_.data()] { if (View == view_) View->SetPlace(Place()); });
+            // The panel which had the list is gone. The page stays with its books.
+            connect(Set, &CPanelSet::panelRemoving, view_, [this](CmpPanel* Panel) { if (Panel == source_) source_ = nullptr; });
             connect(view_, &ComicDetailView::settingsRequested, this, &ComicUi::openServices);
             connect(view_, &ComicDetailView::rulesRequested, this, [this] { const auto Now = session_.lock(); if (Now && !Now->Selected().isEmpty()) editRules(TrialName(Now->Selected().front()), main_); });
             connect(view_, &ComicDetailView::editRequested, this, &ComicUi::editXml);
@@ -328,7 +334,8 @@ namespace hc::comic
     void ComicUi::bind()
     {
         auto* Grid = FileGrid(source_);
-        if (Grid == grid_) return;
+        // The page covers the list of its own panel. It goes on with that list once it is back in front.
+        if (Grid == grid_ || (!Grid && view_ && PanelOf(view_) == source_)) return;
         for (const auto& Link : std::exchange(gridLinks_, {})) disconnect(Link);
         grid_ = Grid;
         if (!Grid) return;

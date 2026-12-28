@@ -5,8 +5,15 @@
 
 /// UIs
 #include "soloMode.hpp"
+#include "panelCommands.hpp"
+#include "panelTree.hpp"
+#include "tabTransfer.hpp"
+#include "workspaceManager.hpp"
+#include "workspacePage.hpp"
+#include "workspaceUi.hpp"
 #include "tabGroupDialogs.hpp"
 #include "Components/cmpView.hpp"
+#include "Components/documentPage.hpp"
 
 /// 기타 헤더파일
 
@@ -53,8 +60,14 @@ using hc::ui::TabRow;
 using hc::workspace::TabLockKind;
 using hc::workspace::TabState;
 
-constexpr int MenuWidth = 336, WideMenuWidth = 400, ColorMenuWidth = 240, HoverDelay = 600, MaxTabs = 64;
+constexpr int MenuWidth = 336, WideMenuWidth = 400, ColorMenuWidth = 240, HoverDelay = 600, MaxTabs = CmpPanel::MaxTabs;
 const auto TabMime = QStringLiteral( "application/x-hypercommander-tab" );
+
+CWorkspaceUi* WorkspaceUi()
+{
+    auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+    return Bridge ? Bridge->Workspaces() : nullptr;
+}
 
 QString KeyText( const QString& Id )
 {
@@ -63,12 +76,11 @@ QString KeyText( const QString& Id )
 }
 // 메뉴 글자에 그대로 보일 이름. '&' 는 글자 키가 아니고, 탭 문자는 오른쪽 글과 나누는 자리다.
 QString Plain( const QString& Text ) { return QString( Text ).replace( '&', "&&" ).replace( '\t', ' ' ); }
-// '으로' 또는 '로'. ㄹ 받침은 '로'다.
+// '으로' 또는 '로'.
 QString DirectionParticle( const QString& Name )
 {
-    const auto Last = Name.isEmpty() ? char16_t( 0 ) : Name.back().unicode();
-    const bool Rieul = Last >= 0xAC00 && Last <= 0xD7A3 && ( Last - 0xAC00 ) % 28 == 8;
-    return hc::ui::FinalConsonant( Name ).value_or( false ) && !Rieul ? QStringLiteral( "으로" ) : QStringLiteral( "로" );
+    // 번역한 화면의 문장에는 조사가 없다. 빈 번역은 번역하지 않은 것으로 치므로, 번역이 있는지만 본다.
+    return CTabManager::tr( "로" ) != QStringLiteral( "로" ) ? QString{} : hc::ui::DirectionParticle( Name );
 }
 // 메뉴 창에는 그림자 자리도 들어 있다. 보이는 판의 너비를 맞춘다.
 void SetPanelWidth( QMenu* Menu, int Width )
@@ -83,17 +95,21 @@ QString GroupCount( const hc::tabs::Group& Group )
 }
 }
 
-CTabManager::CTabManager( QMainWindow* Window, CSoloMode* Solo, CmpPanel* Left, CmpPanel* Right, std::function<CmpPanel*()> Active )
-    : QObject( Window ), window_( Window ), solo_( Solo ), panels_{ Left, Right }, active_( std::move( Active ) )
+QString CTabManager::Toward( const QString& PanelName ) { return PanelName + DirectionParticle( PanelName ); }
+
+CTabManager::CTabManager( QMainWindow* Window, CSoloMode* Solo, CPanelSet* Set )
+    : QObject( Window ), window_( Window ), solo_( Solo ), set_( Set )
 {
     setObjectName( "hc.tabManager" );
+    // 끌기를 시작한 뒤 필터를 붙이면 창과 목록이 먼저 설치한 필터보다 앞서 이벤트를 가로챈다.
+    // 탭 줄과 본문을 한 곳에서 살피고 다른 창의 끌기는 그대로 둔다.
+    qApp->installEventFilter( this );
     switcher_ = new hc::ui::TabSwitcher( Window );
     hover_.setSingleShot( true );
     hover_.setInterval( HoverDelay );
     connect( &hover_, &QTimer::timeout, this, [this] {
         if( const int Index = hoverPanel_ ? hoverPanel_->FindTab( hoverTab_ ) : -1; Index >= 0 ) hoverPanel_->ActivateTab( Index );
     } );
-    for( auto* Panel : panels_ ) bindStrip( Panel );
     const auto AddSection = [this]( const char* Name, const QString& Title, int Width, auto Fill ) {
         auto* Menu = new fm::ui::Menu( Title, window_ );
         Menu->setObjectName( QStringLiteral( "hc.menu." ) + Name );
@@ -103,7 +119,7 @@ CTabManager::CTabManager( QMainWindow* Window, CSoloMode* Solo, CmpPanel* Left, 
     };
     const auto Current = [this]( auto Fill ) {
         return [this, Fill]( QMenu* Menu ) {
-            auto* Panel = active_();
+            auto* Panel = set_->Active();
             ( this->*Fill )( Menu, Panel, Panel->DescribeTab( Panel->CurrentTabIndex() ).id_ );
         };
     };
@@ -113,12 +129,44 @@ CTabManager::CTabManager( QMainWindow* Window, CSoloMode* Solo, CmpPanel* Left, 
     AddSection( "tabGroups", tr( "탭 묶음" ), MenuWidth, [this]( QMenu* Menu ) { fillGroups( Menu ); } );
 }
 
-void CTabManager::bindStrip( CmpPanel* Panel )
+CPanelCommands* CTabManager::Commands() const
+{
+    if( !set_ ) return nullptr;
+    if( auto* Existing = set_->findChild<CPanelCommands*>( QString(), Qt::FindDirectChildrenOnly ) ) return Existing;
+    CPanelCommands::Hooks Hooks;
+    auto* Page = qobject_cast<CWorkspacePage*>( set_->parent() );
+    Hooks.workspace_ = Page ? Page->Id() : QUuid::createUuid().toString( QUuid::WithoutBraces );
+    if( auto* Manager = Page ? qobject_cast<CWorkspaceManager*>( Page->parent() ) : nullptr )
+    {
+        Hooks.entries_ = [] {
+            auto* Ui = WorkspaceUi();
+            return Ui ? Ui->Entries() : QList<CPanelCommands::Entry>{};
+        };
+        Hooks.newProblem_ = [Manager] {
+            return Manager->Count() < CWorkspaceManager::MaxWorkspaces ? QString{} : tr( "워크스페이스는 32개까지 만들 수 있습니다." );
+        };
+        Hooks.transfer_ = [Manager]( const CPanelCommands::Plan& Request ) {
+            const auto Error = CTabTransfer::Dispatch( Manager, Request );
+            if( auto* Ui = WorkspaceUi() ) Ui->Refresh();
+            return Error;
+        };
+    }
+    Hooks.key_ = KeyText;
+    auto* Commands = new CPanelCommands( set_, solo_, std::move( Hooks ) );
+    connect( Commands, &CPanelCommands::notice, this, &CTabManager::message );
+    connect( Commands, &CPanelCommands::transferred, this, &CTabManager::tabsOpened );
+    return Commands;
+}
+
+void CTabManager::Bind( CmpPanel* Panel )
 {
     auto* Strip = Panel->TabStrip();
     if( !Strip ) return;
     auto* Tabs = Strip->tabBar();
     Strip->listButton()->show();
+    // 시작할 때 두 번째 패널의 단독 모드 줄도 붙은 다음에 머리를 만든다.
+    QTimer::singleShot( 0, this, [this] { Commands(); } );
+    Panel->setAcceptDrops( true );
     connect( Strip, &fm::ui::PanelTabStrip::tabListRequested, this, [this, Panel] { OpenList( Panel ); } );
     connect( Strip, &fm::ui::PanelTabStrip::closeTabRequested, this, [this, Panel]( int Index ) {
         const auto Rule = hc::tabs::CurrentSettings().middleClick_;
@@ -128,7 +176,7 @@ void CTabManager::bindStrip( CmpPanel* Panel )
     connect( Tabs, &QTabBar::tabBarDoubleClicked, this, [this, Panel]( int Index ) {
         if( Index < 0 ) return;
         const auto Rule = hc::tabs::CurrentSettings().doubleClick_;
-        if( Rule == "solo" ) { if( solo_->Active() ) solo_->ShowBoth(); else solo_->ShowOnly( Panel->IsLeft() ? 0 : 1 ); }
+        if( Rule == "solo" ) { if( solo_->Active() ) solo_->ShowBoth(); else solo_->ShowOnly( Panel ); }
         else if( Rule == "close" ) Panel->RequestCloseTab( Index );
         // 두 번째 누름을 떼는 신호가 새로 뜬 창에 가지 않게 다음 차례에 연다.
         else if( Rule == "rename" ) QTimer::singleShot( 0, Panel, [this, Panel, Id = Panel->DescribeTab( Index ).id_] { OpenName( Panel, Panel->FindTab( Id ) ); } );
@@ -147,42 +195,88 @@ void CTabManager::bindStrip( CmpPanel* Panel )
     for( QWidget* Target : { static_cast<QWidget*>( Strip ), static_cast<QWidget*>( Tabs ) } )
     {
         Target->setAcceptDrops( true );
-        Target->installEventFilter( this );
     }
     connect( Panel, &CmpPanel::sigTabClosed, this, [this, Panel]( const TabState& Tab, int Index ) {
         const int Keep = hc::tabs::CurrentSettings().closedCount_;
-        closed_.prepend( { Tab, Panel, Index } );
-        if( closed_.size() > Keep ) closed_.resize( Keep );
+        const auto* Owner = CPanelSet::Owner( Panel );
+        auto& Closed = !Owner || Owner == set_ ? closed_ : closedElsewhere_[Owner];
+        Closed.prepend( { Tab, Panel, Index } );
+        if( Closed.size() > Keep ) Closed.resize( Keep );
         RefreshSections();
     } );
     connect( Panel, &CmpPanel::sigTabsChanged, this, [this] { if( list_ ) list_->Refresh(); } );
 }
 
+void CTabManager::Release( CmpPanel* Panel )
+{
+    // 떠 있는 목록과 전환 창은 없어질 패널의 탭을 보이고 있을 수 있다.
+    if( list_ ) list_->close();
+    if( switcher_->Active() ) switcher_->Cancel();
+    if( menuPanel_ == Panel && menu_ ) menu_->close();
+    if( hoverPanel_ == Panel ) clearDrop();
+    if( dropPanel_ == Panel ) dropPanel_.clear();
+    if( dragPanel_ == Panel )
+    {
+        // 끌던 탭의 패널이 없어진다. startDrag 가 돌아와서 이 값을 보고 그만둔다.
+        dragPanel_.clear();
+        QDrag::cancel();
+    }
+}
+
+void CTabManager::Use( CSoloMode* Solo, CPanelSet* Set )
+{
+    if( Set == set_ ) { solo_ = Solo; return; }
+    if( set_ ) closedElsewhere_[set_] = std::exchange( closed_, {} );
+    solo_ = Solo;
+    set_ = Set;
+    if( const auto Known = closedElsewhere_.constFind( Set ); Known != closedElsewhere_.cend() ) closed_ = closedElsewhere_.take( Set );
+    else connect( Set, &QObject::destroyed, this, [this]( QObject* Gone ) { closedElsewhere_.remove( Gone ); } );
+    RefreshSections();
+}
+
+void CTabManager::Remember( const QList<TabState>& Tabs )
+{
+    for( auto It = Tabs.crbegin(); It != Tabs.crend(); ++It ) closed_.prepend( { *It, {}, MaxTabs } );
+    if( const int Keep = hc::tabs::CurrentSettings().closedCount_; closed_.size() > Keep ) closed_.resize( Keep );
+    RefreshSections();
+}
+
+void CTabManager::Leave()
+{
+    if( list_ ) list_->close();
+    if( switcher_->Active() ) switcher_->Cancel();
+    if( menu_ ) menu_->close();
+    // 탭을 끌고 온 채로 바꾸는 중일 수 있다. 끌기는 이어지고, 놓을 곳은 새로 앞에 온 화면에서 다시 고른다. 끌던 탭의 패널이
+    // 없어질 때만 Release 가 그만둔다.
+    clearDrop();
+    dropPanel_.clear();
+}
+
 CmpPanel* CTabManager::panelOf( const QObject* Widget ) const
 {
-    for( auto* Panel : panels_ )
+    for( auto* Panel : set_->Shown() )
         if( auto* Strip = Panel->TabStrip(); Strip && ( Widget == Strip || Widget == Strip->tabBar() ) ) return Panel;
     return nullptr;
 }
 
 void CTabManager::activate( CmpPanel* Panel )
 {
-    if( Panel ) emit panelRequested( Panel->IsLeft() ? 0 : 1 );
+    if( Panel ) emit panelRequested( Panel );
 }
 
 void CTabManager::message( const QString& Text ) const { window_->statusBar()->showMessage( Text, 8000 ); }
 
 void CTabManager::overflow( const CmpPanel* Panel ) const
 {
-    message( ( Panel->IsLeft() ? tr( "왼쪽 패널에는 탭을 %1개까지 열 수 있습니다." ) : tr( "오른쪽 패널에는 탭을 %1개까지 열 수 있습니다." ) ).arg( MaxTabs ) );
+    message( tr( "%1에는 탭을 %2개까지 열 수 있습니다." ).arg( set_->DisplayName( Panel ) ).arg( MaxTabs ) );
 }
 
 // ---------------------------------------------------------------- 명령
 
 bool CTabManager::Handles( const QString& Id )
 {
-    static const QSet<QString> Ids{ "hc.tab.menu", "hc.tab.list", "hc.tab.reopen", "hc.tab.openFolder", "hc.tab.openFolderOther", "hc.tab.openParent",
-        "hc.tab.moveToOther", "hc.tab.copyToOther", "hc.tab.rename", "hc.tab.lock", "hc.tab.closeOthers", "hc.tab.closeLeft", "hc.tab.closeRight",
+    static const QSet<QString> Ids{ "hc.tab.menu", "hc.tab.list", "hc.tab.reopen", "hc.tab.openFolder", "hc.tab.openFolderOther", "hc.tab.openDocument", "hc.tab.openParent",
+        "hc.tab.sendTo", "hc.tab.moveToOther", "hc.tab.copyToOther", "hc.tab.rename", "hc.tab.lock", "hc.tab.closeOthers", "hc.tab.closeLeft", "hc.tab.closeRight",
         "hc.tab.closeSame", "hc.tab.closeOthersBoth", "hc.tab.saveGroup", "hc.tab.groups", "hc.tab.settings" };
     return Ids.contains( Id );
 }
@@ -209,32 +303,36 @@ bool CTabManager::can( const QString& Id, CmpPanel* Panel, int Index, const QMod
     if( Id == "hc.tab.closeOthers" ) return !closable( Panel, Index, Side::Others ).isEmpty();
     if( Id == "hc.tab.closeLeft" ) return !closable( Panel, Index, Side::Left ).isEmpty();
     if( Id == "hc.tab.closeRight" ) return !closable( Panel, Index, Side::Right ).isEmpty();
-    if( Id == "hc.tab.closeOthersBoth" ) return !closable( Panel, Index, Side::Others ).isEmpty() || !closable( other( Panel ), other( Panel )->CurrentTabIndex(), Side::Others ).isEmpty();
+    if( Id == "hc.tab.closeOthersBoth" )
+        return std::ranges::any_of( set_->Panels(), [&]( CmpPanel* Each ) { return !closable( Each, Each == Panel ? Index : Each->CurrentTabIndex(), Side::Others ).isEmpty(); } );
     if( Id == "hc.tab.closeSame" ) return !Panel->DuplicatePlaces().isEmpty();
     if( Id == "hc.tab.close" ) return Panel->CanCloseTab( Index );
-    if( Id == "hc.tab.openFolder" || Id == "hc.tab.openFolderOther" ) return Panel->IsFolder( Item.isValid() ? Item : cursorItem( Panel ) );
+    if( Id == "hc.tab.openFolder" || Id == "hc.tab.openFolderOther" )
+        return ( Id == "hc.tab.openFolder" || other( Panel ) ) && Panel->IsFolder( Item.isValid() ? Item : cursorItem( Panel ) );
+    if( Id == "hc.tab.openDocument" ) return Panel->CanOpenDocument( Item.isValid() ? Item : cursorItem( Panel ) );
     if( Id == "hc.tab.openParent" ) return Panel->ParentPlace( Index ).has_value();
-    if( Id == "hc.tab.moveToOther" ) return !Panel->IsToolTab( Index ) && other( Panel )->TabCount() < MaxTabs;
-    if( Id == "hc.tab.copyToOther" ) return !Panel->DescribeTab( Index ).tool_ && other( Panel )->TabCount() < MaxTabs;
+    if( Id == "hc.tab.sendTo" ) return !Panel->DescribeTab( Index ).preview_ && !Panel->IsTemporary();
+    if( Id == "hc.tab.moveToOther" ) return !Panel->DescribeTab( Index ).preview_ && other( Panel ) && other( Panel )->TabCount() < MaxTabs;
+    if( Id == "hc.tab.copyToOther" ) return CTabTransfer::CanCopy( Panel, Index ) && other( Panel ) && other( Panel )->TabCount() < MaxTabs;
     if( Id == "hc.tab.rename" || Id == "hc.tab.lock" ) return !Panel->DescribeTab( Index ).preview_;
     return true;
 }
 
 bool CTabManager::CanInvoke( const QString& Id ) const
 {
-    auto* Panel = active_();
+    auto* Panel = set_->Active();
     return Panel && can( Id, Panel, Panel->CurrentTabIndex() );
 }
 
 void CTabManager::Invoke( const QString& Id, const QModelIndex& Index )
 {
-    auto* Panel = active_();
+    auto* Panel = set_->Active();
     if( Panel && can( Id, Panel, Panel->CurrentTabIndex(), Index ) ) run( Id, Panel, Panel->CurrentTabIndex(), Index );
 }
 
 bool CTabManager::Step( int Delta )
 {
-    auto* Panel = active_();
+    auto* Panel = set_->Active();
     return Panel && hc::tabs::CurrentSettings().switcher_ && switcher_->Step( Panel, Delta );
 }
 
@@ -243,8 +341,8 @@ void CTabManager::run( const QString& Id, CmpPanel* Panel, int Index, const QMod
     auto* Other = other( Panel );
     const bool Unseen = solo_->IsHidden( Other );
     // 단독 모드에서는 반대 패널이 보이지 않는다. 무엇이 어디로 갔는지 상태 줄에 적는다.
-    const auto Told = [&]( const QString& Title, const QString& Left, const QString& Right ) {
-        if( Unseen ) message( solo_->StatusText() + ( Other->IsLeft() ? Left : Right ).arg( Title ) );
+    const auto Told = [&]( const QString& Title, const QString& Text ) {
+        if( Unseen ) message( solo_->StatusText() + Text.arg( Title, set_->DisplayName( Other ) ) );
     };
     if( Id == "hc.tab.new" )
     {
@@ -260,6 +358,11 @@ void CTabManager::run( const QString& Id, CmpPanel* Panel, int Index, const QMod
     }
     else if( Id == "hc.tab.list" ) OpenList( Panel );
     else if( Id == "hc.tab.reopen" ) Reopen();
+    else if( Id == "hc.tab.openDocument" )
+    {
+        if( Panel->OpenDocument( Item.isValid() ? Item : cursorItem( Panel ) ) ) emit tabsOpened();
+        else message( tr( "문서를 열 수 없습니다. 뷰어 설정과 탭 수를 확인하세요." ) );
+    }
     else if( Id == "hc.tab.openFolder" || Id == "hc.tab.openFolderOther" )
     {
         const auto Tab = Panel->FolderTab( Item.isValid() ? Item : cursorItem( Panel ) );
@@ -270,7 +373,7 @@ void CTabManager::run( const QString& Id, CmpPanel* Panel, int Index, const QMod
         emit tabsOpened();
         // 반대 패널에 열어도 보던 목록에서 계속 일한다.
         activate( Panel );
-        if( Across ) Told( CmpPanel::PlaceTitle( *Tab ), tr( " · ‘%1’ 폴더를 왼쪽 패널의 새 탭에서 열었습니다" ), tr( " · ‘%1’ 폴더를 오른쪽 패널의 새 탭에서 열었습니다" ) );
+        if( Across ) Told( CmpPanel::PlaceTitle( *Tab ), tr( " · ‘%1’ 폴더를 %2의 새 탭에서 열었습니다" ) );
     }
     else if( Id == "hc.tab.openParent" )
     {
@@ -280,20 +383,21 @@ void CTabManager::run( const QString& Id, CmpPanel* Panel, int Index, const QMod
         emit tabsOpened();
         activate( Panel );
     }
+    else if( Id == "hc.tab.sendTo" ) Commands()->Choose( Panel, Index );
     else if( Id == "hc.tab.moveToOther" )
     {
         const auto Title = Panel->DescribeTab( Index ).title_;
-        if( !Panel->MoveTabTo( Other, Index ) ) { overflow( Other ); return; }
+        if( const auto Why = CTabTransfer::Move( Panel, Other, Index, -1 ); !Why.isEmpty() ) { message( Why ); return; }
         emit tabsOpened();
-        Told( Title, tr( " · ‘%1’ 탭을 왼쪽 패널로 옮겼습니다" ), tr( " · ‘%1’ 탭을 오른쪽 패널로 옮겼습니다" ) );
+        Told( Title, tr( " · ‘%1’ 탭을 %2%3 옮겼습니다" ).arg( "%1", "%2", DirectionParticle( set_->DisplayName( Other ) ) ) );
     }
     else if( Id == "hc.tab.copyToOther" )
     {
         const auto Title = Panel->DescribeTab( Index ).title_;
-        if( !Panel->CopyTabTo( Other, Index ) ) { overflow( Other ); return; }
+        if( const auto Why = CTabTransfer::Copy( Panel, Other, Index, -1 ); !Why.isEmpty() ) { message( Why ); return; }
         emit tabsOpened();
         activate( Panel );
-        Told( Title, tr( " · ‘%1’ 탭을 왼쪽 패널에 복사했습니다" ), tr( " · ‘%1’ 탭을 오른쪽 패널에 복사했습니다" ) );
+        Told( Title, tr( " · ‘%1’ 탭을 %2에 복사했습니다" ) );
     }
     else if( Id == "hc.tab.rename" ) OpenName( Panel, Index );
     else if( Id == "hc.tab.lock" ) Panel->SetTabLock( Index, Panel->DescribeTab( Index ).lock_ == TabLockKind::None ? TabLockKind::Closed : TabLockKind::None );
@@ -304,8 +408,11 @@ void CTabManager::run( const QString& Id, CmpPanel* Panel, int Index, const QMod
     else if( Id == "hc.tab.closeSame" ) Panel->CloseTabs( Panel->DuplicatePlaces() );
     else if( Id == "hc.tab.closeOthersBoth" )
     {
-        Panel->CloseTabs( closable( Panel, Index, Side::Others ) );
-        Other->CloseTabs( closable( Other, Other->CurrentTabIndex(), Side::Others ) );
+        QList<QPair<CmpPanel*, QStringList>> Groups;
+        for( auto* Each : set_->Panels() ) Groups.append( { Each, closable( Each, Each == Panel ? Index : Each->CurrentTabIndex(), Side::Others ) } );
+        hc::ui::UnsavedItems Approved;
+        if( !CmpPanel::ConfirmDocuments( Groups, Approved ) ) return;
+        for( const auto& [Each, Ids] : Groups ) Each->CloseTabs( Ids, &Approved );
     }
     else if( Id == "hc.tab.saveGroup" ) saveGroup();
     else if( Id == "hc.tab.groups" ) manageGroups();
@@ -316,7 +423,8 @@ void CTabManager::Reopen( int Which )
 {
     if( Which < 0 || Which >= closed_.size() ) return;
     const auto Item = closed_.takeAt( Which );
-    auto* Panel = Item.panel_ ? Item.panel_.data() : active_();
+    auto* Panel = Item.panel_ ? Item.panel_.data() : set_->Active();
+    if( CmpPanel::ShowExistingDocument( Panel->window(), Item.tab_ ) ) { RefreshSections(); return; }
     if( Panel->InsertTab( Item.tab_, Item.index_, true ) < 0 )
     {
         closed_.insert( Which, Item );
@@ -330,7 +438,7 @@ void CTabManager::Reopen( int Which )
 
 bool CTabManager::ShowExisting( const QString& Path )
 {
-    auto* Panel = active_();
+    auto* Panel = set_->Active();
     if( !Panel || Path.isEmpty() || !hc::tabs::CurrentSettings().openExisting_ ) return false;
     const auto Text = QDir::toNativeSeparators( Path );
     const bool Unc = Text.startsWith( "\\\\" ) && !Text.startsWith( "\\\\?\\" ) && !Text.startsWith( "\\\\\\" );
@@ -357,7 +465,7 @@ fm::ui::Menu* CTabManager::newMenu( const char* Name, int Width )
 void CTabManager::RefreshSections()
 {
     if( auto* Recent = sections_.value( "tabRecent" ).data() ) Recent->menuAction()->setEnabled( !closed_.isEmpty() );
-    const auto* Panel = active_();
+    const auto* Panel = set_->Active();
     const bool Preview = Panel && Panel->DescribeTab( Panel->CurrentTabIndex() ).preview_;
     for( const auto* Name : { "tabColor", "tabLock" } ) if( auto* Menu = sections_.value( Name ).data() ) Menu->menuAction()->setEnabled( !Preview );
 }
@@ -462,9 +570,10 @@ void CTabManager::fillTabMenu( fm::ui::Menu* Menu, CmpPanel* Panel, int Index )
     };
     const auto SoloItems = [&] {
         const auto Key = KeyText( "hc.panel.toggleSolo" );
-        if( solo_->Active() ) Add( tr( "양쪽 보기(&S)" ), Key, "twopanel", true, [this] { solo_->ShowBoth(); } );
-        else Add( tr( "이 패널만 보기(&S)" ), Key, "solo", true, [this, Panel] { solo_->ShowOnly( Panel->IsLeft() ? 0 : 1 ); } );
-        Add( tr( "반대 패널만 보기(&H)" ), {}, {}, true, [this, Panel] { solo_->ShowOnly( Panel->IsLeft() ? 1 : 0 ); } );
+        const bool Several = set_->Count() > 2;
+        if( solo_->Active() ) Add( Several ? tr( "모든 패널 보기(&S)" ) : tr( "양쪽 보기(&S)" ), Key, "twopanel", true, [this] { solo_->ShowBoth(); } );
+        else Add( tr( "이 패널만 보기(&S)" ), Key, "solo", set_->Count() > 1, [this, Panel] { solo_->ShowOnly( Panel ); } );
+        Add( Several ? tr( "대상 패널만 보기(&H)" ) : tr( "반대 패널만 보기(&H)" ), {}, {}, other( Panel ), [this, Panel] { solo_->ShowOnly( other( Panel ) ); } );
     };
     if( Info.preview_ )
     {
@@ -482,6 +591,20 @@ void CTabManager::fillTabMenu( fm::ui::Menu* Menu, CmpPanel* Panel, int Index )
         } );
         return;
     }
+    if( const auto* Document = Panel->Document( Index ) )
+    {
+        Add( tr( "다른 이름으로 저장(&V)…" ), {}, "save", true, [Panel, Tab] {
+            const int Now = Panel->FindTab( Tab );
+            if( Now < 0 || !Panel->Document( Now ) ) return;
+            Panel->ActivateTab( Now );
+            Panel->Document( Now )->SaveAs();
+        } )->setObjectName( "hc.document.saveAs" );
+        Command( set_->Count() > 2 ? tr( "대상 패널로 이동(&M)" ) : tr( "반대 패널로 이동(&M)" ), "hc.tab.moveToOther", "move" );
+        auto* Copy = Add( tr( "다른 패널에 복사(&Y)" ), {}, "copy", false, [] {} );
+        Copy->setToolTip( Document->CopyProblem() );
+        Menu->setToolTipsVisible( true );
+        Menu->addSeparator();
+    }
     if( Info.away_ && Info.lock_ == TabLockKind::Open )
     {
         Add( tr( "잠근 폴더로 돌아가기(&B)" ), {}, "reset", true, [Panel, Tab] { Panel->ReturnToLock( Panel->FindTab( Tab ) ); } );
@@ -493,8 +616,20 @@ void CTabManager::fillTabMenu( fm::ui::Menu* Menu, CmpPanel* Panel, int Index )
         Add( tr( "탭 복제(&D)" ), KeyText( "hc.tab.new" ), "copy", Panel->TabCount() < MaxTabs, [this, Panel, Tab] { Panel->DuplicateTab( Panel->FindTab( Tab ) ); emit tabsOpened(); } );
         Command( tr( "상위 폴더를 새 탭으로(&P)" ), "hc.tab.openParent", "parent" );
         Menu->addSeparator();
-        Command( tr( "반대 패널로 이동(&M)" ), "hc.tab.moveToOther", "move", Panel->IsLeft() ? "hc.tab.moveToRight" : "hc.tab.moveToLeft" );
-        Command( tr( "반대 패널에 복사(&Y)" ), "hc.tab.copyToOther", {} );
+        const bool Several = set_->Count() > 2;
+        // 둘이면 왼쪽 · 오른쪽으로 보내는 키가 이 메뉴와 같은 일을 한다. 셋 이상이면 대상으로 보내는 명령의 키만 맞는다.
+        Command( Several ? tr( "대상 패널로 이동(&M)" ) : tr( "반대 패널로 이동(&M)" ), "hc.tab.moveToOther", "move",
+            Several ? QString{} : set_->IndexOf( other( Panel ) ) == 1 ? QStringLiteral( "hc.tab.moveToRight" ) : QStringLiteral( "hc.tab.moveToLeft" ) );
+        Command( Several ? tr( "대상 패널에 복사(&Y)" ) : tr( "반대 패널에 복사(&Y)" ), "hc.tab.copyToOther", {} );
+    }
+    // 처음 두 패널뿐인 창은 기존 메뉴를 지킨다. 이때도 보내기 키는 쓸 수 있다.
+    if( set_->Count() != 2 || Commands()->HasOtherWorkspaces() )
+    {
+        if( auto* Send = Commands()->SendMenu( Panel, Index, Menu ) )
+        {
+            hc::ui::SetMenuIcon( Send->menuAction(), "move" );
+            Menu->addMenu( Send );
+        }
     }
     SoloItems();
     Menu->addSeparator();
@@ -528,6 +663,8 @@ void CTabManager::OpenTabMenu( CmpPanel* Panel, int Index, const QPoint& At, boo
     if( Index < 0 || Index >= Panel->TabCount() ) return;
     Panel->ClearLockNotice();
     auto* Menu = newMenu( "hc.tabMenu", MenuWidth );
+    menu_ = Menu;
+    menuPanel_ = Panel;
     fillTabMenu( Menu, Panel, Index );
     // 지금 탭이 아니면 어느 탭의 메뉴인지 테두리로 보인다.
     if( Index != Panel->CurrentTabIndex() )
@@ -544,6 +681,8 @@ void CTabManager::OpenStripMenu( CmpPanel* Panel, const QPoint& At )
 {
     Panel->ClearLockNotice();
     auto* Menu = newMenu( "hc.tabStripMenu", MenuWidth );
+    menu_ = Menu;
+    menuPanel_ = Panel;
     const auto Command = [&]( const QString& Text, const QString& Id, const QString& Icon ) {
         const auto Key = KeyText( Id );
         auto* Action = Menu->addAction( Key.isEmpty() ? Text : Text + '\t' + Key );
@@ -576,8 +715,8 @@ void CTabManager::OpenStripMenu( CmpPanel* Panel, const QPoint& At )
 QList<TabRow> CTabManager::rows() const
 {
     QList<TabRow> Result;
-    auto* Active = active_();
-    for( auto* Panel : { left(), other( left() ) } )
+    auto* Active = set_->Active();
+    for( auto* Panel : set_->Panels() )
         for( int Index = 0; Index < Panel->TabCount(); ++Index )
             Result.append( { Panel, Panel->DescribeTab( Index ), Panel == Active && Index == Panel->CurrentTabIndex(), int( Result.size() ) + 1 } );
     return Result;
@@ -632,18 +771,27 @@ void CTabManager::OpenName( CmpPanel* Panel, int Index )
 
 // ---------------------------------------------------------------- 묶음
 
+CTabManager::GroupPanels CTabManager::groupPanels() const
+{
+    auto* First = set_->At( 0 );
+    auto* Second = First ? set_->Target( First ) : nullptr;
+    return { First, Second ? Second : First };
+}
+
 void CTabManager::saveGroup()
 {
     QList<hc::ui::GroupEntry> Entries;
+    const auto Where = groupPanels();
     for( const auto& Row : rows() )
     {
+        if( Row.panel_ != Where.left_ && Row.panel_ != Where.right_ ) continue;
         if( Row.panel_->IsToolTab( Row.panel_->FindTab( Row.info_.id_ ) ) ) continue;
-        Entries.append( { Row.panel_->IsLeft(), Row.panel_->CaptureWorkspace( Row.panel_->FindTab( Row.info_.id_ ) ).tabs_.value( 0 ), Row.info_, !Row.info_.tool_ } );
+        Entries.append( { Row.panel_ == Where.left_, Row.panel_->CaptureWorkspace( Row.panel_->FindTab( Row.info_.id_ ) ).tabs_.value( 0 ), Row.info_, !Row.info_.tool_ } );
     }
     auto Groups = hc::tabs::Groups();
     QStringList Names;
     for( const auto& Group : Groups ) Names.append( Group.name_ );
-    hc::ui::TabGroupSaveDialog Dialog( Entries, Names, active_()->IsLeft(), window_ );
+    hc::ui::TabGroupSaveDialog Dialog( Entries, Names, set_->Active() == Where.left_, window_ );
     if( Dialog.exec() != QDialog::Accepted ) return;
     const auto Next = Dialog.Result();
     const auto Same = std::ranges::find_if( Groups, [&]( const auto& Group ) { return Group.name_.compare( Next.name_, Qt::CaseInsensitive ) == 0; } );
@@ -654,12 +802,13 @@ void CTabManager::saveGroup()
 
 void CTabManager::manageGroups()
 {
-    // '지금 탭으로 바꾸기': 도구 탭을 뺀 양쪽 패널의 탭.
+    // '지금 탭으로 바꾸기': 도구 탭을 뺀 두 패널의 탭.
     const auto Current = [this]( hc::tabs::Group Group ) {
         Group.left_.clear();
         Group.right_.clear();
+        const auto Where = groupPanels();
         for( const auto& Row : rows() )
-            if( !Row.info_.tool_ ) ( Row.panel_->IsLeft() ? Group.left_ : Group.right_ ).append( Row.panel_->CaptureWorkspace( Row.panel_->FindTab( Row.info_.id_ ) ).tabs_.value( 0 ) );
+            if( !Row.info_.tool_ && ( Row.panel_ == Where.left_ || Row.panel_ == Where.right_ ) ) ( Row.panel_ == Where.left_ ? Group.left_ : Group.right_ ).append( Row.panel_->CaptureWorkspace( Row.panel_->FindTab( Row.info_.id_ ) ).tabs_.value( 0 ) );
         return Group;
     };
     hc::ui::TabGroupsDialog Dialog( hc::tabs::Groups(), Current, window_ );
@@ -671,13 +820,17 @@ void CTabManager::manageGroups()
 int CTabManager::OpenGroup( const hc::tabs::Group& Group )
 {
     int Opened = 0;
-    auto* const Working = active_();
-    for( auto* Panel : { left(), other( left() ) } )
+    auto* const Working = set_->Active();
+    const auto  Where = groupPanels();
+    for( const bool First : { true, false } )
     {
-        const auto& Tabs = Panel->IsLeft() ? Group.left_ : Group.right_;
+        auto*       Panel = First ? Where.left_ : Where.right_;
+        if( !Panel ) break;
+        const auto& Tabs = First ? Group.left_ : Group.right_;
         // 묶음에 이 패널의 탭이 없으면 그 패널은 그대로 둔다.
         if( Tabs.isEmpty() ) continue;
-        const auto Old = Group.replace_ ? Panel->TabIds() : QStringList{};
+        // 패널이 하나면 오른쪽 탭은 방금 연 왼쪽 탭 뒤에 이어진다.
+        const auto Old = Group.replace_ && ( First || Panel != Where.left_ || Group.left_.isEmpty() ) ? Panel->TabIds() : QStringList{};
         bool Full = false;
         for( const auto& Tab : Tabs )
         {
@@ -712,65 +865,130 @@ void CTabManager::clearDrop()
     if( hoverPanel_ ) hoverPanel_->SetTabEmphasis( hoverPanel_->FindTab( hoverTab_ ), fm::style::TabEmphasis::None );
     hoverPanel_.clear();
     hoverTab_.clear();
-    for( auto* Panel : panels_ ) if( auto* Strip = Panel->TabStrip() ) Strip->setInsertionMark( -1 );
+    for( auto* Panel : set_->Shown() ) if( auto* Strip = Panel->TabStrip() ) Strip->setInsertionMark( -1 );
+    if( overlay_ ) overlay_->hide();
     QToolTip::hideText();
 }
 
 void CTabManager::startDrag( CmpPanel* Panel, int Index )
 {
     const auto Info = Panel->DescribeTab( Index );
-    if( Info.id_.isEmpty() || Info.tool_ || dragPanel_ ) return;
-    // 마지막 폴더 탭은 옮기지 않는다. 새 탭 하나가 대신 생기면 무엇을 옮겼는지 알기 어렵다.
-    if( !Panel->CanCloseTab( Index ) ) return;
+    if( Info.id_.isEmpty() || dragPanel_ || Panel->IsTemporary() ) return;
+    if( Info.preview_ ) { message( hc::ui::workspace::MoveRules::Blocked( true, false, false ) ); return; }
+    // 창을 전환해도 출발지 명령은 바꾸지 않는다. 끝난 뒤 두 패널과 탭의 소속을 다시 검사한다.
+    const QPointer<CPanelCommands> Origin = Commands();
+    const auto Options = Origin->Destinations( Panel, Index );
+    const QPointer<CmpPanel> Source = Panel;
     dragPanel_ = Panel;
     dragTab_ = Info.id_;
     dropPanel_.clear();
-    auto* Strip = Panel->TabStrip();
-    auto* Drag = new QDrag( Strip );
+    dropSide_.reset();
+    dropWorkspace_.clear();
+    auto* Drag = new QDrag( this );
     auto* Mime = new QMimeData;
     Mime->setData( TabMime, Info.id_.toUtf8() );
     Drag->setMimeData( Mime );
-    const auto Picture = Strip->tabPixmap( Index );
+    const auto Picture = Panel->TabStrip()->tabPixmap( Index );
     Drag->setPixmap( Picture );
     Drag->setHotSpot( { int( Picture.width() / Picture.devicePixelRatio() / 2 ), int( Picture.height() / Picture.devicePixelRatio() / 2 ) } );
     Panel->SetTabEmphasis( Index, fm::style::TabEmphasis::Dragged );
-    Drag->exec( Qt::MoveAction | Qt::CopyAction, Qt::MoveAction );
+    bool OnWorkspace = false;
+    QMetaObject::Connection Ticket;
+    if( auto* Ui = WorkspaceUi() )
+        Ticket = connect( Ui, &CWorkspaceUi::tabDropped, this, [this, &OnWorkspace]( const QString& Id, const QString& Tab, bool Copy ) {
+            if( Tab != dragTab_ || !dragPanel_ ) return;
+            OnWorkspace = true;
+            dropWorkspace_ = Id;
+            dropPanel_.clear();
+            dropAt_ = -1;
+            dropSide_.reset();
+            dropCopy_ = Copy;
+        } );
+    const auto Action = Drag->exec( Qt::MoveAction | Qt::CopyAction, Qt::MoveAction );
+    disconnect( Ticket );
     clearDrop();
+    const bool Gone = !Source || dragPanel_ != Source;
     dragPanel_.clear();
-    const int From = Panel->FindTab( Info.id_ );
-    Panel->SetTabEmphasis( From, fm::style::TabEmphasis::None );
     const QPointer<CmpPanel> Target = std::exchange( dropPanel_, {} );
-    if( !Target || From < 0 ) return;
-    const bool Done = dropCopy_ && Target != Panel ? Panel->CopyTabTo( Target, From, dropAt_ ) : Panel->MoveTabTo( Target, From, dropAt_ );
-    if( !Done ) { overflow( Target ); return; }
-    emit tabsOpened();
-    activate( dropCopy_ ? Panel : Target.data() );
+    if( Gone ) return;
+    const int From = Source->FindTab( Info.id_ );
+    if( From >= 0 ) Source->SetTabEmphasis( From, fm::style::TabEmphasis::None );
+    if( !Origin || From < 0 || Action == Qt::IgnoreAction || dropWorkspace_.isEmpty() ) return;
+    if( !OnWorkspace && ( !Target || !CPanelSet::Owner( Target ) ) ) return;
+    const auto Mode = dropCopy_ ? hc::ui::workspace::SendMode::Copy : hc::ui::workspace::SendMode::Move;
+    const CPanelCommands::Route Route{ Options.workspace_, Options.panel_, Info.id_, dropWorkspace_, Target ? Target->Id() : QString{}, Mode, dropAt_, dropSide_ };
+    if( !Origin->Send( Route ) ) return;
+    if( auto* Focus = dropCopy_ ? Source.data() : dropSide_ ? set_->Active() : Target.data(); Focus && set_->IndexOf( Focus ) >= 0 )
+        activate( Focus );
 }
 
 bool CTabManager::tabDrag( QEvent* Event, QWidget* At, CmpPanel* Panel )
 {
+    using namespace hc::ui::workspace;
     auto* Drop = static_cast<QDropEvent*>( Event );
-    auto* Strip = Panel->TabStrip();
-    // 다른 HC 창에서 끌어온 탭은 받지 않는다.
-    if( !dragPanel_ ) { Event->ignore(); return true; }
-    const bool Same = Panel == dragPanel_;
-    const bool Copy = !Same && Drop->modifiers().testFlag( Qt::ControlModifier );
-    if( !Same && Panel->TabCount() >= MaxTabs )
+    if( !dragPanel_ || Drop->mimeData()->data( TabMime ) != dragTab_.toUtf8() || Panel->IsTemporary() )
     {
-        Strip->setInsertionMark( -1 );
+        Event->ignore();
+        return true;
+    }
+    const int From = dragPanel_->FindTab( dragTab_ );
+    if( From < 0 ) { Event->ignore(); return true; }
+    const auto Info = dragPanel_->DescribeTab( From );
+    auto* Tree = set_->Tree();
+    const auto Cursor = At->mapTo( Tree, Drop->position().toPoint() );
+    auto* Strip = Panel->TabStrip();
+    TabDropInput Input;
+    Input.source_ = dragPanel_->Id();
+    Input.name_ = set_->DisplayName( Panel );
+    Input.handleWidth_ = Tree->HandleWidth();
+    Input.ReadStrip( Tree, Strip, Cursor );
+    Input.quick_ = Info.preview_;
+    Input.copy_ = Drop->modifiers().testFlag( Qt::ControlModifier ) && ( Panel != dragPanel_ || !Input.strip_.contains( Cursor ) );
+    // 단독 모드에서는 배치에 저장된 사각형과 보이는 사각형이 다르다.
+    hc::workspace::PanelLayout::Placement Placed;
+    Placed.fits_ = true;
+    Placed.panels_.insert( Panel->Id(), QRect( Panel->mapTo( Tree, QPoint() ), Panel->size() ) );
+    auto Where = TabDropAt( Tree->Layout(), Placed, Cursor, Input );
+    if( Where.Allowed() && Input.copy_ && !CTabTransfer::CanCopy( dragPanel_, From ) )
+    {
+        Where.kind_ = TabDrop::Kind::Invalid;
+        const auto* Document = dragPanel_->Document( From );
+        Where.hint_ = Document ? Document->CopyProblem() : tr( "폴더와 터미널 탭만 복사할 수 있습니다." );
+    }
+    if( Where.kind_ == TabDrop::Kind::Split )
+    {
+        const auto Why = set_->SplitProblem( Panel, Where.edge_ );
+        if( !Why.isEmpty() ) { Where.kind_ = TabDrop::Kind::Invalid; Where.hint_ = Why; }
+    }
+    const bool Insert = Where.kind_ == TabDrop::Kind::Insert;
+    const bool Still = Insert && dragPanel_ == Panel && ( Where.insertion_ == From || Where.insertion_ == From + 1 );
+    Strip->setInsertionMark( Insert && !Still ? Where.insertion_ : -1 );
+    if( !Where.Allowed() || Insert )
+    {
+        if( overlay_ ) overlay_->hide();
+        hint( Still ? QString{} : Where.hint_, At );
+    }
+    else
+    {
+        QToolTip::hideText();
+        if( !overlay_ ) overlay_ = new TabDropOverlay( window_ );
+        overlay_->ShowDrop( Tree, Where, Cursor, TabEntry{ Info.id_, Info.title_, Info.place_, Info.icon_, Info.color_, Info.tool_ } );
+    }
+    if( !Where.Allowed() )
+    {
         Drop->setDropAction( Qt::IgnoreAction );
         if( Event->type() == QEvent::DragEnter ) Drop->accept(); else Drop->ignore();
         return true;
     }
-    const int Into = Strip->insertionIndexAt( At->mapTo( Strip, Drop->position().toPoint() ) );
-    const int From = Same ? Panel->FindTab( dragTab_ ) : -1;
-    // 제자리에는 놓을 것이 없다.
-    const bool Still = Same && ( Into == From || Into == From + 1 );
-    Strip->setInsertionMark( Still ? -1 : Into );
-    hint( Still ? QString{} : Same ? tr( "이 자리로 이동" ) : Copy ? ( Panel->IsLeft() ? tr( "왼쪽 패널에 복사" ) : tr( "오른쪽 패널에 복사" ) )
-        : Panel->IsLeft() ? tr( "왼쪽 패널로 이동 · Ctrl 복사" ) : tr( "오른쪽 패널로 이동 · Ctrl 복사" ), At );
-    if( Event->type() == QEvent::Drop && !Still ) { dropPanel_ = Panel; dropAt_ = Into; dropCopy_ = Copy; }
-    Drop->setDropAction( Copy ? Qt::CopyAction : Qt::MoveAction );
+    if( Event->type() == QEvent::Drop && !Still )
+    {
+        dropPanel_ = Panel;
+        dropWorkspace_ = Commands()->Workspace();
+        dropCopy_ = Input.copy_;
+        dropAt_ = Where.insertion_;
+        if( Where.kind_ == TabDrop::Kind::Split ) dropSide_ = Where.edge_;
+    }
+    Drop->setDropAction( Input.copy_ ? Qt::CopyAction : Qt::MoveAction );
     Drop->accept();
     return true;
 }
@@ -807,6 +1025,15 @@ bool CTabManager::eventFilter( QObject* Object, QEvent* Event )
 {
     const auto Type = Event->type();
     if( Type != QEvent::DragEnter && Type != QEvent::DragMove && Type != QEvent::Drop && Type != QEvent::DragLeave ) return QObject::eventFilter( Object, Event );
+    auto* Widget = qobject_cast<QWidget*>( Object );
+    if( !set_ || !Widget || Widget->window() != window_ ) return false;
+    if( dragPanel_ )
+    {
+        if( Type == QEvent::DragLeave ) { clearDrop(); return false; }
+        if( static_cast<QDropEvent*>( Event )->mimeData()->hasFormat( TabMime ) )
+            if( auto* Owner = set_->PanelOf( Widget ) ) return tabDrag( Event, Widget, Owner );
+        return false;
+    }
     auto* Panel = panelOf( Object );
     if( !Panel ) return QObject::eventFilter( Object, Event );
     if( Type == QEvent::DragLeave ) { clearDrop(); Event->accept(); return true; }

@@ -225,7 +225,7 @@ namespace hc::comic
         return Paths.size() == 1 ? QObject::tr("%1에 저장하지 않은 변경이 있습니다. 저장하시겠습니까?").arg(Shown.front())
             : QObject::tr("%1개 파일에 저장하지 않은 변경이 있습니다. 저장하시겠습니까?").arg(Paths.size()) + QStringLiteral("\n\n") + Shown.join('\n');
     }
-    bool LeaveSession(QWidget* Parent, ComicSession& Session)
+    bool LeaveSession(QWidget* Parent, ComicSession& Session, QStringList* Thrown)
     {
         const auto Wait = [&] {
             if (!Session.Saving()) return;
@@ -239,7 +239,7 @@ namespace hc::comic
         if (Changed.isEmpty()) return true;
         const auto Answer = hc::ui::MessageDialog::question(Parent ? Parent->window() : nullptr, QObject::tr("만화 정보"), UnsavedText(Changed),
             QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (Answer == QMessageBox::Discard) { Session.Revert(Changed); return true; }
+        if (Answer == QMessageBox::Discard) { if (Thrown) *Thrown = Changed; else Session.Revert(Changed); return true; }
         if (Answer != QMessageBox::Save) return false;
         if (!Session.Valid(Changed) || !AskRar(Parent, Session) || !Session.Save(Changed)) return false;
         Wait();

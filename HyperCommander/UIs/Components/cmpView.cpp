@@ -55,6 +55,7 @@
 #include <fmstyle/Glyphs.h>
 #include <QMimeData>
 #include "UniqueLibs/fileDragMime.hpp"
+#include "UniqueLibs/nativeWritableStorage.hpp"
 #include "UniqueLibs/recycle/recycleView.hpp"
 #include <QUrl>
 #include <QLabel>
@@ -4536,6 +4537,10 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
     connect(returnAction_, &QAction::triggered, this, &CQuickView::ReturnFocusRequested);
     followAction_ = new QAction(tr("선택 따라가기"), this); addAction(followAction_);
     connect(followAction_, &QAction::triggered, this, &CQuickView::FollowSelection);
+    connect(&resume_, &QTimer::timeout, this, [this] {
+        QString Error;
+        if (surface_ && surface_->Settled(Error)) finishResume(Error);
+    });
     vbox_->setSpacing( 0 );
     bar_ = new CPreviewToolBar(returnAction_, followAction_, closeAction_, this);
     vbox_->addWidget(bar_);
@@ -4565,7 +4570,8 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
 void CQuickView::FollowSelection()
 {
     if (video_) return;
-    if (surface_) surface_->ResumeFollowing(); else emit FollowSelectionRequested();
+    if (surface_) surface_->ResumeFollowing();
+    else { release(); emit FollowSelectionRequested(); }
 }
 
 void CQuickView::refreshKeys()
@@ -4627,7 +4633,8 @@ void CQuickView::refreshBar()
     const bool Pinned = IsPinned();
     CPreviewToolBar::State State;
     State.solo_ = solo_; State.following_ = !Pinned; State.inside_ = inside_;
-    State.held_ = Pinned && (Info.dirty_ || !surface_->CanUnpin()); State.save_ = Info.dirty_;
+    // 보관한 문서를 다시 여는 동안에는 표면이 아직 없다.
+    State.held_ = Pinned && (Info.dirty_ || !surface_ || !surface_->CanUnpin()); State.save_ = Info.dirty_;
     State.current_ = current_; State.total_ = total_;
     State.folder_ = entry_.folder_;
     QStringList Detail;
@@ -4692,6 +4699,7 @@ void CQuickView::RunDocumentKey(const QString& Id) { if (surface_) surface_->Run
 bool CQuickView::Unpin()
 {
     if (surface_ && !surface_->Unpin()) return false;
+    release();
     entered_ = false; refreshBar();
     return true;
 }
@@ -4891,9 +4899,9 @@ void CQuickView::cancelProbe()
     probeStop_.request_stop(); probeStop_ = std::stop_source{}; ++probeGeneration_;
 }
 void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IContentSource> Source,
-    std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent)
+    std::shared_ptr<hc::storage::IWritableStorage> Writer, bool TextContent, const QString& Session)
 {
-    if (IsPinned() || !Source) return;
+    if ((Session.isEmpty() && IsPinned()) || !Source) return;
     const auto Entry = Source->Describe();
     informationText_ = tr("파일 정보\n\n이름: %1\n위치: %2\n크기: %3 byte")
         .arg(QString::fromStdString(Entry.name_), QString::fromStdString(Entry.locator_.root_)).arg(Entry.size_);
@@ -4906,10 +4914,15 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
     for (const auto& Id : Resolution.candidates_) {
         const auto& Target = Catalog.targets_.at(Id);
         if (Target.descriptor_.kind_ != hc::document::HandlerKind::Plugin) continue;
-        auto Options = Target.plugin_; Options.writer_ = Writer;
+        // 보관본은 그것을 만든 내장 뷰어만 열 수 있다.
+        if (!Session.isEmpty() && Id != "builtin.hyperviewer") continue;
+        auto Options = Target.plugin_; Options.writer_ = Writer; Options.sessionId_ = Session;
         Choices.push_back({QString::fromStdString(Id), QString::fromStdString(Target.descriptor_.name_), std::move(Options), {}});
     }
-    if (Choices.empty()) { SetInformation(informationText_); return; }
+    if (Choices.empty()) {
+        if (!Session.isEmpty()) finishResume("viewer-no-match");
+        SetInformation(informationText_); return;
+    }
     if (information_) information_->hide();
     if (!surface_)
     {
@@ -4918,11 +4931,12 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         Host.HoldPreview(this);
         connect(surface_, &QtViewerSurface::CloseRequested, this, &CQuickView::CloseRequested);
         connect(surface_, &QtViewerSurface::ReturnFocusRequested, this, &CQuickView::ReturnFocusRequested);
-        connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, &CQuickView::FollowSelectionRequested);
+        connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, [this] { release(); emit FollowSelectionRequested(); });
         connect(surface_, &QtViewerSurface::FullscreenRequested, this, &CQuickView::FullscreenRequested);
         connect(surface_, &QtViewerSurface::DocumentInfoChanged, this, &CQuickView::refreshBar);
         surface_->SetFullscreen(fullscreen_, fullscreenKey_);
         connect(surface_, &QtViewerSurface::Failed, this, [this](const QString& Code) {
+            if (resume_.isActive()) finishResume(Code);
             if (!IsPinned()) SetInformation(Code == "viewer-no-match" ? informationText_
                 : informationText_ + tr("\n\n미리보기를 열 수 없습니다: %1").arg(hc::ui::ErrorText(Code)));
         });
@@ -5105,9 +5119,70 @@ hc::video::VideoPlayerWidget* CQuickView::SetVideo(hc::video::IVideoSession* Ses
 }
 
 bool CQuickView::RequestClose() { return !surface_ || surface_->RequestClose(); }
-bool CQuickView::IsPinned() const { return !video_ && surface_ && surface_->IsPinned(); }
+bool CQuickView::HasChanges() const { return surface_ && surface_->HasChanges(); }
+bool CQuickView::IsClean() const { return !surface_ || surface_->CanUnpin(); }
+bool CQuickView::AsksItself() const { return surface_ && surface_->AsksToClose() && !surface_->HasChanges(); }
+std::optional<hc::ui::UnsavedItem> CQuickView::Content() const { return surface_ ? surface_->Content() : std::nullopt; }
+bool CQuickView::NeedsReply() const { return !video_ && surface_ && surface_->NeedsReply(); }
+hc::ui::CloseReply CQuickView::Retire(const std::optional<hc::ui::UnsavedItem>& Approved) { return surface_ ? surface_->Retire(Approved) : hc::ui::CloseReply::Closed; }
+void CQuickView::KeepOpen() { if (surface_) surface_->KeepOpen(); }
+bool CQuickView::IsPinned() const { return !video_ && (held_ || (surface_ && surface_->IsPinned())); }
+std::optional<hc::ui::UnsavedDocument> CQuickView::Unsaved() const
+{
+    return !video_ && surface_ ? surface_->Unsaved() : std::nullopt;
+}
+void CQuickView::Resume(QtViewerHost& Host, const hc::storage::Locator& At, const QString& Session)
+{
+    using namespace hc::storage;
+    using Input = std::pair<std::shared_ptr<IContentSource>, std::shared_ptr<IWritableStorage>>;
+    closeVideo();
+    delete std::exchange(audioInformation_, nullptr);
+    cancelProbe(); entered_ = false; held_ = true;
+    EntrySnapshot Entry;
+    Entry.locator_ = At;
+    Entry.name_ = QFileInfo(QDir::fromNativeSeparators(QString::fromStdString(At.root_))).fileName().toStdString();
+    describe(Entry);
+    showInformation(tr("고치던 문서를 여는 중…\n\n%1").arg(QString::fromStdString(Entry.name_)));
+    const auto Generation = probeGeneration_;
+    const auto Open = [this, Generation, HostGuard = QPointer<QtViewerHost>(&Host), At, Session](Input Found) {
+        if (Generation != probeGeneration_ || !HostGuard) return;
+        cancelProbe();
+        // 원본에 닿지 못하면 경로만 넘긴다. 뷰어가 복구 사본을 열고 원본에는 쓰지 않는다.
+        if (!Found.first) Found.first = hc::plugins::PluginViewerService::NetworkSessionSource(QDir::fromNativeSeparators(QString::fromStdString(At.root_)));
+        resume_.start(100);
+        if (Found.first) openContent(*HostGuard, std::move(Found.first), std::move(Found.second), true, Session);
+        else finishResume("document-source-unavailable");
+    };
+    const auto Stop = probeStop_.get_token();
+    auto* Watcher = new QFutureWatcher<Input>(this);
+    connect(Watcher, &QFutureWatcher<Input>::finished, this, [Watcher, Open] { Watcher->deleteLater(); Open(Watcher->result()); });
+    Watcher->setFuture(QtConcurrent::run([At, Stop]() -> Input {
+        OperationContext Context; Context.stopToken_ = Stop;
+        auto Reader = MakeNativeReadProvider(At.kind_);
+        auto Found = Reader->Resolve(At, Context).get();
+        if (!Found.HasValue()) return {};
+        return {std::make_shared<ProviderContentSource>(Reader, Found.Value()), MakeNativeWritableStorage(At.kind_, Reader)};
+    }));
+    // 꺼진 서버의 이름 조회는 Windows 가 오래 붙든다.
+    QTimer::singleShot(2000, this, [Open] { Open({}); });
+}
+void CQuickView::finishResume(const QString& Error)
+{
+    resume_.stop();
+    if (!Error.isEmpty()) held_ = false;
+    refreshBar();
+    emit Resumed(Error);
+}
+void CQuickView::release()
+{
+    resume_.stop();
+    if (!std::exchange(held_, false)) return;
+    refreshBar();
+    emit Released();
+}
 void CQuickView::CloseView()
 {
+    release();
     closeVideo();
     delete std::exchange(audioInformation_, nullptr);
     cancelProbe();

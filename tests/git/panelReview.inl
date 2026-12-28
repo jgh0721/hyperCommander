@@ -619,7 +619,7 @@ void exerciseGitReview(int Number)
         QTest::qWait(400);
         qInfo() << "structure" << Offered << "flat" << Bytes(Target("one.txt")) << "a" << Bytes(Target("src/a/one.txt")) << "b" << Bytes(Target("src/b/one.txt"));
         QTRY_COMPARE_WITH_TIMEOUT(Bytes(Target("src/a/one.txt")), QByteArray("one\n"), 2500);
-        QCOMPARE(Bytes(Target("src/b/one.txt")), QByteArray("two\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(Bytes(Target("src/b/one.txt")), QByteArray("two\n"), 2500);
         QVERIFY(Offered && !QFileInfo::exists(Target("one.txt")));
         return;
     }
@@ -645,7 +645,7 @@ void exerciseGitReview(int Number)
         return;
     }
     if (Number == 5 || Number == 6 || Number == 14) {
-        if (Number == 5) main_->Solo()->ShowOnly(Panel->objectName() == "cmpRightPanel" ? 1 : 0);
+        if (Number == 5) main_->Solo()->ShowOnly(Panel);
         if (Number == 6) {
             QVERIFY(Panel->Git()->Execute("hc.git.history"));
             QTRY_VERIFY_WITH_TIMEOUT(GitPanel::Page(Peer->GetFocusView(Peer->CurrentTabIndex())), 5000);
@@ -662,7 +662,13 @@ void exerciseGitReview(int Number)
         }
         const auto Moved = Root.filePath("relocated");
         QTest::qWait(500);
-        QVERIFY(QDir().rename(Source, Moved));
+        // 이력을 읽는 git 이 아직 그 폴더에서 돌고 있으면 옮기지 못한다. 끝난 뒤에는 옮겨져야 한다.
+        QElapsedTimer Held;
+        Held.start();
+        // 검사 구문은 조건을 다시 평가하므로 옮긴 뒤에는 또 옮기지 않는다.
+        bool Renamed = false;
+        QTRY_VERIFY_WITH_TIMEOUT(Renamed || (Renamed = QDir().rename(Source, Moved)), 5000);
+        qInfo() << "repository folder released after ms" << Held.elapsed();
         if (Number == 14) {
             RefreshKey();
             QTRY_VERIFY_WITH_TIMEOUT(Panel->findChild<QPushButton*>("hc.git.relocate")->isVisible(), 4000);

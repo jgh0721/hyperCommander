@@ -26,6 +26,8 @@ public:
     bool Pending() const { return pending_; }
     QJsonObject CaptureState() const;
     void RestoreState(const QJsonObject& State);
+    void CancelRestore();
+    bool FellBack() const { return fellBack_; }
 signals:
     void Navigated();
     void Failed(const QString& Path, quint32 Error);
@@ -41,5 +43,6 @@ private:
     int historyIndex_ = 0;
     int pendingHistoryIndex_ = -1;
     bool pending_ = false, addHistory_ = true;
+    bool restoring_ = false, fellBack_ = false;
 };
 } // namespace hc::registry

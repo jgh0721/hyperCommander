@@ -12,15 +12,16 @@
 #include "startupTrace.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/qtViewerHost.hpp"
+#include "UniqueLibs/documentTabs.hpp"
 #include "UniqueLibs/columnAutoSelection.hpp"
 #include "commonLibs/columns/flatProfile.hpp"
-#include "commonLibs/columns/columnProfileStorage.hpp"
 #include "UniqueLibs/qtitanColumnAdapter.hpp"
 #include "commonLibs/Qt/windowGeometry.hpp"
 
 #include "colorSchemeMgr.hpp"
 #include "UniqueLibs/commandUiBridge.hpp"
 #include "UniqueLibs/audio/audioSession.hpp"
+#include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/fileJobUi.hpp"
 #include "HyperCommanderUpdater/updateController.hpp"
 #include <fmwidgets/WindowChrome.h>
@@ -43,7 +44,13 @@
 #include <QToolBar>
 #include <utility>
 #include "Components/cmpView.hpp"
+#include "panelSet.hpp"
+#include "panelTree.hpp"
 #include "soloMode.hpp"
+#include "workspaceDrafts.hpp"
+#include "workspaceManager.hpp"
+#include "workspacePage.hpp"
+#include "workspaceUi.hpp"
 #include "tabManager.hpp"
 #include "previewFullscreen.hpp"
 #include "UIs/dlgOpts.hpp"
@@ -58,15 +65,16 @@
 #include "UniqueLibs/builtInFsModel.hpp"
 #include "UniqueLibs/solFavoriteDirMgr.hpp"
 #include "UniqueLibs/remote/linkFailure.hpp"
+#include "UniqueLibs/workspace/ui/workspaceBar.hpp"
 
 QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     : QMainWindow( parent, flags )
 {
     ui.setupUi( this );
+    initializePanels();
     applyFonts(TyStColorSchemeMgr::GetInstance()->Current());
     ui.verticalLayout->setContentsMargins(4, 4, 4, 0);
     ui.verticalLayout->setSpacing(2);
-    ui.splitter->setChildrenCollapsible(false);
     auto* Header = new QWidget(this); auto* HeaderLayout = new QVBoxLayout(Header);
     HeaderLayout->setContentsMargins(0, 0, 0, 0); HeaderLayout->setSpacing(0);
     HeaderLayout->addWidget(new fm::ui::WindowChrome(this, Header));
@@ -74,11 +82,14 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     // Retain keyboard access to the custom caption controls through Tab.
     for (const auto* Name : {"fm.window.minimize", "fm.window.maximize", "fm.window.close"})
         if (auto* Button = Header->findChild<QToolButton*>(Name)) Button->setFocusPolicy(Qt::TabFocus);
-    auto* MenuRow = new QWidget(Header); MenuRow->setObjectName("hc.menuRow");
+    auto* MenuRow = menuRow_ = new QWidget(Header); MenuRow->setObjectName("hc.menuRow");
     auto* MenuLayout = new QHBoxLayout(MenuRow);
     MenuLayout->setContentsMargins(0, 0, 0, 0); MenuLayout->setSpacing(4);
     // 종이색 HC 메뉴 · 도구 줄(시안 .mrow)은 메뉴 사이 8 — Editor · Viewer · Compare 메뉴 줄(간격 0)과 다르다.
     ui.menubar->setProperty(fm::style::props::kMenuBarItemSpacing, 8);
+    // 메뉴 막대가 바라는 너비를 최소로 삼으면 좁은 창에서 옆 단추까지 함께 눌려 겹친다. 메뉴만 » 로 줄어들게 한다.
+    auto MenuPolicy = ui.menubar->sizePolicy(); MenuPolicy.setHorizontalPolicy(QSizePolicy::Preferred);
+    ui.menubar->setSizePolicy(MenuPolicy);
     ui.menubar->setParent(MenuRow); MenuLayout->addWidget(ui.menubar, 1);
     HeaderLayout->addWidget(MenuRow);
     setMenuWidget(Header);
@@ -89,7 +100,6 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     connect(commandLine_, &fm::ui::CommandLine::commandEntered, this, [this](const QString& Command) { executeCommandLine(Command, false); });
     connect(TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &QMainUI::syncCommandLine);
     refreshCommandHelp();
-    initializeTerminals();
     initializePeerCommandLine();
     updateWindowFrame();
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, &QMainUI::updateWindowFrame);
@@ -104,17 +114,32 @@ QMainUI::QMainUI( QWidget* parent, Qt::WindowFlags flags )
     setWindowTitle(QCoreApplication::applicationName());
     const auto Available = screen()->availableGeometry().size();
     resize(std::min(1360, Available.width() * 9 / 10), std::min(850, Available.height() * 9 / 10));
-    ui.splitter->setSizes({1, 1});
     initializeSolo();
     initializeTabs();
+    bindPage(workspaces_->Current());
+    syncSoloState();
+    connect(workspaces_, &CWorkspaceManager::pageBuilt, this, &QMainUI::bindPage);
+    connect(workspaces_, &CWorkspaceManager::leaving, this, &QMainUI::leavePage);
+    connect(workspaces_, &CWorkspaceManager::arrived, this, &QMainUI::arrivePage);
+    connect(workspaces_, &CWorkspaceManager::switched, this, &QMainUI::finishSwitch);
+    connect(workspaces_, &CWorkspaceManager::changed, this, [this] { queueSave(); });
+    connect(workspaces_, &CWorkspaceManager::pageRemoving, this, [this](CWorkspacePage* Page) {
+        if (Page->Panels()) for (auto* Panel : Page->Panels()->Shown()) releasePanel(Page, Panel);
+    });
 
-    // Restore the native window and splitter before the caller's first show().
+    // Restore the native window and panel layout before the caller's first show().
     // Panel tabs still start in initialize(), after commands and signals exist.
-    workspace_ = hc::workspace::Load(hc::settings::WorkspaceSettings());
-    restoreWorkspaceOnStartup_ = workspace_.exists_ && workspace_.writable_
-        && hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["restoreWorkspace"]
-            .toBool(hc::defaults::DefaultValue("general/restoreWorkspace").toBool());
-    if (restoreWorkspaceOnStartup_) restoreWindowState(workspace_.state_);
+    if (restoreWorkspaceOnStartup_) {
+        if (!session_.state_.geometry_.isEmpty() && !hc::ui::RestoreWindowGeometry(*this, session_.state_.geometry_))
+            workspaceWindowWarning_ = tr("저장된 창 위치가 올바르지 않아 기본 위치를 사용합니다.");
+        // Hidden widgets have not received their first resize/layout pass yet.
+        // Give the panel tree the restored client width before it distributes sizes.
+        if (layout()) layout()->activate();
+        if (ui.centralwidget->layout()) ui.centralwidget->layout()->activate();
+        if (session_.dropped_.contains("layout")) workspaceWindowWarning_ = tr("저장된 패널 배치가 올바르지 않아 기본 배치를 사용합니다.");
+        if (!workspaceWindowWarning_.isEmpty()) statusBar()->showMessage(workspaceWindowWarning_);
+    }
+    workspaces_->Current()->Settle();
 
     QMetaObject::invokeMethod( this, "initialize", Qt::QueuedConnection );
 }
@@ -154,6 +179,54 @@ void QMainUI::applyChromeMetrics()
     else if (Status->testAttribute(Qt::WA_SetFont)) { Status->setFont(QFont()); Status->setAttribute(Qt::WA_SetFont, false); }
     Status->setMinimumHeight(Paper ? 24 : 0);
     Status->setMaximumHeight(Paper ? 24 : QWIDGETSIZE_MAX);
+}
+
+void QMainUI::fitMenuRow()
+{
+    auto* Items = headerActions_ ? headerActions_->layout() : nullptr;
+    auto* Row = menuRow_ ? menuRow_->layout() : nullptr;
+    if( !Items || !Row ) return;
+    using Form = hc::ui::workspace::CWorkspaceButton::Form;
+    auto* Admin = headerActions_->findChild<QLabel*>( "hc.adminIndicator" );
+    auto* Button = headerActions_->findChild<hc::ui::workspace::CWorkspaceButton*>( "hc.workspace.button" );
+    auto* Jobs = headerActions_->findChild<QPushButton*>( "hc.jobs.indicator" );
+    auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+    auto* JobUi = Bridge ? Bridge->FileJobs() : nullptr;
+    auto* Find = headerActions_->findChild<QWidget*>( "hc.mainFind" );
+    constexpr int Last = 4, FindWidth = 120, FindIcon = 40;
+    const auto AdminText = [&]( int Step ) { return Step ? Admin->property( "hc.short" ).toString() : Admin->accessibleName(); };
+    const auto FormOf = []( int Step ) { return Step < 2 ? Form::Whole : Step == 2 ? Form::Single : Form::Compact; };
+    // 찾기 칸을 가장 좁게 했을 때 단추 줄의 너비. 지금 모습을 재면 줄였다 늘렸다 하므로 단계마다 같은 식으로 잰다.
+    const auto WidthAt = [&]( int Step ) {
+        int Width = 0;
+        for( int Index = 0; Index < Items->count(); ++Index )
+        {
+            auto* Item = Items->itemAt( Index );
+            if( Item->isEmpty() ) continue;
+            int Part = Item->minimumSize().width();
+            if( Admin && Item->widget() == Admin )
+            {
+                const auto Measure = [Lines = Admin->fontMetrics()]( const QString& Text ) { return Lines.boundingRect( QRect( 0, 0, 2000, 2000 ), Qt::AlignLeft | Qt::AlignVCenter, Text ).width(); };
+                Part = Admin->sizeHint().width() - Measure( Admin->text() ) + Measure( AdminText( Step ) );
+            }
+            else if( Find && Item->widget() == Find ) Part = FindWidth;
+            else if( Button && Item->widget() == Button ) Part = Button->WidthOf( FormOf( Step ) );
+            else if( JobUi && Jobs && Item->widget() == Jobs ) Part = JobUi->IndicatorWidth( Step == Last );
+            Width += Part + ( Width ? Items->spacing() : 0 );
+        }
+        return Width;
+    };
+    const int Room = menuRow_->contentsRect().marginsRemoved( Row->contentsMargins() ).width() - Row->spacing() - ui.menubar->sizeHint().width();
+    int Step = 0;
+    while( Step < Last && WidthAt( Step ) > Room ) ++Step;
+    if( Admin && Admin->text() != AdminText( Step ) ) Admin->setText( AdminText( Step ) );
+    if( Button ) Button->ShowAs( FormOf( Step ) );
+    if( JobUi && Jobs ) JobUi->SetIndicatorCompact( Step == Last );
+    // 모두 줄여도 모자라면 메뉴가 » 안으로 들어간다. 첫 메뉴와 » 만 남고도 모자라면 찾기 칸이 그림만 남을 때까지 줄어든다.
+    const int Lack = Find ? qBound( 0, WidthAt( Step ) + ui.menubar->minimumSizeHint().width() - Room - ui.menubar->sizeHint().width(), FindWidth - FindIcon ) : 0;
+    if( Find ) Find->setMinimumWidth( FindWidth - Lack );
+    // 남는 자리만 찾기 칸에 준다.
+    headerActions_->setMaximumWidth( qMax( WidthAt( Step ) - Lack, qMin( Room, headerActions_->sizeHint().width() ) ) );
 }
 
 void QMainUI::changeEvent( QEvent* Event )
@@ -198,18 +271,18 @@ void QMainUI::restoreInputFocus()
     const auto Current = QApplication::focusWidget();
     const auto Native = GetFocus();
     const bool CurrentValid = Current && Current != this && Current->window() == this && Current->isVisible() && Current->isEnabled();
-    auto* Panel = std::exchange(activationFocusPanel_, nullptr);
+    CmpPanel* Panel = std::exchange(activationFocusPanel_, nullptr);
     if (fileInputPanel_ && !fileInputWindow_) {
-        auto* Source = std::exchange(fileInputPanel_, nullptr);
+        CmpPanel* Source = std::exchange(fileInputPanel_, nullptr);
         if (qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex()))) Panel = Source;
     }
     auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
     const bool SystemInput = View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL);
     const auto* Quick = qobject_cast<CQuickView*>(View);
-    if (Panel && !SystemInput && !qobject_cast<CGridView*>(View) && !(Quick && Quick->HasVideo())) {
-        // A passive file preview returns keyboard navigation to the file list.
-        auto* Other = Panel == ui.cmpLeftPanel ? ui.cmpRightPanel : ui.cmpLeftPanel;
-        auto* Files = qobject_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex()));
+    // 외부 명령 창에서 돌아왔을 때 문서 탭은 계속 명령을 받는다. 미리 보기만 파일 목록으로 돌려보낸다.
+    if (Panel && !Panel->Document() && !SystemInput && !qobject_cast<CGridView*>(View) && !(Quick && Quick->HasVideo())) {
+        auto* Other = listBeside(Panel);
+        auto* Files = Other ? qobject_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex())) : nullptr;
         if (Files && Files->isVisible()) Panel = Other;
     }
     if (!Panel && Native && IsWindowVisible(Native) && (Native == Root || IsChild(Root, Native))) {
@@ -233,7 +306,7 @@ void QMainUI::restoreInputFocus()
     // moves focus elsewhere before it sees the native focus change.
     if (GetFocus() != Root) SetFocus(Root);
     if (Panel) {
-        if (Panel != retrieveSrcPanel()) setActivePanel(Panel == ui.cmpRightPanel ? 1 : 0);
+        setActivePanel(Panel);
         if (SystemInput && Previous && (View == Previous || View->isAncestorOf(Previous))
             && Previous->window() == this && Previous->isVisible() && Previous->isEnabled())
             Previous->setFocus(Qt::OtherFocusReason);
@@ -248,6 +321,11 @@ bool QMainUI::nativeEventFilter(const QByteArray& Type, void* Message, qintptr* 
 {
     if (Type != "windows_generic_MSG") return false;
     const auto* Native = static_cast<MSG*>(Message);
+    // Windows 가 끝난다. 묻지 않고, 언제 끝날지 모르므로 지금 저장한다. 최상위 창마다 오므로 한 번만 하고, 다 쓰지 못했으면 정말 끝날 때 한 번 더 쓴다.
+    if (Native->message == WM_QUERYENDSESSION || (Native->message == WM_ENDSESSION && Native->wParam)) {
+        if (!std::exchange(sessionEnding_, true)) sessionRetry_ = !keepForSessionEnd();
+        else if (Native->message == WM_ENDSESSION && std::exchange(sessionRetry_, false)) (void)keepForSessionEnd();
+    } else if (Native->message == WM_ENDSESSION) sessionEnding_ = false;
     const auto Root = reinterpret_cast<HWND>(internalWinId());
     // Qt can suppress a duplicate activation for its remembered focus window.
     // Recover after native dispatch, including when no WindowActivate is sent.
@@ -284,12 +362,12 @@ bool QMainUI::nativeEventFilter(const QByteArray& Type, void* Message, qintptr* 
 
 void QMainUI::OnDriveAdd( const QString& Root )
 {
-    ui.cmpLeftPanel->RefreshVolumeList(); ui.cmpRightPanel->RefreshVolumeList();
+    for (auto* Panel : CPanelSet::All(this)) Panel->RefreshVolumeList();
 }
 
 void QMainUI::OnDriveRemoved( const QString& Root )
 {
-    ui.cmpLeftPanel->NotifyDriveRemoved(Root); ui.cmpRightPanel->NotifyDriveRemoved(Root);
+    for (auto* Panel : CPanelSet::All(this)) Panel->NotifyDriveRemoved(Root);
 }
 
 void QMainUI::OnMediaInserted( const QString& ItemIDDisplayName )
@@ -323,8 +401,7 @@ void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
     if (auto* Toolbar = findChild<QToolBar*>("hc.navigationToolbar")) Toolbar->setVisible(General["showMainToolbar"].toBool(hc::defaults::DefaultValue("general/showMainToolbar").toBool()));
     commandLine_->setVisible(General["showCommandLine"].toBool(hc::defaults::DefaultValue("general/showCommandLine").toBool()));
     if (auto* Bar = findChild<QWidget*>("hc.functionBar")) Bar->setVisible(General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
-    ui.cmpLeftPanel->OnColorSchemeChanged( ColorScheme );
-    ui.cmpRightPanel->OnColorSchemeChanged( ColorScheme );
+    for (auto* Panel : CPanelSet::All(this)) Panel->OnColorSchemeChanged( ColorScheme );
 }
 
 ////////////////////////////////////////////////////////////////////////////
@@ -333,14 +410,13 @@ void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
 DEFINE_HC_COMMAND( QMainUI, TabNew )
 {
     // 탭을 추가하면서 Qt 가 자동적으로 엉뚱한 곳으로 포커스를 옮기는 행동이 일어날 때가 있다. 이에 대해 보정한다. 
-    const auto Prev = currentPanelIndex;
     const auto Pane = retrieveSrcPanel();
     Q_ASSERT( Pane != nullptr );
     if( Pane == nullptr )
         return;
 
     Pane->AddTab();
-    setActivePanel(Prev);
+    setActivePanel(Pane);
 }
 
 DEFINE_HC_COMMAND( QMainUI, TabPrevious )
@@ -365,14 +441,13 @@ DEFINE_HC_COMMAND( QMainUI, TabNext )
 
 DEFINE_HC_COMMAND( QMainUI, TabClose )
 {
-    const auto Prev = currentPanelIndex;
     const auto Pane = retrieveSrcPanel();
     Q_ASSERT( Pane != nullptr );
     if( Pane == nullptr )
         return;
 
     Pane->CloseTab();
-    setActivePanel(Prev);
+    setActivePanel(Pane);
 }
 
 DEFINE_HC_COMMAND( QMainUI, ViewerQuick )
@@ -625,80 +700,270 @@ DEFINE_HC_COMMAND_EX( QMainUI, NavigatePath )
 DEFINE_HC_COMMAND( QMainUI, PanelSwitch )
 {
     if( solo_ && !solo_->ParkDetail() ) return;
-    activatePanel( 1 - currentPanelIndex );
+    auto* Next = panels_->Target();
+    // 패널이 하나면 옆에 열린 미리 보기나 상세와 오간다.
+    if( auto* Beside = panels_->Temporary(); !Next && Beside && Beside->HasOverlay() ) Next = Beside;
+    if( Next && Next != panels_->Active() ) activatePanel( Next );
 }
 
-void QMainUI::activatePanel( int Index )
+QWidget* QMainUI::TargetPanel() const { return panels_->Target(); }
+
+void QMainUI::activatePanel( CmpPanel* Panel )
 {
-    Index = Index == 1 ? 1 : 0;
-    auto* Panel = Index ? ui.cmpRightPanel : ui.cmpLeftPanel;
+    if( !Panel ) return;
     // 숨은 패널은 포커스를 받지 못한다. 먼저 활성으로 바꾸면 단독 모드가 그 패널을 보인다.
-    if( solo_ && solo_->IsHidden( Panel ) ) setActivePanel( Index );
+    if( solo_ && solo_->IsHidden( Panel ) ) setActivePanel( Panel );
     Panel->setFocus( Qt::MouseFocusReason );
     Panel->SetFocusView( Panel->CurrentTabIndex() );
-    setActivePanel( Index );
+    setActivePanel( Panel );
 }
 
-// 패널을 다시 만들지 않고 나눔 칸 안의 순서와 이름만 바꾼다. 탭 · 선택 · 스크롤 · 재생 · 터미널과 미리 보기가 따라가는
-// 목록의 짝은 패널이 들고 있어 그대로 따라온다. '왼쪽 · 오른쪽'을 뜻하는 명령은 이름과 ui 포인터로 패널을 찾는다.
+CmpPanel* QMainUI::listBeside( const CmpPanel* Panel ) const
+{
+    const auto Shown = panels_->Shown();
+    // 둘이면 짝은 언제나 다른 쪽이다.
+    if( Shown.size() == 2 && Shown.contains( Panel ) ) return Shown[Shown[0] == Panel ? 1 : 0];
+    const auto& Quick = panels_->Quick();
+    if( Quick.panel_ == Panel && Quick.source_ ) return Quick.source_;
+    if( const auto* Detail = Panel ? Panel->TagDetail() : nullptr ) return panels_->PanelOf( Detail->Source() );
+    return panels_->Target( Panel );
+}
+
+// 패널을 다시 만들지 않고 배치에서 자리만 바꾼다. 탭 · 선택 · 스크롤 · 재생 · 터미널과 미리 보기가 따라가는 목록의 짝은
+// 패널이 들고 있어 그대로 따라온다. '왼쪽 · 오른쪽'은 볼 때마다 자리에서 정한다.
 bool QMainUI::SwapPanels()
 {
-    if( !solo_ || !solo_->CanExchange() ) return false;
-    std::swap( ui.cmpLeftPanel, ui.cmpRightPanel );
-    ui.cmpLeftPanel->SetSide( true );
-    ui.cmpRightPanel->SetSide( false );
-    for( auto* Detail : findChildren<hc::tag::TagDetailView*>() ) Detail->ShowSource();
-    // 쓰던 패널에 계속 입력한다. 바뀐 것은 그 패널의 순번뿐이다.
-    currentPanelIndex = 1 - currentPanelIndex;
-    solo_->ExchangePanels();
-    auto&      Settings = hc::settings::AppSettings();
-    const auto Previous = Settings.Object();
-    const auto Columns = Settings.Read( hc::settings::Section::Columns ).toObject();
-    if( const auto Next = hc::columns::ExchangePanes( Columns ); Next != Columns )
-    {
-        if( !Settings.Put( hc::settings::Section::Columns, Next ) || !Settings.Commit() ) Settings.Replace( Previous );
-        else for( auto* Grid : findChildren<CGridView*>() ) Grid->ColumnWidths()->Reload();
-    }
-    workspaceSaveTimer_.start();
+    if( !solo_ || !solo_->CanExchange() || !panels_->Exchange( panels_->Active(), panels_->Target() ) ) return false;
+    queueSave();
     return true;
 }
 
-void QMainUI::initializeSolo()
+void QMainUI::initializePanels()
 {
-    solo_ = new CSoloMode( this, ui.splitter, ui.cmpLeftPanel, ui.cmpRightPanel );
-    for( auto* Panel : { ui.cmpLeftPanel, ui.cmpRightPanel } )
-        connect( Panel, &CmpPanel::sigContentChanged, solo_, [this, Panel] { solo_->ContentChanged( Panel ); } );
-    connect( solo_, &CSoloMode::panelRequested, this, &QMainUI::activatePanel );
-    connect( solo_, &CSoloMode::switchRequested, this, [this] { PanelSwitch( {} ); } );
-    connect( solo_, &CSoloMode::detailRequested, this, [this]( QWidget* Source ) {
+    session_ = hc::workspace::LoadSession( hc::settings::WorkspaceSettings() );
+    const auto General = hc::settings::AppSettings().Read( hc::settings::Section::General ).toObject();
+    restoreWorkspaceOnStartup_ = session_.exists_ && session_.writable_
+        && General["restoreWorkspace"].toBool( hc::defaults::DefaultValue( "general/restoreWorkspace" ).toBool() );
+    workspaces_ = new CWorkspaceManager( this, ui.workspaces );
+    workspaces_->Load( restoreWorkspaceOnStartup_ ? session_.state_ : homeSession( session_.state_ ), hc::workspace::ReadSettings( General ).startup_ );
+    usePage( workspaces_->Current() );
+}
+
+hc::workspace::Session QMainUI::homeSession( hc::workspace::Session Saved )
+{
+    using hc::workspace::PanelLayout;
+    // 이름을 붙이거나 나누지 않은 하나뿐이면 처음 설치한 모습이다.
+    if( Saved.workspaces_.size() == 1 && Saved.workspaces_[0].panels_.size() == 2 )
+    {
+        const auto Seats = CPanelSet::FirstSeats();
+        auto& Only = Saved.workspaces_[0];
+        Only.layout_ = PanelLayout::Make( PanelLayout::Preset::SideBySide, { Seats[0].id_, Seats[1].id_ } );
+        for( const int Index : { 0, 1 } ) Only.panels_[Index] = { Seats[Index].id_, {}, Seats[Index].columnKey_, {}, 0 };
+        Only.activePanel_ = Seats[0].id_;
+        Only.target_.clear();
+        Only.solo_ = {};
+        Saved.defaults_ = {};
+    }
+    for( auto& Each : Saved.workspaces_ )
+        for( auto& Panel : Each.panels_ )
+        {
+            hc::workspace::TabState Home;
+            Home.id_ = CWorkspaceManager::NewId();
+            Home.location_ = { hc::storage::LocatorKind::Local, QDir::toNativeSeparators( QDir::homePath() ).toStdString() };
+            Panel.tabs_ = { Home };
+            Panel.active_ = 0;
+        }
+    return Saved;
+}
+
+void QMainUI::usePage( CWorkspacePage* Page )
+{
+    panels_ = Page->Panels();
+    solo_ = Page->Solo();
+    if( tabs_ ) tabs_->Use( solo_, panels_ );
+}
+
+// 숨은 워크스페이스에서도 신호는 온다. 창에 하나뿐인 것(제목 · 상태 줄 · 명령 줄)은 보이는 쪽의 신호만 따른다.
+void QMainUI::bindPage( CWorkspacePage* Page )
+{
+    usePage( Page );
+    auto* Set = Page->Panels();
+    auto* Solo = Page->Solo();
+    const auto Here = [this, Set] { return Set == panels_; };
+    connect( Set, &CPanelSet::activeChanged, this, [this, Here] { if( Here() ) applyActivePanel(); } );
+    connect( Solo, &CSoloMode::panelRequested, this, &QMainUI::activatePanel );
+    connect( Solo, &CSoloMode::switchRequested, this, [this] { PanelSwitch( {} ); } );
+    connect( Solo, &CSoloMode::noticeRequested, this, [this]( const QString& Text ) { statusBar()->showMessage( Text, 4000 ); } );
+    connect( Solo, &CSoloMode::detailRequested, this, [this]( QWidget* Source ) {
         auto* Panel = retrieveSrcPanel();
         if( auto* Tags = qobject_cast<hc::tag::TagView*>( Source ) ) emit Panel->sigTagDetailRequested( Tags, true );
         else if( auto* Bridge = TyStCommandMgr::GetInstance()->Bridge() ) Bridge->ExecuteCommand( "hc.viewer.quick" );
     } );
-    auto* State = new QLabel( statusBar() );
-    State->setObjectName( "hc.soloState" );
+    connect( &Solo->Fullscreen(), &CPreviewFullscreen::activeChanged, this, &QMainUI::applyChromeMetrics );
+    connect( Solo, &CSoloMode::changed, this, [this, Here] {
+        if( Here() ) syncSoloState();
+        queueSave( hc::workspace::SessionWriter::Change::View );
+    } );
+    connect( Set, &CPanelSet::targetChanged, this, [Set, Solo] { if( Set->Count() > 2 ) Solo->TargetChanged(); } );
+    connect( Set, &CPanelSet::panelsChanged, this, [this, Page, Set, Solo] {
+        Solo->PanelsChanged();
+        syncPanelPlaces( Set );
+        // 마주 보던 패널이 닫히거나 새 패널이 끼어들면 커밋 비교의 짝도 다시 정한다.
+        for( auto* Panel : Set->Panels() ) if( Panel->Git() ) Panel->Git()->PanelsChanged();
+        queueSave();
+    } );
+    connect( Page->Tree(), &CPanelTree::layoutChanged, this, [this] { queueSave(); } );
+    connect( Set, &CPanelSet::focusRequested, this, [this]( CmpPanel* Panel ) {
+        KeepInputFocus();
+        activatePanel( Panel );
+    } );
+    for( auto* Panel : Set->Shown() ) adoptPanel( Page, Panel );
+    connect( Set, &CPanelSet::panelAdded, this, [this, Page]( CmpPanel* Panel ) { adoptPanel( Page, Panel ); } );
+    connect( Set, &CPanelSet::panelRemoving, this, [this, Page]( CmpPanel* Panel ) { releasePanel( Page, Panel ); } );
+    if( auto* Bridge = workspaceLoaded_ ? TyStCommandMgr::GetInstance()->Bridge() : nullptr ) Bridge->BindSolo( Solo );
+}
+
+void QMainUI::leavePage( CWorkspacePage* Page )
+{
+    if( auto* Bridge = TyStCommandMgr::GetInstance()->Bridge() ) Bridge->LeaveWorkspace();
+    Page->Solo()->Fullscreen().Leave();
+    tabs_->Leave();
+    activationFocusPanel_ = nullptr;
+    fileInputPanel_ = nullptr;
+    fileInputWindow_.clear();
+    lastInputFocus_ = nullptr;
+}
+
+void QMainUI::arrivePage( CWorkspacePage* Page )
+{
+    usePage( Page );
+    applyActivePanel();
+    syncSoloState();
+}
+
+void QMainUI::finishSwitch()
+{
+    // 처음 연 곳은 이제야 탭이 있다. 제목과 명령 줄, 명령의 사용 가능 상태를 다시 맞춘다.
+    applyActivePanel();
+    lastInputFocus_ = QApplication::focusWidget();
+    if( auto* Bridge = TyStCommandMgr::GetInstance()->Bridge() ) Bridge->EnterWorkspace();
+}
+
+void QMainUI::queueSave( hc::workspace::SessionWriter::Change Type )
+{
+    if( writer_ && workspaceLoaded_ ) writer_->Changed( Type );
+}
+
+void QMainUI::adoptPanel( CWorkspacePage* Page, CmpPanel* Panel )
+{
+    bindTerminal( Panel );
+    connect( Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncPeerCommandLine );
+    connect( Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncWindowTitle );
+    connect( Panel, &CmpPanel::sigTitleChanged, this, &QMainUI::syncWindowTitle );
+    Page->Solo()->Bind( Panel );
+    tabs_->Bind( Panel );
+    connect( Panel, &CmpPanel::sig_NotifyCurrentDirectory, this, [this, Panel] {
+        if( !Panel->IsTemporary() ) queueSave();
+        if( Panel == panels_->Active() )
+        {
+            syncCommandLine();
+            syncPeerCommandLine();
+            syncWindowTitle();
+        }
+        // 셋 이상이면 상태 줄이 대상 패널의 폴더를 보인다.
+        else if( Panel == panels_->Target() ) syncSoloState();
+    } );
+    connect( Panel, &CmpPanel::sigTagDetailRequested, this, [this, Panel]( hc::tag::TagView* Source, bool On ) { toggleTagDetail( Panel, Source, On ); } );
+    connect( Panel, &CmpPanel::sig_NotifyPanelActivated, this, [this, Panel] { setActivePanel( Panel ); } );
+    // 임시 칸은 저장하지 않는다.
+    using Change = hc::workspace::SessionWriter::Change;
+    const auto Save = [this, Panel]( Change Type ) { return [this, Panel, Type] { if( !Panel->IsTemporary() ) queueSave( Type ); }; };
+    connect( Panel, &CmpPanel::sigViewSettingsChanged, this, Save( Change::Structure ) );
+    connect( Panel, &CmpPanel::sigDeferredWorkspaceSave, this, Save( Change::Structure ) );
+    // 같은 이름으로 다른 폴더에 저장하면 탭 제목이 그대로여도 실행 위치는 바뀐다.
+    connect( Panel, &CmpPanel::sigDeferredWorkspaceSave, this, [this, Panel] {
+        if( Panel == retrieveSrcPanel() && Panel->Document() ) { syncCommandLine(); syncPeerCommandLine(); }
+    } );
+    connect( Panel, &CmpPanel::sigTabsChanged, this, Save( Change::Structure ) );
+    connect( Panel, &CmpPanel::sigTabsChanged, this, [this] { if( drafts_ ) drafts_->Queue(); } );
+    connect( Panel, &CmpPanel::sigContentChanged, this, Save( Change::View ) );
+    connect( Panel, &CmpPanel::sigContentChanged, this, [this] { if( drafts_ ) drafts_->Queue(); } );
+    // 고른 것과 스크롤, 펼친 것.
+    connect( Panel, &CmpPanel::sigNavigationStateChanged, this, Save( Change::View ) );
+    // 시작할 때의 두 패널은 initialize() 와 명령 브리지가 만들어질 때 받는다.
+    if( !workspaceLoaded_ ) return;
+    Panel->setActivePanel( Panel == Page->Panels()->Active() );
+    if( auto* Bridge = TyStCommandMgr::GetInstance()->Bridge() ) Bridge->BindPanel( Panel );
+}
+
+void QMainUI::releasePanel( CWorkspacePage* Page, CmpPanel* Panel )
+{
+    if( auto* Bridge = workspaceLoaded_ ? TyStCommandMgr::GetInstance()->Bridge() : nullptr ) Bridge->ReleasePanel( Panel );
+    Page->Solo()->Release( Panel );
+    tabs_->Release( Panel );
+    if( activationFocusPanel_ == Panel ) activationFocusPanel_ = nullptr;
+    if( fileInputPanel_ == Panel ) fileInputPanel_ = nullptr;
+    // 없어질 패널에 있던 키 입력은 활성 패널이 받는다. 그대로 두면 Qt 가 명령 줄 같은 다음 위젯으로 옮긴다.
+    auto* Focus = QApplication::focusWidget();
+    auto* Active = Page->Panels()->Active();
+    if( Focus && ( Focus == Panel || Panel->isAncestorOf( Focus ) ) && Active && Active != Panel ) Active->SetFocusView( Active->CurrentTabIndex() );
+    Panel->disconnect( this );
+}
+
+// 상세는 원본의 대상 패널을 덮는다. 이미 열려 있으면 그 패널이 받는다.
+void QMainUI::toggleTagDetail( CmpPanel* From, hc::tag::TagView* Source, bool On )
+{
+    auto* Set = Source ? CPanelSet::Owner( Source ) : nullptr;
+    if( !Set ) return;
+    for( auto* Panel : Set->Shown() )
+        for( int Index = 0; Index < Panel->TabCount(); ++Index )
+            if( const auto* Detail = Panel->TagDetail( Index ); Detail && Detail->Source() == Source ) { Panel->ToggleTagDetail( Source, On ); return; }
+    // 다시 켠 뒤에는 저장할 때 상세가 있던 패널에 연다.
+    auto* Into = On ? CWorkspaceDrafts::SavedPlace( Set, From ) : nullptr;
+    if( On && ( !Into || Into->HasOverlay() ) ) Into = Set->TargetOrTemporary( From );
+    if( Into ) Into->ToggleTagDetail( Source, On );
+    else Source->SetDetail( false );
+}
+
+// 태그 화면의 '왼쪽 패널의 선택' 같은 글은 지금 자리를 따른다.
+void QMainUI::syncPanelPlaces( const CPanelSet* Set )
+{
+    for( auto* Panel : Set->Panels() )
+        for( auto* View : Panel->findChildren<hc::tag::TagView*>() )
+        {
+            View->setProperty( "fromLeft", Set->IndexOf( Panel ) == 0 );
+            View->setProperty( "hc.place", Set->DisplayName( Panel ) );
+        }
+    for( auto* Panel : Set->Shown() )
+        for( auto* Detail : Panel->findChildren<hc::tag::TagDetailView*>() ) Detail->ShowSource();
+}
+
+void QMainUI::syncSoloState()
+{
+    if( !soloState_ ) return;
+    soloState_->setText( solo_->StatusText() );
+    if( isVisible() ) syncWindowTitle();
+}
+
+void QMainUI::initializeSolo()
+{
+    soloState_ = new QLabel( statusBar() );
+    soloState_->setObjectName( "hc.soloState" );
     // 위의 명령 줄·기능 키 막대와 왼쪽 끝을 맞춘다.
-    State->setContentsMargins( 10, 0, 0, 0 );
-    statusBar()->addWidget( State, 1 );
+    soloState_->setContentsMargins( 10, 0, 0, 0 );
+    statusBar()->addWidget( soloState_, 1 );
     // 상태 줄이 접힌 동안(전체 화면) 온 메시지는 라벨을 스스로 밀어내지 못한다. 다시 펼쳤을 때 두 글이 겹치지 않게 여기서 감춘다.
-    connect( statusBar(), &QStatusBar::messageChanged, State, [State]( const QString& Text ) { State->setVisible( Text.isEmpty() ); } );
-    connect( &solo_->Fullscreen(), &CPreviewFullscreen::activeChanged, this, &QMainUI::applyChromeMetrics );
-    const auto Update = [this, State] {
-        State->setText( solo_->StatusText() );
-        if( isVisible() ) syncWindowTitle();
-    };
-    connect( solo_, &CSoloMode::changed, this, Update );
-    connect( this, &QMainUI::sigActivePanelChanged, State, Update );
-    Update();
+    connect( statusBar(), &QStatusBar::messageChanged, soloState_, [this]( const QString& Text ) { soloState_->setVisible( Text.isEmpty() ); } );
+    connect( this, &QMainUI::sigActivePanelChanged, this, &QMainUI::syncSoloState );
 }
 
 void QMainUI::initializeTabs()
 {
-    tabs_ = new CTabManager( this, solo_, ui.cmpLeftPanel, ui.cmpRightPanel, [this] { return retrieveSrcPanel(); } );
-    connect( tabs_, &CTabManager::panelRequested, this, [this]( int Index ) {
+    tabs_ = new CTabManager( this, solo_, panels_ );
+    connect( tabs_, &CTabManager::panelRequested, this, [this]( CmpPanel* Panel ) {
         // 메뉴나 팝업이 닫히면서 돌아오는 포커스 복구가 이 요청을 되돌리지 않게 한다.
         KeepInputFocus();
-        activatePanel( Index );
+        activatePanel( Panel );
     } );
     connect( tabs_, &CTabManager::settingsRequested, this, [this] { ShowSearchSettings( "tabs" ); } );
 }
@@ -785,67 +1050,140 @@ void QMainUI::on_acShowMainOpts_triggered( bool checked )
 
 }
 
-void QMainUI::oo_notifyCurrentDirectory( const QString& )
+void QMainUI::setActivePanel( CmpPanel* Panel )
 {
-    const auto* Panel = qobject_cast<CmpPanel*>(sender());
-    if (Panel && Panel != retrieveSrcPanel()) return;
-    syncCommandLine();
-    syncPeerCommandLine();
-    syncWindowTitle();
+    panels_->SetActive( Panel );
 }
 
-void QMainUI::setActivePanel(int Index)
+void QMainUI::applyActivePanel()
 {
-    Index = Index == 1 ? 1 : 0;
-    if (currentPanelIndex == Index && ui.cmpLeftPanel->property("hc.activePanel").isValid()) return;
-    currentPanelIndex = Index;
-    ui.cmpLeftPanel->setActivePanel(currentPanelIndex == 0);
-    ui.cmpRightPanel->setActivePanel(currentPanelIndex == 1);
-    auto* Panel = currentPanelIndex ? ui.cmpRightPanel : ui.cmpLeftPanel;
+    auto* Panel = panels_->Active();
+    for( auto* Each : panels_->Shown() ) Each->setActivePanel( Each == Panel );
     // 단독 모드면 화면을 쓰는 패널도 여기서 바뀐다.
-    if (solo_) solo_->SetCurrentPanel(currentPanelIndex);
+    if( solo_ ) solo_->SetCurrentPanel( Panel );
     syncCommandLine();
     syncPeerCommandLine();
     syncWindowTitle();
-    emit sigActivePanelChanged(Panel);
+    emit sigActivePanelChanged( Panel );
 }
 
-void QMainUI::oo_notifyPanelActivated()
+bool QMainUI::goesToTray() const
 {
-    const auto Sender = qobject_cast< CmpPanel* >( sender() );
+    const auto* Background = hc::rules::BackgroundController::Instance();
+    return !( update_ && update_->RestartRequested() ) && !exiting_ && Background && Background->CanHideToTray();
+}
 
-    if( Sender == ui.cmpLeftPanel )
+// Windows 는 5초 안에 답하지 않는 앱을 강제로 끝낸다. 두 저장이 3초를 나눠 쓴다.
+bool QMainUI::keepForSessionEnd()
+{
+    const QDeadlineTimer Until( 3000 );
+    // 첫 편집 직후라도 사본의 세션과 고침 표시를 먼저 받아야 시작 탭을 고를 때 빠지지 않는다.
+    auto* Tabs = findChild<hc::document::DocumentTabs*>( Qt::FindDirectChildrenOnly );
+    const bool Documents = !Tabs || Tabs->CheckpointForShutdown();
+    if( !Documents ) qWarning() << "문서 복구 사본을 제한 시간 안에 확인하지 못했습니다.";
+    const auto Budget = qBound( qint64( 0 ), Until.remainingTime() - 500, qint64( 1500 ) );
+    const bool Values = !drafts_ || drafts_->FlushNow( QDeadlineTimer( Budget ) );
+    const bool Workspace = !writer_ || SaveWorkspace( Until );
+    return Documents && Values && Workspace;
+}
+
+// 저장하지 못한 까닭을 사용자의 말로 바꾼다.
+static QString SaveFailure( const QString& Error )
+{
+    if( Error.endsWith( "file-locked" ) ) return QMainUI::tr( "다른 창이나 프로그램이 설정 파일을 쓰고 있습니다. 잠시 뒤 다시 시도하세요." );
+    if( Error.endsWith( "changed-in-another-window" ) || Error.endsWith( "changed-on-disk" ) )
+        return QMainUI::tr( "다른 HyperCommander 창이 작업공간을 먼저 저장했습니다. 그래도 끝내면 그 창의 것이 남습니다." );
+    return QMainUI::tr( "설정 파일에 쓰지 못했습니다. %1" ).arg( Error );
+}
+
+bool QMainUI::confirmSave()
+{
+    // 물을 수 없거나 이미 답했으면 한 번만 해 본다.
+    while( writer_ && !SaveWorkspace() && !sessionEnding_ && !saveSkipped_ )
     {
-        qDebug() << __FUNCTION__ << " : " << "왼쪽 패널 활성화";
-        setActivePanel(0);
+        hc::ui::MessageDialog Box( QMessageBox::Warning, tr( "작업공간 저장" ),
+            tr( "작업공간을 저장하지 못했습니다. 지금 끝내면 마지막으로 저장한 뒤에 바꾼 배치와 탭은 남지 않고, 보관한 문서와 고치던 값이 다음에 열리지 않을 수 있습니다.\n\n%1" ).arg( SaveFailure( saveError_ ) ),
+            QMessageBox::NoButton, this );
+        Box.setObjectName( "hc.saveFailed" );
+        auto* Again = Box.addButton( tr( "다시 시도(&R)" ), QMessageBox::AcceptRole );
+        auto* Leave = Box.addButton( tr( "그래도 끝내기(&O)" ), QMessageBox::DestructiveRole );
+        auto* Cancel = Box.addButton( tr( "취소(&C)" ), QMessageBox::RejectRole );
+        Box.setDefaultButton( Again );
+        Box.setEscapeButton( Cancel );
+        Unfold();
+        Box.exec();
+        if( Box.clickedButton() == Leave ) saveSkipped_ = true;
+        else if( Box.clickedButton() != Again ) return false;
     }
-    else if( Sender == ui.cmpRightPanel )
+    return true;
+}
+
+bool QMainUI::allowClose()
+{
+    auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+    if( !Bridge || !Bridge->Workspaces() ) return true;
+    const bool Tray = goesToTray();
+    // 닫을 문서의 답을 기다리는 중이다. 여기서 끝내면 그 일의 뒤가 없어진 창에서 돈다.
+    if( !Tray && !sessionEnding_ && CmpPanel::Settling() )
     {
-        qDebug() << __FUNCTION__ << " : " << "오른쪽 패널 활성화";
-        setActivePanel(1);
+        statusBar()->showMessage( QObject::tr( "닫는 문서의 변경 여부를 확인하고 있습니다. 잠시 후 다시 끝내세요." ), 8000 );
+        return false;
     }
+    auto* Jobs = Bridge->FileJobs();
+    // 트레이에 숨어도 복사와 셸은 계속한다.
+    if( Jobs ) Jobs->KeepOnClose( Tray );
+    // 취소한 작업이나 뷰어가 정리되기를 기다렸다가 다시 온 닫기는 이미 물은 것이다.
+    const bool Again = Bridge->Viewers()->Closing() || ( Jobs && Jobs->IsClosing() );
+    if( !Again )
+    {
+        quitConfirmed_ = saveSkipped_ = false;
+        Bridge->Viewers()->Drop( {} );
+        if( drafts_ ) drafts_->Drop( {} );
+    }
+    if( Tray || sessionEnding_ ) return true;
+    // 고치던 값은 보관하지 못한 것만 묻는다. 파일 작업과 뷰어를 거두기 전이어야 취소했을 때 모두 그대로 남는다.
+    // 보관한 것을 가리키는 값은 작업공간에 있다. 그것도 저장되는지 먼저 본다.
+    quitConfirmed_ = ( quitConfirmed_ || Bridge->Workspaces()->ConfirmQuit() ) && ( !drafts_ || drafts_->ConfirmClose() ) && confirmSave();
+    return quitConfirmed_;
 }
 
 bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
 {
+    // 배치하기 전에 정해야 한 번에 그린다.
+    if( Object == menuRow_ && ( Event->type() == QEvent::Resize || Event->type() == QEvent::LayoutRequest ) ) fitMenuRow();
+    // 앱의 필터는 창에 붙은 필터보다 먼저 온다. 파일 작업과 뷰어가 정리를 시작하기 전에 묻는다.
+    if( Object == this && Event->type() == QEvent::Close )
+    {
+        // 묻는 창이 떠 있는 동안 앱의 필터가 늘면 순서가 밀려 같은 닫기가 여기로 한 번 더 온다. 다시 묻지 않는다.
+        // 새 닫기는 받아들인 상태로 만들어지므로, 같은 주소를 다시 쓴 이벤트와 구별하려고 답한 것을 거절로 적어 둔다.
+        if( Event != answered_ || Event->isAccepted() )
+        {
+            if( !allowClose() ) { Event->ignore(); return true; }
+            answered_ = Event;
+            Event->ignore();
+            // 닫기가 그만둬졌으면 보관하느라 닫은 문서를 다시 연다.
+            QTimer::singleShot( 0, this, [this] {
+                answered_ = nullptr;
+                if( drafts_ && isVisible() ) drafts_->Queue();
+            } );
+        }
+    }
     if (Event->type()==QEvent::ShortcutOverride || Event->type()==QEvent::KeyPress) {
         auto* Key=static_cast<QKeyEvent*>(Event);
         if (auto* Target=qobject_cast<QWidget*>(Object); Target && Target->window()==this && Target==QApplication::focusWidget()) {
-            for (auto* Panel : {ui.cmpLeftPanel,ui.cmpRightPanel}) {
-                if (!Panel || !Panel->isAncestorOf(Target)) continue;
+            if (auto* Panel=panels_->PanelOf(Target); Panel && Panel!=Target) {
                 auto* Detail=Panel->TagDetail();
-                if (Detail && Target!=Detail && !Detail->isAncestorOf(Target)) continue;
-                auto* Tags=Detail ? Detail->Source() : Panel->TagEditor();
-                if (Tags && Tags->HandleKey(Target,Key,Detail!=nullptr)) return true;
+                if (!Detail || Target==Detail || Detail->isAncestorOf(Target)) {
+                    auto* Tags=Detail ? Detail->Source() : Panel->TagEditor();
+                    if (Tags && Tags->HandleKey(Target,Key,Detail!=nullptr)) return true;
+                }
             }
         }
         if (Key->key()==Qt::Key_F5 || Key->key()==Qt::Key_F6 || Key->key()==Qt::Key_F8) {
-            auto* Widget=qobject_cast<QWidget*>(Object);
-            for (auto* Panel : {ui.cmpLeftPanel,ui.cmpRightPanel}) {
-                if (Widget && Panel && Panel->isAncestorOf(Widget) && (Panel->TagEditor() || Panel->TagDetail())) {
-                    Event->accept();
-                    return true;
-                }
+            auto* Panel=Object->isWidgetType() ? panels_->PanelOf(Object) : nullptr;
+            if (Panel && Panel!=Object && (Panel->TagEditor() || Panel->TagDetail())) {
+                Event->accept();
+                return true;
             }
         }
     }
@@ -870,7 +1208,7 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
     // QWidget dispatches activation/unblocking through event(), not changeEvent().
     if (Object == this) {
         if (Event->type() == QEvent::WindowActivate) {
-            for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) if (Panel && Panel->Git()) Panel->Git()->Refresh();
+            for (auto* Panel : CPanelSet::All(this)) if (Panel->Git()) Panel->Git()->Refresh();
         }
         if (Event->type() == QEvent::WindowDeactivate) activationFocusPanel_ = nullptr;
         else if (Event->type() == QEvent::WindowActivate || Event->type() == QEvent::WindowUnblocked)
@@ -938,9 +1276,7 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
         }
     }
     if (Event->type() == QEvent::MouseButtonPress && Widget && Widget->window() == this) {
-        auto* Panel = Widget == ui.cmpLeftPanel || ui.cmpLeftPanel->isAncestorOf(Widget) ? ui.cmpLeftPanel
-            : Widget == ui.cmpRightPanel || ui.cmpRightPanel->isAncestorOf(Widget) ? ui.cmpRightPanel : nullptr;
-        if (Panel) {
+        if (auto* Panel = panels_->PanelOf(Widget)) {
             // A click that activates the window can explicitly choose the other pane.
             if (activationFocusPanel_) activationFocusPanel_ = Panel;
             const auto Button = static_cast<QMouseEvent*>(Event)->button();
@@ -955,10 +1291,8 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
             const auto Reason = static_cast<QFocusEvent*>(Event)->reason();
             if (Reason != Qt::ActiveWindowFocusReason || !lastInputFocus_) lastInputFocus_ = Widget;
         }
-        if (Widget && Widget->window() == this) {
-            if (Widget == ui.cmpLeftPanel || ui.cmpLeftPanel->isAncestorOf(Widget)) setActivePanel(0);
-            else if (Widget == ui.cmpRightPanel || ui.cmpRightPanel->isAncestorOf(Widget)) setActivePanel(1);
-        }
+        if (Widget && Widget->window() == this)
+            if (auto* Panel = panels_->PanelOf(Widget)) setActivePanel(Panel);
     }
     if ((Event->type() == QEvent::FocusOut && Widget && Widget->window() == this)
         || (Event->type() == QEvent::Hide && OwnedWindow))
@@ -972,18 +1306,27 @@ bool QMainUI::RequestExit()
     if (close()) return true;
 
     // Only a viewer drain defers exit. A rejected save or confirmation must not affect the next X.
+    const auto Retry = [this] {
+        if (update_ && update_->RestartRequested()) return close();
+        // A hidden tray window cannot trigger lastWindowClosed.
+        const bool Closed = RequestExit();
+        if (Closed) qApp->quit();
+        return Closed;
+    };
     if (property("hc.viewer.closePending").toBool())
         if (auto* Host = dynamic_cast<QtViewerHost*>(findChild<QObject*>("hc.viewer.host", Qt::FindDirectChildrenOnly)))
-            Host->retryClose_ = [this] {
-                if (update_ && update_->RestartRequested()) { close(); return; }
-                // A hidden tray window cannot trigger lastWindowClosed.
-                if (RequestExit()) qApp->quit();
-            };
+            Host->retryClose_ = Retry;
+    // 취소한 파일 작업을 기다리는 닫기도 끝내기로 이어 간다. 창만 닫으면 트레이에 남는다.
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->FileJobs() && Bridge->FileJobs()->IsClosing())
+        Bridge->FileJobs()->retryClose_ = Retry;
     return false;
 }
 
 void QMainUI::closeEvent( QCloseEvent* Event )
 {
+    // 끝까지 온 닫기다. 물을 때 적어 둔 거절을 거둔다.
+    answered_ = nullptr;
+    Event->accept();
     const bool Updating = update_ && update_->RestartRequested();
     auto* Background=hc::rules::BackgroundController::Instance();
     if (!Updating && exiting_ && Background && !Background->ConfirmExit(this)) { Event->ignore(); return; }
@@ -995,13 +1338,10 @@ void QMainUI::closeEvent( QCloseEvent* Event )
         return;
     }
     if (Updating && !canRestartForUpdate()) { Event->ignore(); return; }
-    if (!ui.cmpLeftPanel->RequestCloseTags() || !ui.cmpRightPanel->RequestCloseTags()) { Event->ignore(); return; }
     if (const auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Comics() && !Bridge->Comics()->RequestClose()) { Event->ignore(); return; }
-    if (workspaceLoaded_ && workspace_.writable_ && !SaveWorkspace())
-    {
-        hc::ui::MessageDialog::warning(this, tr("작업공간 저장"), tr("작업공간을 저장하지 못했습니다. 기존 설정은 유지됩니다.\n%1").arg(workspace_.error_));
-        if (Updating) { Event->ignore(); return; }
-    }
+    // 되돌리기를 기다리던 워크스페이스는 지운 것으로 저장한다.
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Workspaces()) Bridge->Workspaces()->FinishUndo();
+    if (!confirmSave()) { Event->ignore(); return; }
 
     if (Updating && Background) Background->Stop();
     if (Updating && !update_->LaunchPending()) {
@@ -1018,6 +1358,7 @@ void QMainUI::closeEvent( QCloseEvent* Event )
         }
         else Background->Stop();
     }
+    if (drafts_) drafts_->Finish();
     QMainWindow::closeEvent( Event );
 }
 
@@ -1046,7 +1387,7 @@ void QMainUI::initialize()
 
     // Use the row layout for the status/settings controls. QMenuBar's
     // corner geometry can lag behind their changing size hints.
-    auto* HeaderActions = ui.menubar->cornerWidget(Qt::TopRightCorner);
+    auto* HeaderActions = headerActions_ = ui.menubar->cornerWidget(Qt::TopRightCorner);
     ui.menubar->setCornerWidget(nullptr, Qt::TopRightCorner);
     HeaderActions->setParent(ui.menubar->parentWidget());
     ui.menubar->parentWidget()->layout()->addWidget(HeaderActions);
@@ -1074,33 +1415,14 @@ void QMainUI::initialize()
 
     connect( StColorSchemeMgr, &CColorSchemeMgr::sigColorSchemeChanged, this, &QMainUI::OnColorSchemeChanged );
 
-    connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
-    connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyCurrentDirectory, this, &QMainUI::oo_notifyCurrentDirectory );
-    connect(ui.cmpLeftPanel,&CmpPanel::sigTagDetailRequested,ui.cmpRightPanel,&CmpPanel::ToggleTagDetail);
-    connect(ui.cmpRightPanel,&CmpPanel::sigTagDetailRequested,ui.cmpLeftPanel,&CmpPanel::ToggleTagDetail);
-    connect( ui.cmpLeftPanel, &CmpPanel::sig_NotifyPanelActivated, this, &QMainUI::oo_notifyPanelActivated );
-    connect( ui.cmpRightPanel, &CmpPanel::sig_NotifyPanelActivated, this, &QMainUI::oo_notifyPanelActivated );
-    const auto SaveViewSettings = [this] {
-        if (!SaveWorkspace())
-            hc::ui::MessageDialog::warning(this, tr("목록 모양 저장 실패"), tr("현재 화면에는 적용했지만 작업공간 파일을 저장하지 못했습니다.\n%1").arg(hc::settings::WorkspaceSettings().Error()));
-    };
-    workspaceSaveTimer_.setObjectName("workspaceSaveTimer");
-    workspaceSaveTimer_.setSingleShot(true);
-    workspaceSaveTimer_.setInterval(400);
-    connect(&workspaceSaveTimer_, &QTimer::timeout, this, SaveViewSettings);
-    for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) {
-        connect(Panel, &CmpPanel::sigViewSettingsChanged, this, SaveViewSettings);
-        connect(Panel, &CmpPanel::sigDeferredWorkspaceSave, this, [this] { workspaceSaveTimer_.start(); });
-    }
-
     // Track input in all panel descendants, including the path/search controls
-    // and viewers. Focus outside both panels keeps the current command source.
+    // and viewers. Focus outside the panels keeps the current command source.
     qApp->installEventFilter(this);
     qApp->installNativeEventFilter(this);
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState State) {
         if (State == Qt::ApplicationActive) requestInputFocusRestore();
     });
-    setActivePanel(currentPanelIndex);
+    applyActivePanel();
 
     auto& ColumnSettings = hc::settings::AppSettings();
     if (!ColumnSettings.Editing()) {
@@ -1124,102 +1446,163 @@ void QMainUI::initialize()
         }
     }
     workspaceLoaded_ = true;
-    if (restoreWorkspaceOnStartup_) {
-        restoreWorkspacePanels(workspace_.state_);
-        if (!workspaceWindowWarning_.isEmpty()) statusBar()->showMessage(workspaceWindowWarning_);
+    if (restoreWorkspaceOnStartup_) commandLine_->SetHistory(session_.state_.commandHistory_);
+    workspaces_->Open();
+    applyActivePanel();
+    if (auto* Panel = panels_->Active()) { Panel->SetFocusView(Panel->CurrentTabIndex()); emit Panel->sig_NotifyPanelActivated(); }
+    if (!workspaceWindowWarning_.isEmpty()) statusBar()->showMessage(workspaceWindowWarning_);
+    else if (!session_.writable_) statusBar()->showMessage(tr("저장된 작업공간을 읽을 수 없어 원본을 보존합니다: %1").arg(session_.error_));
+    else if (!session_.skipped_.isEmpty()) statusBar()->showMessage(tr("워크스페이스 %1개를 읽지 못했습니다. 저장된 값은 그대로 두었습니다.").arg(session_.skipped_.size()), 10000);
+
+    // 이 뒤로 바뀐 것은 스스로 저장한다. 읽지 못하는 버전의 값은 덮지 않는다.
+    if (session_.writable_) {
+        writer_ = new hc::workspace::SessionWriter(hc::settings::WorkspaceSettings().FileName(), session_, [this] { return captureSession(); }, this);
+        writer_->setObjectName("hc.sessionWriter");
+        connect(writer_, &hc::workspace::SessionWriter::failed, this, [this](const QString& Error) {
+            // 바꿀 때마다 다시 시도하므로 같은 까닭은 한 번만 알린다. 끝낼 때는 창으로 다시 알린다.
+            if (std::exchange(saveError_, Error) == Error) return;
+            statusBar()->showMessage(tr("작업공간을 저장하지 못했습니다. 기존 설정은 유지됩니다. %1").arg(SaveFailure(Error)), 10000);
+        });
+        connect(writer_, &hc::workspace::SessionWriter::saved, this, [this] { if (!std::exchange(saveError_, {}).isEmpty()) statusBar()->clearMessage(); });
+        if (session_.migrated_) queueSave();
     }
-    else {
-        hc::workspace::State Initial;
-        hc::workspace::TabState Home; Home.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        Home.location_ = {hc::storage::LocatorKind::Local, QDir::toNativeSeparators(QDir::homePath()).toStdString()};
-        Initial.left_.tabs_.append(Home); Home.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        Initial.right_.tabs_.append(Home); RestoreWorkspace(Initial);
-        if (!workspace_.writable_) statusBar()->showMessage(tr("저장된 작업공간을 읽을 수 없어 원본을 보존합니다: %1").arg(workspace_.error_));
+    drafts_ = new CWorkspaceDrafts(this, workspaces_);
+    connect(drafts_, &CWorkspaceDrafts::changed, this, [this] { queueSave(hc::workspace::SessionWriter::Change::View); });
+    if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) {
+        // 문서 탭의 몫은 그쪽이 채운다.
+        auto& Keeper = Bridge->Viewers()->keeper_;
+        Keeper.place_ = [this](const QtViewerSurface* Surface) { return goesToTray() ? std::function<void()>{} : drafts_->Place(Surface); };
+        Keeper.reveal_ = [this](const QtViewerSurface* Surface) { drafts_->Reveal(Surface); };
+        Keeper.hiding_ = [this] { return goesToTray(); };
+        Keeper.abandoned_ = [this] {
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->FileJobs()) Bridge->FileJobs()->Reopen();
+            drafts_->Queue();
+        };
+        if (auto* Jobs = Bridge->FileJobs()) {
+            Keeper.continues_ = [Jobs = QPointer(Jobs)] { return Jobs && Jobs->Draining(); };
+            Jobs->stayed_ = [Host = QPointer(Bridge->Viewers())] { if (Host) Host->Abandon(); };
+        }
     }
+    drafts_->Queue();
+}
+
+bool QMainUI::KeepsSession() const
+{
+    return writer_ && hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["restoreWorkspace"]
+        .toBool(hc::defaults::DefaultValue("general/restoreWorkspace").toBool());
+}
+
+namespace
+{
+QStringList ColumnKeys(const CPanelSet& Panels)
+{
+    QStringList Keys;
+    for (const auto* Panel : Panels.Panels()) Keys.append(Panel->ColumnKey());
+    return Keys;
+}
+QStringList FirstColumnKeys()
+{
+    QStringList Keys;
+    for (const auto& Seat : CPanelSet::FirstSeats()) Keys.append(Seat.columnKey_);
+    return Keys;
+}
 }
 
 hc::workspace::State QMainUI::CaptureWorkspace() const
 {
-    auto State = workspace_.state_;
-    State.left_ = ui.cmpLeftPanel->CaptureWorkspace(); State.right_ = ui.cmpRightPanel->CaptureWorkspace();
+    hc::workspace::State State;
+    State.defaults_ = session_.state_.defaults_;
+    // 이 형식은 두 패널만 담는다. 패널 수가 다르면 SaveWorkspace 가 저장을 건너뛴다.
+    if (const auto* First = panels_->At(0)) State.left_ = First->CaptureWorkspace();
+    if (const auto* Second = panels_->At(1)) State.right_ = Second->CaptureWorkspace();
     State.commandHistory_ = commandLine_->history();
-    State.activePane_ = currentPanelIndex; State.geometry_ = solo_->Fullscreen().WindowGeometry(); State.layout_ = solo_->SplitterState();
+    State.activePane_ = panels_->IndexOf(panels_->Active()) == 1 ? 1 : 0;
+    State.geometry_ = solo_->Fullscreen().WindowGeometry(); State.layout_ = panels_->Tree()->SaveSplitter();
     State.solo_ = solo_->Capture();
+    // 자리를 바꾼 패널은 자기 열 설정을 쓴다. 처음 순서와 다를 때만 적는다.
+    if (const auto Keys = ColumnKeys(*panels_); Keys != FirstColumnKeys()) State.solo_["columnKeys"] = QJsonArray::fromStringList(Keys);
     return State;
 }
 
 void QMainUI::RestoreWorkspace(const hc::workspace::State& State)
 {
-    restoreWindowState(State);
-    restoreWorkspacePanels(State);
+    if (restoreWindowState(State)) restoreWorkspacePanels(State);
 }
 
-void QMainUI::restoreWindowState(const hc::workspace::State& State)
+bool QMainUI::restoreWindowState(const hc::workspace::State& State)
 {
     workspaceWindowWarning_.clear();
-    // 저장된 나눔 비율은 양쪽 보기의 것이다. 양쪽 보기에서 되돌린 뒤 단독 모드로 들어간다.
+    // 저장된 나눔 비율은 모두 보이는 화면의 것이다. 거기서 되돌린 뒤 단독 모드로 들어간다.
     solo_->ShowBoth();
     if (!State.geometry_.isEmpty() && !hc::ui::RestoreWindowGeometry(*this, State.geometry_))
         workspaceWindowWarning_ = tr("저장된 창 위치가 올바르지 않아 기본 위치를 사용합니다.");
     // Hidden widgets have not received their first resize/layout pass yet.
-    // Give the splitter the restored client width before it distributes sizes.
+    // Give the panel tree the restored client width before it distributes sizes.
     if (layout()) layout()->activate();
     if (ui.centralwidget->layout()) ui.centralwidget->layout()->activate();
-    if (!State.layout_.isEmpty() && !ui.splitter->restoreState(State.layout_))
+    // 이 형식은 좌우 두 패널만 담는다. 그 모양으로 바꾸지 못했으면 있는 탭을 덮지 않는다.
+    if ((panels_->Count() != 2 || !panels_->Tree()->IsSideBySide()) && !panels_->Arrange(hc::workspace::PanelLayout::Preset::SideBySide)) {
+        workspaceWindowWarning_ = tr("닫지 못한 탭이 있어 저장된 탭을 되살리지 않았습니다.");
+        statusBar()->showMessage(workspaceWindowWarning_);
+        return false;
+    }
+    auto Keys = State.solo_["columnKeys"].toVariant().toStringList();
+    if (Keys.isEmpty()) Keys = FirstColumnKeys();
+    // 저장한 왼쪽 탭은 첫째 패널에 되살린다. 그 자리의 열 설정을 쓰던 패널을 먼저 데려온다.
+    if (const auto Now = ColumnKeys(*panels_); Now.size() == 2 && Now != Keys) {
+        if (Keys == QStringList{Now[1], Now[0]}) panels_->Exchange(panels_->At(0), panels_->At(1));
+        // 나눴다가 처음 패널을 닫고 저장했으면 둘 중 하나는 새로 만든 키다.
+        else if (Keys.size() == 2 && Keys[0] != Keys[1] && !Keys.contains(QString{}))
+            for (const int Index : {0, 1}) panels_->At(Index)->SetIdentity(panels_->At(Index)->Id(), Keys[Index]);
+    }
+    if (!State.layout_.isEmpty() && !panels_->Tree()->RestoreSplitter(State.layout_))
         workspaceWindowWarning_ = tr("저장된 패널 배치가 올바르지 않아 기본 배치를 사용합니다.");
-    solo_->SetCurrentPanel(State.activePane_);
+    setActivePanel(panels_->At(State.activePane_));
     solo_->Restore(State.solo_);
     if (!workspaceWindowWarning_.isEmpty()) statusBar()->showMessage(workspaceWindowWarning_);
+    return true;
 }
 
 void QMainUI::restoreWorkspacePanels(const hc::workspace::State& State)
 {
     commandLine_->SetHistory(State.commandHistory_);
-    setActivePanel(State.activePane_);
+    auto* Active = panels_->At(State.activePane_);
+    setActivePanel(Active);
     // Dispatch the command source's listing first, with its final pane size.
-    if (State.activePane_ == 1) {
-        ui.cmpRightPanel->RestoreWorkspace(State.right_, State.defaults_);
-        ui.cmpLeftPanel->RestoreWorkspace(State.left_, State.defaults_);
-    } else {
-        ui.cmpLeftPanel->RestoreWorkspace(State.left_, State.defaults_);
-        ui.cmpRightPanel->RestoreWorkspace(State.right_, State.defaults_);
-    }
-    setActivePanel(State.activePane_);
-    const auto Panel = currentPanelIndex ? ui.cmpRightPanel : ui.cmpLeftPanel;
-    Panel->SetFocusView(Panel->CurrentTabIndex()); emit Panel->sig_NotifyPanelActivated();
+    for (const int Index : {State.activePane_, 1 - State.activePane_})
+        if (auto* Panel = panels_->At(Index)) Panel->RestoreWorkspace(Index ? State.right_ : State.left_, State.defaults_);
+    setActivePanel(Active);
+    if (auto* Panel = panels_->Active()) { Panel->SetFocusView(Panel->CurrentTabIndex()); emit Panel->sig_NotifyPanelActivated(); }
 }
 
-bool QMainUI::SaveWorkspace()
+hc::workspace::Session QMainUI::captureSession() const
 {
-    workspaceSaveTimer_.stop();
+    auto Result = session_.state_;
+    workspaces_->Capture(Result);
+    Result.geometry_ = solo_->Fullscreen().WindowGeometry();
+    Result.commandHistory_ = commandLine_->history();
+    return Result;
+}
+
+bool QMainUI::SaveWorkspace( QDeadlineTimer Until )
+{
+    if (!workspaceLoaded_ || !writer_) return false;
     hc::startup::Span Trace("workspace.save");
-    return workspaceLoaded_ && hc::workspace::Save(hc::settings::WorkspaceSettings(), workspace_, CaptureWorkspace());
+    writer_->Changed();
+    if (!writer_->FlushNow(Until)) return false;
+    // 파일은 작업 스레드가 따로 쓴다. 이 프로세스에서 창을 다시 만들 때 읽을 값을 맞춘다.
+    hc::settings::WorkspaceSettings().Reload();
+    return true;
 }
 
 CmpPanel* QMainUI::retrieveSrcPanel() const
 {
-    qDebug() << __FUNCTION__ << " : 현재 패널 번호 " << currentPanelIndex;
-
-    if( currentPanelIndex == 0 )
-        return ui.cmpLeftPanel;
-
-    if( currentPanelIndex == 1 )
-        return ui.cmpRightPanel;
-
-    return nullptr;
+    return panels_->Active();
 }
 
 CmpPanel* QMainUI::retrieveDstPanel() const
 {
-    qDebug() << __FUNCTION__ << " : 현재 패널 번호 " << currentPanelIndex;
-
-    if( currentPanelIndex == 0 )
-        return ui.cmpRightPanel;
-
-    if( currentPanelIndex == 1 )
-        return ui.cmpLeftPanel;
-
-    return nullptr;
+    return panels_->Target();
 }
 
 void QMainUI::refreshCommandHelp()
@@ -1292,9 +1675,14 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
     if (Panel->RunInPlugin(Command)) return;
     const auto State = Panel->CaptureWorkspace(Panel->CurrentTabIndex());
     if (State.tabs_.isEmpty()) return;
-    const auto Location = State.tabs_.front().location_;
+    auto Location = State.tabs_.front().location_;
+    const auto Folder = Panel->CommandLinePath(&Location);
+    if (Folder.isEmpty() && (Panel->Document() || State.tabs_.front().provider_ == "hc.document")) {
+        statusBar()->showMessage(tr("문서가 있는 폴더를 확인할 수 없습니다."), 8000);
+        return;
+    }
     const bool Remote = hc::remote::panel::IsRemote(Location);
-    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(hc::git::IsGit(Panel->CurrentPath()) ? hc::ui::GitDisplay(Panel->CurrentPath()) : hc::remote::panel::Readable(Panel->CurrentPath())); return; }
+    if (Command.compare("cd", Qt::CaseInsensitive) == 0) { statusBar()->showMessage(hc::git::IsGit(Folder) ? hc::ui::GitDisplay(Folder) : hc::remote::panel::Readable(Folder)); return; }
     if (Command.startsWith("cd ", Qt::CaseInsensitive) && !hc::ui::commandLine::HasShellSyntax(Command)) {
         auto Path = Command.mid(3).trimmed();
         if (Path.startsWith("/d ", Qt::CaseInsensitive)) Path = Path.mid(3).trimmed();
@@ -1306,15 +1694,15 @@ void QMainUI::executeCommandLine(const QString& Command, bool KeepOpen)
             if (!Target) { statusBar()->showMessage(tr("이동할 경로를 확인하십시오: %1").arg(Path)); return; }
             Path = hc::remote::panel::Path(*Target);
         }
-        if ((Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb) && !hc::remote::panel::IsRemote(Path) && QDir::isRelativePath(Path)) Path = QDir(Panel->CurrentPath()).absoluteFilePath(Path);
+        if ((Location.kind_ == hc::storage::LocatorKind::Local || Location.kind_ == hc::storage::LocatorKind::Smb) && !hc::remote::panel::IsRemote(Path) && QDir::isRelativePath(Path)) Path = QDir(Folder).absoluteFilePath(Path);
         Panel->ChangeCurrentPath(Path, {}); return;
     }
     if (Remote && (holdPeerCommand(Command) || runInTerminal(Command))) return;
     const auto Work = hc::git::IsGit(Location) ? Panel->Git()->WorkingDirectory() : QString{};
     if (Work.isEmpty() && Location.kind_ != hc::storage::LocatorKind::Local && Location.kind_ != hc::storage::LocatorKind::Smb) {
-        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg((hc::git::IsGit(Panel->CurrentPath()) ? hc::ui::GitDisplay(Panel->CurrentPath()) : hc::remote::panel::IsRemote(Panel->CurrentPath()) ? Panel->CurrentPath() : QDir::toNativeSeparators(Panel->CurrentPath())))); return;
+        statusBar()->showMessage(tr("외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1").arg((hc::git::IsGit(Folder) ? hc::ui::GitDisplay(Folder) : hc::remote::panel::IsRemote(Folder) ? Folder : QDir::toNativeSeparators(Folder)))); return;
     }
-    const auto Directory = Work.isEmpty() ? Panel->CurrentPath() : Work;
+    const auto Directory = Work.isEmpty() ? Folder : Work;
     const auto Error = hc::ui::commandLine::Launch(hc::ui::commandLine::Plan(Command, Directory, KeepOpen), Directory);
     statusBar()->showMessage(Error.isEmpty() ? tr("외부 실행 · %1 · %2").arg(QDir::toNativeSeparators(Directory), Command) : Error, 10000);
 }
@@ -1332,7 +1720,7 @@ void QMainUI::ShowSearchSettings(const QString& Page)
         if (auto* Panel = retrieveSrcPanel(); Panel && !QApplication::activeModalWidget()) Panel->AddPeerComputer();
         return;
     }
-    if (Page != "fileIndex" && Page != "theme" && Page != "tabs" && Page != "git") return;
+    if (Page != "fileIndex" && Page != "theme" && Page != "tabs" && Page != "git" && Page != "workspaces") return;
     QMainOpts Dialog(this);
     if (auto* Panel = retrieveSrcPanel())
         Dialog.SetListView(qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())));
@@ -1343,10 +1731,13 @@ void QMainUI::ShowSearchSettings(const QString& Page)
 bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
 {
     if (QApplication::activeModalWidget()) return false;
-    auto* Left = findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = findChild<CmpPanel*>("cmpRightPanel");
+    // 다른 프로그램은 왼쪽 · 오른쪽으로 부탁한다. 첫째와 둘째 패널이고, 하나뿐이면 둘 다 그 패널이다.
+    auto* Left = panels_->At(0); auto* Right = panels_->Count() > 1 ? panels_->At(1) : Left;
+    auto* Active = panels_->Active() == panels_->Temporary() ? panels_->Target() : panels_->Active();
+    if (!Active) Active = Left;
     if (!Left || !Right) return false;
-    auto* Active = retrieveSrcPanel();
-    int LeftCount = Left->TabCount(), RightCount = Right->TabCount();
+    const auto Where = [&](const QString& Side) { return Side == "left" ? Left : Side == "right" ? Right : Active; };
+    QHash<CmpPanel*, int> Tabs;
     for (const auto& Value : Paths) {
         const auto Item = Value.toObject();
         const auto Side = Item["side"].toString();
@@ -1355,12 +1746,12 @@ bool QMainUI::OpenStartupPaths(const QJsonArray& Paths)
         if (Item.contains("cursor") && (!Known || !hc::settings::ChildName(Item["cursor"].toString()))) return false;
         if (Item.contains("newTab") && (!Known || !Item["newTab"].isBool())) return false;
         if (!Item["newTab"].toBool(true)) continue;
-        const bool IsLeft = Side == "left" || (Side == "active" && currentPanelIndex == 0);
-        if (++(IsLeft ? LeftCount : RightCount) > 64) return false;
+        auto* Panel = Where(Side);
+        if (Panel->TabCount() + ++Tabs[Panel] > CmpPanel::MaxTabs) return false;
     }
     for (const auto& Value : Paths) {
         const auto Record = Value.toObject(); const auto Side = Record["side"].toString();
-        auto* Panel = Side == "left" ? Left : Side == "right" ? Right : Active;
+        auto* Panel = Where(Side);
         if (Record["newTab"].toBool(true)) Panel->AddTab();
         const auto Folder = Record["path"].toString();
         const auto Cursor = Record["cursor"].toString();

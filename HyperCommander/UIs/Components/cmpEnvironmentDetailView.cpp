@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
 #include "cmpEnvironmentDetailView.hpp"
 #include "detailParts.hpp"
+#include "HyperCommander/UIs/registryDraftNotice.hpp"
+#include "HyperCommander/UIs/registryDetailLayout.hpp"
+#include <QJsonDocument>
 
 /// 모듈
 /// UIs
@@ -29,26 +32,41 @@ using namespace hc::environment;
 CEnvironmentDetailView::CEnvironmentDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.environment.detail");
-    title_ = hc::ui::NewDetailTitle(this); title_->setText(tr("환경 변수"));
+    title_ = hc::ui::ValueDetailTitle( this ); title_->setText(tr("환경 변수"));
     useListBackground();
-    auto* Layout = hc::ui::DetailBody(new QVBoxLayout(this), title_, this);
-    notice_ = new fm::ui::Label({}, fm::ui::Label::Help, this); notice_->setWordWrap(true); Layout->addWidget(notice_); notice_->hide();
-    tabs_ = hc::ui::NewDetailTabs(this); tabs_->setObjectName("hc.environment.detailTabs"); Layout->addWidget(tabs_, 1);
+    recovery_ = new hc::ui::DraftNotice( this );
+    auto* Layout = hc::ui::ValueDetailBody( this, hc::ui::DetailTitleRow( title_, this ), recovery_ );
+    notice_ = new fm::ui::Label({}, fm::ui::Label::Help, this); notice_->setWordWrap(true); notice_->setContentsMargins( 16, 0, 16, 8 ); Layout->addWidget(notice_); notice_->hide();
+    tabs_ = hc::ui::ValueDetailTabs( this ); tabs_->setObjectName("hc.environment.detailTabs"); Layout->addWidget(tabs_, 1);
     const auto TextPage = [this](const QString& Title, QLabel*& Text, QFormLayout** Form = nullptr) {
         auto* Scroll = new fm::ui::ScrollPanel(this); auto* Content = new QWidget; auto* Body = hc::ui::NewDetailPage(Content);
+        Body->setContentsMargins( 16, 16, 16, 16 );
         Text = hc::ui::NewDetailText(Content); Body->addWidget(Text);
         if (Form) { *Form = hc::ui::NewDetailForm(); Body->addLayout(*Form); }
         Body->addStretch(1); Scroll->setContentWidget(Content); tabs_->addTab(Scroll, Title);
     };
     TextPage(tr("설명"), description_, &facts_);
-    editor_ = new EnvironmentValueEditor(this); tabs_->addTab(editor_, tr("값"));
+    editor_ = new EnvironmentValueEditor(this);
+    auto* Values = new fm::ui::ScrollPanel(tabs_); Values->setContentWidget(editor_); tabs_->addTab(Values, tr("값"));
     TextPage(tr("적용"), stages_); TextPage(tr("출처"), origin_);
-    auto* Actions = new QWidget(this); auto* Row = hc::ui::NewDetailActions(Actions); Layout->addWidget(Actions);
-    edit_ = hc::ui::AddDetailButton(Row, "hc.environment.detail.edit", tr("값 편집"), "F4");
+    auto* Actions = new hc::ui::ValueDetailActions( this ); Layout->addWidget( Actions );
+    edit_ = Actions->Add("hc.environment.detail.edit", tr("값 편집"), "F4");
     connect(edit_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.systemEnvironment.edit"); });
-    auto* Follow = hc::ui::AddDetailButton(Row, "hc.environment.detailFollow", tr("원본 따라가기"));
+    auto* Follow = Actions->Add("hc.environment.detailFollow", tr("원본 따라가기"));
     connect(Follow, &QPushButton::clicked, this, &CEnvironmentDetailView::FollowRequested);
-    connect(editor_, &EnvironmentValueEditor::SaveRequested, this, &CEnvironmentDetailView::SaveRequested);
+    connect(editor_, &EnvironmentValueEditor::SaveRequested, this, [this](const Value& Original, const Value& Draft) {
+        if (!pending_ && !busy_) emit SaveRequested(Original, Draft);
+    });
+    const auto Changed = [this](bool) {
+        if (pending_) return;
+        const bool Modified = editor_->IsModified();
+        if (!Modified && !modified_) return;
+        modified_ = Modified;
+        if (!Modified) recovery_->Clear();
+        emit draftChanged();
+    };
+    connect(editor_, &EnvironmentValueEditor::ModifiedChanged, this, Changed);
+    connect(editor_, &EnvironmentValueEditor::caretChanged, this, [this] { if (modified_ && !pending_) emit draftChanged(); });
     connect(editor_, &EnvironmentValueEditor::CancelRequested, this, &CEnvironmentDetailView::Update);
     connect(editor_, &EnvironmentValueEditor::ExpansionRequested, this, [this] { updateExpansion(); });
     connect(editor_, &EnvironmentValueEditor::ModifiedChanged, this, [this](bool Modified) { if (Modified) updateExpansion(); });
@@ -56,6 +74,7 @@ CEnvironmentDetailView::CEnvironmentDetailView(QWidget* Parent) : CViewT(Parent)
 }
 void CEnvironmentDetailView::SetSource(CEnvironmentView* Source)
 {
+    if (pending_ && source_ != Source) return;
     if (source_ == Source) { Update(); return; }
     if (busy_ || editor_->IsModified()) { notice_->setText(tr("현재 초안을 저장하거나 버린 뒤 다른 항목으로 이동하세요.")); notice_->show(); return; }
     if (source_) disconnect(source_, nullptr, this, nullptr);
@@ -69,6 +88,7 @@ void CEnvironmentDetailView::SetSource(CEnvironmentView* Source)
 CEnvironmentView* CEnvironmentDetailView::Source() const { return source_; }
 void CEnvironmentDetailView::Update()
 {
+    if (pending_) return;
     if (!source_ || !source_->Session()) return;
     edit_->setEnabled(source_->CanExecuteCommand("hc.systemEnvironment.edit"));
     const auto* Row = source_->Current();
@@ -181,9 +201,9 @@ void CEnvironmentDetailView::updateExpansion()
 bool CEnvironmentDetailView::RequestClose()
 {
     if (busy_) { notice_->setText(tr("저장이 끝난 뒤 닫을 수 있습니다.")); notice_->show(); return false; }
-    if (!editor_->IsModified()) return true;
+    if (!pending_ && !editor_->IsModified()) return true;
     if (hc::ui::MessageDialog::question(this, tr("환경 변수 편집"), tr("저장하지 않은 변경을 버리고 닫을까요?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
-    editor_->Discard(); return true;
+    discardDraft(); return true;
 }
 void CEnvironmentDetailView::CloseView() { if (source_) disconnect(source_, nullptr, this, nullptr); source_.clear(); }
 void CEnvironmentDetailView::EnsureKeyboardFocusOnView() const { if (tabs_->currentIndex() == 1) editor_->FocusEditor(); else tabs_->currentWidget()->setFocus(); }
@@ -195,4 +215,99 @@ void CEnvironmentDetailView::SaveFinished(const Value& Value, const QString& Err
     SetBusy(false);
     if (!Error.isEmpty()) { editor_->ShowError(Error); notice_->setText(tr("저장하지 못했습니다. 초안은 유지됩니다.")); notice_->show(); return; }
     editor_->AcceptSaved(Value); notice_->hide(); if (source_) source_->Refresh();
+}
+
+QJsonObject CEnvironmentDetailView::CaptureView() const
+{
+    return {{"kind", "environment"}, {"tab", tabs_->currentIndex()}};
+}
+void CEnvironmentDetailView::RestoreView( const QJsonObject& State )
+{
+    const int Tab = State["tab"].toInt();
+    if( Tab >= 0 && Tab < tabs_->count() ) tabs_->setCurrentIndex( Tab );
+}
+void CEnvironmentDetailView::ShowExpired( const hc::workspace::Draft& Item, int Days )
+{
+    if( !pending_ ) recovery_->Expired( Item, Days );
+}
+void CEnvironmentDetailView::ShowUnreadable( int Count )
+{
+    if( !pending_ ) recovery_->Unreadable( Count, [this] { recovery_->Clear(); emit removeUnreadableRequested(); } );
+}
+void CEnvironmentDetailView::discardDraft()
+{
+    disconnect( waiting_ );
+    recovery_->Clear();
+    editor_->Discard();
+    pending_.reset();
+    modified_ = false;
+    editor_->setEnabled( true );
+    Update();
+    emit draftChanged();
+}
+
+std::optional<hc::workspace::Draft> CEnvironmentDetailView::CaptureDraft() const
+{
+    if( pending_ ) return pending_;
+    if( !editor_->IsModified() ) return {};
+    hc::workspace::Draft Item;
+    Item.key_.kind_ = "environment";
+    Item.touched_ = QDateTime::currentDateTimeUtc();
+    Item.body_ = editor_->CaptureInput();
+    Item.title_ = Item.body_["name"].toString();
+    return Item;
+}
+bool CEnvironmentDetailView::RestoreDraft( const hc::workspace::Draft& Item )
+{
+    if( !source_ || !source_->Session() || busy_ || pending_ || editor_->IsModified() || Item.key_.kind_ != "environment" ) return false;
+    pending_ = Item;
+    editor_->setEnabled( true );
+    if( !editor_->RestoreInput( Item.body_ ) ) { discardDraft(); return false; }
+    editor_->setEnabled( false );
+    title_->setText( Item.title_ );
+    notice_->hide();
+    waiting_ = connect( source_->Session(), &EnvironmentSession::Changed, this, &CEnvironmentDetailView::checkDraft );
+    source_->RefreshForDraft();
+    return true;
+}
+void CEnvironmentDetailView::checkDraft()
+{
+    if( !pending_ || !source_ || !source_->Session() || source_->Session()->Pending() ) return;
+    disconnect( waiting_ );
+    const auto Body = pending_->body_;
+    const auto Draft = editor_->Draft();
+    const auto& Snapshot = source_->Session()->Snapshot();
+    const auto& List = Draft.scope_ == Scope::System ? Snapshot.input_.system_ : Snapshot.input_.user_;
+    const auto Current = std::find_if( List.begin(), List.end(), [&]( const auto& V ) { return SameName( V.name_, Draft.name_ ); } );
+    const auto Discard = [this] { discardDraft(); };
+    const auto Resume = [this] {
+        pending_.reset();
+        editor_->setEnabled( true );
+        modified_ = editor_->IsModified();
+        if( modified_ ) updateExpansion();
+        else { recovery_->Clear(); Update(); }
+        emit draftChanged();
+    };
+    const auto Edited = Body["text"].toString();
+    if( Current == List.end() )
+    {
+        recovery_->Missing( tr( "%1 변수를 확인할 수 없습니다" ).arg( pending_->title_ ),
+                            tr( "고치던 값은 복사하거나 버릴 수 있습니다." ), Edited, Discard );
+        return;
+    }
+    auto Definitions = Snapshot.input_.system_;
+    Definitions.insert( Definitions.end(), Snapshot.input_.user_.begin(), Snapshot.input_.user_.end() );
+    Definitions.push_back( Draft );
+    const bool Hidden = Body["masked"].toBool() || SensitiveVariables( Definitions ).contains( Draft.name_ );
+    const auto Display = [Hidden]( const QString& Text ) { return Hidden ? QStringLiteral( "••••••••" ) : Text.left( 512 ); };
+    const auto Before = Body["before"].toString(), Now = QString::fromStdWString( Current->raw_ );
+    if( Before != Now || Body["type"].toInt() != int( Current->type_ ) )
+    {
+        recovery_->Conflict( pending_->title_, Display( Before ), tr( "지금 환경 변수" ), Display( Now ), Display( Edited ),
+                             [this, Value = *Current, Resume] { editor_->Rebase( Value ); recovery_->Clear(); Resume(); }, Discard );
+        return;
+    }
+    recovery_->Show( tr( "저장하지 않은 변경을 되살렸습니다" ),
+                     tr( "%1에 고치던 값입니다. 환경 변수의 값은 아직 %2입니다." ).arg( hc::ui::DraftNotice::Time( *pending_ ), Now.isEmpty() ? tr( "(비어 있음)" ) : Display( Now ) ) );
+    Resume();
 }

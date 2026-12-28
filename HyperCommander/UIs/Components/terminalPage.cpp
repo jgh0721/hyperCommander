@@ -9,6 +9,7 @@
 #include "UniqueLibs/remote/panelSessions.hpp"
 #include "UniqueLibs/remote/peerCommands.hpp"
 #include "UniqueLibs/remote/shellSession.hpp"
+#include "UniqueLibs/terminal/terminalState.hpp"
 #include "UniqueLibs/terminal/terminalView.hpp"
 
 /// 외부 라이브러리
@@ -54,7 +55,11 @@ CTerminalPage::CTerminalPage(std::shared_ptr<hc::remote::Client> Client, hc::rem
     band_->addAction("restart", tr("새 셸 시작"));
     band_->hide();
     Rows->addWidget(band_);
-    connect(band_, &fm::ui::StatusBand::actionTriggered, this, [this] { Start(); EnsureKeyboardFocusOnView(); });
+    connect(band_, &fm::ui::StatusBand::actionTriggered, this, [this] {
+        if ( restored_ && ( state_ == State::Failed || state_ == State::Lost ) ) reconnect( true );
+        else Start();
+        EnsureKeyboardFocusOnView();
+    });
     // 셸이 첫 화면을 다 쓴 뒤에 폴더를 옮긴다. 먼저 보내면 같은 줄이 두 번 보인다.
     quiet_.setSingleShot(true);
     connect(&quiet_, &QTimer::timeout, this, &CTerminalPage::ready);
@@ -63,6 +68,88 @@ CTerminalPage::CTerminalPage(std::shared_ptr<hc::remote::Client> Client, hc::rem
 CTerminalPage::~CTerminalPage()
 {
     if (shell_) shell_->disconnect(this);
+}
+
+hc::workspace::Terminal CTerminalPage::CaptureTerminal() const
+{
+    return hc::terminal::CaptureTerminal( Folder(), name_ );
+}
+
+void CTerminalPage::Capture( hc::workspace::TabState& Tab, const QString& Label ) const
+{
+    Tab.name_ = Label;
+    hc::workspace::SetTerminal( Tab, CaptureTerminal() );
+}
+
+CTerminalPage* CTerminalPage::Restore( const hc::workspace::TabState& Tab, QWidget* Parent )
+{
+    const auto Value = hc::workspace::TerminalOf( Tab );
+    if ( !Value ) return nullptr;
+    const auto Profile = RemotePanel::Profile( ConnectionProfiles(), Value->connection_ );
+    const auto At = hc::terminal::RestoreFolder( *Value, Profile );
+    if ( !At ) return nullptr;
+    auto* Page = new CTerminalPage( {}, *At, Profile, Parent );
+    Page->restored_ = Page->firstShow_ = Page->required_ = true;
+    Page->peer_ = RemotePanel::IsPeer( *At );
+    if ( Page->name_.isEmpty() ) Page->name_ = Value->profile_;
+    Page->setWindowTitle( Tab.name_.isEmpty() ? Page->name_ : Tab.name_ );
+    return Page;
+}
+
+void CTerminalPage::showEvent( QShowEvent* Event )
+{
+    CViewT::showEvent( Event );
+    if ( std::exchange( firstShow_, false ) ) reconnect( false );
+}
+
+void CTerminalPage::reconnect( bool Interactive )
+{
+    if ( connecting_ || state_ == State::Open ) return;
+    state_ = State::Opening;
+    band_->hide();
+    const auto Profiles = ConnectionProfiles();
+    profile_ = RemotePanel::Profile( Profiles, Key() );
+    const auto To = RemotePanel::Describe( Key(), Profiles );
+    if ( To.name_.isEmpty() || To.peer_ != peer_ || ( !peer_ && profile_.isEmpty() ) ) {
+        finish( State::Failed, "name.invalid", {} );
+        return;
+    }
+    name_ = To.name_;
+    limit_ = profile_["terminal"].toObject()["scrollback"].toInt( 10000 );
+    auto& Sessions = RemotePanel::Sessions::Shared();
+    const auto Directory = hc::settings::Paths().directory_;
+    client_ = Sessions.Ensure( Directory );
+    connecting_ = true;
+    const auto Done = [this]( const hc::remote::Frame& Reply ) {
+        connecting_ = false;
+        if ( Reply.kind_ != hc::remote::Kind::Response ) {
+            finish( State::Failed, Reply.Fields().value( 2 ).toString(), {} );
+            return;
+        }
+        delete std::exchange( shell_, nullptr );
+        Start();
+        if ( isVisible() && isActiveWindow() && hasFocus() ) EnsureKeyboardFocusOnView();
+    };
+    if ( Interactive ) {
+        Sessions.Open( this, this, Directory, Profiles, at_, Done );
+        return;
+    }
+    // 복원만으로 로그인·지문 확인 창을 띄우지 않는다. 사용자가 다시 연결할 때 기존 질문 절차를 쓴다.
+    const auto Call = client_->Submit( { peer_ ? "peer.status" : "open", Key() } );
+    auto* Watcher = new QFutureWatcher<hc::remote::Frame>( this );
+    Call.OnEvent( Watcher, [Client = client_, Call] {
+        while ( const auto Event = Call.Take() ) {
+            if ( Event->kind_ == hc::remote::Kind::Prompt ) Client->Cancel( Call.id_ );
+        }
+    } );
+    connect( Watcher, &QObject::destroyed, [Client = client_, Call] {
+        if ( !Call.result_.isFinished() ) Client->Cancel( Call.id_ );
+    } );
+    connect( Watcher, &QFutureWatcherBase::finished, this, [Watcher, Done] {
+        Watcher->deleteLater();
+        Done( Watcher->result() );
+    } );
+    Watcher->setFuture( Call.result_ );
 }
 
 void CTerminalPage::createView()
@@ -85,8 +172,9 @@ void CTerminalPage::createView()
     });
     // Ctrl·Alt 를 함께 누르는 단독 전환 키는 터미널에서도 창의 것이다. F11 은 셸 프로그램이 쓰므로 그대로 보낸다.
     view_->SetHostKeys([](const QKeySequence& Key) {
-        return Key[0].keyboardModifiers() != Qt::NoModifier
-            && hc::ui::CommandKeys(TyStCommandMgr::GetInstance()->Retrieve(), "hc.panel.toggleSolo").contains(Key);
+        const auto& Keys = TyStCommandMgr::GetInstance()->Retrieve();
+        return hc::ui::WorkspaceHostKeys( Keys ).contains( Key )
+            || ( Key[0].keyboardModifiers() != Qt::NoModifier && hc::ui::CommandKeys( Keys, "hc.panel.toggleSolo" ).contains( Key ) );
     });
     static_cast<QVBoxLayout*>(layout())->insertWidget(0, view_, 1);
     connect(view_, &hc::terminal::CTerminalView::HistoryChanged, this, [this](int Lines) { history_ = Lines; emit changed(); });
@@ -101,6 +189,7 @@ void CTerminalPage::createView()
 
 void CTerminalPage::Start()
 {
+    if ( firstShow_ || connecting_ || !client_ ) return;
     if (state_ == State::Open || (shell_ && state_ == State::Opening)) return;
     delete std::exchange(shell_, nullptr);
     try {
@@ -198,7 +287,12 @@ void CTerminalPage::finish(State Next, const QString& Code, std::optional<int> E
     }
     auto* Again = band_->action("restart");
     Again->setText(tr("새 셸 시작"));
-    if (Next == State::Lost) {
+    if ( restored_ && ( Next == State::Lost || ( Next == State::Failed && !Code.startsWith( "shell." ) ) ) ) {
+        band_->setTone( fm::style::Token::Danger );
+        band_->setText( tr( "연결 안 됨" ), Code == "name.invalid" ? tr( "저장한 연결을 찾을 수 없습니다." )
+            : tr( "%1에 다시 연결하려면 로그인을 확인하세요." ).arg( name_ ) );
+        Again->setText( tr( "다시 연결(&R)" ) );
+    } else if (Next == State::Lost) {
         band_->setTone(fm::style::Token::Danger);
         band_->setText(tr("연결이 끊겨 셸이 끝났습니다"),
             tr("실행하던 프로그램도 %1에서 끝났을 수 있습니다. 위의 출력은 복사할 수 있습니다.").arg(peer_ ? name_ : tr("서버")));

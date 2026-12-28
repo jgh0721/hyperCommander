@@ -121,6 +121,7 @@ private:
 // 파일 작업 대화상자의 선택 요약 줄 수. 아이콘은 이만큼만 모은다(전체 선택 수백만 행에서 아이콘을 읽지 않게).
 inline constexpr int FileOperationSummaryRows = 3;
 // Product request values are captured before entering the modal event loop.
+class FileOperationDialog;
 struct FileOperationDialogRequest
 {
     QString command_;
@@ -145,9 +146,19 @@ struct FileOperationDialogRequest
     QStringList paths_;
     QString sourceText_, note_;
     remote::panel::ResolvePc resolve_;
-    // 단독 모드라 대상 패널이 보이지 않을 때, 처음 들어 있는 경로가 어디인지 알리는 글.
+    // 대상 패널이 숨어 있거나 패널이 셋 이상일 때, 처음 들어 있는 경로가 어디인지 알리는 글.
     QString hiddenNote_;
+    // 패널이 셋 이상일 때 대상이 아닌 패널의 폴더. 경로 칸의 기록 맨 앞에 둔다.
+    QStringList panels_;
     QStringList sizes_;
+    // 복사와 이동에서 패널이 셋 이상일 때만 대상 줄을 만든다.
+    std::function<QWidget*(FileOperationDialog*)> targetPicker_;
+    bool archiveTarget_ = false;
+    bool CopyEngine() const { return copyEngine_ && !archiveTarget_; }
+    bool CopyOption(int Index, bool Native, bool Peer) const
+    {
+        return Index < 4 && CopyEngine() && ((Native && (Index < 2 || nativeSource_)) || (Peer && Index < 2));
+    }
 };
 class FileOperationDialog final : public DialogShell
 {
@@ -155,6 +166,14 @@ public:
     explicit FileOperationDialog(const FileOperationDialogRequest& Request, QWidget* Parent = nullptr);
     QString Input() const;
     ~FileOperationDialog() override;
+    using VerifyFolder = std::function<void(QWidget*, std::function<void(QString)>)>;
+    void SelectPanel(const QString& Workspace, const QString& Panel, const QString& Path,
+                     std::string Location, bool Remote, bool Archive, bool Peer, VerifyFolder Verify, std::function<void()> Clear);
+    bool CopyEngine() const { return request_.CopyEngine(); }
+    void BrowsePanel();
+    QString TargetWorkspace() const { return targetWorkspace_; }
+    QString TargetPanel() const { return targetPanel_; }
+    const std::string& TargetLocation() const { return targetLocation_; }
     QString Conflict() const;
     QString ResolvedTarget() const;
     remote::panel::PcDestination Destination() const;
@@ -174,7 +193,16 @@ public:
     static QStringList RecentTargets(const QString& Provider);
     static bool RememberTarget(const QString& Provider, const QString& Target);
 private:
+    void accept() override;
     void validateInput(bool RefreshProbe = true);
+    void setCopyOptions(bool Archive, bool Native, bool Peer);
+    bool initialArchive_ = false;
+    QString targetWorkspace_, targetPanel_;
+    std::string targetLocation_;
+    VerifyFolder verifyFolder_;
+    std::function<void()> clearPanel_;
+    bool remoteFolder_ = false, settingFolder_ = false, checkingFolder_ = false;
+    quint64 folderRevision_ = 0;
     void probeTarget();
     void summarizeSource();
     void arrangeCompactOperation();

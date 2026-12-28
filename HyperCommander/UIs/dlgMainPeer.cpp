@@ -32,14 +32,10 @@ QString Blocked(const QString& Path)
 
 void QMainUI::initializePeerCommandLine()
 {
-    for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) {
-        connect(Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncPeerCommandLine);
-        connect(Panel, &CmpPanel::sigTerminalChanged, this, &QMainUI::syncWindowTitle);
-        connect(Panel, &CmpPanel::sigTitleChanged, this, &QMainUI::syncWindowTitle);
-    }
     RemotePanel::Sessions::Shared().Observe(this, [this](const QString& Key) {
         const auto* Panel = retrieveSrcPanel();
-        if (!Panel || !RemotePanel::IsPeer(Panel->CurrentPath()) || Panel->CurrentPath().section('/', 2, 2) != Key) return;
+        const auto Path = Panel ? Panel->CommandLinePath() : QString();
+        if (!RemotePanel::IsPeer(Path) || Path.section('/', 2, 2) != Key) return;
         syncCommandLine();
         syncPeerCommandLine();
     });
@@ -49,7 +45,7 @@ void QMainUI::syncPeerCommandLine()
 {
     const auto* Panel = retrieveSrcPanel();
     if (!Panel || !commandLine_ || Panel->Terminal()) return;
-    if (const auto Reason = Blocked(Panel->CurrentPath()); !Reason.isEmpty()) commandLine_->lineEdit()->setPlaceholderText(Reason);
+    if (const auto Reason = Blocked(Panel->CommandLinePath()); !Reason.isEmpty()) commandLine_->lineEdit()->setPlaceholderText(Reason);
 }
 
 void QMainUI::syncWindowTitle()
@@ -66,7 +62,7 @@ void QMainUI::syncWindowTitle()
 bool QMainUI::holdPeerCommand(const QString& Command)
 {
     const auto* Panel = retrieveSrcPanel();
-    const auto Reason = Panel ? Blocked(Panel->CurrentPath()) : QString();
+    const auto Reason = Panel ? Blocked(Panel->CommandLinePath()) : QString();
     if (Reason.isEmpty()) return false;
     statusBar()->showMessage(Reason, 8000);
     commandLine_->lineEdit()->setText(Command);

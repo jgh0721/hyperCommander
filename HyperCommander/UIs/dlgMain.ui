@@ -31,13 +31,7 @@
       </property>
       <layout class="QVBoxLayout" name="verticalLayout_2">
        <item>
-        <widget class="CPanelSplitter" name="splitter">
-         <property name="orientation">
-          <enum>Qt::Orientation::Horizontal</enum>
-         </property>
-         <widget class="CmpPanel" name="cmpLeftPanel" native="true"/>
-         <widget class="CmpPanel" name="cmpRightPanel" native="true"/>
-        </widget>
+        <widget class="QStackedWidget" name="workspaces"/>
        </item>
       </layout>
      </widget>
@@ -104,20 +98,6 @@
    </property>
   </action>
  </widget>
- <customwidgets>
-  <customwidget>
-   <class>CPanelSplitter</class>
-   <extends>QSplitter</extends>
-   <header>panelSplitter.hpp</header>
-   <container>1</container>
-  </customwidget>
-  <customwidget>
-   <class>CmpPanel</class>
-   <extends>QWidget</extends>
-   <header>cmppanel.hpp</header>
-   <container>1</container>
-  </customwidget>
- </customwidgets>
  <resources/>
  <connections/>
 </ui>

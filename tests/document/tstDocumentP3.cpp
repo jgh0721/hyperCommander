@@ -38,6 +38,7 @@
 #include <QMessageBox>
 #include "UniqueLibs/document/documentSettingsDialog.hpp"
 #include "UniqueLibs/settings/unifiedConfig.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include <QVBoxLayout>
 #include <fmwidgets/Button.h>
 #include <fmwidgets/ErrorPanel.h>
@@ -49,6 +50,7 @@
 #include <atomic>
 #include "UniqueLibs/document/documentWorkspaceWidget.hpp"
 #include "documentTabsProbe.hpp"
+#include "pluginHost/documentViewerClient.hpp"
 #include "UniqueLibs/document/documentViewPane.hpp"
 #include "UniqueLibs/document/epubSourceEditor.hpp"
 #include "commonLibs/document/epub/epubTemplate.hpp"
@@ -1058,6 +1060,226 @@ void hostedPreferencesWindowLifecycle(){
         QVERIFY(Dll.Call({{"action","state"}})["idle"].toBool());
     }
 }
+void viewerSessionProtocolFallback()
+{
+    for (int Version = 0; Version < 3; ++Version) {
+        int Commands = 0;
+        bool Finish = false;
+        const auto Workspace = QUuid::createUuid().toString(QUuid::Id128);
+        DocumentViewerClient Client([&](QJsonObject Request, OperationContext) -> Result<QJsonObject> {
+            const bool Hello = Request["messageType"] == "Hello";
+            QJsonObject Body;
+            if (Hello) {
+                QJsonArray Features{"saveStream"};
+                if (Version) Features.append("viewerSessions");
+                if (Version == 2) Features.append("networkSessions");
+                Body["capabilities"] = Features;
+            } else {
+                if (Request["payload"].toObject()["action"] == "park") ++Commands;
+                Body[Finish ? "parked" : "pending"] = true;
+            }
+            return QJsonObject{{"protocolVersion", int(HostVersion)}, {"workspaceId", Workspace}, {"requestId", Request["requestId"]},
+                {"messageType", Hello ? "Ready" : "ExecuteResult"}, {"payload", Body},
+                {"payloadLength", QJsonDocument(Body).toJson(QJsonDocument::Compact).size()}};
+        });
+        QVERIFY(Client.Hello({}).HasValue());
+        QCOMPARE(Client.ViewerSessions(), Version > 0);
+        QCOMPARE(Client.NetworkSessions(), Version == 2);
+        if (Version == 1) continue;
+        QElapsedTimer Time; Time.start();
+        auto Reply = Client.Execute({{"action", "park"}, {"sessionId", Workspace}});
+        QVERIFY(!Reply.HasValue());
+        if (!Version) {
+            QCOMPARE(Commands, 0);
+            QCOMPARE(Reply.Failure().code_, std::string("document-session-unsupported"));
+        } else {
+            QCOMPARE(Reply.Failure().code_, std::string("document-session-timeout"));
+            QVERIFY(Time.elapsed() >= 4900 && Time.elapsed() < 8000);
+            Finish = true;
+            auto Late = Client.Execute({{"action", "sessionResult"}});
+            QVERIFY(Late.HasValue() && Late.Value()["parked"].toBool());
+            QCOMPARE(Commands, 1);
+        }
+    }
+}
+
+void viewerNetworkSession()
+{
+    const auto Share = QDir::fromNativeSeparators(qEnvironmentVariable("HC_TEST_VIEWER_SHARE"));
+    if (Share.isEmpty()) QSKIP("set HC_TEST_VIEWER_SHARE to a temporary directory on //localhost/C$");
+    QVERIFY(Share.startsWith("//localhost/C$/", Qt::CaseInsensitive));
+    QTemporaryDir Root(Share + "/hc-viewer-XXXXXX"), Local;
+    QVERIFY2(Root.isValid(), qPrintable(Root.errorString()));
+    QVERIFY(Local.isValid());
+    const auto Path = Root.filePath("session.txt"), Moved = Root.filePath("offline.txt");
+    const QByteArray Original = "initial\r\n";
+    QVERIFY(Put(Path, Original));
+    const auto Provider = MakeNativeReadProvider(LocatorKind::Smb);
+    const auto Resolve = [&]() -> std::shared_ptr<IContentSource> {
+        auto File = Provider->Resolve({LocatorKind::Smb, QDir::toNativeSeparators(Path).toStdString()}, {}).get();
+        if (!File.HasValue()) { qWarning() << File.Failure().code_.c_str(); return {}; }
+        return std::make_shared<ProviderContentSource>(Provider, File.Value());
+    };
+    auto Source = Resolve();
+    QVERIFY(Source);
+    const auto Parent = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    QVERIFY(Parent);
+    const auto Release = qScopeGuard([&] { DestroyWindow(Parent); });
+    const auto Anchor = QString::number(quintptr(Parent), 16);
+    PluginViewerService Service([&] { return MakeNativeMaterializer(Local.path().toStdString()); });
+    const auto Drain = qScopeGuard([&] { Service.CancelAll(); Wait([&] { return Service.IsIdle(); }); });
+    DocumentRecoveryStore Store(qApp->property("documentViewsConfigDir").toString() + "/recovery");
+    QString Session;
+    for (int Pass = 0; Pass < 5; ++Pass) {
+        const bool Detached = Pass == 1 || Pass == 2;
+        auto Settings = Options();
+        if (Pass == 1 || Pass == 3) Settings.purpose_ = hc::viewer::ViewerPurpose::QuickPreview;
+        if (Pass == 2) Source = PluginViewerService::NetworkSessionSource(Path);
+        if (Pass >= 3) Source = Resolve();
+        QVERIFY(Source);
+        if (Pass != 4) Settings.sessionId_ = Session;
+        auto Started = Pass == 4 ? Service.Prepare(Settings, Anchor, 800, 600) : Service.Open(Settings, Source, Anchor, 800, 600);
+        QVERIFY2(Started.HasValue(), Started.HasValue() ? "" : Started.Failure().code_.c_str());
+        auto Viewer = Started.Value();
+        const auto State = [&] { return Viewer->Details().documentState_; };
+        const auto Tab = [&] { auto List = State()["documents"].toArray(); return List.isEmpty() ? QJsonObject{} : List.first().toObject(); };
+        if (Pass == 4) {
+            QVERIFY(Wait([&] { return Viewer->Details().documentChannel_; }));
+            QVERIFY(Viewer->OpenDocuments({{Source, {}, {}, Session}}).HasValue());
+        }
+        const bool Ready = Wait([&] { return Viewer->Snapshot().error_ || (!Tab().isEmpty() && State()["idle"].toBool() && !Tab()["loading"].toBool()); });
+        const auto Snap = Viewer->Snapshot();
+        QVERIFY2(Ready && !Snap.error_, Snap.error_ ? Snap.error_->code_.c_str() : QJsonDocument(State()).toJson().constData());
+        QVERIFY2(Tab()["error"].toString().isEmpty(), QJsonDocument(Tab()).toJson().constData());
+        if (!Pass) Session = Tab()["sessionId"].toString();
+        QCOMPARE(Session.size(), 32);
+        QCOMPARE(Tab()["sessionId"].toString(), Session);
+        QCOMPARE(QDir::fromNativeSeparators(Tab()["networkOriginal"].toString()), Path);
+        QCOMPARE(QDir::cleanPath(State()["recoveryRoot"].toString()), Store.Root());
+        QCOMPARE(Tab()["dirty"].toBool(), Pass != 0);
+        QCOMPARE(Tab()["parkable"].toBool(), !Detached);
+        QCOMPARE(Tab()["canSave"].toBool(), !Detached);
+        const auto Document = Tab()["documentId"].toString();
+        const auto Send = [&](QJsonObject Request) {
+            auto Result = Viewer->SendDocument(Request);
+            if (!Result.HasValue() || !Wait([&] { return Viewer->Details().commandSequence_ >= Result.Value(); })) return false;
+            const auto Details = Viewer->Details();
+            if (Details.commandError_) qWarning() << Details.commandError_->code_.c_str();
+            return !Details.commandError_;
+        };
+        if (Pass == 0 || Pass == 3) {
+            if (!Pass) {
+                QVERIFY(Send({{"action", "replaceText"}, {"documentId", Document}, {"text", "preserved"}}));
+                // 보관을 시작하기 전에 원본을 치워 서버의 바탕 파일에 의존하지 않는지 본다.
+                QVERIFY(QFile::rename(Path, Moved));
+            }
+            QVERIFY(Send({{"action", "park"}, {"sessionId", Session}}));
+            QVERIFY(Viewer->Details().documentReply_["parked"].toBool());
+        } else {
+            if (Pass == 1) {
+                QCOMPARE(Tab()["originalComparison"].toString(), QString("unavailable"));
+                QVERIFY(!Tab()["recoveryNotice"].toString().isEmpty());
+                QVERIFY(Put(Path, "external"));
+                QVERIFY(Send({{"action", "compareSessionOriginal"}, {"documentId", Document}}));
+                QVERIFY(Wait([&] { return Tab()["originalComparison"] == "changed"; }));
+                QCOMPARE(Read(Path), QByteArray("external"));
+                QVERIFY(QFile::rename(Path, Root.filePath("changed.txt")));
+                QVERIFY(QFile::rename(Moved, Path));
+                QVERIFY(Send({{"action", "compareSessionOriginal"}, {"documentId", Document}}));
+                QVERIFY(Wait([&] { return Tab()["originalComparison"] == "unchanged"; }));
+                QVERIFY(!Tab()["canSave"].toBool());
+            } else {
+                const auto Saved = Local.filePath(QString::number(Pass) + ".txt");
+                QVERIFY(Send({{"action", "saveAs"}, {"documentId", Document}, {"path", Saved}}));
+                QVERIFY(Wait([&] { return Read(Saved) == "preserved"; }));
+            }
+            QVERIFY(Send({{"action", "close"}, {"documentId", Document}, {"discard", true}}));
+            QVERIFY(Wait([&] { return Tab().isEmpty() && State()["idle"].toBool(); }));
+        }
+        Viewer->Close();
+        QVERIFY(Wait([&] { return Service.IsIdle(); }));
+        Service.Collect();
+        QCOMPARE(Read(Pass == 0 ? Moved : Path), Original);
+        if (Pass != 4) {
+            auto Manifest = Store.ReadSession(Session);
+            QVERIFY(Manifest.HasValue());
+            auto Item = Manifest.Value()["documents"].toArray().first().toObject();
+            QVERIFY(Item["networkOriginal"].toBool());
+            QCOMPARE(QDir::fromNativeSeparators(Item["path"].toString()), Path);
+            auto Copy = Store.Read((Store.Root() + "/" + Item["snapshot"].toString()).toStdString());
+            QVERIFY(Copy.HasValue() && Copy.Value().bytes_ == "preserved");
+        }
+    }
+}
+void viewerSessionProcess()
+{
+    QTemporaryDir Root;
+    const auto Path = Root.filePath("session.txt");
+    QVERIFY(Put(Path, "initial\r\n"));
+    // offscreen의 가상 winId 대신 이 프로세스 소유의 보이지 않는 HWND를 넘긴다.
+    const auto Parent = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 800, 600, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    QVERIFY(Parent);
+    const auto Release = qScopeGuard([&] { DestroyWindow(Parent); });
+    const auto Anchor = QString::number(quintptr(Parent), 16);
+    PluginViewerService Service([&] { return MakeNativeMaterializer(Root.path().toStdString()); });
+    const auto Drain = qScopeGuard([&] { Service.CancelAll(); Wait([&] { return Service.IsIdle(); }); });
+    const auto Config = qApp->property("documentViewsConfigDir").toString();
+    QCOMPARE(hc::settings::DocumentPaths().directory_, Config);
+    QString Session;
+    for (int Pass = 0; Pass != 3; ++Pass) {
+        auto Settings = Options();
+        Settings.sessionId_ = Session;
+        auto Start = Service.Open(Settings, Content(Path), Anchor, 800, 600);
+        QVERIFY2(Start.HasValue(), Start.HasValue() ? "" : Start.Failure().code_.c_str());
+        const auto Viewer = Start.Value();
+        const auto State = [&] { return Viewer->Details().documentState_; };
+        const auto Ready = Wait([&] {
+            return Viewer->Snapshot().status_ == hc::viewer::ViewerStatus::Ready && State()["parkable"].toBool()
+                && State()["idle"].toBool() && (Pass == 0 || State()["documents"].toArray().first().toObject()["dirty"].toBool());
+        }, 30000);
+        const auto Snapshot = Viewer->Snapshot();
+        QVERIFY2(Ready, Snapshot.error_ ? Snapshot.error_->code_.c_str() : QJsonDocument(State()).toJson().constData());
+        const auto Details = Viewer->Details();
+        QVERIFY(Details.viewerSessions_ && Details.host_.processId_ && Details.host_.processId_ != GetCurrentProcessId());
+        QCOMPARE(QDir::cleanPath(State()["recoveryRoot"].toString()), Config + "/recovery");
+        const auto Document = State()["activeDocumentId"].toString();
+        if (Pass == 0) Session = State()["sessionId"].toString();
+        QCOMPARE(Session.size(), 32);
+        QCOMPARE(State()["sessionId"].toString(), Session);
+        const auto Send = [&](QJsonObject Request) {
+            auto Result = Viewer->SendDocument(Request);
+            return Result.HasValue() && Wait([&] { return Viewer->Details().commandSequence_ >= Result.Value(); })
+                && !Viewer->Details().commandError_;
+        };
+        if (Pass == 0) {
+            QVERIFY(Send({{"action", "replaceText"}, {"documentId", Document}, {"text", "draft"}}));
+            QVERIFY(Send({{"action", "park"}, {"sessionId", Session}}));
+            QVERIFY(Viewer->Details().documentReply_["parked"].toBool());
+        } else if (Pass == 1) {
+            QVERIFY(Send({{"action", "replaceText"}, {"documentId", Document}, {"text", "latest"}}));
+            QVERIFY(Send({{"action", "checkpoint"}}));
+            DocumentRecoveryStore Store(Config + "/recovery");
+            QVERIFY(Wait([&] {
+                auto Manifest = Store.ReadSession(Session);
+                if (!Manifest.HasValue() || Manifest.Value()["cleanShutdown"].toBool()) return false;
+                const auto Item = Manifest.Value()["documents"].toArray().first().toObject();
+                auto Copy = Store.Read((Store.Root() + "/" + Item["snapshot"].toString()).toStdString());
+                return Copy.HasValue() && Copy.Value().bytes_ == "latest";
+            }));
+            Viewer->ForceStop();
+        } else {
+            const auto Saved = Root.filePath("reopened.txt");
+            QVERIFY(Send({{"action", "saveAs"}, {"documentId", Document}, {"path", Saved}}));
+            QVERIFY(Wait([&] { return Read(Saved) == "latest"; }));
+            QVERIFY(Send({{"action", "close"}, {"documentId", Document}}));
+            QVERIFY(Wait([&] { return State()["documents"].toArray().isEmpty() && State()["idle"].toBool(); }));
+        }
+        Viewer->Close();
+        QVERIFY(Wait([&] { return Service.IsIdle(); }));
+        Service.Collect();
+        QCOMPARE(Read(Path), QByteArray("initial\r\n"));
+    }
+}
 void protocolNegotiationAndFences(){
     QTemporaryDir Root;DocumentWorkspaceWidget Workspace(Root.path());quint64 Sequence=0;QString WorkspaceId;
     auto Send=[&](QString Type,QJsonObject Payload=QJsonObject{},QString Id=QString{},QString Generation=QString{}){
@@ -1818,7 +2040,16 @@ int main(int Argc,char** Argv){
         if(!Window)return 21;ShowWindow(Window,SW_SHOWNOACTIVATE);std::cout<<quintptr(Window)<<std::endl;
         MSG Message{};while(GetMessageW(&Message,nullptr,0,0)>0){TranslateMessage(&Message);DispatchMessageW(&Message);}return 0;
     }
-    QApplication App(Argc,Argv);QTemporaryDir Config;App.setProperty("documentViewsConfigDir",Config.path());
+    // 플러그인 호스트가 받는 설정 경로는 QApplication의 명령줄에서 읽는다.
+    QTemporaryDir Config;
+    if (!Config.isValid()) return 1;
+    QByteArray Directory = "--config-dir=" + Config.path().toLocal8Bit();
+    std::vector<char*> Arguments(Argv, Argv + Argc);
+    Arguments.insert(Arguments.begin() + 1, Directory.data());
+    Arguments.push_back(nullptr);
+    int Count = Argc + 1;
+    QApplication App(Count, Arguments.data());
+    App.setProperty("documentViewsConfigDir", Config.path());
     if(App.arguments().contains("--probe-dpr")){std::cout<<App.primaryScreen()->devicePixelRatio()<<std::endl;return 0;}
     if(App.arguments().contains("--parent-probe")){
         QTemporaryDir Root;const auto Path=Root.filePath("parent.txt");Put(Path,"parent");

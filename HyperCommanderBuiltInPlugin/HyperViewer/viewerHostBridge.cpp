@@ -79,7 +79,9 @@ namespace hc::document
         if (!ConfigDirectory.isEmpty()) qApp->setProperty("documentViewsConfigDir", ConfigDirectory);
         // HyperEditor and the viewer share <config>/recovery. Only HyperEditor imports older copies: this DLL
         // also loads inside test and host processes whose configuration folder is not the product's.
-        const auto Root = hc::defaults::edit::RecoveryDirectory(hc::document::DocumentConfigDirectory());
+        const auto Local = qEnvironmentVariable("HC_VIEWER_LOCAL_RECOVERY");
+        const auto Root = qApp->property("hc.hostStateEvent").isValid() && QDir::isAbsolutePath(Local)
+            ? Local : hc::defaults::edit::RecoveryDirectory(hc::document::DocumentConfigDirectory());
         state_->window_ = std::make_unique<ViewerWindow>(Root, state_->preview_);
 #ifdef HC_INSPECTOR_ENABLED
         state_->inspector_ = hc::inspector::Install(state_->window_.get(), state_->window_.get());

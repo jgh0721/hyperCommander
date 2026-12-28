@@ -7,6 +7,7 @@
 #include "tag/tagCommands.hpp"
 #include "video/videoCommands.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
+#include "workspace/workspaceSettings.hpp"
 
 // 제품 기본값의 편집 지점. 이 헤더를 고친 뒤 다시 빌드하면 새 설치에 적용된다.
 // settings.json에 저장된 값(빈 배열·단축키 해제 포함)은 기본값보다 우선한다.
@@ -102,6 +103,8 @@ DECLARE_CMD( BuiltInCMD_Tab_OpenFolder,           QObject::tr( "탭" ),     "hc.
              Qt::ControlModifier | Qt::Key_Up,                          QObject::tr( "커서의 폴더를 새 탭에서 열기" ) );
 DECLARE_CMD( BuiltInCMD_Tab_OpenFolderOther,      QObject::tr( "탭" ),     "hc.tab.openFolderOther",
              Qt::Key_unknown,                                           QObject::tr( "커서의 폴더를 반대 패널의 새 탭에서 열기" ) );
+DECLARE_CMD( BuiltInCMD_Tab_OpenDocument,         QObject::tr( "탭" ),     "hc.tab.openDocument",
+             Qt::Key_unknown,                                           QObject::tr( "패널 탭에서 열기" ) );
 DECLARE_CMD( BuiltInCMD_Tab_OpenParent,           QObject::tr( "탭" ),     "hc.tab.openParent",
              Qt::Key_unknown,                                           QObject::tr( "상위 폴더를 새 탭으로 열기" ) );
 DECLARE_CMD( BuiltInCMD_Tab_MoveToOther,          QObject::tr( "탭" ),     "hc.tab.moveToOther",
@@ -655,6 +658,36 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Registry_autoruns,
     BuiltInCMD_Registry_history,
     BuiltInCMD_Registry_results,
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.switcher"), Qt::CTRL | Qt::SHIFT | Qt::Key_QuoteLeft, QObject::tr("워크스페이스 전환 화면") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.1"), Qt::CTRL | Qt::SHIFT | Qt::Key_1, QObject::tr("1번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.2"), Qt::CTRL | Qt::SHIFT | Qt::Key_2, QObject::tr("2번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.3"), Qt::CTRL | Qt::SHIFT | Qt::Key_3, QObject::tr("3번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.4"), Qt::CTRL | Qt::SHIFT | Qt::Key_4, QObject::tr("4번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.5"), Qt::CTRL | Qt::SHIFT | Qt::Key_5, QObject::tr("5번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.6"), Qt::CTRL | Qt::SHIFT | Qt::Key_6, QObject::tr("6번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.7"), Qt::CTRL | Qt::SHIFT | Qt::Key_7, QObject::tr("7번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.8"), Qt::CTRL | Qt::SHIFT | Qt::Key_8, QObject::tr("8번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.go.9"), Qt::CTRL | Qt::SHIFT | Qt::Key_9, QObject::tr("9번 워크스페이스로 전환") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.previous"), Qt::Key_unknown, QObject::tr("바로 전에 쓰던 워크스페이스") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.next"), Qt::Key_unknown, QObject::tr("다음 워크스페이스") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.prev"), Qt::Key_unknown, QObject::tr("이전 워크스페이스") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.new"), Qt::Key_unknown, QObject::tr("워크스페이스 추가") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.rename"), Qt::Key_unknown, QObject::tr("워크스페이스 이름 바꾸기") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.delete"), Qt::Key_unknown, QObject::tr("워크스페이스 삭제") },
+    { QObject::tr("워크스페이스"), QLatin1String("hc.workspace.manage"), Qt::Key_unknown, QObject::tr("워크스페이스 설정") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.splitRight"), Qt::Key_unknown, QObject::tr("오른쪽에 패널 추가") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.splitDown"), Qt::Key_unknown, QObject::tr("아래에 패널 추가") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.close"), Qt::Key_unknown, QObject::tr("패널 닫기") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.focusLeft"), Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Left, QObject::tr("왼쪽 패널로 이동") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.focusRight"), Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Right, QObject::tr("오른쪽 패널로 이동") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.focusUp"), Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Up, QObject::tr("위 패널로 이동") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.focusDown"), Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Down, QObject::tr("아래 패널로 이동") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.pinTarget"), Qt::Key_unknown, QObject::tr("대상 패널로 고정") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.equalize"), Qt::Key_unknown, QObject::tr("패널 크기 같게 맞추기") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.layout"), Qt::Key_unknown, QObject::tr("패널 배치 바꾸기") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.rename"), Qt::Key_unknown, QObject::tr("패널 이름 바꾸기") },
+    { QObject::tr("패널"), QLatin1String("hc.panel.toWorkspace"), Qt::Key_unknown, QObject::tr("이 패널을 새 워크스페이스로") },
+    { QObject::tr("탭"), QLatin1String("hc.tab.sendTo"), Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_Slash, QObject::tr("탭을 보낼 곳 고르기") },
     BuiltInCMD_Tab_New,
     BuiltInCMD_Tab_Prev,
     BuiltInCMD_Tab_Next,
@@ -666,6 +699,7 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Tab_Reopen,
     BuiltInCMD_Tab_OpenFolder,
     BuiltInCMD_Tab_OpenFolderOther,
+    BuiltInCMD_Tab_OpenDocument,
     BuiltInCMD_Tab_OpenParent,
     BuiltInCMD_Tab_MoveToOther,
     BuiltInCMD_Tab_CopyToOther,
@@ -1766,6 +1800,7 @@ namespace hc::defaults
     // quickPlacement: "full"(미리 보기가 창 전체) · "beside"(목록 옆), columns: "wide"(넓은 목록) · "same"(양쪽 보기와 같게).
     inline constexpr int SoloDetailWidth = 480, SoloDetailMinimum = 384, SoloListMinimum = 640;
     inline QStringList SoloAutoTargets() { return { "systemTools", "quickView", "tags", "terminal" }; }
+    inline QJsonObject Workspaces() { return hc::workspace::EncodeSettings({}); }
     inline QJsonObject Solo()
     {
         return { { "version", 1 },
@@ -1919,6 +1954,7 @@ namespace hc::defaults
                  { "functionCaptions",        QJsonArray{} },
                  { "filePanel",               FilePanel() },
                  { "solo",                    Solo() },
+                 { "workspaces",              Workspaces() },
                  { "tabs",                    Tabs() },
                  { "git",                     Git() },
                  { "thumbnails",              Thumbnails() },
@@ -2953,6 +2989,44 @@ namespace hc::defaults
             "}");
         auto Root=QJsonDocument::fromJson(Stock).object();
         auto Menus=Root["menus"].toArray();
+        const auto Item = [](const char* Command, const char* Label) {
+            return QJsonObject{{"id", Command}, {"command", Command}, {"label", Label}};
+        };
+        for (int I = 0; I < Menus.size(); ++I) {
+            auto Menu = Menus[I].toObject();
+            auto Items = Menu["items"].toArray();
+            if (Menu["id"] == "show") {
+                Items.prepend(QJsonObject{{"id", "panel-layout"}, {"label", QT_TRANSLATE_NOOP("UserMenu", "패널 배치(&L)")},
+                    {"items", QJsonArray{
+                        Item("hc.panel.splitRight", QT_TRANSLATE_NOOP("UserMenu", "오른쪽에 패널 추가(&R)")),
+                        Item("hc.panel.splitDown", QT_TRANSLATE_NOOP("UserMenu", "아래에 패널 추가(&D)")),
+                        Item("hc.panel.close", QT_TRANSLATE_NOOP("UserMenu", "패널 닫기(&C)")),
+                        Item("hc.panel.pinTarget", QT_TRANSLATE_NOOP("UserMenu", "대상으로 고정(&T)")),
+                        Item("hc.panel.equalize", QT_TRANSLATE_NOOP("UserMenu", "크기 같게 맞추기(&E)")),
+                        Item("hc.panel.layout", QT_TRANSLATE_NOOP("UserMenu", "배치 바꾸기(&L)…")),
+                        Item("hc.panel.rename", QT_TRANSLATE_NOOP("UserMenu", "패널 이름 바꾸기(&N)…")),
+                        Item("hc.panel.toWorkspace", QT_TRANSLATE_NOOP("UserMenu", "이 패널을 새 워크스페이스로(&W)…"))
+                    }}});
+                Items.prepend(QJsonObject{{"id", "workspaces"}, {"label", QT_TRANSLATE_NOOP("UserMenu", "워크스페이스(&W)")},
+                    {"items", QJsonArray{
+                        Item("hc.workspace.switcher", QT_TRANSLATE_NOOP("UserMenu", "전환 화면(&S)…")),
+                        Item("hc.workspace.previous", QT_TRANSLATE_NOOP("UserMenu", "바로 전에 쓰던 워크스페이스(&P)")),
+                        Item("hc.workspace.new", QT_TRANSLATE_NOOP("UserMenu", "워크스페이스 추가(&A)…")),
+                        Item("hc.workspace.rename", QT_TRANSLATE_NOOP("UserMenu", "이름 바꾸기(&N)…")),
+                        Item("hc.workspace.delete", QT_TRANSLATE_NOOP("UserMenu", "삭제(&D)…")),
+                        Item("hc.workspace.manage", QT_TRANSLATE_NOOP("UserMenu", "워크스페이스 설정(&M)…"))
+                    }}});
+            } else if (Menu["id"] == "tabs") {
+                for (int J = 0; J < Items.size(); ++J) {
+                    if (Items[J].toObject()["command"] != "hc.tab.moveToOther") continue;
+                    Items.insert(J, QJsonObject{{"id", "tab-send-to"}, {"command", "hc.tab.sendTo"},
+                        {"label", QT_TRANSLATE_NOOP("UserMenu", "보낼 곳 고르기(&H)…")}});
+                    break;
+                }
+            } else continue;
+            Menu["items"] = Items;
+            Menus[I] = Menu;
+        }
         hc::tag::InsertTagMenu(Menus);
         Root["menus"]=Menus;
         return QJsonDocument(Root).toJson();

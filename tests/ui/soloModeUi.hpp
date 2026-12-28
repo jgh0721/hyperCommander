@@ -2,7 +2,8 @@
 /// UIs
 #include "HyperCommander/UIs/cmpPanel.hpp"
 #include "HyperCommander/UIs/dlgMain.hpp"
-#include "HyperCommander/UIs/panelSplitter.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
+#include "HyperCommander/UIs/panelTree.hpp"
 #include "HyperCommander/UIs/previewFullscreen.hpp"
 #include "HyperCommander/UIs/soloMode.hpp"
 #include "HyperCommander/UIs/soloTabBar.hpp"
@@ -63,6 +64,7 @@ class SoloHarness
     }
     ~SoloHarness()
     {
+        if( leave_ ) return;
         Solo()->ShowBoth();
         for( const int Index : { 0, 1 } )
             if( auto* Panel = At( Index ); qobject_cast<CQuickView*>( View( Index ) ) ) Panel->CloseQuickView( Panel->CurrentTabIndex() );
@@ -71,6 +73,8 @@ class SoloHarness
         if( fm::style::ThemeManager::instance().scheme() != scheme_ ) show( scheme_ );
         main_->RestoreWorkspace( saved_ );
     }
+    // 끝난 모습을 그대로 둔다. 다음 프로세스가 저장된 것을 이어서 본다.
+    bool leave_ = false;
     // 파일 목록의 색은 테마와 따로 전해진다.
     static void show( fm::style::ThemeManager::Scheme Scheme )
     {
@@ -113,8 +117,8 @@ class SoloHarness
     }
 
     CSoloMode*      Solo() const { return main_->Solo(); }
-    CPanelSplitter* Splitter() const { return main_->findChild<CPanelSplitter*>( "splitter" ); }
-    CmpPanel*       At( int Index ) const { return main_->findChild<CmpPanel*>( Index ? "cmpRightPanel" : "cmpLeftPanel" ); }
+    CPanelTree*     Splitter() const { return main_->Panels()->Tree(); }
+    CmpPanel*       At( int Index ) const { return main_->Panels()->At( Index ); }
     CViewT*         View( int Index ) const { return At( Index )->GetFocusView( At( Index )->CurrentTabIndex() ); }
     CGridView*      Grid( int Index ) const { return qobject_cast<CGridView*>( View( Index ) ); }
     CFSModel*       Model( int Index ) const { return Grid( Index ) ? qobject_cast<CFSModel*>( Grid( Index )->BaseModel() ) : nullptr; }
@@ -232,8 +236,8 @@ inline void SoloPanelsUi( QMainUI* Main )
     auto* Splitter = H.Splitter();
     QVERIFY( Solo && Splitter );
     QVERIFY( !Solo->Active() );
-    Splitter->setSizes( { 500, Splitter->width() - 500 } );
-    const auto Before = Splitter->sizes();
+    Splitter->SetWidths( 500, Splitter->width() - 500 );
+    const auto Before = Splitter->Widths();
     QCOMPARE( H.State(), QStringLiteral( "양쪽 보기 · 왼쪽 패널" ) );
     QVERIFY( H.Shown( 0, "hc.solo.wide" ) && H.Shown( 1, "hc.solo.wide" ) );
     QVERIFY( !H.Shown( 0, "hc.solo.both" ) && !H.Shown( 0, "hc.solo.swap" ) );
@@ -270,7 +274,7 @@ inline void SoloPanelsUi( QMainUI* Main )
     QTest::mouseClick( H.Button( 0, "hc.solo.both" ), Qt::LeftButton );
     QTRY_VERIFY( !Solo->Active() );
     QVERIFY( H.At( 0 )->isVisible() && H.At( 1 )->isVisible() );
-    QCOMPARE( Splitter->sizes(), Before );
+    QCOMPARE( Splitter->Widths(), Before );
     Main->RestoreWorkspace( Saved );
     QTRY_VERIFY( Solo->Active() && !H.At( 1 )->isVisible() );
     QTRY_VERIFY( H.Model( 0 ) && !H.Model( 0 )->IsLoading() && H.Model( 0 )->rowCount() > 1 );
@@ -278,7 +282,7 @@ inline void SoloPanelsUi( QMainUI* Main )
     // Ctrl+Alt+F9 도 같은 일을 한다.
     H.Key( Qt::Key_F9, Qt::ControlModifier | Qt::AltModifier );
     QTRY_VERIFY( !Solo->Active() );
-    QCOMPARE( Splitter->sizes(), Before );
+    QCOMPARE( Splitter->Widths(), Before );
 
     // 탭을 두 번 누르면 그 패널만 보인다. 설정에서 끌 수 있다.
     auto* Tabs = H.At( 1 )->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" )->tabBar();
@@ -333,7 +337,7 @@ inline void SoloColumnsUi( QMainUI* Main )
     // 1줄 목록과, 좁아서 2줄이 된 목록에서 넓힌다. 2줄이 모아 둔 열 순서가 넓은 목록에 남지 않아야 한다.
     for( const bool TwoLine : { false, true } )
     {
-        H.Splitter()->setSizes( TwoLine ? QList<int>{ 440, Room - 440 } : QList<int>{ Room - 360, 360 } );
+        H.Splitter()->SetWidths( TwoLine ? 440 : Room - 360, TwoLine ? Room - 440 : 360 );
         QTRY_COMPARE( Grid->IsTwoLine(), TwoLine );
         QTest::qWait( 50 );
         const auto Narrow = Shown();
@@ -350,7 +354,7 @@ inline void SoloColumnsUi( QMainUI* Main )
         QTRY_VERIFY2( !Status().contains( QStringLiteral( "넓은 목록" ) ), qPrintable( Status() ) );
         QCOMPARE( Fields( Grid->ColumnProfile() ), Own );
     }
-    H.Splitter()->setSizes( { Room - 360, 360 } );
+    H.Splitter()->SetWidths( Room - 360, 360 );
     QTRY_VERIFY( !Grid->IsTwoLine() );
     QTest::qWait( 50 );
     const auto Narrow = Shown();
@@ -508,7 +512,7 @@ inline void SoloDetailUi( QMainUI* Main )
 
     // 손잡이로 너비를 바꾸고, 창 크기가 바뀌어도 상세 너비를 지킨다.
     const auto Drag = [&]( int Delta ) {
-        auto* Handle = Splitter->handle( 1 );
+        auto* Handle = Splitter->Handles().value( 0 );
         const auto From = Handle->rect().center();
         // 손잡이는 끄는 동안 함께 움직인다. 처음 자리에서 잰다.
         const auto Start = Handle->mapToGlobal( From );
@@ -525,7 +529,7 @@ inline void SoloDetailUi( QMainUI* Main )
     Drag( -120 );
     const int Wider = H.At( 1 )->width();
     // 좁은 화면에서는 목록의 최소 너비가 먼저 막는다.
-    const int Room = Splitter->width() - Splitter->handleWidth() - hc::defaults::SoloListMinimum;
+    const int Room = Splitter->width() - Splitter->HandleWidth() - hc::defaults::SoloListMinimum;
     QCOMPARE( Wider, std::min( hc::defaults::SoloDetailWidth + 120, Room ) );
     if( Wider < Room ) Main->resize( Main->width() - std::min( 60, Room - Wider ), Main->height() );
     QTRY_COMPARE( H.At( 1 )->width(), Wider );
@@ -537,7 +541,7 @@ inline void SoloDetailUi( QMainUI* Main )
     Drag( -1200 );
     QVERIFY( H.At( 0 )->width() >= hc::defaults::SoloListMinimum );
     // 두 번 누르면 기본 너비.
-    QTest::mouseDClick( Splitter->handle( 1 ), Qt::LeftButton );
+    QTest::mouseDClick( Splitter->Handles().value( 0 ), Qt::LeftButton );
     QTRY_COMPARE( H.At( 1 )->width(), hc::defaults::SoloDetailWidth );
 
     // Tab 은 숨은 패널의 파일 목록으로 바꾸고, 돌아오면 상세가 다시 열린다.
@@ -783,8 +787,8 @@ inline void SwapPanelsUi( QMainUI* Main )
     SoloHarness H( Main );
     QVERIFY( H.Prepare() );
     auto* Splitter = H.Splitter();
-    Splitter->setSizes( { 480, Splitter->width() - 480 } );
-    const auto  Sizes = Splitter->sizes();
+    Splitter->SetWidths( 480, Splitter->width() - 480 );
+    const auto  Sizes = Splitter->Widths();
     auto* const Left = H.At( 0 );
     auto* const Right = H.At( 1 );
     auto* const LeftGrid = H.Grid( 0 );
@@ -793,8 +797,8 @@ inline void SwapPanelsUi( QMainUI* Main )
     const auto Check = [&]( bool Swapped ) {
         QCOMPARE( H.At( 0 ), Swapped ? Right : Left );
         QCOMPARE( H.At( 1 ), Swapped ? Left : Right );
-        QCOMPARE( Splitter->indexOf( Swapped ? Right : Left ), 0 );
-        QCOMPARE( Splitter->sizes(), Swapped ? QList<int>( { Sizes[1], Sizes[0] } ) : Sizes );
+        QCOMPARE( Main->Panels()->IndexOf( Swapped ? Right : Left ), 0 );
+        QCOMPARE( Splitter->Widths(), Swapped ? QList<int>( { Sizes[1], Sizes[0] } ) : Sizes );
         QVERIFY( Left->x() < Right->x() == !Swapped );
         // 목록은 다시 읽지 않는다: 같은 화면, 같은 폴더, 같은 커서.
         QCOMPARE( Left->GetFocusView( 0 ), static_cast<CViewT*>( LeftGrid ) );

@@ -95,7 +95,7 @@ inline bool IsViewScopedCommand(const QString& Id)
 inline bool IsSystemViewGlobalCommand(const QString& Id)
 {
     const auto Command = CommandId(Id);
-    static const QStringList Prefixes{"hc.tab.", "hc.system.", "hc.service.", "hc.process.", "hc.registry.", "hc.systemEnvironment.", "hc.audio.", "hc.panel.", "hc.terminal.",
+    static const QStringList Prefixes{"hc.workspace.", "hc.tab.", "hc.system.", "hc.service.", "hc.process.", "hc.registry.", "hc.systemEnvironment.", "hc.audio.", "hc.panel.", "hc.terminal.",
                                       "hc.navigate.gotoDrive", "hc.commandLine.", "hc.app.", "hc.menu."};
     for (const auto& Prefix : Prefixes)
         if (Command.startsWith(Prefix)) return true;
@@ -337,13 +337,56 @@ inline QList<QKeySequence> CommandKeys(const TyMapShortcutToCMDStr& Values, cons
     return Keys;
 }
 
+// 한국어·영어 자판의 윗줄은 같은 물리 키를 숫자나 기호로 보고할 수 있다.
+inline Qt::Key ShiftBaseKey(Qt::Key Key)
+{
+    switch (Key) {
+    case Qt::Key_ParenRight: return Qt::Key_0;
+    case Qt::Key_Exclam: return Qt::Key_1;
+    case Qt::Key_At: return Qt::Key_2;
+    case Qt::Key_NumberSign: return Qt::Key_3;
+    case Qt::Key_Dollar: return Qt::Key_4;
+    case Qt::Key_Percent: return Qt::Key_5;
+    case Qt::Key_AsciiCircum: return Qt::Key_6;
+    case Qt::Key_Ampersand: return Qt::Key_7;
+    case Qt::Key_Asterisk: return Qt::Key_8;
+    case Qt::Key_ParenLeft: return Qt::Key_9;
+    case Qt::Key_AsciiTilde: return Qt::Key_QuoteLeft;
+    case Qt::Key_Question: return Qt::Key_Slash;
+    case Qt::Key_Less: return Qt::Key_Comma;
+    case Qt::Key_Greater: return Qt::Key_Period;
+    default: return Key;
+    }
+}
+
+// 터미널이 셸에 보내기 전에 대조할 키다. 사용자가 해제하거나 바꾼 키도 반영한다.
+inline QList<QKeySequence> WorkspaceHostKeys(const TyMapShortcutToCMDStr& Values)
+{
+    QList<QKeySequence> Result;
+    for (auto It = Values.cbegin(); It != Values.cend(); ++It) {
+        const auto Id = CommandId(It.value());
+        if (Id.startsWith("hc.workspace.") || Id.startsWith("hc.panel.focus") || Id == "hc.tab.sendTo")
+            Result.append(QKeySequence(It.key()));
+    }
+    const auto Keys = Result;
+    for (const auto& Sequence : Keys) {
+        const auto Key = Sequence[0];
+        if (!Key.keyboardModifiers().testFlag(Qt::ShiftModifier)) continue;
+        for (const auto Symbol : QStringLiteral(")!@#$%^&*(~?<>")) {
+            const auto Code = Qt::Key(Symbol.unicode());
+            const QKeyCombination Alternate(Key.keyboardModifiers(), Code);
+            if (ShiftBaseKey(Code) == Key.key() && !Values.contains(Alternate)) Result.append(QKeySequence(Alternate));
+        }
+    }
+    return Result;
+}
+
 inline QString ShortcutCommand(const QKeyEvent& Event, const TyMapShortcutToCMDStr& Values)
 {
     auto Key = Event.keyCombination();
     if (Values.contains(Key)) return CommandId(Values.value(Key));
-    // Shift와 함께 누른 쉼표와 마침표는 키보드 배열에 따라 부등호로 전달된다.
-    if (Key.keyboardModifiers().testFlag(Qt::ShiftModifier) && (Key.key() == Qt::Key_Less || Key.key() == Qt::Key_Greater))
-        Key = QKeyCombination(Key.keyboardModifiers(), Key.key() == Qt::Key_Less ? Qt::Key_Comma : Qt::Key_Period);
+    if (Key.keyboardModifiers().testFlag(Qt::ShiftModifier))
+        Key = QKeyCombination(Key.keyboardModifiers(), ShiftBaseKey(Key.key()));
     // Windows marks navigation keys from a numeric keypad as KeypadModifier.
     // Use the configured navigation shortcut unless the keypad has its own one.
     if (Key.keyboardModifiers().testFlag(Qt::KeypadModifier)) {

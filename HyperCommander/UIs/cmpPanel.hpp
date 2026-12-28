@@ -8,6 +8,7 @@
 #include "ui_cmpPanel.h"
 #include "Components/cmpView.hpp"
 #include "Modules/mdlFileSystem.hpp"
+#include "UniqueLibs/previewDocumentKey.hpp"
 #include <fmstyle/Glyphs.h>
 #include <fmstyle/TabMarks.h>
 
@@ -22,6 +23,11 @@ class CFSModel;
 class CViewT;
 class CSystemView;
 class CTerminalPage;
+class CDocumentPage;
+namespace hc::document { class DocumentTab; }
+namespace hc::workspace { struct Draft; }
+class CWorkspacePage;
+class QMainWindow;
 namespace hc::tag { class TagView; class TagDetailView; }
 class CEnvironmentView;
 class CEnvironmentDetailView;
@@ -63,6 +69,7 @@ class CmpPanel : public QWidget
     Q_OBJECT
 
     friend class GitPanel;
+    friend class CTabTransfer;
     GitPanel* git_ = nullptr;
     struct TyTabState
     {
@@ -119,10 +126,38 @@ class CmpPanel : public QWidget
 public:
     CmpPanel( QWidget* parent = nullptr, Qt::WindowFlags f = Qt::WindowFlags() );
 
+    // 이 패널이 무엇인가. 배치(CPanelSet)가 만들 때 한 번 정하고, 자리를 바꿔도 그대로다. ColumnKey 는 열 너비와 기본 열 세트를
+    // 기억하는 이름이다.
+    void                            SetIdentity(const QString& Id, const QString& ColumnKey);
+    QString                         Id() const { return id_; }
+    QString                         ColumnKey() const { return columnKey_; }
+    // 사용자가 붙인 이름. 화면에 쓰는 이름은 CPanelSet::DisplayName 이 정한다.
+    QString                         Name() const { return name_; }
+    void                            SetName(const QString& Name) { name_ = Name; }
+    // 빠른 보기나 상세를 여는 동안만 있는 칸. 탭이 하나뿐이고 파일을 읽지 않으며 저장하지 않는다.
+    void                            SetTemporary();
+    bool                            IsTemporary() const { return temporary_; }
+    // 앞에 있는 탭을 미리 보기나 상세가 덮고 있는가.
+    bool                            HasOverlay() const
+    {
+        const auto State = vecTabStates.value(CurrentTabIndex());
+        return State && State->QuickView;
+    }
+    static constexpr int            MaxTabs = 64;
+    // 이 패널에 둘 수 있는 탭의 수.
+    int                             TabLimit() const { return temporary_ ? 1 : MaxTabs; }
+    // 패널을 없애기 전에 부른다. 저장하지 않은 내용이 있으면 그 탭을 보이며 묻고, 취소하면 false.
+    // Remember 면 폴더 탭을 닫은 탭으로 알린다. Answered 는 이미 물어 버리기로 한 내용이다. 있으면 묻지 않고 모두 닫는다.
+    // 그때는 이 패널을 덮은 빠른 보기의 답을 먼저 받아 두어야 한다(SettleQuick).
+    bool                            RequestClose(bool Remember = true, const hc::ui::UnsavedItems* Answered = nullptr);
+    // 목록 아래의 만화 정보를 닫는다. 저장하지 않은 내용을 남기겠다고 하면 false.
+    bool                            RequestCloseBottom();
+    QJsonObject                     WorkspaceDefaults() const { return workspaceDefaults_; }
+
     Q_INVOKABLE void                RefreshVolumeList() const;
     void                            NotifyDriveRemoved(const QString& Root);
 
-    bool                            MoveCurrentTabTo(CmpPanel* Target) { return MoveTabTo(Target, CurrentTabIndex()); }
+    bool                            MoveCurrentTabTo(CmpPanel* Target);
     // 탭 관리(cmpPanelTabs.cpp). 순번은 지금 보이는 순서다.
     struct TabInfo
     {
@@ -134,6 +169,30 @@ public:
         bool                        tool_ = false, preview_ = false, away_ = false;
     };
     TabInfo                         DescribeTab(int Index) const;
+    // 이 탭에서 끝나지 않은 일. unsaved_: 저장하지 않은 문서나 고치던 값, lost_: 끊긴 연결, shell_: 실행 중인 셸.
+    struct TabWork
+    {
+        bool                        unsaved_ = false, lost_ = false, shell_ = false;
+    };
+    TabWork                         DescribeWork(int Index) const;
+    // 이 탭에 있는 저장하지 않은 내용을 하나씩. 버려도 되는지 이것으로 묻고, 답한 것을 버리는 곳까지 그대로 넘긴다.
+    // Cover 면 탭을 덮은 화면의 것만. 덮은 화면만 닫을 때 쓴다.
+    hc::ui::UnsavedItems            UnsavedOf(int Index, bool Cover = false) const;
+    static hc::ui::UnsavedItems     UnsavedOf(const hc::workspace::TabState& Saved);
+    static hc::ui::UnsavedItem      UnsavedOf(const hc::workspace::Draft& Item, const QString& Tab);
+    // 문서 탭이 아닌 탭에 적어 둔 문서.
+    hc::ui::UnsavedItems            KeptOf(int Index) const;
+    // 오래 숨은 목록의 메모리와 폴더 감시를 놓는다. 위치 · 선택 · 보기 설정은 남아 Wake 가 그대로 다시 연다. 셸과 도구 화면,
+    // 미리 보기 · 검색 · 평면 목록은 그대로 둔다. 놓은 탭의 수를 돌려준다.
+    int                             Rest();
+    void                            Wake();
+    // 저장해 둔 상세 화면과 문서 세션. 한 번 꺼내면 비운다. 꺼내기 전까지는 다시 저장할 값에 남는다.
+    QJsonObject                     SavedDetail(int Index) const;
+    // 문서 탭이 아닌 탭에 저장하지 않은 문서가 적혀 있다. 아직 보지 않은 탭도 본다.
+    bool                            KeepsDocument(int Index) const;
+    void                            KeepDetail(int Index, const QJsonObject& Value);
+    QJsonObject                     TakeDetail(int Index);
+    QString                         TakeViewerSession(int Index);
     // 붙인 이름과, 이름을 비웠을 때 보이는 이름.
     std::pair<QString, QString>     DescribeName(int Index) const;
     void                            ActivateTab(int Index);
@@ -144,7 +203,6 @@ public:
     static QIcon                    PlaceIcon(const hc::workspace::TabState& Tab, const QWidget* Widget);
     static QString                  ToolTitle(const hc::workspace::TabState& Tab);
     fm::ui::PanelTabStrip*          TabStrip() const { return tabs_; }
-    bool                            IsLeft() const { return objectName() == QLatin1String("cmpLeftPanel"); }
     int                             FindTab(const QString& Id) const;
     QStringList                     TabIds() const;
     // 최근에 본 순서. 지금 탭이 맨 앞이다.
@@ -157,7 +215,7 @@ public:
     void                            RequestCloseTab(int Index);
     void                            ClearLockNotice();
     // 잠긴 탭은 남긴다. 닫은 수를 돌려준다.
-    int                             CloseTabs(const QStringList& Ids);
+    int                             CloseTabs(const QStringList& Ids, const hc::ui::UnsavedItems* Confirmed = nullptr);
     // 같은 위치를 연 탭 가운데 닫을 것. 잠긴 탭, 지금 탭, 앞에 있는 탭 순으로 하나를 남긴다.
     QStringList                     DuplicatePlaces() const;
     // 새 탭 위치(설정)에 따른 순번.
@@ -168,6 +226,22 @@ public:
     std::optional<hc::workspace::TabState> FolderTab(const QModelIndex& SrcIndex) const;
     // 선택을 읽지 않는 가벼운 확인. 메뉴와 명령의 사용 가능 상태에 쓴다.
     bool                            IsFolder(const QModelIndex& SrcIndex) const;
+    static bool                     SupportsDocument( const QString& Name );
+    static bool                     ConfirmDocuments( const QList<QPair<CmpPanel*, QStringList>>& Groups, hc::ui::UnsavedItems& Approved, bool Panel = false );
+    static void                     DiscardDocuments( QMainWindow* Window, CWorkspacePage* Workspace, const hc::ui::UnsavedItems& Approved );
+    // 아직 열지 않은 워크스페이스에서 없앤 탭의 보관한 문서를 정리한다. Approved 에 없으면 뷰어가 확인한 뒤 그 워크스페이스에 되돌린다.
+    static void                     DiscardSaved( QMainUI* Main, const QString& Workspace, const QList<hc::workspace::TabState>& Tabs, const hc::ui::UnsavedItems& Approved );
+    // 들어갔거나 고친 빠른 보기는 뷰어가 답해야 고친 것이 남았는지 안다. 화면과 배치는 그대로 둔 채 Until 까지 기다리며, 뷰어는 그 내용이
+    // Approved 에 있거나 고친 것이 없을 때만 문서를 닫는다. 닫지 못하면 상태 줄에 알리고 그 글을 돌려준다. 화면은 부른 쪽이 닫는다.
+    static QString                  SettleQuick( CQuickView* View, const hc::ui::UnsavedItems& Approved, QDeadlineTimer Until = QDeadlineTimer( 5000 ) );
+    // 그 답을 기다리는 중이다. 그동안 패널과 워크스페이스를 만들거나 없애지 않고, 끝내지도 않는다.
+    static bool                     Settling() { return settling_ > 0; }
+    static bool                     ShowExistingDocument( QWidget* Window, const hc::workspace::TabState& Tab );
+    // 닫은 탭으로 남길 때 문서의 세션을 뺀다. 버렸거나 문서 탭으로 돌아온 것이라, 남기면 다시 연 탭이 없어진 세션을 찾는다.
+    static void                     ForgetDocument( hc::workspace::TabState& Tab );
+    bool                            CanOpenDocument( QModelIndex Index ) const;
+    bool                            OpenDocument( QModelIndex Index );
+    CDocumentPage*                  Document( int Index = -1 ) const;
     std::optional<hc::storage::Locator> ParentPlace(int Index) const;
     std::optional<hc::workspace::TabState> ParentTab(int Index) const;
     // 이미 같은 폴더를 연 탭이 있으면(설정) 그 탭으로 간다.
@@ -179,19 +253,30 @@ public:
     // 이동 허용 탭: 잠근 폴더로 돌아가거나, 지금 폴더로 다시 잠근다.
     void                            ReturnToLock(int Index);
     void                            RelockHere(int Index);
-    // 도구 탭은 패널을 옮기지 않는다. At 이 음수면 끝에 놓는다.
+    // 배치 축소에도 쓰는 한 탭 이동. 출발 패널은 호출자가 정리한다. At 이 음수면 끝에 놓는다.
     bool                            MoveTabTo(CmpPanel* Target, int Index, int At = -1);
     bool                            CopyTabTo(CmpPanel* Target, int Index, int At = -1);
     void                            SetTabEmphasis(int Index, fm::style::TabEmphasis Emphasis);
     // 끌어 온 파일을 이 탭의 폴더가 받는다. 폴더가 아닌 탭이면 false.
     bool                            TabFileDrag(QEvent* Event, int Index, QWidget* At);
     GitPanel*                       Git() const { return git_; }
-    void                            AddTab(bool Navigate = true);
+    // 새 탭을 앞에 연다. 탭이 가득 차 만들지 못했으면 false.
+    bool                            AddTab(bool Navigate = true);
+    // 새 탭에 열 것이 있을 때 쓴다. 만들지 못하면 상태 줄에 알리고 false. 그대로 이어 가면 보던 탭이 바뀐다.
+    bool                            AddTabOrTell(bool Navigate = true);
     hc::workspace::PaneState        CaptureWorkspace(int OnlyTab = -1) const;
     void                            RestoreWorkspace(const hc::workspace::PaneState& Pane, const QJsonObject& Defaults = {});
     QString                         CurrentPath() const;
+    QString                         CommandLinePath(hc::storage::Locator* Location = nullptr) const;
+    // 이 탭에서 새 폴더 탭을 연다. 새 탭 · 탭 복제 · 패널 나누기가 함께 쓴다. 문서 탭은 그 문서가 있는 폴더가 되고,
+    // 열어 둔 문서와 도구의 상태는 원래 탭의 것이므로 넘기지 않는다.
+    hc::workspace::TabState         CopyAsFolder(int Index) const;
     // 보고 있는 위치를 사람이 읽는 이름으로 돌려준다. 터미널 탭이면 셸의 폴더다.
     QString                         PlaceText() const;
+    // 다른 패널에서 복사할 때 받는 목록. 없으면 nullptr 이고, 부르는 쪽이 폴더를 묻는다.
+    CFSModel*                       TargetModel() const;
+    // 그 목록의 위치. 없으면 비어 있다.
+    QString                         TargetText() const;
     // 창 제목에 쓰는 이름은 탭 글자와 같다. 원격 위치와 터미널은 어느 컴퓨터인지 알 수 있게 위치를 모두 적는다.
     QString                         TitleText() const;
     QString                         SearchScopePath() const;
@@ -241,19 +326,21 @@ public:
     CViewT*                         GetFocusView( int TabIndex ) const;
 
     void                            OpenQuickView( int TabIndex, const QString& FilePath );
-    bool                            CloseQuickView( int TabIndex );
-    // 반대 패널의 시스템 보기를 따라가는 상세 보기를 빠른 보기 자리에 연다.
+    // Ask 가 아니면 이미 답을 받은 화면이다(SettleQuick).
+    bool                            CloseQuickView( int TabIndex, bool Ask = true );
+    // 패널이나 배치와 함께 닫을 때 쓴다. 들어갔더라도 고친 것이 없는 문서는 묻지 않는다.
+    bool                            CloseCover( int TabIndex );
+    // 다른 패널의 시스템 보기를 따라가는 상세 보기를 빠른 보기 자리에 연다.
     void                            OpenDetailView( int TabIndex, CSystemView* Source );
     CRegistryDetailView*            OpenRegistryDetailView(int TabIndex, CRegistryView* Source);
 
     // 현재 탭을 프로세스(0)·서비스(1) 보기로 덮는다. 이미 같은 보기면 그대로 돌려준다.
     CSystemView*                    ShowSystemView( int Kind );
-    bool                            HideSystemView( int TabIndex = -1 );
+    bool                            HideSystemView( int TabIndex = -1, bool Ask = true );
     hc::tag::TagView*               ShowTagView();
     hc::tag::TagView*               TagEditor(int TabIndex=-1) const;
     CFSModel*                       TagSource() const;
     bool                            OwnsTagModel(const CFSModel* Model) const;
-    bool                            RequestCloseTags();
     hc::tag::TagDetailView*         OpenTagDetailView(int Index,hc::tag::TagView* Source);
     hc::tag::TagDetailView*         TagDetail(int Index=-1) const;
     void                            ToggleTagDetail(hc::tag::TagView* Source,bool On);
@@ -270,8 +357,6 @@ public:
     void                            SetAlone(bool On);
     // 단독 모드에서 숨은 동안 폴더 변경 확인을 쉰다. 다시 보이면 그 사이의 변화를 반영한다.
     void                            SetPaused(bool On);
-    // 두 패널의 자리를 바꿨다. 이름과, 어느 쪽 패널인지 적은 글만 새 자리에 맞춘다. 탭과 목록은 건드리지 않는다.
-    void                            SetSide(bool Left);
     // 단독 모드의 넓은 목록( 확장자 · 만든 날짜 · 속성 열을 더 보인다 ).
     void                            SetWideColumns(bool On);
     void                            ShowTab(int TabIndex) { ui.tabWidget->setCurrentIndex(TabIndex); }
@@ -297,6 +382,8 @@ public:
     bool                            CloseToolTab(const CViewT* Page);
     // 화면만 보이는 탭이 앞에 있으면 옆 파일 탭으로 옮긴다. 파일 보기를 덮거나 옮기는 명령이 먼저 부른다.
     int                             UseFileTab();
+    // 이 패널에서 마지막에 쓴 폴더의 목록. 도구 화면이나 미리 보기가 덮고 있어도 찾는다. 읽어 둔 것이 없으면 nullptr.
+    CFSModel*                       FolderModel() const;
     // 목록과 상태 줄 사이에 두는 화면. 같은 자리에 하나만 있다. 빼면 소유권을 돌려준다(부모 없음).
     void                            SetBottomPane(QWidget* Pane);
     QWidget*                        BottomPane() const { return bottomPane_; }
@@ -359,6 +446,8 @@ signals:
 
 private:
     friend class QMainUI;
+    QString                         id_, columnKey_, name_;
+    bool                            temporary_ = false;
     void                            setActivePanel(bool Active);
     void                            updateActiveAppearance();
 
@@ -372,7 +461,7 @@ private:
     void                            applyChromeMetrics();
     QTimer refreshChromeTimer_;
     void                            syncPanelChrome();
-    bool                            closeTabAt(int Index);
+    bool                            closeTabAt(int Index, const hc::ui::UnsavedItems* Confirmed = nullptr);
     // 탭 이름 · 잠금(cmpPanelTabs.cpp).
     hc::storage::Locator            placeOf(const TySpTabState& State) const;
     bool                            awayFromLock(const TySpTabState& State) const;
@@ -386,6 +475,10 @@ private:
     // 보이지 않게 된 이동 허용 탭을 잠근 폴더로 되돌린다. 목록은 다시 볼 때 읽는다.
     void                            rewindLocked(int Index);
     QString                         tabCaption(int Index, QString* Note = nullptr) const;
+    // 상세 화면에서 고치고 저장하지 않은 값의 이름. 고친 것이 없으면 nullopt, 이름을 모르면 빈 글자다.
+    std::optional<QString>          draftTitle(int Index) const;
+    // 고치기 시작하거나 그만두면 탭 이름과 상태 줄을 맞춘다.
+    template <class T> static void  followDraft(T* Detail);
     QString                         tabTip(int Index) const;
     fm::style::Glyph                tabGlyph(int Index) const;
     // 시스템 도구 탭의 메뉴 그림 이름. 다른 탭이면 비어 있다.
@@ -436,6 +529,34 @@ private:
     // 터미널 탭의 머리 줄과 상태 줄(cmpPanelTerminal.cpp).
     void                            initializeTerminal();
     bool                            syncTerminal();
+    bool                            syncDocument();
+    bool                            closeDocument( int Index );
+    bool                            isDocument( int Index ) const;
+    // 닫은 문서 탭이 있던 곳. 닫지 못하면 이곳으로 돌아간다.
+    struct Place
+    {
+        QString                     workspace_;
+        QPointer<CmpPanel>          panel_;
+    };
+    void                            retireDocument( int Index, const hc::ui::UnsavedItems& Approved );
+    // Answer: 버려도 된다고 답한 내용. 없으면 고친 것이 없을 때만 닫는다.
+    static void                     retireViewer( QMainUI* Main, const Place& From, hc::document::DocumentTab* Tab, const std::optional<hc::ui::UnsavedItem>& Answer );
+    static void                     retireSaved( QMainUI* Main, const Place& From, const hc::workspace::TabState& Saved, const hc::ui::UnsavedItems& Approved );
+    static void                     returnDocument( QMainUI* Main, const Place& From, hc::document::DocumentTab* Tab );
+    static inline int               settling_ = 0;
+    void                            mergeSavedDocument( CDocumentPage* Page );
+    void                            bindDocument( CDocumentPage* Page );
+    void                            prepareDocument( const TySpTabState& State );
+    void                            restoreDocument( int Index );
+    // 이 패널이 셸 탭에서 받는 신호를 잇는다. 탭이 다른 패널로 가면 받는 쪽이 다시 부르고, 옛 패널과의 연결은 여기서 끊는다.
+    void                            bindTerminal(CTerminalPage* Page);
+    // 저장한 셸 탭을 받는다. 처음 볼 때까지는 이름만 보인다.
+    void                            prepareTerminal(const TySpTabState& State);
+    void                            restoreTerminal(int Index);
+    // 화면만 보이는 탭뿐인 패널에 폴더 탭을 하나 더한다. 셸이 있던 폴더, 없으면 홈이다.
+    void                            addFolderTab(bool Show);
+    // 문서 탭의 파일이 있는 폴더. 찾지 못하면 빈 글이고 Location 은 그대로다.
+    QString                         documentFolder(int Index, hc::storage::Locator* Location) const;
     QPushButton*                    terminalOpen_ = nullptr;
     QPushButton*                    terminalFolder_ = nullptr;
     QPushButton*                    terminalNew_ = nullptr;

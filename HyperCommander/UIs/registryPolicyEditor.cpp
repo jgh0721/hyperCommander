@@ -15,6 +15,7 @@
 #include <fmwidgets/ReorderList.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QJsonObject>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QSignalBlocker>
@@ -26,7 +27,7 @@ namespace hc::registry {
 RegistryPolicyEditor::RegistryPolicyEditor(QWidget* Parent) : QWidget(Parent)
 {
     setObjectName("hc.registry.policyEditor");
-    layout_ = new QVBoxLayout(this); layout_->setContentsMargins(0, 0, 0, 0);
+    layout_ = new QVBoxLayout(this); layout_->setContentsMargins(16, 16, 16, 16); layout_->setSpacing(16);
     error_ = new fm::ui::Label({}, fm::ui::Label::Help, this); error_->setWordWrap(true); error_->setTextFormat(Qt::PlainText); layout_->addWidget(error_);
     auto* Actions = new QHBoxLayout; layout_->addLayout(Actions);
     save_ = new fm::ui::Button(tr("저장"), this); save_->setObjectName("hc.registry.policy.save"); Actions->addWidget(save_);
@@ -150,15 +151,39 @@ PolicyState RegistryPolicyEditor::State() const
 }
 QVariantMap RegistryPolicyEditor::Options() const { QVariantMap Result; for (auto I = readers_.cbegin(); I != readers_.cend(); ++I) Result[I.key()] = I.value()(); return Result; }
 bool RegistryPolicyEditor::IsModified() const { return loaded_ && (State() != entry_.observation.state || Options() != originalOptions_); }
+QJsonObject RegistryPolicyEditor::CaptureInput() const
+{
+    QJsonObject Carets;
+    if (form_) for (auto* Input : form_->findChildren<QLineEdit*>())
+        if (!Input->objectName().isEmpty()) Carets[Input->objectName()] = Input->cursorPosition();
+    return {{"carets", Carets}, {"policy", (entry_.machine ? "machine:" : "user:") + entry_.policy.id},
+        {"before", QJsonObject::fromVariantMap(entry_.observation.options)}, {"beforeState", int(entry_.observation.state)},
+        {"options", QJsonObject::fromVariantMap(Options())}, {"state", int(State())}};
+}
+bool RegistryPolicyEditor::RestoreInput(const RegistryPolicyEntry& Current, const QJsonObject& Input)
+{
+    if (!SetPolicy(Current) || !Input["options"].isObject()) return false;
+    const auto Original = originalOptions_;
+    // 복원할 때도 정책 정의에 맞는 편집기를 만들고 저장의 비교 대상은 지금 읽은 정책으로 유지한다.
+    entry_.observation.options = Input["options"].toObject().toVariantMap();
+    entry_.observation.state = PolicyState(Input["state"].toInt());
+    rebuild();
+    entry_ = Current; originalOptions_ = Original;
+    const auto Carets = Input["carets"].toObject();
+    for (auto* Field : form_->findChildren<QLineEdit*>())
+        if (Carets.contains(Field->objectName())) Field->setCursorPosition(Carets[Field->objectName()].toInt());
+    changed();
+    return IsModified();
+}
 void RegistryPolicyEditor::SetBusy(bool Busy) { busy_ = Busy; changed(); }
-void RegistryPolicyEditor::ShowError(const QString& Error) { error_->setText(Error); }
+void RegistryPolicyEditor::ShowError(const QString& Error) { error_->setText(Error); error_->setVisible(!Error.isEmpty()); }
 void RegistryPolicyEditor::Discard() { if (!busy_ && loaded_) rebuild(); }
 void RegistryPolicyEditor::changed()
 {
     if (loading_) return;
     const auto Program = loaded_ ? RegistryPolicyDefinition::Compile(entry_.policy, State(), Options()) : PolicyProgram{};
     const auto Error = entry_.localError ? tr("Registry.pol을 읽을 수 없어 편집할 수 없습니다 (%1).").arg(entry_.localError) : Program.error;
-    error_->setText(Error); if (form_) form_->setEnabled(!busy_ && !entry_.localError && entry_.policy.unsupportedReason.isEmpty());
+    ShowError(Error); if (form_) form_->setEnabled(!busy_ && !entry_.localError && entry_.policy.unsupportedReason.isEmpty());
     if (options_) options_->setEnabled(State() == PolicyState::Enabled);
     save_->setEnabled(loaded_ && !busy_ && IsModified() && Error.isEmpty()); cancel_->setEnabled(loaded_);
     emit ModifiedChanged(IsModified());

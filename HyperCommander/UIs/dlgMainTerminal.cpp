@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "dlgMain.hpp"
+#include "panelSet.hpp"
 
 /// UIs
 #include "Components/terminalPage.hpp"
@@ -31,30 +32,39 @@ bool Alive(const CTerminalPage* Page)
 }
 }
 
-void QMainUI::initializeTerminals()
+void QMainUI::bindTerminal(CmpPanel* Panel)
 {
-    for (auto* Panel : {ui.cmpLeftPanel, ui.cmpRightPanel}) {
-        connect(Panel, &CmpPanel::sigTerminalRequested, this, [this, Panel](const QString& Path) { openTerminal(Panel, Path); });
-        connect(Panel, &CmpPanel::sigTerminalFolderRequested, this, [this, Panel](const QString& Path) {
-            auto* Files = Panel == ui.cmpLeftPanel ? ui.cmpRightPanel : ui.cmpLeftPanel;
-            Files->UseFileTab();
-            setActivePanel(Files == ui.cmpRightPanel ? 1 : 0);
-            Files->ChangeCurrentPath(Path, {});
-            Files->SetFocusView(Files->CurrentTabIndex());
-        });
-        connect(Panel, &CmpPanel::sigTerminalToggle, this, &QMainUI::ToggleTerminal);
-        connect(Panel, &CmpPanel::sigTerminalChanged, this, [this, Panel] {
-            if (Panel == retrieveSrcPanel()) syncCommandLine();
-        });
-    }
+    connect(Panel, &CmpPanel::sigTerminalRequested, this, [this, Panel](const QString& Path) { openTerminal(Panel, Path); });
+    connect(Panel, &CmpPanel::sigTerminalFolderRequested, this, [this, Panel](const QString& Path) {
+        auto* Files = panels_->Target(Panel);
+        if (!Files) Files = Panel;
+        Files->UseFileTab();
+        setActivePanel(Files);
+        Files->ChangeCurrentPath(Path, {});
+        Files->SetFocusView(Files->CurrentTabIndex());
+    });
+    connect(Panel, &CmpPanel::sigTerminalToggle, this, &QMainUI::ToggleTerminal);
+    connect(Panel, &CmpPanel::sigTerminalChanged, this, [this, Panel] {
+        if (Panel == retrieveSrcPanel()) syncCommandLine();
+    });
+}
+
+QList<CmpPanel*> QMainUI::terminalPlaces(CmpPanel* Panel) const
+{
+    QList<CmpPanel*> Result;
+    if (auto* Other = panels_->Target(Panel)) Result.append(Other);
+    Result.append(Panel);
+    for (auto* Each : panels_->Panels()) if (!Result.contains(Each)) Result.append(Each);
+    return Result;
 }
 
 CTerminalPage* QMainUI::openTerminal(CmpPanel* From, const QString& Path)
 {
     const auto At = RemotePanel::ParsePath(Path);
     if (!From || !At) return nullptr;
-    // 파일 목록을 가리지 않도록 반대 패널에 연다. 두 화면을 나란히 보며 일한다.
-    auto* Panel = From == ui.cmpLeftPanel ? ui.cmpRightPanel : ui.cmpLeftPanel;
+    // 파일 목록을 가리지 않도록 대상 패널에 연다. 두 화면을 나란히 보며 일한다. 패널이 하나면 같은 패널의 새 탭이다.
+    auto* Panel = panels_->Target(From);
+    if (!Panel) Panel = From;
     auto* Page = Panel->OpenTerminal(*At);
     if (Page) showTerminal(Panel, Page);
     return Page;
@@ -63,7 +73,7 @@ CTerminalPage* QMainUI::openTerminal(CmpPanel* From, const QString& Path)
 void QMainUI::showTerminal(CmpPanel* Panel, CTerminalPage* Page)
 {
     Panel->ShowTab(Panel->ToolTab(Page));
-    setActivePanel(Panel == ui.cmpRightPanel ? 1 : 0);
+    setActivePanel(Panel);
     KeepInputFocus();
     Page->EnsureKeyboardFocusOnView();
     syncCommandLine();
@@ -73,19 +83,19 @@ void QMainUI::ToggleTerminal()
 {
     auto* Panel = retrieveSrcPanel();
     auto* Other = retrieveDstPanel();
-    if (!Panel || !Other) return;
+    if (!Panel) return;
     if (Panel->Terminal()) {
-        // 파일 목록이 보이는 반대 패널로 간다. 거기도 도구 화면이면 이 패널의 파일 탭을 앞에 둔다.
-        auto* Files = Other->IsToolTab() ? Panel : Other;
+        // 파일 목록이 보이는 대상 패널로 간다. 거기도 도구 화면이면 이 패널의 파일 탭을 앞에 둔다.
+        auto* Files = !Other || Other->IsToolTab() ? Panel : Other;
         Files->UseFileTab();
-        setActivePanel(Files == ui.cmpRightPanel ? 1 : 0);
+        setActivePanel(Files);
         Files->SetFocusView(Files->CurrentTabIndex());
         syncCommandLine();
         return;
     }
     const auto Path = Panel->CurrentPath();
     const auto At = RemotePanel::IsRemote(Path) ? RemotePanel::ParsePath(Path) : std::nullopt;
-    for (auto* Where : {Other, Panel})
+    for (auto* Where : terminalPlaces(Panel))
         if (auto* Page = Where->FindTerminal(At ? RemotePanel::Id(*At) : QString())) { showTerminal(Where, Page); return; }
     if (!At || !openTerminal(Panel, Path))
         statusBar()->showMessage(tr("SSH 서버나 다른 PC의 폴더에서 터미널을 열 수 있습니다."), 8000);
@@ -113,12 +123,12 @@ bool QMainUI::runInTerminal(const QString& Command)
         else Page->EnsureKeyboardFocusOnView();
         return true;
     }
-    const auto Path = Panel->CurrentPath();
+    const auto Path = Panel->CommandLinePath();
     if (!RemotePanel::IsRemote(Path)) return false;
     const auto At = RemotePanel::ParsePath(Path);
     if (!At) return true;
     // 다른 폴더에 있는 셸에서 실행하면 엉뚱한 파일을 바꿀 수 있다. 같은 폴더의 셸만 다시 쓴다.
-    for (auto* Where : {retrieveDstPanel(), Panel})
+    for (auto* Where : terminalPlaces(Panel))
         if (auto* Page = Where->FindTerminal(RemotePanel::Id(*At)); Alive(Page) && Page->StaysIn(*At)) {
             Page->Run(Command);
             showTerminal(Where, Page);
@@ -138,7 +148,7 @@ void QMainUI::syncCommandLine()
     if (!Panel || !commandLine_) return;
     const auto* Page = Panel->Terminal();
     // 터미널 탭에서는 그 셸의 폴더를 보인다. 탭 뒤의 파일 목록은 다른 곳에 있을 수 있다.
-    const auto Path = Page ? RemotePanel::Path(Page->Folder()) : Panel->CurrentPath();
+    const auto Path = Page ? RemotePanel::Path(Page->Folder()) : Panel->CommandLinePath();
     updateCommandLinePrompt(Path);
     if (Page || RemotePanel::IsRemote(Path)) {
         const auto To = RemotePanel::Describe(Page ? Page->Key() : Path.section('/', 2, 2), ConnectionProfiles());

@@ -64,6 +64,8 @@ public:
     void    SetSearch( const QString& Text );
     QString Search() const;
 
+    QJsonObject CaptureView() const { return CaptureState(); }
+    void RestoreView( const QJsonObject& State ) { RestoreState( State ); }
     QJsonObject CaptureState() const;
     void        RestoreState( const QJsonObject& State );
 
@@ -139,6 +141,13 @@ private:
     void clearPendingRefresh();
     void updateBar();
     void updateNotice();
+    void restoreRows();
+    void resumeSelection();
+    QJsonObject rowIdentity( const QModelIndex& Index ) const;
+    QModelIndex rowFor( const QJsonObject& Identity ) const;
+    QJsonObject pendingRows_;
+    QString missingSelection_;
+    bool restoringRows_ = false;
     bool handleKey( QKeyEvent* Event );
     QModelIndex sourceIndex( const QModelIndex& ViewIndex ) const;
     QModelIndex focusedSource() const;
@@ -217,6 +226,8 @@ class CSystemDetailView : public CViewT
 public:
     explicit CSystemDetailView( QWidget* Parent = nullptr );
     void SetSource( CSystemView* Source );
+    QJsonObject CaptureView() const;
+    void RestoreView( const QJsonObject& State );
     CSystemView* Source() const { return source_; }
     void Update();
     void CloseView() override;

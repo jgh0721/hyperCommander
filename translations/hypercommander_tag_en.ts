@@ -143,6 +143,154 @@
 <context>
     <name>QObject</name>
     <message>
+        <source>워크스페이스</source>
+        <translation>Workspace</translation>
+    </message>
+    <message>
+        <source>%1에서 실행</source>
+        <translation>Run on %1</translation>
+    </message>
+    <message>
+        <source>%1에서 %2</source>
+        <translation>From %1 %2</translation>
+    </message>
+    <message>
+        <source>%1에서</source>
+        <translation>from %1</translation>
+    </message>
+    <message>
+        <source>%1으로</source>
+        <translation>to %1</translation>
+    </message>
+    <message>
+        <source>%1로</source>
+        <translation>to %1</translation>
+    </message>
+    <message>
+        <source>패널</source>
+        <translation>Panel</translation>
+    </message>
+    <message>
+        <source>워크스페이스 전환 화면</source>
+        <translation>Workspace switcher</translation>
+    </message>
+    <message>
+        <source>1번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 1</translation>
+    </message>
+    <message>
+        <source>2번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 2</translation>
+    </message>
+    <message>
+        <source>3번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 3</translation>
+    </message>
+    <message>
+        <source>4번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 4</translation>
+    </message>
+    <message>
+        <source>5번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 5</translation>
+    </message>
+    <message>
+        <source>6번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 6</translation>
+    </message>
+    <message>
+        <source>7번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 7</translation>
+    </message>
+    <message>
+        <source>8번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 8</translation>
+    </message>
+    <message>
+        <source>9번 워크스페이스로 전환</source>
+        <translation>Switch to workspace 9</translation>
+    </message>
+    <message>
+        <source>바로 전에 쓰던 워크스페이스</source>
+        <translation>Last used workspace</translation>
+    </message>
+    <message>
+        <source>다음 워크스페이스</source>
+        <translation>Next workspace</translation>
+    </message>
+    <message>
+        <source>이전 워크스페이스</source>
+        <translation>Previous workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스 추가</source>
+        <translation>Add workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스 이름 바꾸기</source>
+        <translation>Rename workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스 삭제</source>
+        <translation>Delete workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스 설정</source>
+        <translation>Workspace settings</translation>
+    </message>
+    <message>
+        <source>오른쪽에 패널 추가</source>
+        <translation>Add panel on the right</translation>
+    </message>
+    <message>
+        <source>아래에 패널 추가</source>
+        <translation>Add panel below</translation>
+    </message>
+    <message>
+        <source>패널 닫기</source>
+        <translation>Close panel</translation>
+    </message>
+    <message>
+        <source>왼쪽 패널로 이동</source>
+        <translation>Focus left panel</translation>
+    </message>
+    <message>
+        <source>오른쪽 패널로 이동</source>
+        <translation>Focus right panel</translation>
+    </message>
+    <message>
+        <source>위 패널로 이동</source>
+        <translation>Focus upper panel</translation>
+    </message>
+    <message>
+        <source>아래 패널로 이동</source>
+        <translation>Focus lower panel</translation>
+    </message>
+    <message>
+        <source>대상 패널로 고정</source>
+        <translation>Pin as target panel</translation>
+    </message>
+    <message>
+        <source>패널 크기 같게 맞추기</source>
+        <translation>Equalize panel sizes</translation>
+    </message>
+    <message>
+        <source>패널 배치 바꾸기</source>
+        <translation>Change panel layout</translation>
+    </message>
+    <message>
+        <source>패널 이름 바꾸기</source>
+        <translation>Rename panel</translation>
+    </message>
+    <message>
+        <source>이 패널을 새 워크스페이스로</source>
+        <translation>Move this panel to a new workspace</translation>
+    </message>
+    <message>
+        <source>탭을 보낼 곳 고르기</source>
+        <translation>Choose where to send the tab</translation>
+    </message>
+    <message>
         <source>모노</source>
         <translation>Mono</translation>
     </message>
@@ -1368,6 +1516,194 @@
         <source>%1초</source>
         <translation>%1 s</translation>
     </message>
+    <message>
+        <source>닫는 문서의 변경 여부를 확인하고 있습니다. 잠시 후 다시 끝내세요.</source>
+        <translation>Checking for changes in the documents being closed. Try quitting again in a moment.</translation>
+    </message>
+    <message>
+        <source>문서 보관</source>
+        <translation>Document recovery</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서를 보관하고 있습니다. 더 기다리시겠습니까?
+지금 끝내면 마지막에 고친 내용이 빠질 수 있습니다.</source>
+        <translation>Creating a recovery copy of “%1”. Would you like to wait longer?
+If you quit now, you may lose your latest changes.</translation>
+    </message>
+    <message>
+        <source>더 기다리기(&amp;W)</source>
+        <translation>&amp;Wait longer</translation>
+    </message>
+    <message>
+        <source>지금 끝내기(&amp;Q)</source>
+        <translation>&amp;Quit now</translation>
+    </message>
+    <message>
+        <source>문서 보관 실패</source>
+        <translation>Could not create recovery copies</translation>
+    </message>
+    <message>
+        <source>다음 문서를 보관하지 못했습니다. 저장하지 않은 내용을 버리고 끝내시겠습니까?
+
+%1</source>
+        <translation>Could not create recovery copies of the following documents. Discard unsaved changes and quit?
+
+%1</translation>
+    </message>
+    <message>
+        <source> · ‘%1’ 탭을 %2 옮겼습니다</source>
+        <translation> · Moved the “%1” tab to %2</translation>
+    </message>
+    <message>
+        <source>비교할 폴더</source>
+        <translation>Folder to compare</translation>
+    </message>
+    <message>
+        <source>같은 폴더는 비교할 수 없습니다. 다른 폴더를 고르세요.</source>
+        <translation>Cannot compare a folder with itself. Select another folder.</translation>
+    </message>
+    <message>
+        <source>HyperCompare를 실행하지 못했습니다. 오류: %1</source>
+        <translation>Could not start HyperCompare. Error: %1</translation>
+    </message>
+    <message>
+        <source>반대 패널 미리 보기</source>
+        <translation>Quick view in opposite panel</translation>
+    </message>
+    <message>
+        <source>사용할 폴더 탭이 없습니다.</source>
+        <translation>No folder tab is available.</translation>
+    </message>
+    <message>
+        <source>휴지통에는 보낼 수 없습니다.</source>
+        <translation>Cannot send items to the Recycle Bin.</translation>
+    </message>
+    <message>
+        <source>커밋 폴더는 읽기 전용입니다.</source>
+        <translation>Commit folders are read-only.</translation>
+    </message>
+    <message>
+        <source>이 위치는 대상 폴더로 고를 수 없습니다.</source>
+        <translation>You cannot select this location as the target folder.</translation>
+    </message>
+    <message>
+        <source>대상 폴더가 없습니다.</source>
+        <translation>The target folder does not exist.</translation>
+    </message>
+    <message>
+        <source>대상 폴더가 없거나 열 수 없습니다. 경로를 확인하세요.</source>
+        <translation>The target folder does not exist or cannot be opened. Check the path.</translation>
+    </message>
+    <message>
+        <source>대상 폴더에 연결하지 못했습니다.</source>
+        <translation>Could not connect to the target folder.</translation>
+    </message>
+    <message>
+        <source>파일 하나를 고르면 사용할 수 있습니다.</source>
+        <translation>Select a single file to use this command.</translation>
+    </message>
+    <message>
+        <source>내장 뷰어가 지원하는 형식만 패널 탭에서 열 수 있습니다.</source>
+        <translation>Only formats supported by the built-in viewer can be opened in a panel tab.</translation>
+    </message>
+    <message>
+        <source>현재 폴더에서 찾기</source>
+        <translation>Search in current folder</translation>
+    </message>
+    <message>
+        <source>대상 패널 미리 보기</source>
+        <translation>Quick view in target panel</translation>
+    </message>
+    <message>
+        <source>설정 범위에서 찾기</source>
+        <translation>Search within the configured scope</translation>
+    </message>
+    <message>
+        <source>파일 색인 서비스에서 찾기</source>
+        <translation>Search using the file indexing service</translation>
+    </message>
+    <message>
+        <source>관리자</source>
+        <translation>Administrator</translation>
+    </message>
+    <message>
+        <source>디렉터리 정보
+
+이름: %1
+위치: %2
+
+하위 항목 수와 전체 크기: 미계산</source>
+        <translation>Directory information
+
+Name: %1
+Location: %2
+
+Item count and total size: Not calculated</translation>
+    </message>
+    <message>
+        <source>숨은 %1의 폴더입니다</source>
+        <translation>This folder is in a hidden panel (%1)</translation>
+    </message>
+    <message>
+        <source>복사를 시작하지 못했습니다. </source>
+        <translation>Could not start copying. </translation>
+    </message>
+    <message>
+        <source>이동을 시작하지 못했습니다. </source>
+        <translation>Could not start moving. </translation>
+    </message>
+    <message>
+        <source>파일 작업 %1 · 응답 필요 %2</source>
+        <translation>File operations: %1 · Needs attention: %2</translation>
+    </message>
+    <message>
+        <source>패널 탭에서 열기</source>
+        <translation>Open in panel tab</translation>
+    </message>
+    <message>
+        <source>탭</source>
+        <translation>Tab</translation>
+    </message>
+    <message>
+        <source>뷰어가 문서를 보관하고 있습니다. 남은 문서는 %1개입니다. 더 기다리시겠습니까?</source>
+        <translation>The viewer is creating recovery copies. Documents remaining: %1. Would you like to wait longer?</translation>
+    </message>
+    <message>
+        <source>뷰어가 문서를 보관하고 있습니다. 더 기다리시겠습니까?</source>
+        <translation>The viewer is creating recovery copies. Would you like to wait longer?</translation>
+    </message>
+    <message>
+        <source>지금 끝내면 마지막에 고친 내용이 빠질 수 있습니다.</source>
+        <translation>If you quit now, you may lose your latest changes.</translation>
+    </message>
+    <message>
+        <source>더 기다리기</source>
+        <translation>Wait longer</translation>
+    </message>
+    <message>
+        <source>지금 끝내기</source>
+        <translation>Quit now</translation>
+    </message>
+    <message>
+        <source>커서를 옮기면 대상 패널이 실행 파일 위치를 따라갑니다.</source>
+        <translation>As you move the cursor, the target panel follows the location of the executable.</translation>
+    </message>
+    <message>
+        <source>패널이 하나뿐이라 위치를 따라갈 패널이 없습니다.</source>
+        <translation>There is only one panel, so no other panel can follow the location.</translation>
+    </message>
+    <message>
+        <source>이 문서에서 찾기  Ctrl+F</source>
+        <translation>Find in this document  Ctrl+F</translation>
+    </message>
+    <message>
+        <source>Enter를 누르면 이 문서에서 찾습니다. Esc로 문서로 돌아갑니다.</source>
+        <translation>Press Enter to search this document. Press Esc to return to the document.</translation>
+    </message>
+    <message>
+        <source>이 문서에서는 찾기를 사용할 수 없습니다.</source>
+        <translation>Find is not available in this document.</translation>
+    </message>
 </context>
 <context>
     <name>TagCommands</name>
@@ -1657,6 +1993,74 @@
 </context>
 <context>
     <name>UserMenu</name>
+    <message>
+        <source>워크스페이스(&amp;W)</source>
+        <translation>Workspaces (&amp;W)</translation>
+    </message>
+    <message>
+        <source>패널 배치(&amp;L)</source>
+        <translation>Panel layout (&amp;L)</translation>
+    </message>
+    <message>
+        <source>전환 화면(&amp;S)…</source>
+        <translation>Switch workspaces (&amp;S)…</translation>
+    </message>
+    <message>
+        <source>바로 전에 쓰던 워크스페이스(&amp;P)</source>
+        <translation>Last used workspace (&amp;P)</translation>
+    </message>
+    <message>
+        <source>워크스페이스 추가(&amp;A)…</source>
+        <translation>Add workspace (&amp;A)…</translation>
+    </message>
+    <message>
+        <source>이름 바꾸기(&amp;N)…</source>
+        <translation>Rename (&amp;N)…</translation>
+    </message>
+    <message>
+        <source>삭제(&amp;D)…</source>
+        <translation>Delete (&amp;D)…</translation>
+    </message>
+    <message>
+        <source>워크스페이스 설정(&amp;M)…</source>
+        <translation>Workspace settings (&amp;M)…</translation>
+    </message>
+    <message>
+        <source>오른쪽에 패널 추가(&amp;R)</source>
+        <translation>Add panel on the right (&amp;R)</translation>
+    </message>
+    <message>
+        <source>아래에 패널 추가(&amp;D)</source>
+        <translation>Add panel below (&amp;D)</translation>
+    </message>
+    <message>
+        <source>패널 닫기(&amp;C)</source>
+        <translation>Close panel (&amp;C)</translation>
+    </message>
+    <message>
+        <source>대상으로 고정(&amp;T)</source>
+        <translation>Pin as target (&amp;T)</translation>
+    </message>
+    <message>
+        <source>크기 같게 맞추기(&amp;E)</source>
+        <translation>Equalize sizes (&amp;E)</translation>
+    </message>
+    <message>
+        <source>배치 바꾸기(&amp;L)…</source>
+        <translation>Change layout (&amp;L)…</translation>
+    </message>
+    <message>
+        <source>패널 이름 바꾸기(&amp;N)…</source>
+        <translation>Rename panel (&amp;N)…</translation>
+    </message>
+    <message>
+        <source>이 패널을 새 워크스페이스로(&amp;W)…</source>
+        <translation>Move this panel to a new workspace (&amp;W)…</translation>
+    </message>
+    <message>
+        <source>보낼 곳 고르기(&amp;H)…</source>
+        <translation>Choose a destination (&amp;H)…</translation>
+    </message>
     <message>
         <source>태그(&amp;G)</source>
         <translation>Ta&amp;gs</translation>
@@ -2978,6 +3382,10 @@ No audio in the %1 selected items</translation>
         <source>비어 있음</source>
         <translation>Empty</translation>
     </message>
+    <message>
+        <source>입력을 확인하세요.</source>
+        <translation>Check your input.</translation>
+    </message>
 </context>
 <context>
     <name>hc::tag::TagGridModel</name>
@@ -4242,6 +4650,26 @@ Same in %1 files</translation>
         <source>표지 %1장</source>
         <translation>Covers: %1</translation>
     </message>
+    <message>
+        <source>고치던 값은 복사하거나 버릴 수 있습니다.</source>
+        <translation>You can copy or discard your draft.</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경을 되살렸습니다</source>
+        <translation>Unsaved changes restored</translation>
+    </message>
+    <message>
+        <source>그사이 파일이 바뀌었거나 없어졌습니다</source>
+        <translation>The file has changed or is missing</translation>
+    </message>
+    <message>
+        <source>편집하던 파일의 선택이 바뀌었습니다</source>
+        <translation>The selection of files being edited has changed</translation>
+    </message>
+    <message>
+        <source>%1에 고치던 태그입니다.</source>
+        <translation>You were editing these tags at %1.</translation>
+    </message>
 </context>
 <context>
     <name>hc::tag::WorkInfoDialog</name>
@@ -4646,6 +5074,30 @@ Same in %1 files</translation>
         <source>최대 100,000개를 계획합니다. 작업 관리자에서 일시 중지·취소할 수 있으며 이력은 재시작 후에도 유지됩니다. 중단된 작업은 이력에서 이어 실행하거나 원래 이름으로 복구하세요.</source>
         <translation>Plan up to 100,000 renames. You can pause or cancel jobs in the job manager. History survives restarts and lets you continue interrupted jobs or restore the original names.</translation>
     </message>
+    <message>
+        <source>포함할 파일</source>
+        <translation>Files to include</translation>
+    </message>
+    <message>
+        <source>이 압축 공급자는 필터·속도 제한·추가 복사 옵션을 지원하지 않습니다.</source>
+        <translation>This archive provider does not support filters, speed limits or additional copy options.</translation>
+    </message>
+    <message>
+        <source>압축 파일에는 고급 복사 옵션을 사용하지 않습니다.</source>
+        <translation>Advanced copy options do not apply to archives.</translation>
+    </message>
+    <message>
+        <source>대상 폴더를 확인하고 있습니다.</source>
+        <translation>Checking the target folder.</translation>
+    </message>
+    <message>
+        <source>대상 폴더는 실행할 때 확인합니다.</source>
+        <translation>The target folder will be checked when the operation starts.</translation>
+    </message>
+    <message>
+        <source>파일명 패턴을 확인하세요.</source>
+        <translation>Check the file name pattern.</translation>
+    </message>
 </context>
 <context>
     <name>QFavoriteDirConfigure</name>
@@ -4834,6 +5286,70 @@ Limit %3 MiB</translation>
     <message>
         <source>%1 — HyperViewer</source>
         <translation>%1 — HyperViewer</translation>
+    </message>
+    <message>
+        <source>원본 파일이 바뀌었거나 원본을 확인할 수 없습니다.</source>
+        <translation>The original file has changed or cannot be verified.</translation>
+    </message>
+    <message>
+        <source>네트워크 원본이 바뀌어 별도 사본으로 열었습니다.</source>
+        <translation>The original on the network has changed. A separate copy is now open.</translation>
+    </message>
+    <message>
+        <source>네트워크 원본을 확인할 수 없어 이 PC에 보관한 사본을 열었습니다.</source>
+        <translation>The original on the network could not be verified. The copy saved on this PC is now open.</translation>
+    </message>
+    <message>
+        <source>이 항목을 누르면 원본을 다시 비교합니다.</source>
+        <translation>Click here to compare with the original again.</translation>
+    </message>
+    <message>
+        <source>네트워크 원본을 확인할 수 없습니다.</source>
+        <translation>Cannot verify the original on the network.</translation>
+    </message>
+    <message>
+        <source>원본은 편집을 시작할 때와 같습니다.</source>
+        <translation>The original is unchanged since you started editing.</translation>
+    </message>
+    <message>
+        <source>편집을 시작한 뒤 원본이 바뀌었습니다.</source>
+        <translation>The original has changed since you started editing.</translation>
+    </message>
+    <message>
+        <source>사본은 그대로 유지합니다. 이 항목을 누르면 다시 비교합니다.</source>
+        <translation>Your copy will stay as it is. Click here to compare again.</translation>
+    </message>
+    <message>
+        <source>원본 비교 중…</source>
+        <translation>Comparing with original…</translation>
+    </message>
+    <message>
+        <source>원본 변경 · 사본</source>
+        <translation>Original changed · Copy</translation>
+    </message>
+    <message>
+        <source>원본 일치 · 사본</source>
+        <translation>Original matches · Copy</translation>
+    </message>
+    <message>
+        <source>원본 확인 불가 · 사본</source>
+        <translation>Original unavailable · Copy</translation>
+    </message>
+    <message>
+        <source>HyperEditor로 열기</source>
+        <translation>Open in HyperEditor</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경이 있습니다. 마지막 저장본을 열면 변경 내용은 이 탭에 남습니다.</source>
+        <translation>You have unsaved changes. If you open the last saved version, your changes will stay in this tab.</translation>
+    </message>
+    <message>
+        <source>저장하고 열기(&amp;S)</source>
+        <translation>&amp;Save and open</translation>
+    </message>
+    <message>
+        <source>마지막 저장본 열기(&amp;O)</source>
+        <translation>&amp;Open last saved version</translation>
     </message>
 </context>
 <context>
@@ -5846,12 +6362,60 @@ Limit %3 MiB</translation>
         <source>파일 패널로</source>
         <translation>File panel</translation>
     </message>
+    <message>
+        <source>고치던 문서를 여는 중…
+
+%1</source>
+        <translation>Reopening a document with unsaved changes…
+
+%1</translation>
+    </message>
 </context>
 <context>
     <name>QMainOpts</name>
     <message>
         <source>동영상</source>
         <translation>Video</translation>
+    </message>
+    <message>
+        <source>없음</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>왼쪽</source>
+        <translation>Left</translation>
+    </message>
+    <message>
+        <source>오른쪽</source>
+        <translation>Right</translation>
+    </message>
+    <message>
+        <source>파일 패널</source>
+        <translation>File panels</translation>
+    </message>
+    <message>
+        <source>고치던 값 지우기</source>
+        <translation>Clear drafts</translation>
+    </message>
+    <message>
+        <source>보관한 값을 모두 지울까요? 지금 화면에서 고치는 값은 그대로 둡니다.</source>
+        <translation>Clear all saved drafts? The values you are editing now will stay as they are.</translation>
+    </message>
+    <message>
+        <source>열 · 사용자 정의 열</source>
+        <translation>Columns and custom columns</translation>
+    </message>
+    <message>
+        <source>썸네일 보기</source>
+        <translation>Thumbnail view</translation>
+    </message>
+    <message>
+        <source>새</source>
+        <translation>New</translation>
+    </message>
+    <message>
+        <source>바뀜</source>
+        <translation>Changed</translation>
     </message>
 </context>
 <context>
@@ -5886,6 +6450,2910 @@ Limit %3 MiB</translation>
     <message>
         <source>해가 기울면 골짜기부터 어두워집니다.</source>
         <translation>As the sun sets, the valley darkens first.</translation>
+    </message>
+    <message>
+        <source>HC를 끈 뒤 값이 바뀌었습니다</source>
+        <translation>The value changed while HC was closed</translation>
+    </message>
+    <message>
+        <source>고치던 값은 그대로 두었습니다. 어느 쪽을 쓸지 고를 때까지 저장할 수 없습니다.</source>
+        <translation>Your draft is intact. Choose which value to use before saving.</translation>
+    </message>
+    <message>
+        <source>값</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <source>고치기 시작할 때</source>
+        <translation>When editing began</translation>
+    </message>
+    <message>
+        <source>고치던 값</source>
+        <translation>Draft</translation>
+    </message>
+    <message>
+        <source>고치던 값으로 계속(&amp;K)</source>
+        <translation>&amp;Keep editing draft</translation>
+    </message>
+    <message>
+        <source>지금 값으로 바꾸기(&amp;R)</source>
+        <translation>&amp;Replace with current value</translation>
+    </message>
+    <message>
+        <source>값 복사(&amp;C)</source>
+        <translation>&amp;Copy value</translation>
+    </message>
+    <message>
+        <source>버리기(&amp;D)</source>
+        <translation>&amp;Discard</translation>
+    </message>
+    <message>
+        <source>보관 기간 %1일이 지나 고치던 값을 지웠습니다</source>
+        <translation>Draft deleted after the %1-day retention period</translation>
+    </message>
+    <message>
+        <source>%1 · 마지막으로 고치거나 연 때 %2. 탭과 고른 위치는 그대로입니다.</source>
+        <translation>%1 · Last edited or opened at %2. Your tab and selection are unchanged.</translation>
+    </message>
+    <message>
+        <source>이 PC에서 보관한 값을 열 수 없습니다</source>
+        <translation>This PC cannot open the saved drafts</translation>
+    </message>
+    <message>
+        <source>이 PC에서 열 수 없는 값이 %1개 있습니다</source>
+        <translation>This PC cannot open %1 saved drafts</translation>
+    </message>
+    <message>
+        <source>다른 PC나 다른 Windows 계정에서 암호화한 값입니다.</source>
+        <translation>These drafts were encrypted on another PC or under a different Windows account.</translation>
+    </message>
+    <message>
+        <source>지우기(&amp;D)</source>
+        <translation>&amp;Delete</translation>
+    </message>
+    <message>
+        <source>지금</source>
+        <translation>Current</translation>
+    </message>
+    <message>
+        <source>대상 패널</source>
+        <translation>Target panel</translation>
+    </message>
+    <message>
+        <source>저장(&amp;S)</source>
+        <translation>&amp;Save</translation>
+    </message>
+    <message>
+        <source>다시 읽기</source>
+        <translation>Reload</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경 있음</source>
+        <translation>Unsaved changes</translation>
+    </message>
+    <message>
+        <source>이전 쪽</source>
+        <translation>Previous page</translation>
+    </message>
+    <message>
+        <source>다음 쪽</source>
+        <translation>Next page</translation>
+    </message>
+    <message>
+        <source>축소</source>
+        <translation>Zoom out</translation>
+    </message>
+    <message>
+        <source>확대</source>
+        <translation>Zoom in</translation>
+    </message>
+    <message>
+        <source>소스</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <source>나란히</source>
+        <translation>Side by side</translation>
+    </message>
+    <message>
+        <source>HyperEditor로 열기(&amp;O)</source>
+        <translation>&amp;Open in HyperEditor</translation>
+    </message>
+    <message>
+        <source>문서 명령 더 보기</source>
+        <translation>More document commands</translation>
+    </message>
+    <message>
+        <source>탭과 고른 위치는 그대로입니다.</source>
+        <translation>Your tab and selection have not changed.</translation>
+    </message>
+    <message>
+        <source>%1 · 탭과 고른 위치는 그대로입니다.</source>
+        <translation>%1 · Your tab and selection have not changed.</translation>
+    </message>
+</context>
+<context>
+    <name>PanelLayout</name>
+    <message>
+        <source>패널</source>
+        <translation>Panel</translation>
+    </message>
+    <message>
+        <source>왼쪽 패널</source>
+        <translation>Left panel</translation>
+    </message>
+    <message>
+        <source>오른쪽 패널</source>
+        <translation>Right panel</translation>
+    </message>
+    <message>
+        <source>위 패널</source>
+        <translation>Top panel</translation>
+    </message>
+    <message>
+        <source>아래 패널</source>
+        <translation>Bottom panel</translation>
+    </message>
+    <message>
+        <source>왼쪽 위 패널</source>
+        <translation>Top left panel</translation>
+    </message>
+    <message>
+        <source>왼쪽 아래 패널</source>
+        <translation>Bottom left panel</translation>
+    </message>
+    <message>
+        <source>오른쪽 위 패널</source>
+        <translation>Top right panel</translation>
+    </message>
+    <message>
+        <source>오른쪽 아래 패널</source>
+        <translation>Bottom right panel</translation>
+    </message>
+    <message>
+        <source>가운데 패널</source>
+        <translation>Center panel</translation>
+    </message>
+    <message>
+        <source>%1 %2</source>
+        <translation>%1 %2</translation>
+    </message>
+</context>
+<context>
+    <name>Workspace</name>
+    <message>
+        <source>파일 관리</source>
+        <translation>File management</translation>
+    </message>
+</context>
+<context>
+    <name>CEnvironmentDetailView</name>
+    <message>
+        <source>%1 변수를 확인할 수 없습니다</source>
+        <translation>Cannot verify the variable %1</translation>
+    </message>
+    <message>
+        <source>고치던 값은 복사하거나 버릴 수 있습니다.</source>
+        <translation>You can copy or discard your draft.</translation>
+    </message>
+    <message>
+        <source>지금 환경 변수</source>
+        <translation>Current environment variable</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경을 되살렸습니다</source>
+        <translation>Unsaved changes restored</translation>
+    </message>
+    <message>
+        <source>%1에 고치던 값입니다. 환경 변수의 값은 아직 %2입니다.</source>
+        <translation>You were editing this value at %1. The environment variable still contains %2.</translation>
+    </message>
+    <message>
+        <source>환경 변수</source>
+        <translation>Environment variables</translation>
+    </message>
+    <message>
+        <source>값 편집</source>
+        <translation>Edit value</translation>
+    </message>
+    <message>
+        <source>원본 따라가기</source>
+        <translation>Follow source</translation>
+    </message>
+    <message>
+        <source>(비어 있음)</source>
+        <translation>(empty)</translation>
+    </message>
+</context>
+<context>
+    <name>CRegistryDetailView</name>
+    <message>
+        <source>저장하지 않은 변경을 되살렸습니다</source>
+        <translation>Unsaved changes restored</translation>
+    </message>
+    <message>
+        <source>(기본값)</source>
+        <translation>(Default)</translation>
+    </message>
+    <message>
+        <source>편집하던 정책을 찾을 수 없습니다</source>
+        <translation>Cannot find the policy you were editing</translation>
+    </message>
+    <message>
+        <source>지금 정책</source>
+        <translation>Current policy</translation>
+    </message>
+    <message>
+        <source>%1에 고치던 값입니다.</source>
+        <translation>You were editing this value at %1.</translation>
+    </message>
+    <message>
+        <source>%1 키가 없습니다</source>
+        <translation>The key %1 is missing</translation>
+    </message>
+    <message>
+        <source>%1 값을 확인할 수 없습니다</source>
+        <translation>Cannot verify the value %1</translation>
+    </message>
+    <message>
+        <source>남아 있는 가장 가까운 상위 키를 골랐습니다. 고치던 값은 %1 = %2입니다.</source>
+        <translation>The closest available parent key is selected. Your draft is %1 = %2.</translation>
+    </message>
+    <message>
+        <source>고치던 값은 %1 = %2입니다.</source>
+        <translation>Your draft is %1 = %2.</translation>
+    </message>
+    <message>
+        <source>지금 레지스트리</source>
+        <translation>Current registry value</translation>
+    </message>
+    <message>
+        <source>%1에 고치던 값입니다. 레지스트리의 값은 아직 %2입니다.</source>
+        <translation>You were editing this value at %1. The registry still contains %2.</translation>
+    </message>
+    <message>
+        <source>값 편집</source>
+        <translation>Edit value</translation>
+    </message>
+    <message>
+        <source>(비어 있음)</source>
+        <translation>(empty)</translation>
+    </message>
+</context>
+<context>
+    <name>CRegistryView</name>
+    <message>
+        <source>남아 있는 가장 가까운 상위 키를 골랐습니다.</source>
+        <translation>The closest available parent key is selected.</translation>
+    </message>
+</context>
+<context>
+    <name>CTerminalPage</name>
+    <message>
+        <source>새 셸 시작</source>
+        <translation>Start a new shell</translation>
+    </message>
+    <message>
+        <source>연결 안 됨</source>
+        <translation>Disconnected</translation>
+    </message>
+    <message>
+        <source>저장한 연결을 찾을 수 없습니다.</source>
+        <translation>Cannot find the saved connection.</translation>
+    </message>
+    <message>
+        <source>%1에 다시 연결하려면 로그인을 확인하세요.</source>
+        <translation>Check your sign-in details to reconnect to %1.</translation>
+    </message>
+    <message>
+        <source>다시 연결(&amp;R)</source>
+        <translation>&amp;Reconnect</translation>
+    </message>
+    <message>
+        <source>연결이 끊겨 셸이 끝났습니다</source>
+        <translation>The shell ended when the connection was lost</translation>
+    </message>
+    <message>
+        <source>실행하던 프로그램도 %1에서 끝났을 수 있습니다. 위의 출력은 복사할 수 있습니다.</source>
+        <translation>Programs running on %1 may also have stopped. You can copy the output above.</translation>
+    </message>
+    <message>
+        <source>서버</source>
+        <translation>the server</translation>
+    </message>
+    <message>
+        <source>셸이 끝났습니다</source>
+        <translation>The shell has ended</translation>
+    </message>
+    <message>
+        <source>종료 코드 %1 · 위의 출력은 복사할 수 있습니다.</source>
+        <translation>Exit code %1 · You can copy the output above.</translation>
+    </message>
+    <message>
+        <source>위의 출력은 복사할 수 있습니다.</source>
+        <translation>You can copy the output above.</translation>
+    </message>
+    <message>
+        <source>%1에서 터미널을 열 수 없습니다</source>
+        <translation>Cannot open a terminal on %1</translation>
+    </message>
+    <message>
+        <source>%1의 설정 › 접속 허용에서 ‘터미널 · 명령 실행’을 켜세요.</source>
+        <translation>On %1, enable Terminal and command execution in Settings › Allow connections.</translation>
+    </message>
+    <message>
+        <source>이 계정은 파일 전송만 할 수 있습니다.</source>
+        <translation>This account only supports file transfers.</translation>
+    </message>
+    <message>
+        <source>%1의 HyperCommander가 관리자 권한으로 실행 중입니다. 보통 권한으로 다시 실행하세요.</source>
+        <translation>HyperCommander is running as administrator on %1. Restart it with standard privileges.</translation>
+    </message>
+    <message>
+        <source>터미널을 시작하지 못했습니다</source>
+        <translation>Could not start the terminal</translation>
+    </message>
+    <message>
+        <source>HyperCommander의 설치 파일이 없거나 손상되었습니다. 다시 설치한 뒤 시도하세요.</source>
+        <translation>HyperCommander installation files are missing or damaged. Reinstall and try again.</translation>
+    </message>
+    <message>
+        <source>%1에서 터미널을 더 열 수 없습니다</source>
+        <translation>Cannot open another terminal on %1</translation>
+    </message>
+    <message>
+        <source>쓰지 않는 터미널 탭을 닫은 뒤 다시 시도하세요.</source>
+        <translation>Close unused terminal tabs and try again.</translation>
+    </message>
+    <message>
+        <source>다시 시도</source>
+        <translation>Try again</translation>
+    </message>
+    <message>
+        <source>클립보드 쓰기</source>
+        <translation>Write to clipboard</translation>
+    </message>
+    <message>
+        <source>%1의 프로그램이 이 PC의 클립보드에 다음 내용을 넣으려고 합니다.</source>
+        <translation>A program on %1 wants to put the following text on this PC’s clipboard.</translation>
+    </message>
+    <message>
+        <source>연결 중</source>
+        <translation>Connecting</translation>
+    </message>
+    <message>
+        <source>셸 끝남</source>
+        <translation>Shell ended</translation>
+    </message>
+    <message>
+        <source>되돌려 볼 줄 %1 / %2</source>
+        <translation>Scrollback lines %1 / %2</translation>
+    </message>
+    <message>
+        <source>%1에 끊김</source>
+        <translation>Disconnected at %1</translation>
+    </message>
+    <message>
+        <source>%1에 끝남</source>
+        <translation>Ended at %1</translation>
+    </message>
+    <message>
+        <source>%1의 보통 권한</source>
+        <translation>Standard privileges on %1</translation>
+    </message>
+    <message>
+        <source>셸 %1</source>
+        <translation>Shell %1</translation>
+    </message>
+    <message>
+        <source>응답 %1 ms</source>
+        <translation>Latency %1 ms</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace</name>
+    <message>
+        <source>서버</source>
+        <translation>the server</translation>
+    </message>
+    <message>
+        <source>응답 필요</source>
+        <translation>Needs attention</translation>
+    </message>
+    <message>
+        <source>연결 끊김</source>
+        <translation>Disconnected</translation>
+    </message>
+    <message>
+        <source>저장 안 함</source>
+        <translation>Unsaved</translation>
+    </message>
+    <message>
+        <source>복사 중</source>
+        <translation>Copying</translation>
+    </message>
+    <message>
+        <source>재생 중</source>
+        <translation>Playing</translation>
+    </message>
+    <message>
+        <source>터미널</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <source>폴더</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>문서</source>
+        <translation>Document</translation>
+    </message>
+    <message>
+        <source>사진</source>
+        <translation>Photos</translation>
+    </message>
+    <message>
+        <source>음악</source>
+        <translation>Music</translation>
+    </message>
+    <message>
+        <source>동영상</source>
+        <translation>Video</translation>
+    </message>
+    <message>
+        <source>연결</source>
+        <translation>Connection</translation>
+    </message>
+    <message>
+        <source>목록</source>
+        <translation>List</translation>
+    </message>
+    <message>
+        <source>번개</source>
+        <translation>Lightning</translation>
+    </message>
+    <message>
+        <source>창</source>
+        <translation>Window</translation>
+    </message>
+    <message>
+        <source>지금</source>
+        <translation>Current</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::TabDropOverlay</name>
+    <message>
+        <source>왼쪽</source>
+        <translation>Left</translation>
+    </message>
+    <message>
+        <source>오른쪽</source>
+        <translation>Right</translation>
+    </message>
+    <message>
+        <source>패널은 여섯 개까지 둘 수 있습니다.</source>
+        <translation>You can have up to six panels.</translation>
+    </message>
+    <message>
+        <source>위</source>
+        <translation>Top</translation>
+    </message>
+    <message>
+        <source>아래</source>
+        <translation>Bottom</translation>
+    </message>
+    <message>
+        <source>패널 안에 놓으세요.</source>
+        <translation>Drop inside a panel.</translation>
+    </message>
+    <message>
+        <source>빠른 보기는 혼자 옮기지 못합니다. F3으로 따로 여세요.</source>
+        <translation>Quick view cannot move separately. Press F3 to open it in its own window.</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 문서는 복사할 수 없습니다. 저장한 뒤 다시 여세요.</source>
+        <translation>Cannot copy an unsaved document. Save it and reopen it.</translation>
+    </message>
+    <message>
+        <source>나눈 뒤 너비가 %1, 높이가 %2 이상이어야 합니다.</source>
+        <translation>After splitting, each panel must be at least %1 wide and %2 high.</translation>
+    </message>
+    <message>
+        <source>‘%1’ %2에 새 패널로 열기</source>
+        <translation>Open in a new panel at the %2 of “%1”</translation>
+    </message>
+    <message>
+        <source>받는 패널의 탭이 64개입니다. 다른 패널에 놓으세요.</source>
+        <translation>The target panel has 64 tabs. Drop in another panel.</translation>
+    </message>
+    <message>
+        <source>‘%1’에 끼우기</source>
+        <translation>Insert into “%1”</translation>
+    </message>
+    <message>
+        <source>‘%1’ 맨 뒤에 추가</source>
+        <translation>Append to “%1”</translation>
+    </message>
+    <message>
+        <source> · 복사</source>
+        <translation> · Copy</translation>
+    </message>
+    <message>
+        <source> · Ctrl을 누르면 복사</source>
+        <translation> · Hold Ctrl to copy</translation>
+    </message>
+    <message>
+        <source>탭을 놓을 곳</source>
+        <translation>Drop tab here</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::DraftNotice</name>
+    <message>
+        <source>HC를 끈 뒤 값이 바뀌었습니다</source>
+        <translation>The value changed while HC was closed</translation>
+    </message>
+    <message>
+        <source>고치던 값은 그대로 두었습니다. 어느 쪽을 쓸지 고를 때까지 저장할 수 없습니다.</source>
+        <translation>Your draft is intact. Choose which value to use before saving.</translation>
+    </message>
+    <message>
+        <source>값</source>
+        <translation>Value</translation>
+    </message>
+    <message>
+        <source>고치기 시작할 때</source>
+        <translation>When editing began</translation>
+    </message>
+    <message>
+        <source>고치던 값</source>
+        <translation>Draft</translation>
+    </message>
+    <message>
+        <source>고치던 값으로 계속(&amp;K)</source>
+        <translation>&amp;Keep editing draft</translation>
+    </message>
+    <message>
+        <source>지금 값으로 바꾸기(&amp;R)</source>
+        <translation>&amp;Replace with current value</translation>
+    </message>
+    <message>
+        <source>값 복사(&amp;C)</source>
+        <translation>&amp;Copy value</translation>
+    </message>
+    <message>
+        <source>버리기(&amp;D)</source>
+        <translation>&amp;Discard</translation>
+    </message>
+    <message>
+        <source>보관 기간 %1일이 지나 고치던 값을 지웠습니다</source>
+        <translation>Draft deleted after the %1-day retention period</translation>
+    </message>
+    <message>
+        <source>%1 · 마지막으로 고치거나 연 때 %2. 탭과 고른 위치는 그대로입니다.</source>
+        <translation>%1 · Last edited or opened at %2. Your tab and selection are unchanged.</translation>
+    </message>
+    <message>
+        <source>이 PC에서 보관한 값을 열 수 없습니다</source>
+        <translation>This PC cannot open the saved drafts</translation>
+    </message>
+    <message>
+        <source>이 PC에서 열 수 없는 값이 %1개 있습니다</source>
+        <translation>This PC cannot open %1 saved drafts</translation>
+    </message>
+    <message>
+        <source>다른 PC나 다른 Windows 계정에서 암호화한 값입니다.</source>
+        <translation>These drafts were encrypted on another PC or under a different Windows account.</translation>
+    </message>
+    <message>
+        <source>지우기(&amp;D)</source>
+        <translation>&amp;Delete</translation>
+    </message>
+    <message>
+        <source>탭과 고른 위치는 그대로입니다.</source>
+        <translation>Your tab and selection have not changed.</translation>
+    </message>
+    <message>
+        <source>%1 · 탭과 고른 위치는 그대로입니다.</source>
+        <translation>%1 · Your tab and selection have not changed.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceCreateDialog</name>
+    <message>
+        <source>터미널</source>
+        <translation>Terminal</translation>
+    </message>
+    <message>
+        <source>폴더</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>문서</source>
+        <translation>Document</translation>
+    </message>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>홈</source>
+        <translation>Home</translation>
+    </message>
+    <message>
+        <source>셸</source>
+        <translation>Shell</translation>
+    </message>
+    <message>
+        <source>파일 관리</source>
+        <translation>File management</translation>
+    </message>
+    <message>
+        <source>폴더 두 곳을 나란히</source>
+        <translation>Two folders side by side</translation>
+    </message>
+    <message>
+        <source>Git 클라이언트</source>
+        <translation>Git client</translation>
+    </message>
+    <message>
+        <source>저장소의 이력과 변경을 넓게</source>
+        <translation>More room for history and changes</translation>
+    </message>
+    <message>
+        <source>터미널 · SSH</source>
+        <translation>Terminal · SSH</translation>
+    </message>
+    <message>
+        <source>셸 둘과 그 서버의 파일</source>
+        <translation>Two shells and files on the server</translation>
+    </message>
+    <message>
+        <source>파일</source>
+        <translation>Files</translation>
+    </message>
+    <message>
+        <source>문서 편집</source>
+        <translation>Document editing</translation>
+    </message>
+    <message>
+        <source>폴더 옆에서 바로 편집</source>
+        <translation>Edit next to the folder</translation>
+    </message>
+    <message>
+        <source>편집기</source>
+        <translation>Editor</translation>
+    </message>
+    <message>
+        <source>빈 워크스페이스</source>
+        <translation>Blank workspace</translation>
+    </message>
+    <message>
+        <source>패널 하나, 홈 폴더 하나</source>
+        <translation>One panel with your home folder</translation>
+    </message>
+    <message>
+        <source>패널 %1 · 탭 %2</source>
+        <translation>%1 panels · %2 tabs</translation>
+    </message>
+    <message>
+        <source>지금 것 복제</source>
+        <translation>Duplicate current</translation>
+    </message>
+    <message>
+        <source>%1의 배치와 폴더 탭</source>
+        <translation>Layout and folder tabs from %1</translation>
+    </message>
+    <message>
+        <source>최근 저장소</source>
+        <translation>Recent repositories</translation>
+    </message>
+    <message>
+        <source>폴더 고르기</source>
+        <translation>Choose folder</translation>
+    </message>
+    <message>
+        <source>이 PC</source>
+        <translation>This PC</translation>
+    </message>
+    <message>
+        <source>저장소 폴더의 파일 목록(&amp;F)</source>
+        <translation>&amp;Files in the repository folder</translation>
+    </message>
+    <message>
+        <source>이름(&amp;N)</source>
+        <translation>&amp;Name</translation>
+    </message>
+    <message>
+        <source>연결(&amp;R)</source>
+        <translation>Se&amp;rver</translation>
+    </message>
+    <message>
+        <source>함께 열기</source>
+        <translation>Also open</translation>
+    </message>
+    <message>
+        <source>다음 빈 번호</source>
+        <translation>Next free number</translation>
+    </message>
+    <message>
+        <source>앞의 아홉 개만 번호를 씁니다</source>
+        <translation>Only the first nine are numbered</translation>
+    </message>
+    <message>
+        <source>단축키</source>
+        <translation>Shortcut</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스</source>
+        <translation>New workspace</translation>
+    </message>
+    <message>
+        <source>배치와 처음 열 탭을 고릅니다. 나중에 언제든 바꿀 수 있습니다.</source>
+        <translation>Choose a layout and initial tabs. You can change them later.</translation>
+    </message>
+    <message>
+        <source>만들고 열기(&amp;O)</source>
+        <translation>Create and &amp;open</translation>
+    </message>
+    <message>
+        <source>저장소(&amp;R)</source>
+        <translation>&amp;Repository</translation>
+    </message>
+    <message>
+        <source>폴더(&amp;R)</source>
+        <translation>Folde&amp;r</translation>
+    </message>
+    <message>
+        <source>저장소</source>
+        <translation>Repository</translation>
+    </message>
+    <message>
+        <source>최근 폴더</source>
+        <translation>Recent folders</translation>
+    </message>
+    <message>
+        <source>저장소 폴더 고르기</source>
+        <translation>Choose repository folder</translation>
+    </message>
+    <message>
+        <source>저장한 연결이 없습니다</source>
+        <translation>No saved connections</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceSwitcher</name>
+    <message>
+        <source>폴더</source>
+        <translation>Folder</translation>
+    </message>
+    <message>
+        <source>패널</source>
+        <translation>Panel</translation>
+    </message>
+    <message>
+        <source>고르기</source>
+        <translation>Choose</translation>
+    </message>
+    <message>
+        <source>번호 %1</source>
+        <translation>Number %1</translation>
+    </message>
+    <message>
+        <source>이름과 아이콘 바꾸기(&amp;R)…</source>
+        <translation>&amp;Rename and change icon…</translation>
+    </message>
+    <message>
+        <source>워크스페이스 관리(&amp;S)…</source>
+        <translation>Manage work&amp;spaces…</translation>
+    </message>
+    <message>
+        <source>패널 %1 · 탭 %2</source>
+        <translation>%1 panels · %2 tabs</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스</source>
+        <translation>New workspace</translation>
+    </message>
+    <message>
+        <source>복제(&amp;D)</source>
+        <translation>&amp;Duplicate</translation>
+    </message>
+    <message>
+        <source>마지막 하나는 삭제할 수 없습니다.</source>
+        <translation>You cannot delete the last workspace.</translation>
+    </message>
+    <message>
+        <source>워크스페이스 전환</source>
+        <translation>Switch workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스 · 탭 · 폴더 찾기</source>
+        <translation>Find workspaces, tabs and folders</translation>
+    </message>
+    <message>
+        <source>찾은 것</source>
+        <translation>Results</translation>
+    </message>
+    <message>
+        <source>찾은 것이 없습니다.</source>
+        <translation>No results.</translation>
+    </message>
+    <message>
+        <source>워크스페이스 %1</source>
+        <translation>Workspaces %1</translation>
+    </message>
+    <message>
+        <source>열린 탭 %1</source>
+        <translation>Open tabs %1</translation>
+    </message>
+    <message>
+        <source>최근 폴더 %1</source>
+        <translation>Recent folders %1</translation>
+    </message>
+    <message>
+        <source>다음</source>
+        <translation>Next</translation>
+    </message>
+    <message>
+        <source>전환</source>
+        <translation>Switch</translation>
+    </message>
+    <message>
+        <source>닫기</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <source>이 화면 없이 바로 전환</source>
+        <translation>Switch directly without this screen</translation>
+    </message>
+    <message>
+        <source>%1 · 지금 쓰는 워크스페이스입니다.</source>
+        <translation>%1 · Current workspace.</translation>
+    </message>
+    <message>
+        <source>표시</source>
+        <translation>Show</translation>
+    </message>
+    <message>
+        <source>‘%1’ 패널</source>
+        <translation>Panel “%1”</translation>
+    </message>
+    <message>
+        <source>%1에 열린 탭입니다.</source>
+        <translation>Open tab in %1.</translation>
+    </message>
+    <message>
+        <source>%1의 %2에 열린 탭입니다.</source>
+        <translation>Open tab in %2 of %1.</translation>
+    </message>
+    <message>
+        <source>위치</source>
+        <translation>Location</translation>
+    </message>
+    <message>
+        <source>선택</source>
+        <translation>Select</translation>
+    </message>
+    <message>
+        <source>지금 패널에 엽니다.</source>
+        <translation>Opens in the current panel.</translation>
+    </message>
+    <message>
+        <source>그 워크스페이스로 전환</source>
+        <translation>Switch to that workspace</translation>
+    </message>
+    <message>
+        <source>그 워크스페이스로 가서 탭 열기</source>
+        <translation>Switch to that workspace and open the tab</translation>
+    </message>
+    <message>
+        <source>지금 패널에 열기</source>
+        <translation>Open in current panel</translation>
+    </message>
+    <message>
+        <source>최근 폴더는 지금 패널에 엽니다</source>
+        <translation>Recent folders open in the current panel</translation>
+    </message>
+    <message>
+        <source>전환(&amp;O)</source>
+        <translation>Switch (&amp;O)</translation>
+    </message>
+    <message>
+        <source>삭제(&amp;X)</source>
+        <translation>Delete (&amp;X)</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::Card</name>
+    <message>
+        <source>지금</source>
+        <translation>Current</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CCopyTarget</name>
+    <message>
+        <source>대상 패널(&amp;P)</source>
+        <translation>Target &amp;panel</translation>
+    </message>
+    <message>
+        <source>대상 패널</source>
+        <translation>Target panel</translation>
+    </message>
+    <message>
+        <source>다른 워크스페이스의 패널(&amp;W)…</source>
+        <translation>Panel in another &amp;workspace…</translation>
+    </message>
+    <message>
+        <source>폴더 고르기(&amp;B)…</source>
+        <translation>&amp;Browse for folder…</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CTabSendDialog</name>
+    <message>
+        <source>대상 패널</source>
+        <translation>Target panel</translation>
+    </message>
+    <message>
+        <source>대상</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>패널</source>
+        <translation>Panel</translation>
+    </message>
+    <message>
+        <source>지금 자리</source>
+        <translation>Current location</translation>
+    </message>
+    <message>
+        <source>폴더 고르기…</source>
+        <translation>Choose folder…</translation>
+    </message>
+    <message>
+        <source>탭 64개 · 가득 참</source>
+        <translation>64 tabs · Full</translation>
+    </message>
+    <message>
+        <source> 외 %1</source>
+        <translation> and %1 more</translation>
+    </message>
+    <message>
+        <source>탭을 보낼 곳</source>
+        <translation>Send tab to</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스로</source>
+        <translation>To a new workspace</translation>
+    </message>
+    <message>
+        <source>워크스페이스</source>
+        <translation>Workspace</translation>
+    </message>
+    <message>
+        <source>고르기</source>
+        <translation>Choose</translation>
+    </message>
+    <message>
+        <source>보내기</source>
+        <translation>Send</translation>
+    </message>
+    <message>
+        <source>보내고 따라가기</source>
+        <translation>Send and follow</translation>
+    </message>
+    <message>
+        <source>복사본 보내기</source>
+        <translation>Send a copy</translation>
+    </message>
+    <message>
+        <source>취소</source>
+        <translation>Cancel</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::FolderPopup</name>
+    <message>
+        <source>대상 패널</source>
+        <translation>Target panel</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CIconButton</name>
+    <message>
+        <source>아이콘 고르기</source>
+        <translation>Choose icon</translation>
+    </message>
+    <message>
+        <source>아이콘 고르기: %1</source>
+        <translation>Choose icon: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CInputStateLabel</name>
+    <message>
+        <source>한글</source>
+        <translation>Korean</translation>
+    </message>
+    <message>
+        <source>영문</source>
+        <translation>English</translation>
+    </message>
+    <message>
+        <source>입력 상태: %1</source>
+        <translation>Input mode: %1</translation>
+    </message>
+    <message>
+        <source>입력 상태: %1
+한/영 키로 바꿉니다.</source>
+        <translation>Input mode: %1
+Press the Hangul/English key to switch.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CPanelCloseDialog</name>
+    <message>
+        <source>탭을 ‘%1’ 패널로 옮기기(&amp;M)</source>
+        <translation>&amp;Move tabs to the “%1” panel</translation>
+    </message>
+    <message>
+        <source>탭도 모두 닫기(&amp;A)</source>
+        <translation>Close &amp;all tabs too</translation>
+    </message>
+    <message>
+        <source>‘%1’ 패널을 닫을까요?</source>
+        <translation>Close the “%1” panel?</translation>
+    </message>
+    <message>
+        <source>%1 · 탭 %2개</source>
+        <translation>%1 · %2 tabs</translation>
+    </message>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>패널 닫기(&amp;O)</source>
+        <translation>Cl&amp;ose panel</translation>
+    </message>
+    <message>
+        <source>탭도 모두 닫으면 실행 중인 셸 %1개가 끝납니다.</source>
+        <translation>Closing all tabs will also stop %1 running shells.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CQuitDialog</name>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>보기(&amp;%1)</source>
+        <translation>View (&amp;%1)</translation>
+    </message>
+    <message>
+        <source>보기</source>
+        <translation>View</translation>
+    </message>
+    <message>
+        <source>%1 보기</source>
+        <translation>View %1</translation>
+    </message>
+    <message>
+        <source>실행 중인 일은 중단됩니다.</source>
+        <translation>Running tasks will stop.</translation>
+    </message>
+    <message>
+        <source>셸과 복사는 중단됩니다.</source>
+        <translation>Shells and copy operations will stop.</translation>
+    </message>
+    <message>
+        <source>복사는 중단됩니다.</source>
+        <translation>Copy operations will stop.</translation>
+    </message>
+    <message>
+        <source>셸은 중단됩니다.</source>
+        <translation>Shells will stop.</translation>
+    </message>
+    <message>
+        <source>배치와 탭, 저장하지 않은 내용은 다음에 그대로 열립니다. %1</source>
+        <translation>Your layout, tabs and unsaved changes will reopen next time. %1</translation>
+    </message>
+    <message>
+        <source>끝나지 않은 일이 있습니다</source>
+        <translation>Some tasks are still running</translation>
+    </message>
+    <message>
+        <source>워크스페이스 %1곳</source>
+        <translation>%1 workspaces</translation>
+    </message>
+    <message>
+        <source>중단하고 끝내기(&amp;O)</source>
+        <translation>St&amp;op and quit</translation>
+    </message>
+    <message>
+        <source>배치와 탭은 다음에 그대로 열립니다. 보관할 수 없는 내용은 사라지므로 남기려면 ‘보기’로 가서 저장하세요. %1</source>
+        <translation>Your layout and tabs will reopen next time. To avoid losing changes that cannot be kept, select “View” and save them. %1</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용이 있습니다</source>
+        <translation>You have unsaved changes</translation>
+    </message>
+    <message>
+        <source>저장하지 않고 끝내기(&amp;O)</source>
+        <translation>Quit with&amp;out saving</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceDeleteDialog</name>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>패널 %1 · 탭 %2</source>
+        <translation>%1 panels · %2 tabs</translation>
+    </message>
+    <message>
+        <source>폴더 탭은 ‘닫은 탭 다시 열기’로 되살릴 수 있습니다. 파일은 지우지 않습니다.</source>
+        <translation>Use Reopen closed tab to restore folder tabs. Your files will stay on disk.</translation>
+    </message>
+    <message>
+        <source>%1 삭제할까요?</source>
+        <translation>Delete %1?</translation>
+    </message>
+    <message>
+        <source>삭제(&amp;D)</source>
+        <translation>&amp;Delete</translation>
+    </message>
+    <message>
+        <source>중단하고 삭제(&amp;D)</source>
+        <translation>Stop and &amp;delete</translation>
+    </message>
+    <message>
+        <source>복사를 중단하고 삭제(&amp;D)</source>
+        <translation>Stop copying and &amp;delete</translation>
+    </message>
+    <message>
+        <source>셸을 끝내고 삭제(&amp;D)</source>
+        <translation>End shells and &amp;delete</translation>
+    </message>
+    <message>
+        <source>저장하지 않고 삭제(&amp;D)</source>
+        <translation>&amp;Delete without saving</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceRenameDialog</name>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>패널 %1 · 탭 %2</source>
+        <translation>%1 panels · %2 tabs</translation>
+    </message>
+    <message>
+        <source>이름(&amp;N)</source>
+        <translation>&amp;Name</translation>
+    </message>
+    <message>
+        <source>이름과 아이콘 바꾸기</source>
+        <translation>Change name and icon</translation>
+    </message>
+    <message>
+        <source>바꾸기(&amp;O)</source>
+        <translation>&amp;OK</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CPanelHead</name>
+    <message>
+        <source>패널 이름</source>
+        <translation>Panel name</translation>
+    </message>
+    <message>
+        <source>패널 메뉴</source>
+        <translation>Panel menu</translation>
+    </message>
+    <message>
+        <source>대상 고정</source>
+        <translation>Pin target</translation>
+    </message>
+    <message>
+        <source>대상</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>패널</source>
+        <translation>Panel</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::PanelLine</name>
+    <message>
+        <source>패널 이름</source>
+        <translation>Panel name</translation>
+    </message>
+    <message>
+        <source>탭 %1</source>
+        <translation>%1 tabs</translation>
+    </message>
+</context>
+<context>
+    <name>QStyledItemDelegate</name>
+    <message>
+        <source>패널 이름</source>
+        <translation>Panel name</translation>
+    </message>
+    <message>
+        <source>탭 %1</source>
+        <translation>%1 tabs</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CPanelMenu</name>
+    <message>
+        <source>패널 메뉴</source>
+        <translation>Panel menu</translation>
+    </message>
+    <message>
+        <source>패널이 하나뿐입니다.</source>
+        <translation>There is only one panel.</translation>
+    </message>
+    <message>
+        <source>패널은 여섯 개까지 둘 수 있습니다.</source>
+        <translation>You can have up to six panels.</translation>
+    </message>
+    <message>
+        <source>패널 이름 바꾸기(&amp;N)</source>
+        <translation>Re&amp;name panel</translation>
+    </message>
+    <message>
+        <source>대상 고정 해제(&amp;T)</source>
+        <translation>Unpin &amp;target</translation>
+    </message>
+    <message>
+        <source>대상으로 고정(&amp;T)</source>
+        <translation>Pin as &amp;target</translation>
+    </message>
+    <message>
+        <source>오른쪽에 패널 추가(&amp;R)</source>
+        <translation>Add panel to the &amp;right</translation>
+    </message>
+    <message>
+        <source>아래에 패널 추가(&amp;D)</source>
+        <translation>Add panel &amp;down</translation>
+    </message>
+    <message>
+        <source>배치 바꾸기(&amp;L)</source>
+        <translation>Change &amp;layout</translation>
+    </message>
+    <message>
+        <source>미리 만든 배치</source>
+        <translation>Preset layouts</translation>
+    </message>
+    <message>
+        <source>Git · 문서</source>
+        <translation>Git · Documents</translation>
+    </message>
+    <message>
+        <source>파일 관리 · 처음 배치</source>
+        <translation>File management · Default layout</translation>
+    </message>
+    <message>
+        <source>폴더와 편집기</source>
+        <translation>Folder and editor</translation>
+    </message>
+    <message>
+        <source>목록과 터미널</source>
+        <translation>List and terminal</translation>
+    </message>
+    <message>
+        <source>원본과 대상 둘</source>
+        <translation>Source and two targets</translation>
+    </message>
+    <message>
+        <source>폴더 네 곳</source>
+        <translation>Four folders</translation>
+    </message>
+    <message>
+        <source>모든 패널 보기(&amp;S)</source>
+        <translation>&amp;Show all panels</translation>
+    </message>
+    <message>
+        <source>이 패널만 보기(&amp;S)</source>
+        <translation>&amp;Show only this panel</translation>
+    </message>
+    <message>
+        <source>대상과 자리 바꾸기(&amp;W)</source>
+        <translation>S&amp;wap with target</translation>
+    </message>
+    <message>
+        <source>크기 같게 맞추기(&amp;E)</source>
+        <translation>&amp;Equalize sizes</translation>
+    </message>
+    <message>
+        <source>이 패널을 새 워크스페이스로(&amp;O)</source>
+        <translation>Move panel t&amp;o new workspace</translation>
+    </message>
+    <message>
+        <source>패널 닫기(&amp;C)…</source>
+        <translation>&amp;Close panel…</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CTabSendMenu</name>
+    <message>
+        <source>대상</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>탭 64개 · 가득 참</source>
+        <translation>64 tabs · Full</translation>
+    </message>
+    <message>
+        <source>다른 곳으로 보내기(&amp;W)</source>
+        <translation>Send else&amp;where</translation>
+    </message>
+    <message>
+        <source>다른 곳으로 보내기</source>
+        <translation>Send elsewhere</translation>
+    </message>
+    <message>
+        <source>보낸 뒤 따라가기(&amp;F)</source>
+        <translation>&amp;Follow after sending</translation>
+    </message>
+    <message>
+        <source>이 워크스페이스 · %1</source>
+        <translation>This workspace · %1</translation>
+    </message>
+    <message>
+        <source>오른쪽에 새 패널(&amp;R)</source>
+        <translation>New panel on the &amp;right</translation>
+    </message>
+    <message>
+        <source>아래에 새 패널(&amp;D)</source>
+        <translation>New panel &amp;down</translation>
+    </message>
+    <message>
+        <source>다른 워크스페이스</source>
+        <translation>Other workspaces</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스로(&amp;N)…</source>
+        <translation>To a &amp;new workspace…</translation>
+    </message>
+    <message>
+        <source>키보드로 골라 보내기(&amp;K)…</source>
+        <translation>Choose by &amp;keyboard…</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::FolderButton</name>
+    <message>
+        <source>대상</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>폴더 고르기…</source>
+        <translation>Choose folder…</translation>
+    </message>
+    <message>
+        <source> · 대상</source>
+        <translation> · Target</translation>
+    </message>
+</context>
+<context>
+    <name>QPushButton</name>
+    <message>
+        <source>대상</source>
+        <translation>Target</translation>
+    </message>
+    <message>
+        <source>폴더 고르기…</source>
+        <translation>Choose folder…</translation>
+    </message>
+    <message>
+        <source> · 대상</source>
+        <translation> · Target</translation>
+    </message>
+    <message>
+        <source>배치: %1</source>
+        <translation>Layout: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceSettingsPage</name>
+    <message>
+        <source>패널은 여섯 개까지 둘 수 있습니다.</source>
+        <translation>You can have up to six panels.</translation>
+    </message>
+    <message>
+        <source>이름(&amp;N)</source>
+        <translation>&amp;Name</translation>
+    </message>
+    <message>
+        <source>하는 일마다 패널 배치와 탭을 따로 두고 Ctrl+Shift+`로 바꿔 씁니다.</source>
+        <translation>Keep separate panels and tabs for each task. Press Ctrl+Shift+` to switch.</translation>
+    </message>
+    <message>
+        <source>목록 %1개</source>
+        <translation>%1 items</translation>
+    </message>
+    <message>
+        <source>워크스페이스 목록</source>
+        <translation>Workspaces</translation>
+    </message>
+    <message>
+        <source>추가(&amp;A)…</source>
+        <translation>&amp;Add…</translation>
+    </message>
+    <message>
+        <source>복제(&amp;D)</source>
+        <translation>&amp;Duplicate</translation>
+    </message>
+    <message>
+        <source>삭제(&amp;R)…</source>
+        <translation>&amp;Remove…</translation>
+    </message>
+    <message>
+        <source>끌어서 순서를 바꾸면 번호도 바뀝니다. 앞의 아홉 개만 Ctrl+Shift+번호를 씁니다.</source>
+        <translation>Drag to reorder and renumber. Ctrl+Shift+number works for the first nine.</translation>
+    </message>
+    <message>
+        <source>오른쪽에 추가</source>
+        <translation>Add to right</translation>
+    </message>
+    <message>
+        <source>아래에 추가</source>
+        <translation>Add below</translation>
+    </message>
+    <message>
+        <source>배치(&amp;L)</source>
+        <translation>&amp;Layout</translation>
+    </message>
+    <message>
+        <source>패널 목록</source>
+        <translation>Panels</translation>
+    </message>
+    <message>
+        <source>이름 바꾸기(&amp;E)</source>
+        <translation>R&amp;ename</translation>
+    </message>
+    <message>
+        <source>패널 닫기(&amp;X)…</source>
+        <translation>Close panel (&amp;X)…</translation>
+    </message>
+    <message>
+        <source>언제나 복사 · 이동의 대상으로(&amp;T)</source>
+        <translation>Always use as the &amp;target for copies and moves</translation>
+    </message>
+    <message>
+        <source>마지막 탭 그대로</source>
+        <translation>Last open tabs</translation>
+    </message>
+    <message>
+        <source>정한 탭만</source>
+        <translation>Only selected tabs</translation>
+    </message>
+    <message>
+        <source>켤 때 열기(&amp;S)</source>
+        <translation>Open on &amp;startup</translation>
+    </message>
+    <message>
+        <source>‘정한 탭만’은 켤 때마다 처음 모습으로</source>
+        <translation>Reset selected tabs to their original state at startup</translation>
+    </message>
+    <message>
+        <source>공통</source>
+        <translation>General</translation>
+    </message>
+    <message>
+        <source>단추 하나</source>
+        <translation>One button</translation>
+    </message>
+    <message>
+        <source>모두 펼치기</source>
+        <translation>Show all</translation>
+    </message>
+    <message>
+        <source>마지막에 쓰던 것</source>
+        <translation>Last used</translation>
+    </message>
+    <message>
+        <source>메뉴 줄 표시</source>
+        <translation>Menu bar</translation>
+    </message>
+    <message>
+        <source>프로그램을 켤 때</source>
+        <translation>At startup</translation>
+    </message>
+    <message>
+        <source>셋 이상이면 닫기</source>
+        <translation>Close if there are three or more</translation>
+    </message>
+    <message>
+        <source>새 탭 열기</source>
+        <translation>Open a new tab</translation>
+    </message>
+    <message>
+        <source>전환 화면에 그림 표시</source>
+        <translation>Show previews in the switcher</translation>
+    </message>
+    <message>
+        <source>마지막 탭이 나간 패널</source>
+        <translation>When the last tab leaves a panel</translation>
+    </message>
+    <message>
+        <source>10분 뒤</source>
+        <translation>After 10 minutes</translation>
+    </message>
+    <message>
+        <source>30분 뒤</source>
+        <translation>After 30 minutes</translation>
+    </message>
+    <message>
+        <source>1시간 뒤</source>
+        <translation>After 1 hour</translation>
+    </message>
+    <message>
+        <source>2시간 뒤</source>
+        <translation>After 2 hours</translation>
+    </message>
+    <message>
+        <source>쉬게 하지 않음</source>
+        <translation>Never</translation>
+    </message>
+    <message>
+        <source>쓰지 않는 워크스페이스 쉬게 하기</source>
+        <translation>Suspend inactive workspaces</translation>
+    </message>
+    <message>
+        <source>폴더 목록의 메모리와 변경 감시를 풀고, 다시 열 때 새로 읽습니다. 터미널과 파일 작업, 소리는 계속합니다.</source>
+        <translation>Release folder lists and stop monitoring changes until you return. Terminals, file operations and audio keep running.</translation>
+    </message>
+    <message>
+        <source>보관하지 않음</source>
+        <translation>Do not keep</translation>
+    </message>
+    <message>
+        <source>7일</source>
+        <translation>7 days</translation>
+    </message>
+    <message>
+        <source>30일</source>
+        <translation>30 days</translation>
+    </message>
+    <message>
+        <source>90일</source>
+        <translation>90 days</translation>
+    </message>
+    <message>
+        <source>계속 보관</source>
+        <translation>Keep indefinitely</translation>
+    </message>
+    <message>
+        <source>모두 지우기(&amp;V)…</source>
+        <translation>Remo&amp;ve all…</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 값 보관</source>
+        <translation>Keep unsaved changes</translation>
+    </message>
+    <message>
+        <source>작업 공간</source>
+        <translation>Workspace</translation>
+    </message>
+    <message>
+        <source>가상 데스크톱</source>
+        <translation>Virtual desktop</translation>
+    </message>
+    <message>
+        <source>패널 나누기</source>
+        <translation>Split panel</translation>
+    </message>
+    <message>
+        <source>패널 추가</source>
+        <translation>Add panel</translation>
+    </message>
+    <message>
+        <source>워크스페이스 단추</source>
+        <translation>Workspace button</translation>
+    </message>
+    <message>
+        <source>메모리 절약</source>
+        <translation>Save memory</translation>
+    </message>
+    <message>
+        <source>잠자기</source>
+        <translation>Sleep</translation>
+    </message>
+    <message>
+        <source>초안</source>
+        <translation>Drafts</translation>
+    </message>
+    <message>
+        <source>편집 중이던 값</source>
+        <translation>Values being edited</translation>
+    </message>
+    <message>
+        <source>다른 버전의 워크스페이스 설정을 보존합니다.</source>
+        <translation>Workspace settings from a different version will be preserved.</translation>
+    </message>
+    <message>
+        <source>HC를 끌 때 고치던 레지스트리 · 환경 변수 · 태그 값을 이 Windows 계정으로 암호화해 두었다가 다시 엽니다. 마지막으로 고치거나 연 때부터 셉니다.</source>
+        <translation>When HC closes, it encrypts registry, environment variable and tag drafts for this Windows account and restores them next time. Retention starts when you last edit or open a draft.</translation>
+    </message>
+    <message>
+        <source>지금 %1개.</source>
+        <translation>%1 saved.</translation>
+    </message>
+    <message>
+        <source>마지막 하나는 삭제할 수 없습니다.</source>
+        <translation>You cannot delete the last workspace.</translation>
+    </message>
+    <message>
+        <source>직접 나눔</source>
+        <translation>Custom split</translation>
+    </message>
+    <message>
+        <source>%1, 탭 %2</source>
+        <translation>%1, %2 tabs</translation>
+    </message>
+    <message>
+        <source>마지막 하나는 닫을 수 없습니다.</source>
+        <translation>You cannot close the last panel.</translation>
+    </message>
+    <message>
+        <source>%1: 언제나 복사 · 이동의 대상으로</source>
+        <translation>%1: Always use as the target for copies and moves</translation>
+    </message>
+    <message>
+        <source>한 패널에 탭이 %1개가 되어 바꾸지 않았습니다. %2개까지 열 수 있으니 탭을 먼저 닫아 주세요.</source>
+        <translation>The change was not applied because one panel would have %1 tabs. Close some tabs first. The limit is %2.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CSplitNotice</name>
+    <message>
+        <source>이 패널은 좌우로 나눌 수 없습니다</source>
+        <translation>Cannot split this panel side by side</translation>
+    </message>
+    <message>
+        <source>이 패널은 위아래로 나눌 수 없습니다</source>
+        <translation>Cannot split this panel vertically</translation>
+    </message>
+    <message>
+        <source>이 패널은 오른쪽으로 나눌 수 없습니다</source>
+        <translation>Cannot split this panel to the right</translation>
+    </message>
+    <message>
+        <source>이 패널은 아래로 나눌 수 없습니다</source>
+        <translation>Cannot split this panel downward</translation>
+    </message>
+    <message>
+        <source> 아래로 나누거나 창을 넓히세요.</source>
+        <translation> Split downward or widen the window.</translation>
+    </message>
+    <message>
+        <source> 오른쪽으로 나누거나 창을 키우세요.</source>
+        <translation> Split to the right or enlarge the window.</translation>
+    </message>
+    <message>
+        <source>아래로 나누기(&amp;D)</source>
+        <translation>Split &amp;down</translation>
+    </message>
+    <message>
+        <source>오른쪽에 나누기(&amp;R)</source>
+        <translation>Split &amp;right</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CUndoLine</name>
+    <message>
+        <source>되돌리기</source>
+        <translation>Undo</translation>
+    </message>
+    <message>
+        <source>되돌리기: %1</source>
+        <translation>Undo: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::CWorkspaceButton</name>
+    <message>
+        <source>워크스페이스: %1</source>
+        <translation>Workspace: %1</translation>
+    </message>
+    <message>
+        <source>번호 %1</source>
+        <translation>Number %1</translation>
+    </message>
+    <message>
+        <source>탭을 놓을 워크스페이스</source>
+        <translation>Drop tab in workspace</translation>
+    </message>
+    <message>
+        <source>%1에서 응답 필요</source>
+        <translation>%1 needs attention</translation>
+    </message>
+    <message>
+        <source>바로 전 워크스페이스(&amp;B)</source>
+        <translation>&amp;Back to previous workspace</translation>
+    </message>
+    <message>
+        <source>모두 보기(&amp;A)</source>
+        <translation>Show &amp;all</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스(&amp;N)…</source>
+        <translation>&amp;New workspace…</translation>
+    </message>
+    <message>
+        <source>이름과 아이콘 바꾸기(&amp;R)…</source>
+        <translation>&amp;Rename and change icon…</translation>
+    </message>
+    <message>
+        <source>워크스페이스 관리(&amp;S)…</source>
+        <translation>Manage work&amp;spaces…</translation>
+    </message>
+    <message>
+        <source>모두 %1개</source>
+        <translation>Total: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::LayoutButton</name>
+    <message>
+        <source>배치: %1</source>
+        <translation>Layout: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::workspace::WorkspacePicture</name>
+    <message>
+        <source>하나</source>
+        <translation>Single</translation>
+    </message>
+    <message>
+        <source>좌우 둘</source>
+        <translation>Side by side</translation>
+    </message>
+    <message>
+        <source>좁게와 넓게</source>
+        <translation>Narrow and wide</translation>
+    </message>
+    <message>
+        <source>위아래 둘</source>
+        <translation>Stacked</translation>
+    </message>
+    <message>
+        <source>하나와 둘</source>
+        <translation>One and two</translation>
+    </message>
+    <message>
+        <source>넷</source>
+        <translation>Four</translation>
+    </message>
+</context>
+<context>
+    <name>CDocumentPage</name>
+    <message>
+        <source>저장하지 않은 문서입니다. 저장한 뒤 다시 여세요.</source>
+        <translation>This document has unsaved changes. Save it and reopen it.</translation>
+    </message>
+    <message>
+        <source>같은 문서는 두 탭에 열 수 없습니다. 탭을 옮기세요.</source>
+        <translation>You cannot open the same document in two tabs. Move the tab instead.</translation>
+    </message>
+</context>
+<context>
+    <name>CDocumentShutdown</name>
+    <message>
+        <source>닫는 문서의 변경 여부를 확인하고 있습니다. 잠시 후 다시 끝내세요.</source>
+        <translation>Checking for changes in the documents being closed. Try quitting again in a moment.</translation>
+    </message>
+    <message>
+        <source>문서 보관</source>
+        <translation>Document recovery</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서를 보관하고 있습니다. 더 기다리시겠습니까?
+지금 끝내면 마지막에 고친 내용이 빠질 수 있습니다.</source>
+        <translation>Creating a recovery copy of “%1”. Would you like to wait longer?
+If you quit now, you may lose your latest changes.</translation>
+    </message>
+    <message>
+        <source>더 기다리기(&amp;W)</source>
+        <translation>&amp;Wait longer</translation>
+    </message>
+    <message>
+        <source>지금 끝내기(&amp;Q)</source>
+        <translation>&amp;Quit now</translation>
+    </message>
+    <message>
+        <source>문서 보관 실패</source>
+        <translation>Could not create recovery copies</translation>
+    </message>
+    <message>
+        <source>다음 문서를 보관하지 못했습니다. 저장하지 않은 내용을 버리고 끝내시겠습니까?
+
+%1</source>
+        <translation>Could not create recovery copies of the following documents. Discard unsaved changes and quit?
+
+%1</translation>
+    </message>
+</context>
+<context>
+    <name>CPanelCommands</name>
+    <message>
+        <source>받는 워크스페이스를 먼저 여세요.</source>
+        <translation>Open the target workspace first.</translation>
+    </message>
+    <message>
+        <source>새 워크스페이스를 만들 수 없습니다.</source>
+        <translation>Cannot create a workspace.</translation>
+    </message>
+    <message>
+        <source>목록 패널을 먼저 고르세요.</source>
+        <translation>Select a file list panel first.</translation>
+    </message>
+    <message>
+        <source>그쪽에 패널이 없습니다.</source>
+        <translation>There is no panel in that direction.</translation>
+    </message>
+    <message>
+        <source>탭을 옮길 수 없습니다.</source>
+        <translation>Cannot move the tab.</translation>
+    </message>
+    <message>
+        <source>패널 이름을 편집할 수 없습니다.</source>
+        <translation>Cannot edit the panel name.</translation>
+    </message>
+    <message>
+        <source>배치를 선택하세요.</source>
+        <translation>Select a layout.</translation>
+    </message>
+    <message>
+        <source>창을 %1 × %2 이상으로 키우세요.</source>
+        <translation>Resize the window to at least %1 × %2.</translation>
+    </message>
+    <message>
+        <source>탭을 모두 옮길 수 없어 배치를 바꾸지 못했습니다.</source>
+        <translation>Could not change the layout because some tabs could not be moved.</translation>
+    </message>
+    <message>
+        <source>모든 패널을 보이게 한 뒤 자리를 바꾸세요.</source>
+        <translation>Show all panels before swapping them.</translation>
+    </message>
+    <message>
+        <source>받을 패널이 없습니다.</source>
+        <translation>No target panel is available.</translation>
+    </message>
+    <message>
+        <source>이 패널의 탭을 한꺼번에 옮길 수 없습니다.</source>
+        <translation>Cannot move all tabs in this panel at once.</translation>
+    </message>
+    <message>
+        <source>패널의 내용이 바뀌었습니다. 다시 확인하세요.</source>
+        <translation>The contents of the panel have changed. Review them again.</translation>
+    </message>
+    <message>
+        <source>받을 패널이 닫혔습니다.</source>
+        <translation>The target panel was closed.</translation>
+    </message>
+    <message>
+        <source>이 워크스페이스</source>
+        <translation>This workspace</translation>
+    </message>
+    <message>
+        <source>보낼 탭이 닫혔습니다.</source>
+        <translation>The tab you wanted to send was closed.</translation>
+    </message>
+    <message>
+        <source>폴더와 터미널 탭만 복사할 수 있습니다.</source>
+        <translation>You can only copy folder and terminal tabs.</translation>
+    </message>
+    <message>
+        <source>보낼 탭이 닫혔거나 다른 패널로 옮겨졌습니다.</source>
+        <translation>The tab you wanted to send was closed or moved to another panel.</translation>
+    </message>
+</context>
+<context>
+    <name>CPanelSet</name>
+    <message>
+        <source>나눌 패널이 없습니다.</source>
+        <translation>There is no panel to split.</translation>
+    </message>
+    <message>
+        <source>패널 너비는 %1입니다. 나누면 %2보다 좁아집니다.</source>
+        <translation>The panel is %1 wide. Splitting it would make it narrower than %2.</translation>
+    </message>
+    <message>
+        <source>패널 높이는 %1입니다. 나누면 %2보다 낮아집니다.</source>
+        <translation>The panel is %1 high. Splitting it would make it shorter than %2.</translation>
+    </message>
+    <message>
+        <source>한 패널의 탭이 %1개를 넘습니다. 쓰지 않는 탭을 먼저 닫아 주세요.</source>
+        <translation>A panel would have more than %1 tabs. Close unused tabs first.</translation>
+    </message>
+    <message>
+        <source>한 패널에 탭이 %1개가 되어 배치를 바꾸지 않았습니다. %2개까지 열 수 있으니 탭을 먼저 닫아 주세요.</source>
+        <translation>The layout was not changed because one panel would have %1 tabs. Close some tabs first. The limit is %2.</translation>
+    </message>
+    <message>
+        <source>그 사이에 패널이 바뀌어 배치를 바꾸지 않았습니다.</source>
+        <translation>The layout was not changed because the panels changed in the meantime.</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용이 있어 배치를 바꾸지 않았습니다.</source>
+        <translation>The layout was not changed because there are unsaved changes.</translation>
+    </message>
+    <message>
+        <source>닫지 못한 패널은 그대로 두었습니다. 저장하지 않은 내용이 있는지 확인하세요.</source>
+        <translation>A panel that could not be closed was kept. Check for unsaved changes.</translation>
+    </message>
+</context>
+<context>
+    <name>CPanelTree</name>
+    <message>
+        <source>패널 경계</source>
+        <translation>Panel divider</translation>
+    </message>
+</context>
+<context>
+    <name>CSoloMode</name>
+    <message>
+        <source>패널이 하나뿐입니다</source>
+        <translation>There is only one panel</translation>
+    </message>
+    <message>
+        <source>%1 · 숨은 패널 %2개</source>
+        <translation>%1 · Hidden panels: %2</translation>
+    </message>
+    <message>
+        <source>패널 하나 · 미리 보기 열림</source>
+        <translation>Single panel · Quick view open</translation>
+    </message>
+    <message>
+        <source>패널 하나</source>
+        <translation>Single panel</translation>
+    </message>
+    <message>
+        <source>복사 · 이동의 대상: %1</source>
+        <translation>Copy and move target: %1</translation>
+    </message>
+    <message>
+        <source>복사 · 이동의 대상: %1 (%2)</source>
+        <translation>Copy and move target: %1 (%2)</translation>
+    </message>
+    <message>
+        <source>양쪽 보기 · %1 · 미리 보기 열림</source>
+        <translation>Both panels · %1 · Quick view open</translation>
+    </message>
+    <message>
+        <source>양쪽 보기 · %1</source>
+        <translation>Both panels · %1</translation>
+    </message>
+    <message>
+        <source>단독 모드 · %1 · 숨은 패널 %2개</source>
+        <translation>Solo mode · %1 · Hidden panels: %2</translation>
+    </message>
+</context>
+<context>
+    <name>CSoloTabBar</name>
+    <message>
+        <source>대상 · %1</source>
+        <translation>Target · %1</translation>
+    </message>
+    <message>
+        <source>오른쪽 · %1</source>
+        <translation>Right · %1</translation>
+    </message>
+    <message>
+        <source>왼쪽 · %1</source>
+        <translation>Left · %1</translation>
+    </message>
+    <message>
+        <source>숨은 대상 패널로 바꾸기</source>
+        <translation>Switch to the hidden target panel</translation>
+    </message>
+    <message>
+        <source>숨은 오른쪽 패널로 바꾸기</source>
+        <translation>Switch to the hidden right panel</translation>
+    </message>
+    <message>
+        <source>숨은 왼쪽 패널로 바꾸기</source>
+        <translation>Switch to the hidden left panel</translation>
+    </message>
+    <message>
+        <source>숨은 패널 %1개</source>
+        <translation>Hidden panels: %1</translation>
+    </message>
+    <message>
+        <source>양쪽 보기</source>
+        <translation>Both panels</translation>
+    </message>
+    <message>
+        <source>창을 넓히면 모두 보입니다</source>
+        <translation>Widen the window to see all panels</translation>
+    </message>
+    <message>
+        <source>모든 패널 보기</source>
+        <translation>Show all panels</translation>
+    </message>
+    <message>
+        <source>두 패널을 나란히 보기</source>
+        <translation>Show two panels side by side</translation>
+    </message>
+</context>
+<context>
+    <name>CSystemView</name>
+    <message>
+        <source>보던 %1 (PID %2)는 끝났습니다</source>
+        <translation>%1 (PID %2) has exited</translation>
+    </message>
+    <message>
+        <source>엉뚱한 프로세스를 끝내지 않도록, 이름이 같아도 다른 것을 대신 고르지 않습니다.</source>
+        <translation>To avoid stopping the wrong process, no other process will be selected, even if it has the same name.</translation>
+    </message>
+    <message>
+        <source>보던 서비스(%1)를 찾을 수 없습니다.</source>
+        <translation>The service you were viewing (%1) could not be found.</translation>
+    </message>
+    <message>
+        <source>보던 %1 (PID %2)는 현재 거르기 조건에 맞지 않습니다.</source>
+        <translation>%1 (PID %2) no longer matches the current filter.</translation>
+    </message>
+    <message>
+        <source>보던 서비스(%1)는 현재 거르기 조건에 맞지 않습니다.</source>
+        <translation>The service you were viewing (%1) no longer matches the current filter.</translation>
+    </message>
+</context>
+<context>
+    <name>CTabManager</name>
+    <message>
+        <source>폴더와 터미널 탭만 복사할 수 있습니다.</source>
+        <translation>You can only copy folder and terminal tabs.</translation>
+    </message>
+    <message>
+        <source>워크스페이스는 32개까지 만들 수 있습니다.</source>
+        <translation>You can create up to 32 workspaces.</translation>
+    </message>
+    <message>
+        <source>%1에는 탭을 %2개까지 열 수 있습니다.</source>
+        <translation>You can open up to %2 tabs in %1.</translation>
+    </message>
+    <message>
+        <source>문서를 열 수 없습니다. 뷰어 설정과 탭 수를 확인하세요.</source>
+        <translation>Cannot open the document. Check your viewer settings and the number of open tabs.</translation>
+    </message>
+    <message>
+        <source> · ‘%1’ 폴더를 %2의 새 탭에서 열었습니다</source>
+        <translation> · Opened the folder “%1” in a new tab in %2</translation>
+    </message>
+    <message>
+        <source> · ‘%1’ 탭을 %2%3 옮겼습니다</source>
+        <translation> · Moved the “%1” tab to %2%3</translation>
+    </message>
+    <message>
+        <source> · ‘%1’ 탭을 %2에 복사했습니다</source>
+        <translation> · Copied the “%1” tab to %2</translation>
+    </message>
+    <message>
+        <source>양쪽 보기(&amp;S)</source>
+        <translation>&amp;Show both panels</translation>
+    </message>
+    <message>
+        <source>대상 패널만 보기(&amp;H)</source>
+        <translation>S&amp;how only the target panel</translation>
+    </message>
+    <message>
+        <source>반대 패널만 보기(&amp;H)</source>
+        <translation>S&amp;how only the opposite panel</translation>
+    </message>
+    <message>
+        <source>다른 이름으로 저장(&amp;V)…</source>
+        <translation>Sa&amp;ve as…</translation>
+    </message>
+    <message>
+        <source>대상 패널로 이동(&amp;M)</source>
+        <translation>&amp;Move to target panel</translation>
+    </message>
+    <message>
+        <source>반대 패널로 이동(&amp;M)</source>
+        <translation>&amp;Move to opposite panel</translation>
+    </message>
+    <message>
+        <source>다른 패널에 복사(&amp;Y)</source>
+        <translation>Cop&amp;y to another panel</translation>
+    </message>
+    <message>
+        <source>대상 패널에 복사(&amp;Y)</source>
+        <translation>Cop&amp;y to target panel</translation>
+    </message>
+    <message>
+        <source>반대 패널에 복사(&amp;Y)</source>
+        <translation>Cop&amp;y to opposite panel</translation>
+    </message>
+    <message>
+        <source>‘%1’%2 이동</source>
+        <translation>Move to ‘%1’%2</translation>
+    </message>
+    <message>
+        <source>‘%1’에 복사</source>
+        <translation>Copy to ‘%1’</translation>
+    </message>
+    <message>
+        <source>로</source>
+        <translation>to</translation>
+    </message>
+</context>
+<context>
+    <name>CTabTransfer</name>
+    <message>
+        <source>받는 워크스페이스를 먼저 여세요.</source>
+        <translation>Open the target workspace first.</translation>
+    </message>
+    <message>
+        <source>보낼 탭이 닫혔습니다.</source>
+        <translation>The tab you wanted to send was closed.</translation>
+    </message>
+    <message>
+        <source>폴더와 터미널 탭만 복사할 수 있습니다.</source>
+        <translation>You can only copy folder and terminal tabs.</translation>
+    </message>
+    <message>
+        <source>워크스페이스는 32개까지 만들 수 있습니다.</source>
+        <translation>You can create up to 32 workspaces.</translation>
+    </message>
+    <message>
+        <source>보낼 탭이나 받을 자리가 바뀌었습니다.</source>
+        <translation>The tab or its destination has changed.</translation>
+    </message>
+    <message>
+        <source>같은 연결에 새 터미널을 열지 못했습니다.</source>
+        <translation>Could not open another terminal on the same connection.</translation>
+    </message>
+    <message>
+        <source>탭을 복사하지 못했습니다.</source>
+        <translation>Could not copy the tab.</translation>
+    </message>
+    <message>
+        <source>옮길 탭 목록이 바뀌었습니다.</source>
+        <translation>The list of tabs to move has changed.</translation>
+    </message>
+    <message>
+        <source>같은 창의 일반 패널 사이에서만 옮길 수 있습니다.</source>
+        <translation>You can only move tabs between regular panels in the same window.</translation>
+    </message>
+    <message>
+        <source>마지막 패널은 닫을 수 없습니다.</source>
+        <translation>Cannot close the last panel.</translation>
+    </message>
+    <message>
+        <source>놓을 자리가 바뀌었습니다.</source>
+        <translation>The drop location has changed.</translation>
+    </message>
+    <message>
+        <source>시험용 탭 이동 중단</source>
+        <translation>Tab move interrupted for testing</translation>
+    </message>
+    <message>
+        <source>탭을 끼워 넣지 못했습니다.</source>
+        <translation>Could not insert the tab.</translation>
+    </message>
+    <message>
+        <source>패널을 닫지 않아 탭을 원래 자리로 돌려놓았습니다.</source>
+        <translation>The panel was not closed, so the tabs were returned to their original positions.</translation>
+    </message>
+    <message>
+        <source>보낼 워크스페이스가 닫혔습니다.</source>
+        <translation>The source workspace was closed.</translation>
+    </message>
+    <message>
+        <source>받을 워크스페이스가 닫혔습니다.</source>
+        <translation>The target workspace was closed.</translation>
+    </message>
+    <message>
+        <source>보낼 탭이나 받을 패널이 닫혔습니다.</source>
+        <translation>The source tab or target panel was closed.</translation>
+    </message>
+    <message>
+        <source>패널을 나누지 못했습니다.</source>
+        <translation>Could not split the panel.</translation>
+    </message>
+    <message>
+        <source>받는 워크스페이스를 열지 못했습니다.</source>
+        <translation>Could not open the target workspace.</translation>
+    </message>
+    <message>
+        <source>탭의 위치를 저장하지 못했습니다.</source>
+        <translation>Could not save the tab position.</translation>
+    </message>
+    <message>
+        <source>받는 패널에 이미 있는 탭입니다.</source>
+        <translation>This tab is already in the target panel.</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용이 있어 배치를 바꾸지 않았습니다.</source>
+        <translation>The layout was not changed because there are unsaved changes.</translation>
+    </message>
+</context>
+<context>
+    <name>CWorkspaceDrafts</name>
+    <message>
+        <source>고치던 값을 보관하지 못했습니다. HC를 끝낼 때 확인합니다.</source>
+        <translation>Could not keep the values you were editing. HC will ask you about them when you quit.</translation>
+    </message>
+    <message>
+        <source>지난번 상태로 열었습니다 · 저장하지 않은 변경 %1개</source>
+        <translation>Previous session restored · Unsaved changes: %1</translation>
+    </message>
+    <message>
+        <source>고치던 문서를 다시 열지 못했습니다. 다음에 켤 때 다시 엽니다. %1 · %2</source>
+        <translation>Could not reopen a document you were editing. HC will try again at the next startup. %1 · %2</translation>
+    </message>
+</context>
+<context>
+    <name>CWorkspaceUi</name>
+    <message>
+        <source>이동 %1%</source>
+        <translation>Moving %1%</translation>
+    </message>
+    <message>
+        <source>복사 %1%</source>
+        <translation>Copying %1%</translation>
+    </message>
+    <message>
+        <source>작업 %1%</source>
+        <translation>Progress %1%</translation>
+    </message>
+    <message>
+        <source>응답 필요 %1</source>
+        <translation>Needs attention: %1</translation>
+    </message>
+    <message>
+        <source>저장 안 함 %1</source>
+        <translation>Unsaved: %1</translation>
+    </message>
+    <message>
+        <source>터미널 %1개</source>
+        <translation>Terminals: %1</translation>
+    </message>
+    <message>
+        <source>마지막 워크스페이스는 삭제할 수 없습니다.</source>
+        <translation>Cannot delete the last workspace.</translation>
+    </message>
+    <message>
+        <source>Git 이력</source>
+        <translation>Git history</translation>
+    </message>
+    <message>
+        <source>%1: 워크스페이스는 %2개까지 만들 수 있습니다.</source>
+        <translation>%1: You can create up to %2 workspaces.</translation>
+    </message>
+    <message>
+        <source>%1: 만들지 못했습니다.</source>
+        <translation>%1: Could not create the workspace.</translation>
+    </message>
+    <message>
+        <source>바꾸지 못한 것이 있습니다.
+%1</source>
+        <translation>Some changes could not be applied.
+%1</translation>
+    </message>
+    <message>
+        <source>워크스페이스는 %1개까지 만들 수 있습니다.</source>
+        <translation>You can create up to %1 workspaces.</translation>
+    </message>
+    <message>
+        <source>워크스페이스를 만들지 못했습니다.</source>
+        <translation>Could not create the workspace.</translation>
+    </message>
+    <message>
+        <source>%1 복사 중</source>
+        <translation>Copying %1</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용이 있어 삭제하지 않았습니다.</source>
+        <translation>Not deleted because it has unsaved changes.</translation>
+    </message>
+    <message>
+        <source>%1: 새 워크스페이스를 만들지 못해 삭제하지 않았습니다.</source>
+        <translation>%1: Not deleted because a new workspace could not be created.</translation>
+    </message>
+    <message>
+        <source>%1 이동 중</source>
+        <translation>Moving %1</translation>
+    </message>
+    <message>
+        <source>파일 작업 중</source>
+        <translation>File operation in progress</translation>
+    </message>
+    <message>
+        <source>아직 다시 열지 않은 탭</source>
+        <translation>Tabs not yet reopened</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용 %1개가 있으며 삭제하면 사라집니다</source>
+        <translation>Deleting this workspace will discard %1 unsaved items</translation>
+    </message>
+    <message>
+        <source>셸 %1개 실행 중</source>
+        <translation>Running shells: %1</translation>
+    </message>
+    <message>
+        <source>셸 %1개가 실행 중이며 삭제하면 끝납니다</source>
+        <translation>Deleting this workspace will stop %1 running shells</translation>
+    </message>
+    <message>
+        <source>‘%1’ 워크스페이스를 삭제했습니다</source>
+        <translation>Deleted the “%1” workspace</translation>
+    </message>
+    <message>
+        <source>다시 열지 않은 탭에 저장하지 않은 내용 %1개</source>
+        <translation>Unsaved items in tabs not yet reopened: %1</translation>
+    </message>
+    <message>
+        <source>%1 · 고친 내용을 보관할 수 없음</source>
+        <translation>%1 · Cannot keep changes</translation>
+    </message>
+    <message>
+        <source>‘%1’ 워크스페이스를 다시 표시했습니다. %2</source>
+        <translation>The “%1” workspace is shown again. %2</translation>
+    </message>
+</context>
+<context>
+    <name>CmpPanel</name>
+    <message>
+        <source>환경 변수</source>
+        <translation>Environment variables</translation>
+    </message>
+    <message>
+        <source>%1에는 탭을 %2개까지 열 수 있습니다.</source>
+        <translation>You can open up to %2 tabs in %1.</translation>
+    </message>
+    <message>
+        <source>레지스트리 상세</source>
+        <translation>Registry details</translation>
+    </message>
+    <message>
+        <source>환경 변수 상세</source>
+        <translation>Environment variable details</translation>
+    </message>
+    <message>
+        <source>레지스트리</source>
+        <translation>Registry</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경 %1개</source>
+        <translation>Unsaved changes: %1</translation>
+    </message>
+    <message>
+        <source>선택한 탭</source>
+        <translation>Selected tabs</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용은 닫으면 사라집니다.</source>
+        <translation>Closing will discard unsaved changes.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서를 다시 표시할 탭이 필요합니다. 다른 탭을 닫아 주세요.</source>
+        <translation>A tab is needed to show “%1” again. Close another tab.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서를 닫지 않았습니다. 저장하지 않은 내용이 있는지 확인하세요.</source>
+        <translation>“%1” was not closed. Check for unsaved changes.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서를 닫지 않고 ‘%2’ 워크스페이스에 다시 열었습니다. 저장하지 않은 내용이 있는지 확인하세요.</source>
+        <translation>“%1” was not closed and is open again in the “%2” workspace. Check for unsaved changes.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서에 저장하지 않은 내용이 있는지 확인하고 있습니다.</source>
+        <translation>Checking “%1” for unsaved changes.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 문서가 응답하지 않아 닫지 않았습니다.</source>
+        <translation>“%1” was not closed because it is not responding.</translation>
+    </message>
+    <message>
+        <source>%1의 복구 사본을 정리하지 못했습니다.</source>
+        <translation>Could not remove the recovery copy of %1.</translation>
+    </message>
+    <message>
+        <source>문서 탭 닫기</source>
+        <translation>Close document tab</translation>
+    </message>
+    <message>
+        <source>%1에서 고친 내용을 되살릴 수 없습니다. 탭을 닫으시겠습니까?</source>
+        <translation>Cannot recover your changes to %1. Close the tab?</translation>
+    </message>
+    <message>
+        <source>%1의 보관한 내용을 버리고 닫으시겠습니까?</source>
+        <translation>Discard the recovery copy of %1 and close the tab?</translation>
+    </message>
+    <message>
+        <source>이미 열린 문서입니다.</source>
+        <translation>This document is already open.</translation>
+    </message>
+    <message>
+        <source>문서 뷰어를 열 수 없습니다.</source>
+        <translation>Cannot open the document viewer.</translation>
+    </message>
+    <message>
+        <source>%1의 연결을 끊었습니다.</source>
+        <translation>Disconnected from %1.</translation>
+    </message>
+    <message>
+        <source>도구</source>
+        <translation>Tools</translation>
+    </message>
+</context>
+<context>
+    <name>CommandUiBridge</name>
+    <message>
+        <source> · ‘%1’ 탭을 %2 옮겼습니다</source>
+        <translation> · Moved the “%1” tab to %2</translation>
+    </message>
+    <message>
+        <source>비교할 폴더</source>
+        <translation>Folder to compare</translation>
+    </message>
+    <message>
+        <source>같은 폴더는 비교할 수 없습니다. 다른 폴더를 고르세요.</source>
+        <translation>Cannot compare a folder with itself. Select another folder.</translation>
+    </message>
+    <message>
+        <source>HyperCompare를 실행하지 못했습니다. 오류: %1</source>
+        <translation>Could not start HyperCompare. Error: %1</translation>
+    </message>
+    <message>
+        <source>반대 패널 미리 보기</source>
+        <translation>Quick view in opposite panel</translation>
+    </message>
+    <message>
+        <source>사용할 폴더 탭이 없습니다.</source>
+        <translation>No folder tab is available.</translation>
+    </message>
+    <message>
+        <source>휴지통에는 보낼 수 없습니다.</source>
+        <translation>Cannot send items to the Recycle Bin.</translation>
+    </message>
+    <message>
+        <source>커밋 폴더는 읽기 전용입니다.</source>
+        <translation>Commit folders are read-only.</translation>
+    </message>
+    <message>
+        <source>이 위치는 대상 폴더로 고를 수 없습니다.</source>
+        <translation>You cannot select this location as the target folder.</translation>
+    </message>
+    <message>
+        <source>대상 폴더가 없습니다.</source>
+        <translation>The target folder does not exist.</translation>
+    </message>
+    <message>
+        <source>대상 폴더가 없거나 열 수 없습니다. 경로를 확인하세요.</source>
+        <translation>The target folder does not exist or cannot be opened. Check the path.</translation>
+    </message>
+    <message>
+        <source>대상 폴더에 연결하지 못했습니다.</source>
+        <translation>Could not connect to the target folder.</translation>
+    </message>
+    <message>
+        <source>파일 하나를 고르면 사용할 수 있습니다.</source>
+        <translation>Select a single file to use this command.</translation>
+    </message>
+    <message>
+        <source>내장 뷰어가 지원하는 형식만 패널 탭에서 열 수 있습니다.</source>
+        <translation>Only formats supported by the built-in viewer can be opened in a panel tab.</translation>
+    </message>
+    <message>
+        <source>현재 폴더에서 찾기</source>
+        <translation>Search in current folder</translation>
+    </message>
+    <message>
+        <source>대상 패널 미리 보기</source>
+        <translation>Quick view in target panel</translation>
+    </message>
+    <message>
+        <source>설정 범위에서 찾기</source>
+        <translation>Search within the configured scope</translation>
+    </message>
+    <message>
+        <source>파일 색인 서비스에서 찾기</source>
+        <translation>Search using the file indexing service</translation>
+    </message>
+    <message>
+        <source>관리자</source>
+        <translation>Administrator</translation>
+    </message>
+    <message>
+        <source>디렉터리 정보
+
+이름: %1
+위치: %2
+
+하위 항목 수와 전체 크기: 미계산</source>
+        <translation>Directory information
+
+Name: %1
+Location: %2
+
+Item count and total size: Not calculated</translation>
+    </message>
+    <message>
+        <source>숨은 %1의 폴더입니다</source>
+        <translation>This folder is in a hidden panel (%1)</translation>
+    </message>
+    <message>
+        <source>복사를 시작하지 못했습니다. </source>
+        <translation>Could not start copying. </translation>
+    </message>
+    <message>
+        <source>이동을 시작하지 못했습니다. </source>
+        <translation>Could not start moving. </translation>
+    </message>
+</context>
+<context>
+    <name>FileJobUi</name>
+    <message>
+        <source>파일 작업 %1 · 응답 필요 %2</source>
+        <translation>File operations: %1 · Needs attention: %2</translation>
+    </message>
+</context>
+<context>
+    <name>MoveRules</name>
+    <message>
+        <source>받을 패널이 닫혔습니다.</source>
+        <translation>The target panel was closed.</translation>
+    </message>
+    <message>
+        <source>보낼 탭이 닫혔거나 다른 패널로 옮겨졌습니다.</source>
+        <translation>The tab you wanted to send was closed or moved to another panel.</translation>
+    </message>
+    <message>
+        <source>놓을 자리가 바뀌었습니다.</source>
+        <translation>The drop location has changed.</translation>
+    </message>
+    <message>
+        <source>보낼 워크스페이스가 닫혔습니다.</source>
+        <translation>The source workspace was closed.</translation>
+    </message>
+    <message>
+        <source>받는 패널에 탭을 %1개까지만 더 열 수 있습니다.</source>
+        <translation>You can open only %1 more tabs in the target panel.</translation>
+    </message>
+    <message>
+        <source>보낼 곳을 하나만 고르세요.</source>
+        <translation>Select a single destination.</translation>
+    </message>
+    <message>
+        <source>같은 창에 있는 워크스페이스에만 보낼 수 있습니다.</source>
+        <translation>You can only send tabs to a workspace in the same window.</translation>
+    </message>
+    <message>
+        <source>새 패널</source>
+        <translation>New panel</translation>
+    </message>
+    <message>
+        <source>‘%1’ 탭을 ‘%2’에 복사했습니다.</source>
+        <translation>Copied the “%1” tab to “%2”.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 탭을 ‘%2’에 옮겼습니다.</source>
+        <translation>Moved the “%1” tab to “%2”.</translation>
+    </message>
+    <message>
+        <source> 빈 패널을 닫았습니다.</source>
+        <translation> Closed the empty panel.</translation>
+    </message>
+</context>
+<context>
+    <name>QMainUI</name>
+    <message>
+        <source>저장된 창 위치가 올바르지 않아 기본 위치를 사용합니다.</source>
+        <translation>The saved window position is invalid. Using the default position.</translation>
+    </message>
+    <message>
+        <source>저장된 패널 배치가 올바르지 않아 기본 배치를 사용합니다.</source>
+        <translation>The saved panel layout is invalid. Using the default layout.</translation>
+    </message>
+    <message>
+        <source>다른 창이나 프로그램이 설정 파일을 쓰고 있습니다. 잠시 뒤 다시 시도하세요.</source>
+        <translation>Another window or program is writing to the settings file. Try again in a moment.</translation>
+    </message>
+    <message>
+        <source>다른 HyperCommander 창이 작업공간을 먼저 저장했습니다. 그래도 끝내면 그 창의 것이 남습니다.</source>
+        <translation>Another HyperCommander window saved the workspace first. If you quit now, that window’s version will be kept.</translation>
+    </message>
+    <message>
+        <source>설정 파일에 쓰지 못했습니다. %1</source>
+        <translation>Could not write to the settings file. %1</translation>
+    </message>
+    <message>
+        <source>작업공간 저장</source>
+        <translation>Save workspace</translation>
+    </message>
+    <message>
+        <source>작업공간을 저장하지 못했습니다. 지금 끝내면 마지막으로 저장한 뒤에 바꾼 배치와 탭은 남지 않고, 보관한 문서와 고치던 값이 다음에 열리지 않을 수 있습니다.
+
+%1</source>
+        <translation>Could not save the workspace. If you quit now, any changes to the layout and tabs since the last save will be lost. Documents and drafts you kept may not reopen next time.
+
+%1</translation>
+    </message>
+    <message>
+        <source>다시 시도(&amp;R)</source>
+        <translation>&amp;Retry</translation>
+    </message>
+    <message>
+        <source>그래도 끝내기(&amp;O)</source>
+        <translation>Quit anyway (&amp;O)</translation>
+    </message>
+    <message>
+        <source>저장된 작업공간을 읽을 수 없어 원본을 보존합니다: %1</source>
+        <translation>Could not read the saved workspace. The original has been preserved: %1</translation>
+    </message>
+    <message>
+        <source>워크스페이스 %1개를 읽지 못했습니다. 저장된 값은 그대로 두었습니다.</source>
+        <translation>Could not read %1 workspaces. The saved settings were left unchanged.</translation>
+    </message>
+    <message>
+        <source>작업공간을 저장하지 못했습니다. 기존 설정은 유지됩니다. %1</source>
+        <translation>Could not save the workspace. The existing settings have been kept. %1</translation>
+    </message>
+    <message>
+        <source>닫지 못한 탭이 있어 저장된 탭을 되살리지 않았습니다.</source>
+        <translation>Saved tabs were not restored because some tabs could not be closed.</translation>
+    </message>
+    <message>
+        <source>문서가 있는 폴더를 확인할 수 없습니다.</source>
+        <translation>Cannot determine which folder contains the document.</translation>
+    </message>
+    <message>
+        <source>외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1</source>
+        <translation>External commands can only run in local folders. Current location: %1</translation>
+    </message>
+</context>
+<context>
+    <name>hc::comic::ComicDetailView</name>
+    <message>
+        <source>목록을 닫아 선택을 따라가지 않음</source>
+        <translation>Selection tracking stopped because the list was closed</translation>
+    </message>
+    <message>
+        <source>%1의 %2</source>
+        <translation>%2 in %1</translation>
+    </message>
+    <message>
+        <source>선택을 따라감</source>
+        <translation>Following selection</translation>
+    </message>
+    <message>
+        <source>커서를 따라감</source>
+        <translation>Following cursor</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::DocumentPanelBar</name>
+    <message>
+        <source>저장(&amp;S)</source>
+        <translation>&amp;Save</translation>
+    </message>
+    <message>
+        <source>다시 읽기</source>
+        <translation>Reload</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경 있음</source>
+        <translation>Unsaved changes</translation>
+    </message>
+    <message>
+        <source>이전 쪽</source>
+        <translation>Previous page</translation>
+    </message>
+    <message>
+        <source>다음 쪽</source>
+        <translation>Next page</translation>
+    </message>
+    <message>
+        <source>축소</source>
+        <translation>Zoom out</translation>
+    </message>
+    <message>
+        <source>확대</source>
+        <translation>Zoom in</translation>
+    </message>
+    <message>
+        <source>소스</source>
+        <translation>Source</translation>
+    </message>
+    <message>
+        <source>나란히</source>
+        <translation>Side by side</translation>
+    </message>
+    <message>
+        <source>HyperEditor로 열기(&amp;O)</source>
+        <translation>&amp;Open in HyperEditor</translation>
+    </message>
+    <message>
+        <source>문서 명령 더 보기</source>
+        <translation>More document commands</translation>
+    </message>
+</context>
+<context>
+    <name>hc::document::DocumentTab</name>
+    <message>
+        <source>자세히(&amp;D)</source>
+        <translation>&amp;Details</translation>
+    </message>
+    <message>
+        <source>다시 열기(&amp;R)</source>
+        <translation>&amp;Reopen</translation>
+    </message>
+    <message>
+        <source>접기(&amp;D)</source>
+        <translation>Hide &amp;details</translation>
+    </message>
+    <message>
+        <source>여는 중…</source>
+        <translation>Opening…</translation>
+    </message>
+    <message>
+        <source>원본 파일이 바뀌었습니다.</source>
+        <translation>The original file has changed.</translation>
+    </message>
+    <message>
+        <source>저장 실패</source>
+        <translation>Save failed</translation>
+    </message>
+    <message>
+        <source>뷰어 연결이 끊겼습니다.</source>
+        <translation>The viewer was disconnected.</translation>
+    </message>
+    <message>
+        <source>문서를 열 수 없습니다.</source>
+        <translation>Cannot open the document.</translation>
+    </message>
+    <message>
+        <source>보관됨</source>
+        <translation>Recovery copy saved</translation>
+    </message>
+    <message>
+        <source>일반 텍스트</source>
+        <translation>Plain text</translation>
+    </message>
+    <message>
+        <source>줄 %1 / %2 · 열 %3 · %4 · %5 · %6</source>
+        <translation>Line %1 / %2 · Column %3 · %4 · %5 · %6</translation>
+    </message>
+    <message>
+        <source>보관 중…</source>
+        <translation>Creating a recovery copy…</translation>
+    </message>
+    <message>
+        <source>저장 중…</source>
+        <translation>Saving…</translation>
+    </message>
+    <message>
+        <source>세션으로 보관할 수 없습니다. 닫기 전에 저장해 주세요.</source>
+        <translation>This document cannot be kept for the next session. Save it before closing.</translation>
+    </message>
+    <message>
+        <source>저장 Ctrl+S</source>
+        <translation>Save Ctrl+S</translation>
+    </message>
+    <message>
+        <source>뷰어 프로세스가 강제로 종료되었습니다.</source>
+        <translation>The viewer process was forcibly terminated.</translation>
+    </message>
+    <message>
+        <source>뷰어 프로세스가 예기치 않게 종료되었습니다.</source>
+        <translation>The viewer process exited unexpectedly.</translation>
+    </message>
+    <message>
+        <source>뷰어 프로세스와의 연결이 끊겼습니다. %1</source>
+        <translation>The connection to the viewer process was lost. %1</translation>
+    </message>
+    <message>
+        <source>복구 사본을 확인하고 있습니다.</source>
+        <translation>Checking for a recovery copy.</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 내용을 보관해 두었습니다. 다시 열면 마지막 복구 사본부터 이어서 고칠 수 있습니다.</source>
+        <translation>Your unsaved changes have been kept. Reopen the document to continue editing from the latest recovery copy.</translation>
+    </message>
+    <message>
+        <source>복구 사본을 확인하지 못했습니다. 다시 열면 복구를 다시 시도합니다.</source>
+        <translation>Could not check the recovery copy. The viewer will try again when you reopen the document.</translation>
+    </message>
+    <message>
+        <source>복구 사본이 없습니다. 다시 열면 마지막으로 저장한 내용부터 시작합니다.</source>
+        <translation>There is no recovery copy. Reopening the document will load the last saved version.</translation>
+    </message>
+    <message>
+        <source>세션 보관 불가</source>
+        <translation>Cannot keep for next session</translation>
+    </message>
+    <message>
+        <source>압축 파일 안이나 원격 서버의 문서는 닫기 전에 저장해야 합니다.</source>
+        <translation>Save documents in archives or on remote servers before closing them.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::environment::EnvironmentCommands</name>
+    <message>
+        <source>환경 변수 저장이 끝난 뒤 닫을 수 있습니다.</source>
+        <translation>Wait until the environment variables have been saved before closing.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::environment::EnvironmentValueEditor</name>
+    <message>
+        <source>초안 버리기</source>
+        <translation>Discard draft</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::FileOperationDialog</name>
+    <message>
+        <source>포함할 파일</source>
+        <translation>Files to include</translation>
+    </message>
+    <message>
+        <source>이 압축 공급자는 필터·속도 제한·추가 복사 옵션을 지원하지 않습니다.</source>
+        <translation>This archive provider does not support filters, speed limits or additional copy options.</translation>
+    </message>
+    <message>
+        <source>압축 파일에는 고급 복사 옵션을 사용하지 않습니다.</source>
+        <translation>Advanced copy options do not apply to archives.</translation>
+    </message>
+    <message>
+        <source>대상 폴더를 확인하고 있습니다.</source>
+        <translation>Checking the target folder.</translation>
+    </message>
+    <message>
+        <source>대상 폴더는 실행할 때 확인합니다.</source>
+        <translation>The target folder will be checked when the operation starts.</translation>
+    </message>
+    <message>
+        <source>파일명 패턴을 확인하세요.</source>
+        <translation>Check the file name pattern.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::QuickFindController</name>
+    <message>
+        <source>이 문서에서 찾기  Ctrl+F</source>
+        <translation>Find in this document  Ctrl+F</translation>
+    </message>
+    <message>
+        <source>Enter를 누르면 이 문서에서 찾습니다. Esc로 문서로 돌아갑니다.</source>
+        <translation>Press Enter to search this document. Press Esc to return to the document.</translation>
+    </message>
+    <message>
+        <source>이 문서에서는 찾기를 사용할 수 없습니다.</source>
+        <translation>Find is not available in this document.</translation>
+    </message>
+</context>
+<context>
+    <name>hc::ui::TabSwitcher</name>
+    <message>
+        <source>탭 전환 · %1</source>
+        <translation>Switch tabs · %1</translation>
+    </message>
+</context>
+<context>
+    <name>CWorkspaceManager</name>
+    <message>
+        <source>저장하지 않은 내용이 있어 삭제하지 않았습니다.</source>
+        <translation>Not deleted because it has unsaved changes.</translation>
     </message>
 </context>
 </TS>

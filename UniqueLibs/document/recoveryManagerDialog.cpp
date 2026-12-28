@@ -290,7 +290,9 @@ namespace hc::document
             if( hooks_.inUse_ ) for( auto& Entry : items_ ) if( Entry.state_ != recovery::State::InUse && hooks_.inUse_( Entry ) ) { Entry.state_ = recovery::State::InUse; Entry.expires_ = {}; Entry.expired_ = false; }
             populate();
         } );
-        Watcher->setFuture( QtConcurrent::run( [ Root = root_, Settings = policy_ ] { return recovery::ListItems( Root, Settings, QDateTime::currentDateTime() ); } ) );
+        Watcher->setFuture( QtConcurrent::run( [ Root = root_, Settings = policy_, Profile = hooks_.profile_ ] {
+            return recovery::ListItems( Root, Settings, QDateTime::currentDateTime(), Profile );
+        } ) );
     }
 
     void RecoveryManagerDialog::populate()

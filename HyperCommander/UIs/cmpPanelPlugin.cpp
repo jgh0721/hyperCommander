@@ -3,6 +3,7 @@
 
 /// UIs
 #include "panelPathBar.hpp"
+#include "panelSet.hpp"
 
 /// 고유 라이브러리
 #include "UniqueLibs/builtInFsModel.hpp"
@@ -400,19 +401,20 @@ void CmpPanel::disconnectPlugin()
             for (const auto& Id : JobsIn(*At, Name)) (void)Bridge->FileJobs()->Scheduler().Cancel(Id);
     }
     Leaving().insert(Key);
-    const auto Panels = window()->findChildren<CmpPanel*>();
-    for (auto* Panel : Panels) Panel->syncPanelChrome();
+    // 다른 워크스페이스의 탭도 이 연결을 쓸 수 있다.
+    for (auto* Panel : CPanelSet::All(this)) Panel->syncPanelChrome();
     const QPointer<QWidget> Top(window());
-    Wfx::Later(this, [At, Name] {
+    // 기다리는 동안 이 패널을 닫아도 다른 탭을 정리하고 알린다.
+    Wfx::Later(window(), [At, Name] {
         return At->Query({{"action", "disconnect"}, {"path", '\\' + Name}}, Limit(60), hc::plugins::Turn::Wait);
-    }, [this, At, Name, Key, Top](const Result<QJsonObject>& Reply) {
+    }, [Self = QPointer(this), At, Name, Key, Top](const Result<QJsonObject>& Reply) {
         Leaving().remove(Key);
         if (!Top) return;
-        for (auto* Panel : Top->findChildren<CmpPanel*>()) {
+        for (auto* Panel : CPanelSet::All(Top)) {
             if (Reply.HasValue()) Panel->leavePlugin(*At, Name);
             Panel->syncPanelChrome();
         }
-        if (Reply.HasValue()) pluginMessage(tr("%1의 연결을 끊었습니다.").arg(Wfx::PlainText(Name)));
+        if (Reply.HasValue()) { if (Self) Self->pluginMessage(tr("%1의 연결을 끊었습니다.").arg(Wfx::PlainText(Name))); }
         else Warn(Top, tr("연결 끊기"), tr("%1의 연결을 끊지 못했습니다.").arg(Wfx::PlainText(Name)) + '\n' + Wfx::Explain(Reply.Failure()));
     });
 }

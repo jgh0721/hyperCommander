@@ -39,6 +39,7 @@ namespace hc::document
         {
             std::function< QString( const recovery::Item& ) > open_;    // empty when opened, else a message
             std::function< bool( const recovery::Item& ) > inUse_;      // copies of documents open in this window
+            QString profile_;
         };
         RecoveryManagerDialog( QString Root, recovery::Policy Settings, Hooks Calls, QWidget* Parent = nullptr );
         /// all · documents · epub · archive

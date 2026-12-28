@@ -8,6 +8,7 @@
 #include "settings/appSettings.hpp"
 #include "UIs/cmpPanel.hpp"
 #include "UIs/Components/cmpView.hpp"
+#include "UIs/Components/documentPage.hpp"
 #include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QAction>
@@ -126,6 +127,14 @@ public:
         if (applying_) return;
         auto* Panel = panel_();
         auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
+        auto* Page = Panel ? Panel->Document() : nullptr;
+        if (documentMode_ && Page && Page == source_) { updateDocument(Page); return; }
+        if (documentMode_) {
+            disconnect(documentChanged_);
+            documentMode_ = false;
+            find_->setEnabled(true);
+            find_->setPlaceholderText(find_->property("hc.folderHint").toString());
+        }
         const auto Path = Panel ? Panel->CurrentPath() : QString{};
         if (quick_ && View == source_ && Path == sourcePath_ &&
             (scope_ == "everything" || (cursor_ && Panel->Search().isEmpty()))) return;
@@ -137,6 +146,21 @@ public:
             source_->setProperty("hc.quickFind.withinCursor", cursor_);
         }
         cancel(); within_ = false; preedit_.clear(); composing_ = false; source_ = View; sourcePath_ = Path; observeSearchProgress();
+        if (Page) {
+            if (!find_->property("hc.folderHint").isValid()) find_->setProperty("hc.folderHint", find_->placeholderText());
+            documentMode_ = true;
+            quick_ = cursor_ = false;
+            scope_ = "panel";
+            source_ = Page;
+            const QSignalBlocker Block(find_);
+            find_->setText(Page->property("hc.quickFind.withinText").toString());
+            updateModeHint();
+            updateDocument(Page);
+            documentChanged_ = connect(Page, &CDocumentPage::changed, this, [this, Page] {
+                if (find_ && Page == source_) updateDocument(Page);
+            });
+            return;
+        }
         const auto* Grid = qobject_cast<CGridView*>(View);
         const auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
         if (Model && Model->IsSearchResults()) {
@@ -153,6 +177,7 @@ public:
     }
     void FocusEverything()
     {
+        if (documentMode_) { FocusStandard(); return; }
         if (quick_ && scope_ == "everything" && within_) {
             within_ = false; cursor_ = false;
             { const QSignalBlocker Block(find_); find_->setText(baseQuery_); }
@@ -164,6 +189,10 @@ public:
     }
     void FocusStandard()
     {
+        if (documentMode_) {
+            if (find_->isEnabled()) { find_->setFocus(Qt::ShortcutFocusReason); find_->selectAll(); }
+            return;
+        }
         if (configuration().scope_ == "everything") { FocusEverything(); return; }
         if (auto* Panel = panel_()) { applying_ = true; Panel->StopEverythingSearch(); applying_ = false; }
         quick_ = false; cursor_ = false; within_ = false; scope_ = "panel"; composing_ = false; preedit_.clear(); cancel();
@@ -193,6 +222,24 @@ protected:
         auto* Widget = qobject_cast<QWidget*>(Object);
         if (Object == find_) {
             if (Event->type() == QEvent::Resize || Event->type() == QEvent::Show) { progress_->Place(); placeMode(); }
+            if (documentMode_) {
+                // 조합 중인 한글은 입력창에서 확정한 다음의 Enter로 찾는다.
+                if (Event->type() == QEvent::InputMethod) composing_ = !static_cast<QInputMethodEvent*>(Event)->preeditString().isEmpty();
+                if (composing_ || (Event->type() != QEvent::KeyPress && Event->type() != QEvent::ShortcutOverride)) return false;
+                const auto* Key = static_cast<QKeyEvent*>(Event);
+                const bool Escape = Key->key() == Qt::Key_Escape;
+                if (!Escape && Key->key() != Qt::Key_Return && Key->key() != Qt::Key_Enter) return false;
+                Event->accept();
+                if (Event->type() == QEvent::KeyPress) {
+                    auto* Panel = panel_();
+                    auto* Page = Panel ? Panel->Document() : nullptr;
+                    if (Page && Page == source_) {
+                        if (Escape) { find_->clear(); Page->Document()->Focus(); }
+                        else if (!find_->text().isEmpty()) Page->SearchFor(find_->text());
+                    }
+                }
+                return true;
+            }
             if (Event->type() == QEvent::InputMethod) {
                 preedit_ = static_cast<QInputMethodEvent*>(Event)->preeditString();
                 composing_ = !preedit_.isEmpty();
@@ -296,7 +343,8 @@ protected:
             else moveCursor(Key->key() == Qt::Key_Down ? 1 : -1);
             return true;
         }
-        if (TyStCommandMgr::GetInstance()->Retrieve().contains(Key->keyCombination())) return false;
+        // 자판에 따라 Shift+/ 가 ? 로 온다. 단축키를 찾는 다른 곳과 같은 방법으로 본다.
+        if (!hc::ui::ShortcutCommand(*Key, TyStCommandMgr::GetInstance()->Retrieve()).isEmpty()) return false;
         const auto Modifiers = Key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
         const bool Chord = Config.activation_ == "ctrl-alt";
         if (Modifiers != (Chord ? Qt::ControlModifier | Qt::AltModifier : Qt::NoModifier)) return false;
@@ -314,6 +362,16 @@ protected:
         QApplication::sendEvent(find_, &Copy); return true;
     }
 private:
+    void updateDocument(const CDocumentPage* Page)
+    {
+        const bool Supported = Page->CanFind();
+        find_->setEnabled(Supported);
+        find_->setPlaceholderText(tr("이 문서에서 찾기  Ctrl+F"));
+        const auto Hint = Supported ? tr("Enter를 누르면 이 문서에서 찾습니다. Esc로 문서로 돌아갑니다.")
+                                    : tr("이 문서에서는 찾기를 사용할 수 없습니다.");
+        find_->setToolTip(Hint);
+        find_->setAccessibleDescription(Hint);
+    }
     quickfind::Settings configuration() const
     { return quickfind::Settings::FromJson(settings::AppSettings().Read(settings::Section::General).toObject()["quickFind"].toObject()); }
     static bool systemView(const QObject* Object)
@@ -423,6 +481,7 @@ private:
     }
     void apply()
     {
+        if (documentMode_) return;
         auto* Panel = panel_(); if (!Panel) return;
         const auto Config = configuration();
         updateHighlight(qobject_cast<CGridView*>(source_.data()), quick_ ? effectiveQuery() : QString{});
@@ -482,7 +541,8 @@ private:
     QPointer<QToolButton> mode_;
     QPointer<QAction> leadingAction_;
     QPointer<CFSModel> progressModel_;
-    QMetaObject::Connection progressConnection_;
+    QMetaObject::Connection progressConnection_, documentChanged_;
+    bool documentMode_ = false;
     std::function<CmpPanel*()> panel_;
     std::function<void(const QString&)> open_;
     QPointer<CViewT> source_;

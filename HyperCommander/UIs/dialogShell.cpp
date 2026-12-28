@@ -513,6 +513,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     sourceSummary_ = Label(Request.nativeSource_ ? tr("선택 요약 조회 중…") : tr("공급자의 재귀 용량 요약은 후속 구현 예정입니다."));
     sourceSummary_->setObjectName("hc.operation.summary");
     summarizeSource();
+    initialArchive_ = Request.archiveTarget_;
     const bool OnPeer = !Request.computer_.isEmpty();
     if (OnPeer && !Mkdir) sourceSummary_->setText(tr("%1에서 실행합니다. 파일 내용은 내 PC로 오지 않습니다.").arg(Request.computer_));
     if (Delete) {
@@ -576,7 +577,9 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         if (!Path.isEmpty()) input_->setPath(QDir::toNativeSeparators(Path + (Path.endsWith('/') ? QString{} : "/")));
     });
     input_->setHistoryVisible(!Mkdir && !Rename && Request.nativeDestination_);
-    input_->setHistory(Request.nativeDestination_ ? RecentTargets(Request.providerKey_) : QStringList{});
+    auto Known = Request.nativeDestination_ ? Request.panels_ + RecentTargets(Request.providerKey_) : QStringList{};
+    Known.removeDuplicates();
+    input_->setHistory(Known);
     input_->setPath(Request.nativeDestination_ ? QDir::toNativeSeparators(Request.initialValue_) : Request.initialValue_);
     BodyLayout()->addWidget(input_);
     preview_ = new hc::qt::ElidedLabel(this); BodyLayout()->addWidget(preview_);
@@ -614,8 +617,8 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         ConflictLabel->setBuddy(conflict_);
         ConflictFields->addWidget(ConflictLabel); ConflictFields->addWidget(conflict_); Fields->addWidget(ConflictGroup);
         auto* FilterLabel = new QLabel(tr("포함할 파일(&F)"), this);
-        auto* Filter = new QLineEdit(Request.copyEngine_ ? Defaults["copyPattern"].toString(hc::defaults::DefaultValue("options/copyPattern").toString()) : "*", this); filter_ = Filter;
-        Filter->setObjectName("hc.operation.filter"); Filter->setAccessibleName(tr("포함할 파일")); Filter->setEnabled(Request.copyEngine_);
+        auto* Filter = new QLineEdit(Request.CopyEngine() ? Defaults["copyPattern"].toString(hc::defaults::DefaultValue("options/copyPattern").toString()) : "*", this); filter_ = Filter;
+        Filter->setObjectName("hc.operation.filter"); Filter->setAccessibleName(tr("포함할 파일")); Filter->setEnabled(Request.CopyEngine());
         Filter->setToolTip(tr("파일명에 *와 ?를 사용합니다. 여러 패턴은 ;로 구분합니다. 폴더는 모두 탐색하며 빈 폴더도 포함합니다."));
         connect(Filter, &QLineEdit::textChanged, this, [this] { validateInput(); });
         FilterLabel->setBuddy(Filter); FilterFields->addWidget(FilterLabel); FilterFields->addWidget(Filter); Fields->addWidget(FilterGroup);
@@ -630,7 +633,7 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         const QStringList Objects{"metadata", "verify", "acl", "streams"};
         for (int I = 0; I < Names.size(); ++I) {
             auto* Check = new fm::ui::WrapCheckBox(Names[I], this);
-            const bool Supported = I < 4 && Request.copyEngine_ && ((Request.nativeDestination_ && (I < 2 || Request.nativeSource_)) || (OnPeer && I < 2));
+            const bool Supported = Request.CopyOption(I, Request.nativeDestination_, OnPeer);
             Check->setEnabled(Supported);
             Check->setChecked(I == 5 || (Supported && Defaults[Keys[I]].toBool(I == 0)));
             if (I < 4) { Check->setObjectName("hc.operation." + Objects[I]);
@@ -644,12 +647,12 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
         BodyLayout()->addLayout(Options);
         auto* Rate = new QHBoxLayout; auto* RateLabel = new QLabel(tr("전송 속도 제한(&T)"), this);
         speed_ = new QSpinBox(this); speed_->setObjectName("hc.operation.speed"); speed_->setRange(0, 1048576); speed_->setSuffix(" MiB/s"); speed_->setSpecialValueText(tr("제한 없음"));
-        speed_->setValue(Request.copyEngine_ ? Defaults["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()) : 0); speed_->setEnabled(Request.copyEngine_ && !OnPeer); RateLabel->setBuddy(speed_);
+        speed_->setValue(Request.CopyEngine() ? Defaults["copySpeedMiB"].toInt(hc::defaults::DefaultValue("options/copySpeedMiB").toInt()) : 0); speed_->setEnabled(Request.CopyEngine() && !OnPeer); RateLabel->setBuddy(speed_);
         if (OnPeer) { speed_->setValue(0); speed_->setToolTip(tr("다른 PC 안에서 실행하는 작업에는 속도 제한을 쓰지 않습니다.")); }
         Rate->addWidget(RateLabel); Rate->addWidget(speed_); Rate->addStretch(); BodyLayout()->addLayout(Rate);
         auto* Completion = Label({}); Completion->setObjectName("hc.operation.completion");
-        const auto UpdateCompletion = [this, Completion, Engine = Request.copyEngine_] {
-            Completion->setText(!Engine ? tr("이 압축 공급자는 필터·속도 제한·추가 복사 옵션을 지원하지 않습니다.")
+        const auto UpdateCompletion = [this, Completion] {
+            Completion->setText(!CopyEngine() ? tr("이 압축 공급자는 필터·속도 제한·추가 복사 옵션을 지원하지 않습니다.")
                 : (VerifyCopy() ? tr("SHA-256 검증을 통과하면 대상 파일 저장을 완료합니다.")
                     : tr("해시 검증 없이 대상 파일 저장을 완료합니다."))
                     + tr(" 제외된 파일이 있는 이동은 원본 폴더를 남깁니다. 폴더 권한·링크 보존은 지원하지 않습니다."));
@@ -725,7 +728,21 @@ FileOperationDialog::FileOperationDialog(const FileOperationDialogRequest& Reque
     });
     AcceptButton()->setText(Copy ? tr("복사(&O)") : Mkdir ? tr("만들기(&O)") : tr("확인(&O)"));
     BodyLayout()->addStretch();
-    connect(input_, &fm::ui::PathEdit::pathChanged, this, [this] { inspectedTarget_.clear(); targetKind_.clear(); validateInput(); });
+    connect(input_, &fm::ui::PathEdit::pathChanged, this, [this] {
+        if (!settingFolder_ && verifyFolder_) {
+            // 직접 고친 경로가 패널보다 우선한다. 이전 확인 결과도 쓰지 않는다.
+            ++folderRevision_;
+            targetWorkspace_.clear();
+            targetPanel_.clear();
+            targetLocation_.clear();
+            remoteFolder_ = checkingFolder_ = false;
+            verifyFolder_ = {};
+            setCopyOptions(initialArchive_, request_.nativeDestination_, !request_.computer_.isEmpty());
+            if (targetMode_) targetMode_->setEnabled(true);
+            if (clearPanel_) std::exchange(clearPanel_, {})();
+        }
+        inspectedTarget_.clear(); targetKind_.clear(); validateInput();
+    });
     input_->lineEdit()->selectAll();
     if (Rename) {
         hc::ui::SelectRenameText(input_->lineEdit(), hc::settings::AppSettings().Read(hc::settings::Section::Options).toObject()["renameSelectExtension"].toBool(hc::defaults::DefaultValue("options/renameSelectExtension").toBool()));
@@ -760,6 +777,14 @@ void FileOperationDialog::arrangeCompactOperation()
         auto* Permanent = findChild<QRadioButton*>("hc.operation.permanent"); Row->addWidget(Permanent); Permanent->show(); Row->addStretch();
         BodyLayout()->addLayout(Row); Add(readonly_); BodyLayout()->addStretch(); FitToContents(); return;
     }
+    QWidget* Picker = nullptr;
+    if (request_.targetPicker_) {
+        Picker = request_.targetPicker_(this);
+        if (Picker) {
+            Add(Picker);
+            QWidget::setTabOrder(Picker->focusProxy(), input_->lineEdit());
+        }
+    }
     auto* Caption = new QLabel(Rename ? tr("새 이름(&N)") : tr("대상 경로(&D)"), this); Caption->setBuddy(input_->lineEdit());
     // Label column + field column (Paper Fluent board): path, its resolution hint, then the conflict policy.
     auto* PathGrid = new QGridLayout; PathGrid->setHorizontalSpacing(12); PathGrid->setVerticalSpacing(6); PathGrid->setColumnStretch(1, 1);
@@ -778,6 +803,13 @@ void FileOperationDialog::arrangeCompactOperation()
     }
     auto* PolicyLabel = new QLabel(tr("같은 이름이 있으면(&E)"), this); PolicyLabel->setBuddy(conflict_);
     PathGrid->addWidget(PolicyLabel, 2, 0, Qt::AlignLeft | Qt::AlignVCenter); PathGrid->addWidget(conflict_, 2, 1, 1, targetMode_ ? 2 : 1); conflict_->show();
+    // 대상 패널 줄의 입력칸과 같은 자리에서 시작한다. 번역한 이름표가 더 길면 함께 넓힌다.
+    if (auto* Label = Picker ? Picker->findChild<QLabel*>() : nullptr) {
+        const int Column = qMax(Label->minimumWidth(), qMax(Caption->sizeHint().width(), PolicyLabel->sizeHint().width()));
+        Label->setFixedWidth(Column);
+        PathGrid->setColumnMinimumWidth(0, Column);
+        PathGrid->setHorizontalSpacing(Picker->layout()->spacing());
+    }
     if (GitCopy) {
         const auto Options = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject()["git"].toObject();
         auto* Date = new QComboBox(this);
@@ -850,6 +882,11 @@ void FileOperationDialog::arrangeCompactOperation()
 void FileOperationDialog::updateOptionSummary()
 {
     if (!optionSummary_) return;
+    if (verifyFolder_ && !CopyEngine()) {
+        optionSummary_->setText(tr("압축 파일에는 고급 복사 옵션을 사용하지 않습니다."));
+        optionSummary_->setToolTip(optionSummary_->text());
+        return;
+    }
     QStringList Values;
     Values.append(PreserveMetadata() ? tr("속성·시각 유지") : tr("속성 유지 안 함"));
     if (VerifyCopy()) Values.append(tr("SHA-256 검증")); if (CopyAcl()) Values.append("DACL"); if (CopyStreams()) Values.append("ADS");
@@ -889,6 +926,7 @@ QString FileOperationDialog::Conflict() const { return conflict_ ? conflict_->cu
 FileOperationDialog::~FileOperationDialog() { stop_.request_stop(); }
 bool FileOperationDialog::TargetIsName() const
 {
+    if (verifyFolder_) return false;
     if (!targetMode_ || (!request_.nativeDestination_ && request_.computer_.isEmpty()) || request_.manifestSelection_ || request_.names_.size() != 1) return false;
     const auto Path = QDir::fromNativeSeparators(Input());
     if (Path.endsWith('/')) return false;
@@ -903,6 +941,7 @@ QString FileOperationDialog::IncludePattern() const { return filter_ && filter_-
 quint64 FileOperationDialog::SpeedLimit() const { return speed_ && speed_->isEnabled() ? quint64(speed_->value()) * 1024 * 1024 : 0; }
 bool FileOperationDialog::CreateParents() const
 {
+    if (verifyFolder_) return false;
     if (!request_.nativeDestination_) return !request_.computer_.isEmpty() && parents_ && parents_->isChecked();
     if (request_.command_.endsWith("mkdir") || (parents_ && parents_->isChecked())) return true;
     if (!targetMode_ || TargetIsName()) return false;
@@ -946,8 +985,83 @@ bool FileOperationDialog::RememberTarget(const QString& Provider, const QString&
     // A failed optional history save must not leave an unsaved settings draft.
     Settings.BeginEdit(); Settings.Replace(Before); Settings.DiscardEdit(); return false;
 }
+void FileOperationDialog::setCopyOptions(bool Archive, bool Native, bool Peer)
+{
+    request_.archiveTarget_ = Archive;
+    // 사용자가 고른 값은 유지하고, 현재 대상에 적용할 수 있는 항목만 켠다.
+    const std::array<QCheckBox*, 4> Checks{metadata_, verify_, acl_, streams_};
+    for (int I = 0; I < int(Checks.size()); ++I)
+        if (Checks[I]) Checks[I]->setEnabled(request_.CopyOption(I, Native, Peer));
+    if (filter_) filter_->setEnabled(CopyEngine());
+    if (speed_) speed_->setEnabled(CopyEngine() && request_.computer_.isEmpty());
+    if (parents_) parents_->setEnabled(!verifyFolder_ && (Native || Peer));
+    if (advancedToggle_) advancedToggle_->setEnabled(CopyEngine());
+    if (advanced_ && !CopyEngine() && !advanced_->isHidden()) toggleAdvancedOptions();
+    updateOptionSummary();
+}
+
+void FileOperationDialog::SelectPanel(const QString& Workspace, const QString& Panel, const QString& Path,
+                                      std::string Location, bool Remote, bool Archive, bool Peer, VerifyFolder Verify, std::function<void()> Clear)
+{
+    ++folderRevision_;
+    checkingFolder_ = false;
+    targetWorkspace_ = Workspace;
+    targetPanel_ = Panel;
+    targetLocation_ = std::move(Location);
+    remoteFolder_ = Archive || Remote;
+    verifyFolder_ = std::move(Verify);
+    setCopyOptions(Archive, !Archive && !Remote, Peer);
+    clearPanel_ = std::move(Clear);
+    const QScopedValueRollback<bool> Setting(settingFolder_, true);
+    if (targetMode_) {
+        const QSignalBlocker Block(targetMode_);
+        targetMode_->setCurrentIndex(targetMode_->findData("folder"));
+        targetMode_->setEnabled(false);
+    }
+    input_->setPath(Path);
+    validateInput();
+}
+
+void FileOperationDialog::BrowsePanel()
+{
+    const auto Folder = QFileDialog::getExistingDirectory(this, tr("폴더 찾아보기"), QDir::homePath());
+    if (!Folder.isEmpty()) input_->setPath(QDir::toNativeSeparators(QDir(Folder).absolutePath() + '/'));
+}
+
+void FileOperationDialog::accept()
+{
+    if (!verifyFolder_) { DialogShell::accept(); return; }
+    if (!AcceptButton()->isEnabled() || checkingFolder_) return;
+    checkingFolder_ = true;
+    SetAcceptEnabled(false);
+    SetMessage(tr("대상 폴더를 확인하고 있습니다."));
+    const auto Verify = verifyFolder_;
+    Verify(this, [this, Revision = folderRevision_](const QString& Error) {
+        if (Revision != folderRevision_) return;
+        checkingFolder_ = false;
+        validateInput(false);
+        if (!Error.isEmpty()) {
+            background_ = false;
+            SetMessage(Error, true);
+            return;
+        }
+        DialogShell::accept();
+    });
+}
+
 void FileOperationDialog::validateInput(bool RefreshProbe)
 {
+    if (remoteFolder_) {
+        // 연결과 암호 요청은 사용자가 복사 또는 이동을 누를 때만 한다.
+        probeTimer_->stop();
+        ++generation_;
+        preview_->setText(tr("대상 폴더는 실행할 때 확인합니다."));
+        targetSummary_->setText(Input());
+        const bool Valid = !filter_ || !filter_->isEnabled() || hc::operations::IsValidCopyPattern(IncludePattern().toStdString());
+        SetAcceptEnabled(Valid && !checkingFolder_);
+        SetMessage(Valid ? QString{} : tr("파일명 패턴을 확인하세요."), !Valid);
+        return;
+    }
     const auto Value = Input();
     const bool Mkdir = request_.command_.endsWith("mkdir");
     const bool Rename = request_.command_.endsWith("rename");
@@ -981,7 +1095,7 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
         else if (!Peer && !Auto->isEnabled() && targetMode_->currentIndex() == 1) targetMode_->setCurrentIndex(0);
         Auto->setEnabled(!Peer);
         for (auto* Option : {acl_, streams_})
-            if (Option) Option->setEnabled(!Peer && request_.copyEngine_ && request_.nativeSource_);
+            if (Option) Option->setEnabled(request_.CopyOption(2, !Peer, Peer));
         const auto& From = request_.computer_;
         if (!From.isEmpty()) sourceSummary_->setText(At.same_ ? tr("%1에서 실행합니다. 파일 내용은 내 PC로 오지 않습니다.").arg(From)
             : Peer ? tr("%1에서 %2로 전송합니다.").arg(From, At.name_) : tr("%1에서 내 PC로 전송합니다.").arg(From));
@@ -1037,7 +1151,7 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
     // 칸 아래 글은 오류일 때만 위험 색. 아니면 팔레트를 비워 테마(부모)를 그대로 따른다.
     if (NoDrive) { auto Palette = preview_->palette(); Palette.setColor(QPalette::WindowText, fm::style::themeColorsFor(preview_)[fm::style::Token::Danger]); preview_->setPalette(Palette); }
     else if (preview_->property("hc.error").isValid()) preview_->setPalette(QPalette());
-    SetAcceptEnabled(Valid && !Pending);
+    SetAcceptEnabled(Valid && !Pending && !checkingFolder_);
     // 같은 문장을 칸 아래에 이미 보였으면 바닥 줄에는 되풀이하지 않는다.
     SetMessage(NoDrive ? QString{} : !Valid ? Error.isEmpty() ? tr("이름 또는 경로를 입력하세요.") : Error : Pending ? tr("대상 파일·폴더를 확인하고 있습니다.") : QString{}, !Valid);
     updateOptionSummary();
@@ -1048,7 +1162,7 @@ void FileOperationDialog::validateInput(bool RefreshProbe)
 }
 void FileOperationDialog::probeTarget()
 {
-    if (targetWatcher_->isRunning() || stop_.stop_requested() || !Destination().id_.isEmpty()) return;
+    if (remoteFolder_ || targetWatcher_->isRunning() || stop_.stop_requested() || !Destination().id_.isEmpty()) return;
     const auto Target = ResolvedTarget();
     const bool Folder = !TargetIsName() && !request_.command_.endsWith("rename") && !request_.command_.endsWith("mkdir");
     targetWatcher_->setFuture(QtConcurrent::run([Target, Folder, Source = request_.source_, SourceName = request_.paths_.isEmpty() ? request_.names_.value(0) : request_.paths_.front(), NativeSource = request_.nativeSource_, Parts = PathParts(Input()), Mkdir = bool(plan_), Generation = generation_, Stop = stop_.get_token()] {

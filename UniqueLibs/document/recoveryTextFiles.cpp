@@ -24,6 +24,7 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QSaveFile>
+#include <QStorageInfo>
 #include <QTemporaryFile>
 #include <QTimeZone>
 #include <QUuid>
@@ -236,13 +237,22 @@ namespace hc::document
     std::shared_ptr<RecoveryTextBase> RecoveryTextState::base() const { std::lock_guard Lock(mutex_); return base_; }
     void RecoveryTextState::setBase(std::shared_ptr<RecoveryTextBase> Base) { std::lock_guard Lock(mutex_); base_ = std::move(Base); }
 
+    Error RecoveryWriteFailure(const QFileDevice& File, const char* Code)
+    {
+        // QSaveFile이 실패한 임시 파일을 지우기 전에 공간 부족을 구분한다.
+        const auto Free = QStorageInfo(QFileInfo(File.fileName()).absolutePath()).bytesAvailable();
+        if (File.error() == QFileDevice::ResourceError || (Free >= 0 && Free < 4096))
+            return Fail("document-session-disk-full");
+        return Fail(Code);
+    }
+
     Result<Unit> WriteRecoveryBase(const QString& Path, const TextSnapshot& Text, std::stop_token Stop)
     {
-        const auto Failed = Fail("document-recovery-base-write");
         QSaveFile File(Path); File.setDirectWriteFallback(false);
-        if (!File.open(QIODevice::WriteOnly)) return Failed;
+        const auto Failed = [&] { return RecoveryWriteFailure(File, "document-recovery-base-write"); };
+        if (!File.open(QIODevice::WriteOnly)) return Failed();
         QByteArray Head(BaseSignature, 8); Put(Head, quint64(Text.Size())); Put(Head, quint32(BlockSize)); Put(Head, quint32(0));
-        if (!WriteAll(File, Head)) return Failed;
+        if (!WriteAll(File, Head)) return Failed();
         hc::crypto::Sha256 Digest;
         QByteArray Block, Packed(LZ4_compressBound(BlockSize), Qt::Uninitialized);
         Block.reserve(BlockSize);
@@ -254,10 +264,10 @@ namespace hc::document
             const int Size = LZ4_compress_default(Block.constData(), Packed.data(), int(Block.size()), int(Packed.size()));
             const bool Plain = Size <= 0 || Size >= Block.size();
             Head.clear(); Put(Head, quint32(Block.size())); Put(Head, Plain ? quint32(Block.size()) | PlainBlock : quint32(Size));
-            if (!WriteAll(File, Head) || !WriteAll(File, Plain ? QByteArrayView(Block) : QByteArrayView(Packed.constData(), Size))) return Failed;
+            if (!WriteAll(File, Head) || !WriteAll(File, Plain ? QByteArrayView(Block) : QByteArrayView(Packed.constData(), Size))) return Failed();
         }
         const auto Tail = QByteArray(8, '\0') + Digest.Result() + QByteArray(BaseEnd, 8);
-        return WriteAll(File, Tail) && File.commit() ? Result<Unit>(Unit{}) : Result<Unit>(Failed);
+        return WriteAll(File, Tail) && File.commit() ? Result<Unit>(Unit{}) : Result<Unit>(Failed());
     }
     Result<Unit> ReadRecoveryBase(const QString& Path, std::uint64_t Bytes, const std::function<bool(QByteArrayView)>& Sink, const OperationContext& Context)
     {
@@ -289,9 +299,9 @@ namespace hc::document
 
     Result<QByteArray> WriteRecoveryEdits(const QString& Path, const RecoveryEdits& Edits)
     {
-        const auto Failed = Fail("document-recovery-write");
         QSaveFile File(Path); File.setDirectWriteFallback(false);
-        if (!File.open(QIODevice::WriteOnly)) return Failed;
+        const auto Failed = [&] { return RecoveryWriteFailure(File, "document-recovery-write"); };
+        if (!File.open(QIODevice::WriteOnly)) return Failed();
         hc::crypto::Sha256 Digest;
         QByteArray Block(EditsSignature, 8);
         Put(Block, quint64(Edits.sections_.size())); Put(Block, quint64(Edits.insertedBytes_)); Put(Block, quint64(Edits.textBytes_));
@@ -301,14 +311,14 @@ namespace hc::document
         };
         for (const auto& Item : Edits.sections_) {
             Put(Block, quint64(Item.offset_) | (Item.inserted_ ? InsertedSection : 0)); Put(Block, quint64(Item.size_));
-            if (Block.size() >= BlockSize && !Flush()) return Failed;
+            if (Block.size() >= BlockSize && !Flush()) return Failed();
         }
         for (auto Part : Edits.inserted_) while (!Part.empty()) {
             const auto Now = Part.substr(0, BlockSize);
             Block.append(Now.data(), qsizetype(Now.size())); Part.remove_prefix(Now.size());
-            if (Block.size() >= BlockSize && !Flush()) return Failed;
+            if (Block.size() >= BlockSize && !Flush()) return Failed();
         }
-        if (!Flush() || !File.commit()) return Failed;
+        if (!Flush() || !File.commit()) return Failed();
         return Digest.Result();
     }
     Result<RecoveryEditsFile> ReadRecoveryEdits(const QString& Path, const QByteArray& Sha256, std::uint64_t BaseBytes,

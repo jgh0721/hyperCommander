@@ -484,3 +484,14 @@ namespace hc::tag
         }
     }
 }
+
+QJsonObject hc::tag::TagDetailView::CaptureView() const
+{
+    return {{"kind","tag"},{"tab",pages_->currentIndex()}};
+}
+
+void hc::tag::TagDetailView::RestoreView(const QJsonObject& State)
+{
+    const int Tab=State["tab"].toInt();
+    if (Tab>=0 && Tab<pages_->count()) tabs_->setCurrentIndex(Tab);
+}

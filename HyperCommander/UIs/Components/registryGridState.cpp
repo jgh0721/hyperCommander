@@ -19,7 +19,7 @@ Q_LOGGING_CATEGORY(lcRegistryGridState, "hc.ui.registryState")
 
 RegistryGridState RegistryGridState::Capture(Qtitan::GridTreeView* View)
 {
-    RegistryGridState State; if (!View) return State;
+    RegistryGridState State; if (!View || !View->getColumnCount() || !View->modelController()) return State;
     constexpr int Id = hc::registry::RegistryTreeModel::IdRole;
     const auto Row = View->focusedRow();
     if (Row.isValid()) State.cursor = Row.modelIndex(0).data(Id).toString();
@@ -32,23 +32,23 @@ RegistryGridState RegistryGridState::Capture(Qtitan::GridTreeView* View)
     if (auto* Bar = View->verticalScrollBar()) State.scroll = Bar->value();
     return State;
 }
-bool RegistryGridState::Restore(Qtitan::GridTreeView* View, const std::function<QModelIndex(const QString&)>& Lookup) const
+bool RegistryGridState::Restore(Qtitan::GridTreeView* View, const std::function<QModelIndex(const QString&)>& Lookup, bool Expand) const
 {
-    if (!View) return false;
+    if (!View || !View->getColumnCount() || !View->modelController()) return false;
     bool Complete = true;
     // IDs are captured in preorder, so parent expansions materialize children
     // before their turn. A later async batch retries IDs not yet loaded.
-    for (const auto& Id : expanded) {
+    if (Expand) for (const auto& Id : expanded) {
         const auto Index = Lookup(Id);
         if (Index.isValid()) View->expand(Index); else Complete = false;
     }
     const auto Cursor = Lookup(cursor); const auto Row = View->getRow(Cursor);
-    if (Row.isValid()) View->setFocusedRowIndex(Row.rowIndex());
+    if (Cursor.isValid() && Row.isValid()) View->setFocusedRowIndex(Row.rowIndex());
     else if (!cursor.isEmpty()) Complete = false;
     View->deselectAll();
     for (const auto& Id : selected) {
         const auto Index = Lookup(Id); const auto Item = View->getRow(Index);
-        if (Item.isValid()) View->selectRow(Item.rowIndex());
+        if (Index.isValid() && Item.isValid()) View->selectRow(Item.rowIndex());
         else Complete = false;
     }
     if (auto* Bar = View->verticalScrollBar()) Bar->setValue(scroll);

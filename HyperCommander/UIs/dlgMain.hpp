@@ -1,7 +1,10 @@
 ﻿#pragma once
 
 #include "UniqueLibs/commandMgr_Defs.hpp"
+#include "cmpPanel.hpp"
 #include "UniqueLibs/qtWorkspaceState.hpp"
+#include "UniqueLibs/workspace/sessionWriter.hpp"
+#include <QDeadlineTimer>
 #include <QPointer>
 #include <QAbstractNativeEventFilter>
 #include <QTimer>
@@ -14,8 +17,13 @@ namespace fm::ui
 }
 class QSHChangeNotify;
 class CTerminalPage;
+class CPanelSet;
 class CSoloMode;
 class CTabManager;
+class CWorkspaceDrafts;
+class CWorkspaceManager;
+class CWorkspacePage;
+class QLabel;
 namespace hc::update { class UpdateController; }
 
 class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
@@ -25,15 +33,30 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     QMainUI( QWidget* parent = nullptr, Qt::WindowFlags flags = Qt::WindowFlags() );
     hc::workspace::State CaptureWorkspace() const;
     void                 RestoreWorkspace( const hc::workspace::State& State );
-    bool                 SaveWorkspace();
+    // 최소화한 창에 묻는 창을 띄우면 함께 가려져 아무도 답할 수 없다.
+    void                 Unfold() { if( isMinimized() ) setWindowState( windowState() & ~Qt::WindowMinimized ); }
+    // Until 까지 쓰지 못하면 false.
+    bool                 SaveWorkspace( QDeadlineTimer Until = QDeadlineTimer( QDeadlineTimer::Forever ) );
     bool                 RequestExit();
     bool                 OpenStartupPaths( const QJsonArray& Paths );
     int                  ActiveTabCount() const;
     void                 ShowSearchSettings(const QString& Page);
-    // 단독 모드(한 패널이 양쪽 패널 자리를 모두 쓴다).
+    // 이 창의 워크스페이스 목록과 전환.
+    CWorkspaceManager*   Workspaces() const { return workspaces_; }
+    // 시스템 도구에서 고치던 값. 탭을 처음 열기 전에는 nullptr.
+    CWorkspaceDrafts*    Drafts() const { return drafts_; }
+    // Windows 가 끝나는 중이다.
+    bool                 SessionEnding() const { return sessionEnding_; }
+    // 지금 탭을 저장하고, 다시 켜면 되살리는가.
+    bool                 KeepsSession() const;
+    // 지금 보이는 워크스페이스의 패널. 활성 · 대상 패널은 여기서 정한다.
+    CPanelSet*           Panels() const { return panels_; }
+    // 자동 정리 창처럼 패널을 직접 알지 않는 쪽이 이름으로 부른다.
+    Q_INVOKABLE QWidget* TargetPanel() const;
+    // 단독 모드(한 패널이 모든 패널의 자리를 쓴다).
     CSoloMode*           Solo() const { return solo_; }
     CTabManager*         Tabs() const { return tabs_; }
-    // 두 패널의 자리를 바꾼다. 단독 모드와 전체 화면에서는 false.
+    // 활성 패널과 대상 패널의 자리를 바꾼다. 단독 모드와 전체 화면에서는 false.
     bool                 SwapPanels();
 
   signals:
@@ -94,9 +117,6 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
 
     void on_acShowMainOpts_triggered( bool checked = false );
 
-    void oo_notifyCurrentDirectory( const QString& CurrentPath );
-    void oo_notifyPanelActivated();
-
   protected:
     void changeEvent( QEvent* Event ) override;
     bool eventFilter( QObject* Object, QEvent* Event ) override;
@@ -107,21 +127,53 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void applyFonts(const TyColorScheme& ColorScheme);
     void             updateWindowFrame();
     void             applyChromeMetrics();
+    // 메뉴가 모두 보이도록 오른쪽 단추 줄을 줄인다. 너비와 내용만으로 정하므로 넓어지면 거꾸로 돌아온다.
+    void             fitMenuRow();
     void             requestInputFocusRestore(bool Activating = false);
     void             restoreInputFocus();
-    void             restoreWindowState(const hc::workspace::State& State);
+    bool             restoreWindowState(const hc::workspace::State& State);
     void             restoreWorkspacePanels(const hc::workspace::State& State);
+    // 저장한 탭 없이 시작할 때 쓴다. 이름과 배치는 두고 탭만 홈 폴더 하나로 바꾼다.
+    static hc::workspace::Session homeSession(hc::workspace::Session Saved);
+    hc::workspace::Session captureSession() const;
+    // 창에 딸린 것이 보고 다루는 워크스페이스를 바꾼다.
+    void             usePage( CWorkspacePage* Page );
+    void             bindPage( CWorkspacePage* Page );
+    void             leavePage( CWorkspacePage* Page );
+    void             arrivePage( CWorkspacePage* Page );
+    void             finishSwitch();
+    // 창을 닫기 전에 가장 먼저 부른다. 끊기는 셸과 파일 작업이 있으면 한 번만 묻는다. 트레이에 숨기는 것이면 묻지 않는다.
+    bool             allowClose();
+    // 작업공간을 저장한다. 못 하면 다시 할지 묻는다. 닫지 않겠다고 하면 false.
+    bool             confirmSave();
+    bool             keepForSessionEnd();
+    // 창을 닫으면 트레이로 들어간다. 프로그램은 끝나지 않는다.
+    bool             goesToTray() const;
+    void             queueSave( hc::workspace::SessionWriter::Change Type = hc::workspace::SessionWriter::Change::Structure );
     Q_INVOKABLE void initialize();
-    void             setActivePanel( int Index );
+    void             initializePanels();
+    // 새 패널의 신호를 창에 잇는다. 패널이 생기는 길은 여럿이지만 잇는 곳은 여기 하나다.
+    void             adoptPanel( CWorkspacePage* Page, CmpPanel* Panel );
+    void             releasePanel( CWorkspacePage* Page, CmpPanel* Panel );
+    void             setActivePanel( CmpPanel* Panel );
+    // 활성 패널이 바뀐 것을 화면에 옮긴다.
+    void             applyActivePanel();
     // 패널을 앞에 두고 키 입력을 옮긴다. 단독 모드에서 숨은 패널이면 먼저 보인다.
-    void             activatePanel( int Index );
+    void             activatePanel( CmpPanel* Panel );
+    // Panel 의 미리 보기나 상세가 따라가는 목록이 있는 패널.
+    CmpPanel*        listBeside( const CmpPanel* Panel ) const;
+    void             toggleTagDetail( CmpPanel* From, hc::tag::TagView* Source, bool On );
+    void             syncPanelPlaces( const CPanelSet* Set );
+    void             syncSoloState();
     void             initializeSolo();
     void             initializeTabs();
     void             updateCommandLinePrompt(const QString& Path);
     void             refreshCommandHelp();
     void             executeCommandLine( const QString& Command, bool KeepOpen );
     // 터미널 탭(dlgMainTerminal.cpp).
-    void             initializeTerminals();
+    void             bindTerminal(CmpPanel* Panel);
+    // 셸을 찾는 순서: 대상 패널, 이 패널, 나머지.
+    QList<CmpPanel*> terminalPlaces(CmpPanel* Panel) const;
     CTerminalPage*   openTerminal(CmpPanel* From, const QString& Path);
     void             showTerminal(CmpPanel* Panel, CTerminalPage* Page);
     bool             runInTerminal(const QString& Command);
@@ -136,19 +188,29 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     CmpPanel* retrieveDstPanel() const;
 
     QSHChangeNotify* shlChangeNotify   = nullptr;
-    int              currentPanelIndex = 0; // 0 = Left, 1 = Right
+    CWorkspaceManager* workspaces_     = nullptr;
+    CWorkspaceDrafts* drafts_          = nullptr;
+    CPanelSet*       panels_           = nullptr;
+    QLabel*          soloState_        = nullptr;
 
+    QWidget               *menuRow_ = nullptr, *headerActions_ = nullptr;
     fm::ui::CommandLine*  commandLine_    = nullptr;
     QString               terminalNote_;
     QPointer<QWidget>     lastInputFocus_;
     bool                  inputFocusRestorePending_ = false;
-    CmpPanel*             activationFocusPanel_ = nullptr;
+    QPointer<CmpPanel>    activationFocusPanel_;
     QPointer<QWidget>     fileInputWindow_;
-    CmpPanel*             fileInputPanel_ = nullptr;
+    QPointer<CmpPanel>    fileInputPanel_;
     Ui::dlgMain           ui;
-    hc::workspace::Loaded workspace_;
-    QTimer                workspaceSaveTimer_;
+    hc::workspace::LoadedSession  session_;
+    hc::workspace::SessionWriter* writer_ = nullptr;
+    QString                       saveError_;
     bool                  exiting_ = false;
+    // quitConfirmed_: 끝내도 된다고 답했다. sessionEnding_: Windows 가 끝난다.
+    // saveSkipped_: 저장하지 못해도 끝내겠다고 답했다. sessionRetry_: Windows 가 끝날 때 다 쓰지 못해 한 번 더 쓴다.
+    bool                  quitConfirmed_ = false, sessionEnding_ = false, saveSkipped_ = false, sessionRetry_ = false;
+    // 끝내도 된다고 답한 닫기. 이벤트 루프가 다시 돌면 비운다.
+    const QEvent*         answered_ = nullptr;
     bool                  workspaceLoaded_ = false;
     bool                  restoreWorkspaceOnStartup_ = false;
     QString               workspaceWindowWarning_;

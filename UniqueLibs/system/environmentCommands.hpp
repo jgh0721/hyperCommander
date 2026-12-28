@@ -24,12 +24,14 @@ public:
     bool Busy() const { return busy_; }
     bool DetailOpen() const;
     void ToggleDetail();
+    // Into 가 없으면 대상 패널에 연다. 키 입력은 옮기지 않는다.
+    CEnvironmentDetailView* OpenDetail(CEnvironmentView* View, CmpPanel* Into) { return openDetail(View, Into); }
     bool CloseDetail();
     void RefreshState();
 protected:
     bool eventFilter(QObject* Watched, QEvent* Event) override;
 private:
-    CEnvironmentDetailView* openDetail(CEnvironmentView* View);
+    CEnvironmentDetailView* openDetail(CEnvironmentView* View, CmpPanel* Into = nullptr);
     CmpPanel* detailPanel() const;
     void change(CEnvironmentView* View, QList<EnvironmentChange> Changes, CEnvironmentDetailView* Detail = nullptr);
     void apply(CEnvironmentView* View, EnvironmentPreview Preview, CEnvironmentDetailView* Detail = nullptr, std::optional<Value> Saved = {});

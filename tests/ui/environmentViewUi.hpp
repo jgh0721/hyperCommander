@@ -2,6 +2,8 @@
 /// UIs
 #include "HyperCommander/UIs/Components/cmpEnvironmentView.hpp"
 #include "HyperCommander/UIs/Components/cmpEnvironmentDetailView.hpp"
+#include "HyperCommander/UIs/environmentEditors.hpp"
+#include <QLineEdit>
 /// 고유 라이브러리
 #include "UniqueLibs/system/environmentStorage.hpp"
 /// 기타 헤더파일
@@ -37,6 +39,7 @@ inline void EnvironmentViewSmoke()
     QVERIFY(View.Current()->masked_); View.ExecuteCommand("hc.systemEnvironment.copy");
     QVERIFY(!QApplication::clipboard()->text().contains("synthetic-hidden"));
     View.SetFilter("synthetic-hidden"); QTRY_COMPARE(Tree->model()->rowCount(), 0);
+    QVERIFY(!QJsonDocument(View.CaptureView()).toJson().contains("synthetic-hidden"));
     View.SetFilter({}); View.Select("Ordinary"); QTRY_COMPARE(View.Current()->name_, QString("Ordinary"));
     CEnvironmentDetailView Detail; Detail.SetSource(&View); Detail.resize(550, 600); Detail.show();
     QVERIFY(Detail.Source() == &View); QVERIFY(Detail.RequestClose());
@@ -47,6 +50,24 @@ inline void EnvironmentViewSmoke()
     View.SetScope(EnvironmentViewScope::Effective); View.Back(); QCOMPARE(View.Scope(), EnvironmentViewScope::User);
     View.RestoreState(State); QTRY_COMPARE(View.Current()->name_, QString("Ordinary"));
     QCOMPARE(Tree->getColumn(0)->width(), 247);
+    View.SetFilter("Ordinary"); Detail.ShowData(false);
+    auto* Field = Detail.Editor()->findChild<QLineEdit*>("hc.environment.text"); QVERIFY(Field);
+    Field->setText("draft-private"); Field->setCursorPosition(3);
+    QVERIFY(Detail.Park());
+    const auto Draft = Detail.CaptureDraft(); QVERIFY(Draft);
+    CEnvironmentView Fresh(nullptr, &Session); Fresh.RestoreView(View.CaptureView());
+    QCOMPARE(Fresh.FilterText(), QString("Ordinary"));
+    CEnvironmentDetailView Restored;
+    Restored.SetSource(&Fresh); Restored.RestoreView(Detail.CaptureView());
+    QSignalSpy Saves(&Restored, &CEnvironmentDetailView::SaveRequested);
+    QVERIFY(Restored.RestoreDraft(*Draft)); QTRY_VERIFY(Restored.Editor()->isEnabled());
+    QCOMPARE(Restored.CaptureView(), Detail.CaptureView());
+    QCOMPARE(Restored.Editor()->CaptureInput(), Detail.Editor()->CaptureInput());
+    QVERIFY(!QJsonDocument(Fresh.CaptureView()).toJson().contains("draft-private"));
+    QVERIFY(!QJsonDocument(Restored.CaptureView()).toJson().contains("draft-private"));
+    QCOMPARE(Saves.size(), 0); QCOMPARE(Backend->mutations_, Before);
+    Restored.Editor()->Discard(); QVERIFY(!Restored.CaptureDraft());
+    Detail.Editor()->Discard(); View.SetFilter({});
     ProcessEnvironment Failure; Failure.status_ = ProcessReadStatus::Denied; Failure.nativeError_ = ERROR_ACCESS_DENIED;
     View.SetProcess({123, 456}, Failure); QCOMPARE(View.Model()->rowCount(), 0);
     QCOMPARE(Backend->mutations_, Before);

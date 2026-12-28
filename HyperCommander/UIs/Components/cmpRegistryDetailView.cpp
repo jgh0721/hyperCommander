@@ -1,6 +1,9 @@
 ﻿#include "stdafx.h"
 #include "cmpRegistryDetailView.hpp"
 #include "detailParts.hpp"
+#include "HyperCommander/UIs/registryDraftNotice.hpp"
+#include "HyperCommander/UIs/registryDetailLayout.hpp"
+#include <QJsonDocument>
 #include "HyperCommander/UIs/registryLinkPane.hpp"
 
 /// 모듈
@@ -33,42 +36,59 @@ using namespace hc::registry;
 CRegistryDetailView::CRegistryDetailView(QWidget* Parent) : CViewT(Parent)
 {
     viewMode_ = VM_DETAIL; setObjectName("hc.registry.detail");
-    title_ = hc::ui::NewDetailTitle(this);
+    title_ = hc::ui::ValueDetailTitle( this );
     useListBackground();
-    auto* Layout = hc::ui::DetailBody(new QVBoxLayout(this), title_, this);
+    recovery_ = new hc::ui::DraftNotice( this );
+    auto* Layout = hc::ui::ValueDetailBody( this, hc::ui::DetailTitleRow( title_, this ), recovery_ );
     const auto Label = [this] {
         auto* Result = new fm::ui::Label({}, fm::ui::Label::Help, this);
         Result->setTextFormat(Qt::PlainText); Result->setWordWrap(true); Result->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard); return Result;
     };
     subtitle_ = Label(); notice_ = Label();
+    for( auto* Field : {subtitle_, notice_} ) Field->setContentsMargins( 16, 0, 16, 8 );
     Layout->addWidget(subtitle_); Layout->addWidget(notice_); subtitle_->hide(); notice_->hide();
-    tabs_ = hc::ui::NewDetailTabs(this); tabs_->setObjectName("hc.registry.detailTabs"); Layout->addWidget(tabs_, 1);
+    tabs_ = hc::ui::ValueDetailTabs( this ); tabs_->setObjectName("hc.registry.detailTabs"); Layout->addWidget(tabs_, 1);
     // 글 아래에 표를 놓는 쪽( 설명, 키 정보 )
     const auto TextPage = [this](QLabel*& Text, QFormLayout*& Form) {
         auto* Page = new QWidget(this); auto* Column = hc::ui::NewDetailPage(Page);
+        Column->setContentsMargins( 16, 16, 16, 16 );
         Text = hc::ui::NewDetailText(Page); Form = hc::ui::NewDetailForm();
         Column->addWidget(Text); Column->addLayout(Form); Column->addStretch(1); return Page;
     };
     auto* DescriptionPage = TextPage(description_, facts_); auto* KeyPage = TextPage(keyInfo_, keyFacts_);
     links_ = new RegistryLinkPane(this);
+    links_->setContentsMargins( 16, 16, 16, 16 );
     links_->SetCacheDirectory(QDir(QFileInfo(hc::settings::AppSettings().FileName()).absolutePath()).filePath("registry-cache"));
     links_->SetNavigator([this](const RegistryLink& Link) { emit LinkRequested(Link); });
     editor_ = new RegistryValueEditor(this); policyEditor_ = new RegistryPolicyEditor(this);
     dataPages_ = new fm::ui::ContentStack(this); dataPages_->addWidget(editor_); dataPages_->addWidget(policyEditor_);
-    connect(policyEditor_, &RegistryPolicyEditor::SaveRequested, this, &CRegistryDetailView::PolicySaveRequested);
+    connect(policyEditor_, &RegistryPolicyEditor::SaveRequested, this, [this] {
+        if (!busy_ && !pending_) emit PolicySaveRequested();
+    });
     connect(policyEditor_, &RegistryPolicyEditor::CancelRequested, this, [this] { if (busy_) emit PolicyCancelRequested(); else Update(); });
     for (const auto& [Page, Text] : {std::pair<QWidget*, QString>{DescriptionPage, tr("설명")}, {links_, tr("연결")}, {dataPages_, tr("데이터")}, {KeyPage, tr("키 정보")}}) {
         auto* Scroll = new fm::ui::ScrollPanel(tabs_); Scroll->setContentWidget(Page); tabs_->addTab(Scroll, Text);
     }
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int Index) { if (Index == 1) links_->Activate(); });
-    auto* Actions = new QWidget(this); auto* Row = hc::ui::NewDetailActions(Actions); Layout->addWidget(Actions);
-    edit_ = hc::ui::AddDetailButton(Row, "hc.registry.detail.edit", tr("값 편집"), "F4");
-    export_ = hc::ui::AddDetailButton(Row, "hc.registry.detail.export", tr("내보내기"));
+    auto* Actions = new hc::ui::ValueDetailActions( this ); Layout->addWidget( Actions );
+    edit_ = Actions->Add("hc.registry.detail.edit", tr("값 편집"), "F4");
+    export_ = Actions->Add("hc.registry.detail.export", tr("내보내기"));
     connect(edit_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.registry.edit"); });
     connect(export_, &QPushButton::clicked, this, [this] { if (source_) emit source_->sigCommandRequested("hc.registry.export"); });
+    const auto Changed = [this](bool) {
+        if (pending_) return;
+        const bool Modified = editor_->IsModified() || policyEditor_->IsModified();
+        if (!Modified && !modified_) return;
+        modified_ = Modified;
+        if (!Modified) recovery_->Clear();
+        emit draftChanged();
+    };
+    connect(editor_, &RegistryValueEditor::ModifiedChanged, this, Changed);
+    connect(editor_, &RegistryValueEditor::caretChanged, this, [this] { if (modified_ && !pending_) emit draftChanged(); });
+    connect(policyEditor_, &RegistryPolicyEditor::ModifiedChanged, this, Changed);
     connect(editor_, &RegistryValueEditor::CancelRequested, this, [this] { Update(); });
     connect(editor_, &RegistryValueEditor::SaveRequested, this, [this](const RegistryValue& Original, const RegistryValue& Draft) {
-        if (location_ && !busy_) emit SaveRequested(*location_, Original, Draft);
+        if (location_ && !busy_ && !pending_) emit SaveRequested(*location_, Original, Draft);
     });
     const auto Environment = QProcessEnvironment::systemEnvironment();
     editor_->SetPathResolver([Environment](const QString& Raw) {
@@ -103,6 +123,7 @@ void CRegistryDetailView::showFacts(const QVector<QPair<QString, QString>>& Fact
 }
 void CRegistryDetailView::SetSource(CRegistryView* Source)
 {
+    if (pending_ && source_ != Source) return;
     if (source_ == Source) return;
     if (source_) disconnect(source_, nullptr, this, nullptr);
     source_ = Source;
@@ -115,6 +136,8 @@ void CRegistryDetailView::SetSource(CRegistryView* Source)
 }
 void CRegistryDetailView::Update()
 {
+    if (pending_) return;
+    if (modified_ && !recovery_->isHidden() && !busy_) return;
     if (busy_ || editor_->IsModified() || policyEditor_->IsModified()) {
         notice_->setText(busy_ ? tr("저장 중입니다…") : tr("편집 중인 값의 변경을 유지하고 있습니다. 저장하거나 취소한 뒤 다른 항목을 표시합니다."));
         notice_->show(); return;
@@ -224,9 +247,9 @@ void CRegistryDetailView::Update()
 bool CRegistryDetailView::RequestClose()
 {
     if (busy_) { notice_->setText(tr("저장이 끝난 뒤 닫을 수 있습니다.")); notice_->show(); return false; }
-    if (!editor_->IsModified() && !policyEditor_->IsModified()) return true;
+    if (!pending_ && !editor_->IsModified() && !policyEditor_->IsModified()) return true;
     if (hc::ui::MessageDialog::question(this, tr("레지스트리 편집"), tr("저장하지 않은 변경을 버리고 닫을까요?"), QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return false;
-    editor_->Discard(); policyEditor_->Discard(); return true;
+    discardDraft(); return true;
 }
 void CRegistryDetailView::CloseView() { if (source_) disconnect(source_, nullptr, this, nullptr); source_.clear(); }
 void CRegistryDetailView::EnsureKeyboardFocusOnView() const { if (tabs_->currentIndex() == 2) { if (dataPages_->currentWidget() == policyEditor_) policyEditor_->setFocus(); else editor_->FocusEditor(); } else tabs_->currentWidget()->setFocus(); }
@@ -250,3 +273,165 @@ void CRegistryDetailView::SaveFinished(const RegistryValue& Value, const QString
 }
 void CRegistryDetailView::SetDescription(const QString& Text) { description_->setText(Text); }
 void CRegistryDetailView::SetLinks(const QString& Text) { links_->SetMessage(Text); }
+
+QJsonObject CRegistryDetailView::CaptureView() const
+{
+    return {{"kind", "registry"}, {"tab", tabs_->currentIndex()}};
+}
+void CRegistryDetailView::RestoreView( const QJsonObject& State )
+{
+    const int Tab = State["tab"].toInt();
+    if( Tab >= 0 && Tab < tabs_->count() ) tabs_->setCurrentIndex( Tab );
+}
+void CRegistryDetailView::ShowExpired( const hc::workspace::Draft& Item, int Days )
+{
+    if( !pending_ ) recovery_->Expired( Item, Days );
+}
+void CRegistryDetailView::ShowUnreadable( int Count )
+{
+    if( !pending_ ) recovery_->Unreadable( Count, [this] { recovery_->Clear(); emit removeUnreadableRequested(); } );
+}
+void CRegistryDetailView::discardDraft()
+{
+    disconnect( waiting_ );
+    recovery_->Clear();
+    editor_->Discard();
+    policyEditor_->Discard();
+    dataPages_->setEnabled( true );
+    pending_.reset();
+    modified_ = false;
+    editor_->setEnabled( true );
+    Update();
+    emit draftChanged();
+}
+
+std::optional<hc::workspace::Draft> CRegistryDetailView::CaptureDraft() const
+{
+    if( pending_ ) return pending_;
+    hc::workspace::Draft Item;
+    Item.key_.kind_ = "registry";
+    Item.touched_ = QDateTime::currentDateTimeUtc();
+    if( policyEditor_->IsModified() )
+    {
+        Item.body_ = policyEditor_->CaptureInput();
+        Item.title_ = policyEditor_->Entry().policy.title;
+    }
+    else
+    {
+        if( !location_ || !editor_->IsModified() ) return {};
+        Item.body_ = editor_->CaptureInput();
+        Item.body_["path"] = location_->Path();
+        Item.body_["view"] = int( location_->view );
+        Item.title_ = Item.body_["name"].toString();
+        if( Item.title_.isEmpty() ) Item.title_ = tr( "(기본값)" );
+    }
+    return Item;
+}
+bool CRegistryDetailView::RestoreDraft( const hc::workspace::Draft& Item )
+{
+    if( !source_ || busy_ || pending_ || editor_->IsModified() || policyEditor_->IsModified() || Item.key_.kind_ != "registry" ) return false;
+    const auto& Body = Item.body_;
+    const bool Policy = Body["policy"].isString();
+    const auto Target = RegistryLocation::Parse( Body["path"].toString(), Body["view"].toInt() == int( View::Wow32 ) ? View::Wow32 : View::Native64 );
+    if( !Policy && ( !Target || !Body["before"].isString() || !Body["name"].isString() ) ) return false;
+    pending_ = Item;
+    title_->setText( Item.title_ );
+    setSubtitle( {} );
+    notice_->hide();
+    if( Policy )
+    {
+        dataPages_->setEnabled( false );
+        dataPages_->setCurrentWidget( policyEditor_ );
+        if( source_->Descriptions()->Loading() )
+            connect( source_->Descriptions(), &RegistryDescriptions::Changed, this, [this] {
+                if( pending_ && pending_->body_["policy"].isString() && source_ && !source_->PoliciesShown() )
+                    source_->Policies()->Reload( source_->Descriptions()->Policies() );
+            }, Qt::SingleShotConnection );
+        waiting_ = connect( source_->Policies(), &RegistryPolicies::Changed, this, &CRegistryDetailView::checkDraft );
+        if( !source_->Policies()->Loading() ) source_->Policies()->Reload( source_->Descriptions()->Policies() );
+    }
+    else
+    {
+        location_ = Target;
+        dataPages_->setCurrentWidget( editor_ );
+        editor_->setEnabled( true );
+        if( !editor_->RestoreInput( Body ) ) { discardDraft(); return false; }
+        dataPages_->setEnabled( false );
+        waiting_ = connect( source_->Service(), &RegistryService::Changed, this, &CRegistryDetailView::checkDraft );
+        source_->Service()->Request( *Target, true );
+    }
+    return true;
+}
+void CRegistryDetailView::checkDraft()
+{
+    if( !pending_ || !source_ ) return;
+    const auto Body = pending_->body_;
+    const auto Time = hc::ui::DraftNotice::Time( *pending_ );
+    const auto Discard = [this] { discardDraft(); };
+    const auto Resume = [this] {
+        pending_.reset();
+        dataPages_->setEnabled( true );
+        modified_ = editor_->IsModified() || policyEditor_->IsModified();
+        if( !modified_ ) { recovery_->Clear(); Update(); }
+        emit draftChanged();
+    };
+    if( Body["policy"].isString() )
+    {
+        if( source_->Policies()->Loading() || source_->Descriptions()->Loading() ) return;
+        disconnect( waiting_ );
+        const auto Entry = source_->Policies()->Entry( Body["policy"].toString() );
+        const auto Format = []( int State, const QJsonObject& Values ) {
+            return RegistryPolicyDefinition::StateText( PolicyState( State ) ) + " " + QString::fromUtf8( QJsonDocument( Values ).toJson( QJsonDocument::Compact ) );
+        };
+        const auto Edited = Format( Body["state"].toInt(), Body["options"].toObject() );
+        if( !Entry )
+        {
+            recovery_->Missing( tr( "편집하던 정책을 찾을 수 없습니다" ), pending_->title_, Edited, Discard );
+            return;
+        }
+        const auto Current = QJsonObject::fromVariantMap( Entry->observation.options );
+        const auto Keep = [this, Entry, Body, Resume] {
+            policyEditor_->RestoreInput( *Entry, Body );
+            Resume();
+        };
+        if( int( Entry->observation.state ) != Body["beforeState"].toInt() || Current != Body["before"].toObject() )
+        {
+            recovery_->Conflict( pending_->title_, Format( Body["beforeState"].toInt(), Body["before"].toObject() ), tr( "지금 정책" ),
+                                Format( int( Entry->observation.state ), Current ), Edited,
+                                [this, Keep] { recovery_->Clear(); Keep(); }, Discard );
+            return;
+        }
+        recovery_->Show( tr( "저장하지 않은 변경을 되살렸습니다" ), tr( "%1에 고치던 값입니다." ).arg( Time ) );
+        Keep();
+        return;
+    }
+    const auto* Cached = source_->Service()->Cached( *location_ );
+    if( !Cached || !Cached->loaded || Cached->pending ) return;
+    disconnect( waiting_ );
+    const auto& Read = Cached->snapshot;
+    const auto& Values = Read.value.values;
+    const auto Name = Body["name"].toString();
+    const auto Current = std::find_if( Values.cbegin(), Values.cend(), [&]( const auto& V ) { return V.name.compare( Name, Qt::CaseInsensitive ) == 0; } );
+    const auto Edited = Body.contains( "bytes" ) ? QString::fromLatin1( QByteArray::fromBase64( Body["bytes"].toString().toLatin1() ).toHex( ' ' ) ) : Body["text"].toString();
+    if( !Read || Read.value.info.link || Current == Values.cend() )
+    {
+        const bool Missing = Read.error == ERROR_FILE_NOT_FOUND || Read.error == ERROR_PATH_NOT_FOUND;
+        const auto Title = Missing ? tr( "%1 키가 없습니다" ).arg( location_->key ) : tr( "%1 값을 확인할 수 없습니다" ).arg( pending_->title_ );
+        const auto Detail = Missing && source_->PathText() != location_->Path()
+            ? tr( "남아 있는 가장 가까운 상위 키를 골랐습니다. 고치던 값은 %1 = %2입니다." )
+            : tr( "고치던 값은 %1 = %2입니다." );
+        recovery_->Missing( Title, Detail.arg( pending_->title_, Edited.left( 128 ) ), Edited, Discard );
+        return;
+    }
+    const RegistryValue Before{Name, quint32( Body["beforeType"].toInteger() ), QByteArray::fromBase64( Body["before"].toString().toLatin1() )};
+    const auto Now = RegistryTreeModel::ValuePreview( *Current );
+    if( Before != *Current )
+    {
+        recovery_->Conflict( pending_->title_, RegistryTreeModel::ValuePreview( Before ), tr( "지금 레지스트리" ), Now, Edited.left( 512 ),
+                             [this, Value = *Current, Resume] { editor_->Rebase( Value ); recovery_->Clear(); Resume(); }, Discard );
+        return;
+    }
+    recovery_->Show( tr( "저장하지 않은 변경을 되살렸습니다" ),
+                     tr( "%1에 고치던 값입니다. 레지스트리의 값은 아직 %2입니다." ).arg( Time, Now.isEmpty() ? tr( "(비어 있음)" ) : Now ) );
+    Resume();
+}

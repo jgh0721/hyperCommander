@@ -33,6 +33,8 @@ public:
     CachedPreview TakePreview(const hc::plugins::PluginViewerOptions& Options);
     void CloseAll();
     bool IsIdle() const;
+    // 모두 닫고 끝나기를 기다리는 동안에는 새 뷰어를 띄우지 않는다.
+    void SetClosing(bool On) { closing_ = On; }
 private:
     void collect();
     void follow();
@@ -46,7 +48,7 @@ private:
     QByteArray previewFiles_;
     QElapsedTimer previewIdle_;
     int previewIdleMs_ = 60000;
-    bool previewInteracted_ = false;
+    bool previewInteracted_ = false, closing_ = false;
     std::vector<QPointer<QWidget>> holders_;
     std::unique_ptr<hc::plugins::PluginViewerService> service_;
     QTimer* timer_ = nullptr;
@@ -61,6 +63,8 @@ public:
     static bool IsFormatRejection(const QString& Code);
     void Prepare(hc::plugins::PluginViewerOptions Options);
     void Open(hc::plugins::PluginViewerOptions Options, std::shared_ptr<hc::storage::IContentSource> Source);
+    void OpenDocument(hc::plugins::PluginViewerOptions Options, std::shared_ptr<hc::storage::IContentSource> Source);
+    void ForceStop();
     void OpenAutomatic(std::vector<hc::plugins::PluginViewerOptions> Candidates,
         std::shared_ptr<hc::storage::IContentSource> Source, hc::plugins::PluginViewerSelectionPolicy Policy);
     hc::plugins::PluginViewerDetails Details() const;
@@ -90,6 +94,7 @@ signals:
     void ReturnFocusRequested();
     void ActivityChanged(const QString& Text);
     void DocumentViewChanged();
+    void DocumentActivated();
     // 문서 안에서 전체 화면 단추나 키를 눌렀다. 창을 바꾸는 일은 받는 쪽이 한다.
     void FullscreenRequested(bool Enter);
 protected:
@@ -97,7 +102,7 @@ protected:
     void focusInEvent(QFocusEvent* Event) override;
 private:
     void open(std::vector<hc::plugins::PluginViewerOptions> Candidates,
-        std::shared_ptr<hc::storage::IContentSource> Source, std::optional<hc::plugins::PluginViewerSelectionPolicy> Policy, bool Preparing = false);
+        std::shared_ptr<hc::storage::IContentSource> Source, std::optional<hc::plugins::PluginViewerSelectionPolicy> Policy, bool Preparing = false, bool Document = false);
     QJsonObject lastView_;
     int previewWheel_ = 0;
     void beginPreparation(const QString& Name);
@@ -123,7 +128,7 @@ private:
     bool preparedShown_ = false;
     bool markdownPending_ = false;
     bool loadFailureReported_ = false;
-    bool preview_ = false, interacted_ = false;
+    bool preview_ = false, interacted_ = false, documentTab_ = false;
     // The first press reaches the viewer; the keyboard follows once the left button is up.
     bool pressThrough(QPoint Screen, bool Right);
     QTimer* pressed_ = nullptr;

@@ -275,7 +275,7 @@ void CEnvironmentView::Select(const QString& Name, std::optional<int> Entry)
     pendingSelection_ = Id;
     const auto Source = model_->Find(Id); if (Source.parent().isValid()) itemsView_->expand(filterProxy_->mapFromSource(Source.parent()));
     const auto Proxy = filterProxy_->mapFromSource(Source), RowIndex = Proxy;
-    const auto Row = itemsView_->getRow(RowIndex); if (Row.isValid()) { itemsView_->setFocusedRowIndex(Row.rowIndex()); itemsView_->scrollToIndex(Proxy, false); }
+    const auto Row = itemsView_->getRow(RowIndex); if (Row.isValid()) { itemsView_->setFocusedRowIndex(Row.rowIndex()); itemsView_->scrollToIndex(Proxy, false); pendingSelection_.clear(); }
 }
 void CEnvironmentView::SetProcess(const hc::system::ProcessKey& Key, const ProcessEnvironment& Process)
 {
@@ -342,6 +342,14 @@ void CEnvironmentView::FocusFilter() { filter_->setFocus(Qt::ShortcutFocusReason
 void CEnvironmentView::SetFilter(const QString& Text) { filter_->setText(Text); }
 QString CEnvironmentView::FilterText() const { return filter_->text(); }
 void CEnvironmentView::ToggleTree() { treeGrid_->setVisible(!treeGrid_->isVisible()); if (treeGrid_->isVisible()) treeGrid_->viewport()->setFocus(); }
+void CEnvironmentView::RefreshForDraft()
+{
+    // 같은 세션을 공유하는 다른 화면의 읽기 완료 때는 아직 표가 없을 수 있다.
+    if (!session_) return;
+    if (pendingItems_.isEmpty() && model_->rowCount() && itemsView_->getColumnCount() >= 4)
+        pendingItems_ = CaptureState();
+    session_->Refresh();
+}
 void CEnvironmentView::Refresh() { if (session_) session_->Refresh(); if (scope_ == EnvironmentViewScope::Process) emit sigCommandRequested("hc.environment.refreshProcess"); }
 void CEnvironmentView::SetShown(bool Shown) { shown_ = Shown; if (session_ && session_->parent() == this) session_->SetWatching(Shown); }
 void CEnvironmentView::SetPanelActive(bool Active) { active_ = Active; setProperty("panelActive", Active); address_->SetPaneActive(Active); }
@@ -392,24 +400,43 @@ QString CEnvironmentView::StatusLeft() const
 }
 QJsonObject CEnvironmentView::CaptureState() const
 {
-    const auto* Row = Current(); QJsonArray Sizes; for (int Size : splitter_->sizes()) Sizes.append(Size);
-    QJsonObject State{{"kind", "environment"}, {"scope", int(scope_)}, {"cursor", Row ? Row->id_ : QString()}, {"expanded", expanded_}, {"tree", !treeGrid_->isHidden()}, {"sizes", Sizes}, {"profile", profileId_}};
+    const bool Ready = itemsView_ && itemsView_->getColumnCount() >= 4 && itemsView_->modelController();
+    const auto* Row = Ready ? Current() : nullptr;
+    QJsonArray Sizes; for (int Size : splitter_->sizes()) Sizes.append(Size);
+    QJsonObject State{{"kind", "environment"}, {"scope", int(scope_)}, {"cursor", Row ? Row->id_ : pendingSelection_}, {"expanded", expanded_}, {"tree", !treeGrid_->isHidden()}, {"sizes", Sizes}, {"profile", profileId_}};
     QJsonArray Widths, Open;
     // 사용자가 바꾼 너비만 남긴다. 0 은 자리에 맞춰 다시 정하라는 뜻이다.
     for (int I = 0; I < 4; ++I) {
-        const int Width = itemsView_->getColumn(I)->width();
-        Widths.append(placedColumns_[I] || (fittedWidths_[I] && Width != fittedWidths_[I]) ? Width : 0);
+        const auto* Column = Ready ? itemsView_->getColumn(I) : nullptr;
+        const int Width = Column ? Column->width() : columnWidths_[I];
+        Widths.append(placedColumns_[I] || (Column && fittedWidths_[I] && Width != fittedWidths_[I]) ? Width : 0);
     }
-    for (int I = 0; I < filterProxy_->rowCount(); ++I) {
+    for (int I = 0; Ready && I < filterProxy_->rowCount(); ++I) {
         const auto Index = filterProxy_->index(I, 0);
         if (itemsView_->modelController()->isExpanded(Index)) Open.append(Index.data(EnvironmentModel::IdRole).toString());
     }
-    State["columns"] = Widths; State["open"] = Open; State["scroll"] = itemsView_->verticalScrollBar()->value();
+    State["columns"] = Widths;
+    if (Ready) {
+        State["open"] = Open;
+        if (const auto* Scroll = itemsView_->verticalScrollBar()) State["scroll"] = Scroll->value();
+    }
     if (processKey_) { State["pid"] = qint64(processKey_->pid); State["created"] = QString::number(processKey_->createTime); }
-    return State; // No values, drafts or secret-bearing filter text in workspace data.
+    auto Filter = FilterText();
+    // 가려진 값을 붙여 넣어 찾은 경우 일반 설정 파일로 새지 않게 한다.
+    for (int I = 0; !Filter.isEmpty() && I < model_->rowCount(); ++I) {
+        const auto* Item = model_->Item(model_->index(I, 0));
+        if (!Item || !Item->masked_ || !Item->value_) continue;
+        const auto Raw = QString::fromStdWString(Item->value_->raw_);
+        if (!Raw.isEmpty() && Filter.contains(Raw, Qt::CaseInsensitive)) Filter.clear();
+    }
+    State["filter"] = Filter;
+    if (const auto* Problems = findChild<QCheckBox*>("hc.environment.problemsOnly")) State["problems"] = Problems->isChecked();
+    return State;
 }
 void CEnvironmentView::RestoreState(const QJsonObject& State)
 {
+    SetFilter(State["filter"].toString());
+    if (auto* Problems = findChild<QCheckBox*>("hc.environment.problemsOnly")) Problems->setChecked(State["problems"].toBool());
     pendingItems_ = State;
     profileId_ = State["profile"].toString(); pendingSelection_ = State["cursor"].toString();
     SetScope(EnvironmentViewScope(State["scope"].toInt()), false); modes_->setCurrentIndex(State["expanded"].toBool() ? 1 : 0);
@@ -420,7 +447,7 @@ void CEnvironmentView::RestoreState(const QJsonObject& State)
 }
 void CEnvironmentView::restoreItems()
 {
-    if (pendingItems_.isEmpty()) return;
+    if (pendingItems_.isEmpty() || itemsView_->getColumnCount() < 4) return;
     const auto Widths = pendingItems_["columns"].toArray();
     for (int I = 0; I < Widths.size() && I < 4; ++I) {
         // 190 과 230 은 예전 작업공간이 손대지 않은 열에 적어 둔 기본 너비다.
@@ -435,6 +462,10 @@ void CEnvironmentView::restoreItems()
             if (Open.contains(Index.data(EnvironmentModel::IdRole).toString())) itemsView_->expand(Index);
             else itemsView_->collapse(Index);
         }
+    }
+    if (!pendingSelection_.isEmpty()) {
+        const auto Row = itemsView_->getRow(filterProxy_->mapFromSource(model_->Find(pendingSelection_)));
+        if (Row.isValid()) { itemsView_->setFocusedRowIndex(Row.rowIndex()); pendingSelection_.clear(); }
     }
     itemsView_->verticalScrollBar()->setValue(pendingItems_["scroll"].toInt());
     if (session_->Ready() && !session_->Pending()) pendingItems_ = {};

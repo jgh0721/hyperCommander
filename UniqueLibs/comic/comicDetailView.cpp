@@ -48,7 +48,7 @@ namespace hc::comic
         }
     }
 
-    ComicDetailView::ComicDetailView(std::shared_ptr<ComicSession> Session, bool FromLeft, QWidget* Parent) : CViewT(Parent), session_(std::move(Session)), fromLeft_(FromLeft)
+    ComicDetailView::ComicDetailView(std::shared_ptr<ComicSession> Session, const QString& Place, QWidget* Parent) : CViewT(Parent), session_(std::move(Session)), place_(Place)
     {
         viewMode_ = VM_DETAIL; setObjectName("comicDetail"); setAccessibleName(tr("만화 정보"));
         auto* Outer = new QVBoxLayout(this); Outer->setContentsMargins(0, 0, 0, 0);
@@ -168,7 +168,7 @@ namespace hc::comic
         if (!asked_ && !Books.isEmpty() && !session_->Reading()) { asked_ = true; finder_->SearchOnce(); }
         for (const auto At : {Tab::Pages, Tab::Xml}) if (tabs_->isTabEnabled(int(At)) == Many) tabs_->setTabEnabled(int(At), !Many);
         note_->setVisible(Many); info_->setCurrentIndex(Many ? 1 : 0);
-        const auto Follows = fromLeft_ ? tr("왼쪽 패널의 %1").arg(Many ? tr("선택을 따라감") : tr("커서를 따라감")) : tr("오른쪽 패널의 %1").arg(Many ? tr("선택을 따라감") : tr("커서를 따라감"));
+        const auto Follows = place_.isEmpty() ? tr("목록을 닫아 선택을 따라가지 않음") : tr("%1의 %2").arg(place_, Many ? tr("선택을 따라감") : tr("커서를 따라감"));
         if (Books.isEmpty()) { title_->setText(tr("만화 정보")); detail_->setText(Follows); }
         else if (Book) {
             title_->setText(Book->FileName());
@@ -264,11 +264,11 @@ namespace hc::comic
         }
         return KeepFileKeys(Event) || CViewT::event(Event);
     }
-    bool ComicDetailView::RequestClose()
+    bool ComicDetailView::RequestClose(QStringList* Thrown)
     {
         if (released_) return true;
         Commit();
-        return LeaveSession(this, *session_);
+        return LeaveSession(this, *session_, Thrown);
     }
     QString ComicDetailView::StatusLeft() const { return session_->Selected().isEmpty() ? tr("만화 정보") : tr("파일 %1개").arg(session_->Selected().size()); }
     QString ComicDetailView::StatusRight() const { const auto Count = session_->Touched().size(); return Count ? tr("저장하지 않은 파일 %1개").arg(Count) : QString{}; }

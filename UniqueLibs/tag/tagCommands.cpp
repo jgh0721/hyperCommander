@@ -14,6 +14,7 @@
 #include "quickTagPopup.hpp"
 #include "tagDetailView.hpp"
 #include "HyperCommander/UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 #include <QClipboard>
 #include <QMimeData>
 
@@ -148,8 +149,8 @@ namespace hc::tag
         auto* View=editor(Panel);
         if (Id=="hc.tag.organize") {
             if (auto* Command=Panel->window()->findChild<QAction*>("hc.automation.organize")) {
-                CmpPanel* Other=nullptr;
-                for (auto* P : Panel->window()->findChildren<CmpPanel*>()) if (P!=Panel) { Other=P; break; }
+                const auto* Set=CPanelSet::Owner(Panel);
+                CmpPanel* Other=Set ? Set->Target(Panel) : nullptr;
                 Command->setProperty("source",Panel->CurrentPath());
                 Command->setProperty("destination",Other ? Other->CurrentPath() : QString{});
                 Command->setProperty("other",QVariant::fromValue(static_cast<QObject*>(Other)));

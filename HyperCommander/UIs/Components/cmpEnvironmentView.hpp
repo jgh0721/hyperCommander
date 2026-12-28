@@ -24,6 +24,7 @@ public:
     void SetPanelActive(bool Active);
     void SetShown(bool Shown);
     void Refresh();
+    void RefreshForDraft();
     void SetScope(hc::environment::EnvironmentViewScope Scope, bool Remember = true);
     hc::environment::EnvironmentViewScope Scope() const { return scope_; }
     hc::environment::EnvironmentSession* Session() const { return session_; }
@@ -59,6 +60,8 @@ public:
     QString SummaryText() const;
     QString StatusLeft() const;
     QString StatusRight() const;
+    QJsonObject CaptureView() const { return CaptureState(); }
+    void RestoreView( const QJsonObject& State ) { RestoreState( State ); }
     QJsonObject CaptureState() const;
     void RestoreState(const QJsonObject& State);
     void ShowNotice(const QString& Text);

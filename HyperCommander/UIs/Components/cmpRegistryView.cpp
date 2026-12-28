@@ -43,6 +43,7 @@
 #include <fmwidgets/Menu.h>
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QScrollBar>
 #include <QSplitter>
 #include <QContextMenuEvent>
 #include <QJsonArray>
@@ -228,6 +229,9 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     connect(policies_, &RegistryPolicies::Changed, this, [this] {
         if (!policyMode_) return;
         expandPolicyGroups();
+        if (resumePolicies_ && policyState_.Restore(policyView_, [this](const QString& Id) {
+            return policyFilter_->mapFromSource(policies_->Model()->Find(Id));
+        })) resumePolicies_ = false;
         notice_->setText(policies_->Diagnostics().isEmpty() ? permissionNotice_ : policies_->Diagnostics().join('\n'));
         emit sigSummaryChanged(); emit sigCursorChanged();
     });
@@ -241,21 +245,14 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     connect(autorunView_, &Qtitan::GridViewBase::focusRowChanged, this, &CRegistryView::sigCursorChanged);
     connect(autorunView_, &Qtitan::GridViewBase::rowDblClicked, this, [this] { emit sigCommandRequested("hc.registry.open"); });
     connect(autoruns_, &RegistryAutoruns::Changing, this, [this] {
-        if (autorunMode_) autorunState_ = RegistryGridState::Capture(autorunView_);
+        if (autorunMode_ && !resumeAutoruns_) autorunState_ = RegistryGridState::Capture(autorunView_);
     });
     connect(autoruns_, &RegistryAutoruns::Changed, this, [this] {
         if (!autorunMode_) return; expandAutorunGroups();
-        autorunState_.Restore(autorunView_, [this](const QString& Id) {
-            std::function<QModelIndex(const QModelIndex&)> Find = [&](const QModelIndex& Parent) -> QModelIndex {
-                for (int Row = 0; Row < autorunFilter_->rowCount(Parent); ++Row) {
-                    const auto Index = autorunFilter_->index(Row, 0, Parent);
-                    if (Index.data(RegistryTreeModel::IdRole).toString() == Id) return Index;
-                    const auto Child = Find(Index); if (Child.isValid()) return Child;
-                }
-                return {};
-            };
-            return Find({});
+        const bool Complete = autorunState_.Restore(autorunView_, [this](const QString& Id) {
+            return autorunFilter_->mapFromSource(autoruns_->Model()->Find(Id));
         });
+        if (Complete) resumeAutoruns_ = false;
         notice_->setText(autoruns_->Diagnostics().join('\n')); emit sigSummaryChanged(); emit sigCursorChanged();
     });
     setupSearch(Layout);
@@ -270,10 +267,18 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     hc::inspector::GridAdapter::Bind(itemsGrid_, itemsView_, "GridTreeView");
 #endif
     configureGrid(treeGrid_, treeView_, keys_, true); configureGrid(itemsGrid_, itemsView_, filterProxy_, false);
+    for (auto* View : {treeView_, itemsView_, policyView_, autorunView_})
+        if (auto* Scroll = View->verticalScrollBar()) {
+            Scroll->installEventFilter(this);
+            connect(Scroll, &QScrollBar::actionTriggered, this, [this](int Action) {
+                // 모델이 범위를 갱신할 때의 SliderMove는 사용자 스크롤이 아니다.
+                if (Action != QAbstractSlider::SliderMove && !syncing_ && !restoringState_ && !modelBatchDepth_) cancelRestore();
+            });
+        }
     splitter_->setStretchFactor(0, 0); splitter_->setStretchFactor(1, 1); splitter_->setSizes({200, 600}); Outer->addWidget(splitter_, 1);
     connect(splitter_, &QSplitter::splitterMoved, this, [this] { treePlaced_ = true; fitColumns(); });
     connect(treeView_, &Qtitan::GridViewBase::focusRowChanged, this, [this] {
-        if (syncing_ || modelBatchDepth_) return;
+        if (syncing_ || modelBatchDepth_ || resumeGrids_) return;
         const auto Row = treeView_->focusedRow(); const auto Key = keys_->Location(Row.isValid() ? Row.modelIndex(0) : QModelIndex());
         if (Key) Navigate(Key->Path());
     });
@@ -302,7 +307,10 @@ CRegistryView::CRegistryView(QWidget* Parent) : CViewT(Parent)
     connect(items_, &RegistryTreeModel::BatchAboutToChange, this, [this] { saveCursor(); ++modelBatchDepth_; itemsView_->beginUpdate(); });
     connect(items_, &RegistryTreeModel::BatchChanged, this, [this] { itemsView_->endUpdate(); --modelBatchDepth_; restoreCursor(); emit sigSummaryChanged(); });
     connect(keys_, &RegistryTreeModel::BatchAboutToChange, this, [this] { saveCursor(); ++modelBatchDepth_; treeView_->beginUpdate(); });
-    connect(keys_, &RegistryTreeModel::BatchChanged, this, [this] { treeView_->endUpdate(); --modelBatchDepth_; restoreCursor(); });
+    connect(keys_, &RegistryTreeModel::BatchChanged, this, [this] { treeView_->endUpdate(); --modelBatchDepth_;
+        // 같은 읽기 결과를 두 모델에 반영한 다음에만 다음 가지로 넘어간다.
+        if (resumeGrids_) QTimer::singleShot(0, this, [this] { if (resumeGrids_) restoreCursor(); });
+        else restoreCursor(); });
     connect(itemsView_, &Qtitan::GridViewBase::sortingChanged, this, &CRegistryView::applySort);
     connect(rootProxy_, &RegistryRootProxy::RootChanged, this, [this] {
         QTimer::singleShot(0, this, [this] {
@@ -347,11 +355,19 @@ void CRegistryView::navigated()
     notice_->setText(permissionNotice_); notice_->setTone(fm::ui::Label::Default);
     const auto Key = navigation_->Current();
     { const QSignalBlocker Block(bits_); bits_->setCurrentIndex(navigation_->SelectedView() == View::Wow32 ? 1 : 0); }
+    if (resumeGrids_ && navigation_->FellBack()) {
+        itemState_ = {};
+        cursorId_.clear();
+        treeState_.cursor.clear();
+        treeState_.selected.clear();
+        notice_->setText(tr("남아 있는 가장 가까운 상위 키를 골랐습니다."));
+    }
+    const QScopedValueRollback<bool> Sync(syncing_, true);
     rootProxy_->SetRoot(Key ? items_->Find(Key->Id()) : QModelIndex());
     address_->setFullPath(navigation_->Path()); address_->setSegments(QStringList{tr("컴퓨터")} + (Key ? navigation_->Path().split('\\') : QStringList{}));
     back_->setEnabled(navigation_->CanBack()); forward_->setEnabled(navigation_->CanForward());
     if (Key) {
-        const auto Index = keys_->Find(Key->Id()); syncing_ = true;
+        const auto Index = keys_->Find(Key->Id());
         QModelIndexList Ancestors;
         for (auto Parent = Index.parent(); Parent.isValid(); Parent = Parent.parent()) Ancestors.prepend(Parent);
         if (treeState_.cursor != Key->Id()) revealId_ = Key->Id();
@@ -362,13 +378,13 @@ void CRegistryView::navigated()
             treeView_->expand(Parent);
         }
         const auto Row = treeView_->getRow(Index); if (Row.isValid()) treeView_->setFocusedRowIndex(Row.rowIndex());
-        syncing_ = false;
     }
     restoreCursor(); updateWatched();
     fitColumns(); emit sigSummaryChanged(); emit sigCursorChanged();
 }
 bool CRegistryView::Navigate(const QString& Path, std::optional<QString> ValueName)
 {
+    cancelRestore();
     ++navigationRevision_;
     if (historyMode_ || policyMode_ || autorunMode_ || searchMode_) ShowHistory(false);
     if (ValueName) {
@@ -386,14 +402,16 @@ bool CRegistryView::Navigate(const QString& Path, std::optional<QString> ValueNa
 void CRegistryView::SetRegistryView(View SelectedView)
 {
     if (SelectedView == navigation_->SelectedView()) return;
+    cancelRestore();
     ++navigationRevision_;
     retainState_ = false; itemState_ = {}; treeState_ = {}; cursorId_.clear();
     navigation_->SetView(SelectedView);
 }
-void CRegistryView::Back() { ++navigationRevision_; retainState_ = false; itemState_ = {}; cursorId_.clear(); navigation_->Back(); }
-void CRegistryView::Forward() { ++navigationRevision_; retainState_ = false; itemState_ = {}; cursorId_.clear(); navigation_->Forward(); }
+void CRegistryView::Back() { cancelRestore(); ++navigationRevision_; retainState_ = false; itemState_ = {}; cursorId_.clear(); navigation_->Back(); }
+void CRegistryView::Forward() { cancelRestore(); ++navigationRevision_; retainState_ = false; itemState_ = {}; cursorId_.clear(); navigation_->Forward(); }
 void CRegistryView::Up()
 {
+    cancelRestore();
     ++navigationRevision_;
     if (!navigation_->Current()) return;
     retainState_ = false;
@@ -607,7 +625,7 @@ void CRegistryView::SetFlat(bool Flat)
     if (!Flat) { const auto Current = filterProxy_->mapFromSource(rootProxy_->mapFromSource(items_->Find(CurrentSource().data(RegistryTreeModel::IdRole).toString()))); if (Current.isValid()) itemsView_->expand(Current); }
 }
 void CRegistryView::CloseView() { if (search_) search_->Stop(); if (autoruns_) autoruns_->SetActive(false); if (service_) { service_->SetWatched({}); service_->Cancel(); } }
-void CRegistryView::SetShown(bool Shown) { if (shown_ == Shown) return; shown_ = Shown; if (!Shown) CloseView(); else { if (autorunMode_) autoruns_->SetActive(true); navigated(); Refresh(); } }
+void CRegistryView::SetShown(bool Shown) { if (shown_ == Shown) return; shown_ = Shown; if (!Shown) { search_->Stop(); autoruns_->SetActive(false); service_->SetWatched({}); } else { if (autorunMode_) autoruns_->SetActive(true); navigated(); Refresh(); } }
 void CRegistryView::SetPanelActive(bool Active) { address_->SetPaneActive(Active); }
 void CRegistryView::EnsureKeyboardFocusOnView() const { (searchMode_ ? searchGrid_ : autorunMode_ ? autorunGrid_ : policyMode_ ? policyGrid_ : historyMode_ ? historyGrid_ : itemsGrid_)->viewport()->setFocus(Qt::OtherFocusReason); }
 void CRegistryView::ApplyColorScheme(const TyColorScheme& ColorScheme)
@@ -666,6 +684,14 @@ QString CRegistryView::StatusLeft() const
 }
 QString CRegistryView::StatusRight() const { return SelectedRegistryView() == View::Native64 ? tr("64비트 보기") : tr("32비트 보기"); }
 int CRegistryView::VisibleRowCount() const { return (searchMode_ ? searchView_ : searchMode_ ? searchView_ : autorunMode_ ? autorunView_ : policyMode_ ? policyView_ : historyMode_ ? historyView_ : itemsView_)->getRowCount(); }
+void CRegistryView::cancelRestore()
+{
+    if (!resumeGrids_ && !resumeAutoruns_ && !resumePolicies_ && !retainState_) return;
+    navigation_->CancelRestore();
+    resumeGrids_ = resumeAutoruns_ = resumePolicies_ = retainState_ = false;
+    revealId_.clear();
+    saveCursor();
+}
 void CRegistryView::saveCursor()
 {
     if (historyMode_ || policyMode_ || autorunMode_ || searchMode_) return;
@@ -679,14 +705,56 @@ void CRegistryView::saveCursor()
     if (sortColumn_ >= 0 && (Column != sortColumn_ || Order != sortOrder_)) return;
     itemState_ = RegistryGridState::Capture(itemsView_); treeState_ = RegistryGridState::Capture(treeView_); cursorId_ = itemState_.cursor;
 }
+bool CRegistryView::expandSaved( bool Tree )
+{
+    const auto& Ids = Tree ? treeState_.expanded : itemState_.expanded;
+    auto& Next = Tree ? nextTree_ : nextItem_;
+    auto* Grid = Tree ? treeView_ : itemsView_;
+    auto* Model = Tree ? static_cast<RegistryTreeModel*>(keys_) : static_cast<RegistryTreeModel*>(items_);
+    // 저장된 순서가 부모 우선이다. 한 가지의 비동기 읽기가 끝나야 다음 가지를 찾을 수 있다.
+    for (int Budget = 16; Next < Ids.size(); ++Next) {
+        if (!Budget--) {
+            QTimer::singleShot(0, this, [this] { if (resumeGrids_) restoreCursor(); });
+            return false;
+        }
+        const auto Source = Model->Find(Ids[Next]);
+        if (!Source.isValid()) continue;
+        const auto Index = Tree ? Source : filterProxy_->mapFromSource(rootProxy_->mapFromSource(Source));
+        if (!Index.isValid()) continue;
+        if (Model->canFetchMore(Source)) Model->fetchMore(Source);
+        Grid->expand(Index);
+        if (const auto Location = Model->Location(Source))
+            if (const auto* Cached = service_->Cached(*Location); Cached && Cached->pending) return false;
+    }
+    return true;
+}
 void CRegistryView::restoreCursor()
 {
     if (historyMode_ || policyMode_ || autorunMode_ || searchMode_) return;
     if (restoringState_ || navigation_->Pending() || modelBatchDepth_) return;
     const QScopedValueRollback<bool> Restoring(restoringState_, true), Sync(syncing_, true);
-    const bool TreeReady = treeState_.Restore(treeView_, [this](const QString& Id) { return keys_->Find(Id); });
-    const bool ItemsReady = itemState_.Restore(itemsView_, [this](const QString& Id) { return filterProxy_->mapFromSource(rootProxy_->mapFromSource(items_->Find(Id))); });
-    if (TreeReady && ItemsReady) retainState_ = false;
+    const bool Expanding = resumeGrids_;
+    if (Expanding) {
+        // 이동 확정 직후 첫 읽기 알림은 새 루트가 놓이기 전에 올 수 있다.
+        if (const auto Key = navigation_->Current()) {
+            const auto* Entry = service_->Cached(*Key);
+            if (rootProxy_->Root() != items_->Find(Key->Id()) || !Entry || Entry->pending || !Entry->loaded) return;
+        }
+        if (!expandSaved(true) || !expandSaved(false)) return;
+    }
+    const bool TreeReady = treeState_.Restore(treeView_, [this](const QString& Id) { return keys_->Find(Id); }, !Expanding);
+    const bool ItemsReady = itemState_.Restore(itemsView_, [this](const QString& Id) { return filterProxy_->mapFromSource(rootProxy_->mapFromSource(items_->Find(Id))); }, !Expanding);
+    if (TreeReady && ItemsReady) {
+        if (Expanding) {
+            // Qtitan이 펼침과 정렬 뒤 행 배치를 마친 다음 한 번 더 ID로 맞춘다.
+            resumeGrids_ = false;
+            QTimer::singleShot(0, this, [this, Revision = navigationRevision_] {
+                if (Revision != navigationRevision_ || !retainState_ || resumeGrids_) return;
+                restoreCursor();
+                emit sigCursorChanged();
+            });
+        } else retainState_ = false;
+    }
     revealKey();
     updateWatched();
 }
@@ -695,7 +763,8 @@ void CRegistryView::revealKey()
     // 주소나 즐겨찾기로 옮긴 키가 트리의 보이지 않는 곳에 있으면 거기까지 스크롤한다.
     // 상위 키를 읽는 동안에는 줄이 없으므로 다음 묶음이 들어온 뒤 다시 본다. 줄의 자리는 배치가 끝나야 정해진다.
     if (revealId_.isEmpty() || !treeView_->getRow(keys_->Find(revealId_)).isValid()) return;
-    QTimer::singleShot(0, this, [this, Id = std::exchange(revealId_, {})] {
+    QTimer::singleShot(0, this, [this, Id = std::exchange(revealId_, {}), Revision = navigationRevision_] {
+        if (Revision != navigationRevision_) return;
         const auto Index = keys_->Find(Id); const auto Row = treeView_->getRow(Index);
         if (!Row.isValid()) return;
         const auto Shown = treeGrid_->hitInfoAll();
@@ -735,12 +804,22 @@ QJsonObject CRegistryView::CaptureState() const
     State["cursor"] = RegistryGridState::Capture(itemsView_).cursor; State["splitter"] = QString::fromLatin1(splitter_->saveState().toBase64()); State["treePlaced"] = treePlaced_;
     State["items"] = (retainState_ ? itemState_ : RegistryGridState::Capture(itemsView_)).ToJson();
     State["keys"] = (retainState_ ? treeState_ : RegistryGridState::Capture(treeView_)).ToJson();
+    State["sourceTree"] = sourceTree_;
     State["filter"] = FilterText(); State["knownOnly"] = filterProxy_->KnownOnly();
     QJsonObject Find{{"text", findQuery_->text()}, {"type", findType_->currentIndex()},
         {"time", findTime_->currentIndex()}, {"scope", findScope_->currentIndex()}, {"visible", !findBar_->isHidden()}};
     for (const auto* Name : {"keys", "names", "data", "whole", "regex"})
         Find[Name] = findBar_->findChild<QCheckBox*>("hc.registry.find." + QString::fromLatin1(Name))->isChecked();
     State["find"] = Find;
+    if (policyMode_) State["policies"] = (resumePolicies_ ? policyState_ : RegistryGridState::Capture(policyView_)).ToJson();
+    if (autorunMode_) State["autoruns"] = (resumeAutoruns_ ? autorunState_ : RegistryGridState::Capture(autorunView_)).ToJson();
+    QJsonArray Widths;
+    for (int I = 0; I < 4; ++I) {
+        const auto* Column = itemsView_ && I < itemsView_->getColumnCount() ? itemsView_->getColumnByModelColumn(I) : nullptr;
+        const int Width = Column ? Column->width() : customWidths_[I];
+        Widths.append(Column && fittedWidths_[I] && fittedWidths_[I] != Width ? Width : customWidths_[I]);
+    }
+    State["columns"] = Widths;
     State["sortColumn"] = sortColumn_; State["sortDescending"] = sortOrder_ == Qt::DescendingOrder; return State;
 }
 void CRegistryView::RestoreState(const QJsonObject& State)
@@ -763,7 +842,21 @@ void CRegistryView::RestoreState(const QJsonObject& State)
     SetFilter(State["filter"].toString());
     if (auto* Known = findChild<QCheckBox*>("hc.registry.knownOnly")) Known->setChecked(State["knownOnly"].toBool());
     const auto Column = std::clamp(State["sortColumn"].toInt(), 0, 3);
-    static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(Column))->setSortOrder(State["sortDescending"].toBool() ? Qtitan::SortDescending : Qtitan::SortAscending);
+    if (auto* Sort = static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(Column)))
+        Sort->setSortOrder(State["sortDescending"].toBool() ? Qtitan::SortDescending : Qtitan::SortAscending);
+    const auto Widths = State["columns"].toArray();
+    for (int I = 0; I < 4; ++I) {
+        const int Width = I < Widths.size() ? Widths[I].toInt() : 0;
+        customWidths_[I] = Width >= 60 && Width <= 4096 ? Width : 0;
+        fittedWidths_[I] = 0;
+    }
+    sourceTree_ = State["sourceTree"].toBool();
+    nextTree_ = nextItem_ = 0;
+    resumeGrids_ = retainState_ = true;
+    resumePolicies_ = State["policies"].isObject();
+    resumeAutoruns_ = State["autoruns"].isObject();
+    policyState_ = RegistryGridState::FromJson(State["policies"].toObject());
+    autorunState_ = RegistryGridState::FromJson(State["autoruns"].toObject());
     navigation_->RestoreState(State);
     ShowHistory(State["showHistory"].toBool());
     if (State["showPolicies"].toBool()) ShowPolicies();
@@ -774,7 +867,7 @@ void CRegistryView::RestoreState(const QJsonObject& State)
 }
 void CRegistryView::fitColumns()
 {
-    if (!itemsView_) return;
+    if (!itemsView_ || itemsView_->getColumnCount() < 4) return;
     const int Available = std::max(400, itemPages_->width() - 24);
     if (searchView_) for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(searchView_->getColumnByModelColumn(I))->setWidth(Available / 4);
     const int PolicyWeights[]{30, 15, 12, 43};
@@ -786,8 +879,13 @@ void CRegistryView::fitColumns()
     // 자리가 넉넉하면 이름·형식·데이터는 정한 너비로 두고 남는 너비를 설명에 준다.
     const int Weights[]{27, 18, 30, 25}, Fixed[]{288, 120, 232};
     const int Rest = Available + 24 - Fixed[0] - Fixed[1] - Fixed[2];
-    for (int I = 0; I < 4; ++I) static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(I))
-        ->setWidth(Rest < 248 ? Available * Weights[I] / 100 : I < 3 ? Fixed[I] : Rest);
+    for (int I = 0; I < 4; ++I) {
+        auto* Column = static_cast<Qtitan::GridTableColumn*>(itemsView_->getColumnByModelColumn(I));
+        if (!Column) continue;
+        if (fittedWidths_[I] && fittedWidths_[I] != Column->width()) customWidths_[I] = Column->width();
+        Column->setWidth(customWidths_[I] ? customWidths_[I] : Rest < 248 ? Available * Weights[I] / 100 : I < 3 ? Fixed[I] : Rest);
+        fittedWidths_[I] = Column->width();
+    }
 }
 void CRegistryView::updateHeaderGeometry()
 {
@@ -822,6 +920,11 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
         if (Key->key() == Qt::Key_Escape) { findBar_->hide(); EnsureKeyboardFocusOnView(); return true; }
         return CViewT::eventFilter(Watched, Event);
     }
+    if (qobject_cast<QScrollBar*>(Watched)) {
+        if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::Wheel || Event->type() == QEvent::KeyPress)
+            cancelRestore();
+        return CViewT::eventFilter(Watched, Event);
+    }
     if (Event->type() == QEvent::ContextMenu) {
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
         fm::ui::Menu Menu(this); Menu.setObjectName("hc.registry.context");
@@ -845,9 +948,15 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
         Menu.addSeparator(); Add(&Menu, "hc.registry.undo"); Add(&Menu, "hc.registry.redo");
         Menu.exec(static_cast<QContextMenuEvent*>(Event)->globalPos()); return true;
     }
-    if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress) { retainState_ = false; revealId_.clear(); }
+    if (Event->type() == QEvent::MouseButtonPress || Event->type() == QEvent::KeyPress || Event->type() == QEvent::Wheel) {
+        ++navigationRevision_;
+        cancelRestore();
+        revealId_.clear();
+    }
     if (Event->type() == QEvent::MouseButtonRelease) QTimer::singleShot(0, this, [this] { saveCursor(); updateWatched(); });
     if (Event->type() == QEvent::FocusIn || Event->type() == QEvent::MouseButtonPress) {
+        if (Event->type() == QEvent::FocusIn && (syncing_ || resumeGrids_ || retainState_))
+            return CViewT::eventFilter(Watched, Event);
         const bool InTree = Watched == treeGrid_ || Watched == treeGrid_->viewport();
         const bool Changed = sourceTree_ != InTree;
         sourceTree_ = InTree;

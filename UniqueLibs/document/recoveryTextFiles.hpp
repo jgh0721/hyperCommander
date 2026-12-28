@@ -29,6 +29,7 @@
 
 namespace hc::document
 {
+    storage::Error RecoveryWriteFailure(const QFileDevice& File, const char* Code);
     struct RecoveryTextLimits
     {
         // Smaller texts keep the single JSON record.

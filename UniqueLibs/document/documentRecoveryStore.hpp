@@ -24,6 +24,7 @@ namespace hc::document
         explicit DocumentRecoveryStore(QString Root) : root_(std::move(Root)) {}
         storage::Result<RecoverySnapshot> Store(RecoverySnapshot Snapshot) override;
         storage::Result<std::vector<RecoverySnapshot>> List() override;
+        storage::Result<std::vector<RecoverySnapshot>> List(const DocumentId& Only);
         /// Without the text of a large document: files_ describes it, Restore() reads it.
         storage::Result<RecoverySnapshot> Read(const std::string& Path) override;
         /// The complete record: bytes_, or native_ for a large text. A damaged generation of a large text gives way

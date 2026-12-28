@@ -5,6 +5,7 @@
 #include "HyperCommander/UIs/Components/cmpSystemView.hpp"
 #include "HyperCommander/UIs/systemDialogs.hpp"
 #include "UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 
 /// 내부 라이브러리
 #include "UniqueLibs/commandUiBridge.hpp"
@@ -126,16 +127,16 @@ CmpPanel* SystemCommands::panelOf( const QObject* Object ) const
     return nullptr;
 }
 
-CmpPanel* SystemCommands::namedPanel( bool Left ) const
-{
-    return main_ ? main_->findChild<CmpPanel*>( Left ? "cmpLeftPanel" : "cmpRightPanel" ) : nullptr;
-}
-
 CmpPanel* SystemCommands::opposite( CmpPanel* Panel ) const
 {
-    auto* Left = namedPanel( true );
-    auto* Right = namedPanel( false );
-    return Panel == Left ? Right : Panel == Right ? Left : nullptr;
+    const auto* Set = CPanelSet::Owner( Panel );
+    return Set ? Set->Target( Panel ) : nullptr;
+}
+
+CmpPanel* SystemCommands::beside( CmpPanel* Panel ) const
+{
+    if( auto* Other = opposite( Panel ) ) return Other;
+    return Panel && Panel->AddTabOrTell() ? Panel : nullptr;
 }
 
 CSystemView* SystemCommands::target( QObject* Source ) const
@@ -146,8 +147,8 @@ CSystemView* SystemCommands::target( QObject* Source ) const
         return Detail->Source();
     auto* Panel = active_ ? active_() : nullptr;
     // 상세 보기 패널에서 명령을 부르면 그 상세 보기의 원본을 대상으로 한다.
-    if( Panel && detail_ && detailPanel_ == Panel && Panel->GetFocusView( Panel->CurrentTabIndex() ) == detail_ )
-        return detail_->Source();
+    if( const auto* Detail = Panel ? qobject_cast<CSystemDetailView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) : nullptr )
+        return Detail->Source();
     return Panel ? Panel->SystemView() : nullptr;
 }
 
@@ -183,7 +184,9 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
     if( Id == "hc.system.startAdminHelper" ) { startHelper(); return true; }
     if( Id == "hc.panel.locationMenuLeft" || Id == "hc.panel.locationMenuRight" )
     {
-        if( auto* Panel = namedPanel( Id.endsWith( "Left" ) ) ) Panel->ShowLocationMenu();
+        // 화면 순서의 첫째와 둘째 패널이다.
+        const auto* Set = CPanelSet::Of( main_ );
+        if( auto* Panel = Set ? Set->At( Id.endsWith( "Left" ) ? 0 : 1 ) : nullptr ) Panel->ShowLocationMenu();
         return true;
     }
     if( Id == "hc.process.run" ) { run( target( Source ) ); return true; }
@@ -224,15 +227,15 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
     else if( Id == "hc.process.showServices" )
     {
         const auto Current = View->CurrentProcess();
-        auto* Other = opposite( panelOf( View ) );
-        if( !Current || !Other ) return true;
+        if( !Current ) return true;
         if( View->Processes()->Services( Current->key.pid ).isEmpty() )
         {
             status( QObject::tr("%1은(는) 서비스를 호스팅하지 않습니다." ).arg( Current->name ) );
             return true;
         }
         const quint32 Pid = Current->key.pid;
-        if( auto* Services = Other->ShowSystemView( 1 ) )
+        auto* Other = beside( panelOf( View ) );
+        if( auto* Services = Other ? Other->ShowSystemView( 1 ) : nullptr )
             selectLater( Services, [Pid]( CSystemView* Target ) {
                 if( !Target->Services() || Target->Services()->rowCount() == 0 ) return false;
                 Target->SelectServiceByPid( Pid );
@@ -252,15 +255,15 @@ bool SystemCommands::Execute( const QString& Id, const QVariant& Argument, QObje
     else if( Id == "hc.service.showProcess" )
     {
         const auto* Row = View->ServiceRow( View->CurrentService() );
-        auto* Other = opposite( panelOf( View ) );
-        if( !Row || !Other ) return true;
+        if( !Row ) return true;
         if( !Row->status.pid )
         {
             status( QObject::tr("%1 서비스는 실행 중이 아닙니다." ).arg( View->CurrentService() ) );
             return true;
         }
         const quint32 Pid = Row->status.pid;
-        if( auto* Processes = Other->ShowSystemView( 0 ) )
+        auto* Other = beside( panelOf( View ) );
+        if( auto* Processes = Other ? Other->ShowSystemView( 0 ) : nullptr )
             selectLater( Processes, [Pid]( CSystemView* Target ) {
                 if( !Target->Processes() || !Target->Processes()->HasPid( Pid ) ) return false;
                 Target->SelectProcess( Pid );
@@ -278,11 +281,9 @@ void SystemCommands::RefreshState()
         return;
     const int Kind = ActiveKind();
     // 상세 보기에서 부른 명령도 원본 보기에 적용된다.
-    const bool DetailFocused = [&] {
-        auto* Panel = active_ ? active_() : nullptr;
-        return Panel && detail_ && Panel->GetFocusView( Panel->CurrentTabIndex() ) == detail_ && detail_->Source();
-    }();
-    const int Effective = Kind >= 0 ? Kind : DetailFocused ? int( detail_->Source()->ViewKind() ) : -1;
+    const auto* Panel = active_ ? active_() : nullptr;
+    const auto* Detail = Panel ? qobject_cast<CSystemDetailView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) : nullptr;
+    const int Effective = Kind >= 0 ? Kind : Detail && Detail->Source() ? int( Detail->Source()->ViewKind() ) : -1;
     const auto Set = [this]( const char* Id, bool Enabled ) { if( auto* Action = bridge_->Action( Id ) ) Action->setEnabled( Enabled ); };
     const auto Check = [this]( const char* Id, bool Checked ) {
         if( auto* Action = bridge_->Action( Id ) )
@@ -348,7 +349,7 @@ void SystemCommands::revealIn( CmpPanel* Panel, const QString& Path, bool NewTab
 {
     if( !Panel || Path.isEmpty() )
         return;
-    if( NewTab ) Panel->AddTab();
+    if( NewTab && !Panel->AddTabOrTell() ) return;
     Panel->RevealFile( Path );
     emit Panel->sigFileRevealed();
     if( Focus )
@@ -363,6 +364,8 @@ void SystemCommands::openLocation( CSystemView* View, bool NewTab )
     const auto Process = View->CurrentProcess();
     const auto Service = View->CurrentService();
     if( !Process && Service.isEmpty() ) return;
+    // 경로를 읽는 동안 다른 패널을 쓰면 대상이 바뀐다. 명령을 부를 때의 대상에 연다.
+    const QPointer<CmpPanel> Into = opposite( panelOf( View ) );
     RunAsync( this, [Process, Service] {
         QString Path;
         if( Process )
@@ -378,11 +381,11 @@ void SystemCommands::openLocation( CSystemView* View, bool NewTab )
                 Path = QString::fromStdWString( Info.config.serviceDll.empty() ? Info.config.resolvedImage : Info.config.serviceDll );
         }
         return std::pair{ Path, !Path.isEmpty() && QFileInfo::exists( Path ) };
-    }, [this, Guard = QPointer<CSystemView>( View ), NewTab]( const std::pair<QString, bool>& Result ) {
-        if( !Guard || !Guard->isVisible() ) return;
+    }, [this, Guard = QPointer<CSystemView>( View ), Into, Had = !Into.isNull(), NewTab]( const std::pair<QString, bool>& Result ) {
+        if( !Guard || !Guard->isVisible() || ( Had && !CPanelSet::Owner( Into ) ) ) return;
         if( Result.first.isEmpty() ) status( QObject::tr( "실행 파일 경로를 읽을 수 없습니다. 관리자 권한이 필요할 수 있습니다." ) );
         else if( !Result.second ) status( QObject::tr( "파일이 없습니다: %1" ).arg( QDir::toNativeSeparators( Result.first ) ) );
-        else revealIn( opposite( panelOf( Guard ) ), Result.first, NewTab, true );
+        else revealIn( Into ? Into.data() : panelOf( Guard ), Result.first, NewTab || !Into, true );
     } );
 }
 
@@ -401,6 +404,7 @@ void SystemCommands::setFollow( bool Follow, bool Announce )
     disconnect( followConnection_ );
     followSource_ = Follow ? target( nullptr ) : nullptr;
     followShown_.clear();
+    followPanel_.clear();
     if( followSource_ )
     {
         followConnection_ = connect( followSource_, &CSystemView::sigCursorChanged, this, [this] {
@@ -412,6 +416,8 @@ void SystemCommands::setFollow( bool Follow, bool Announce )
         return;
     if( Follow && !followSource_ )
         status( QObject::tr("따라가기는 프로세스·서비스 보기에서 켭니다." ) );
+    else if( const auto* Set = CPanelSet::Of( main_ ); Follow && Set && Set->Count() != 2 )
+        status( Set->Count() > 2 ? QObject::tr("커서를 옮기면 대상 패널이 실행 파일 위치를 따라갑니다." ) : QObject::tr("패널이 하나뿐이라 위치를 따라갈 패널이 없습니다." ) );
     else
         status( Follow ? QObject::tr("커서를 옮기면 반대 패널이 실행 파일 위치를 따라갑니다." ) : QObject::tr("위치 따라가기를 껐습니다." ) );
 }
@@ -425,13 +431,14 @@ void SystemCommands::followNow()
         Path = Current->image;
     else if( const auto* Row = followSource_->ServiceRow( followSource_->CurrentService() ) )
         Path = Row->image;
-    if( Path.isEmpty() || Path == followShown_ || !QFileInfo::exists( Path ) )
-        return;
-    followShown_ = Path;
     // 따라가기는 포커스를 옮기지 않는다. 반대 패널이 시스템 보기면 걷지 않고 건너뛴다.
     auto* Other = opposite( panelOf( followSource_ ) );
-    if( !Other || Other->SystemView() || Other->GetFocusView( Other->CurrentTabIndex() ) == detail_ )
+    if( !Other || Other->SystemView() || qobject_cast<CSystemDetailView*>( Other->GetFocusView( Other->CurrentTabIndex() ) ) )
         return;
+    if( Path.isEmpty() || ( Path == followShown_ && Other == followPanel_ ) || !QFileInfo::exists( Path ) )
+        return;
+    followShown_ = Path;
+    followPanel_ = Other;
     Other->RevealFile( Path );
 }
 
@@ -440,30 +447,42 @@ void SystemCommands::ToggleDetail()
     if( CloseDetail() )
         return;
     auto* View = target( nullptr );
-    auto* Other = View ? opposite( panelOf( View ) ) : nullptr;
-    if( !View || !Other )
-        return;
-    Other->OpenDetailView( Other->UseFileTab(), View );
-    detail_ = qobject_cast<CSystemDetailView*>( Other->GetFocusView( Other->CurrentTabIndex() ) );
-    detailPanel_ = Other;
-    View->EnsureKeyboardFocusOnView();
+    if( OpenDetail( View, nullptr ) ) View->EnsureKeyboardFocusOnView();
+}
+
+CSystemDetailView* SystemCommands::OpenDetail( CSystemView* View, CmpPanel* Into )
+{
+    auto* Set = View ? CPanelSet::Owner( View ) : nullptr;
+    auto* Other = !Set ? nullptr : Into ? Into : Set->TargetOrTemporary( panelOf( View ) );
+    if( !Other )
+        return nullptr;
+    const int Index = Other->UseFileTab();
+    Other->OpenDetailView( Index, View );
+    return qobject_cast<CSystemDetailView*>( Other->GetFocusView( Index ) );
+}
+
+CSystemDetailView* SystemCommands::detail() const
+{
+    auto* Panel = active_ ? active_() : nullptr;
+    const auto* Set = Panel ? CPanelSet::Owner( Panel ) : nullptr;
+    for( const auto* Each : Set ? Set->Shown() : QList<CmpPanel*>{} )
+        for( int Index = 0; Index < Each->TabCount(); ++Index )
+            if( auto* Detail = qobject_cast<CSystemDetailView*>( Each->GetFocusView( Index ) ) ) return Detail;
+    return nullptr;
 }
 
 bool SystemCommands::CloseDetail()
 {
-    if( !detail_ )
+    const auto* Detail = detail();
+    if( !Detail )
         return false;
-    auto* Detail = detail_.data();
-    if( detailPanel_ )
-        if( auto* Tabs = detailPanel_->findChild<QTabWidget*>( "tabWidget" ) )
-            for( int Index = 0; Index < Tabs->count(); ++Index )
-                if( detailPanel_->GetFocusView( Index ) == Detail )
-                {
-                    detailPanel_->CloseQuickView( Index );
-                    break;
-                }
-    detail_.clear();
-    detailPanel_.clear();
+    auto* Panel = panelOf( Detail );
+    for( int Index = 0; Panel && Index < Panel->TabCount(); ++Index )
+        if( Panel->GetFocusView( Index ) == Detail )
+        {
+            Panel->CloseQuickView( Index );
+            break;
+        }
     return true;
 }
 

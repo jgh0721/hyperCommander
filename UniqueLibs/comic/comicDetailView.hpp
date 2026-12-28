@@ -28,17 +28,18 @@ namespace hc::comic
         Q_OBJECT
     public:
         enum class Tab { Match, Info, Pages, Xml };
-        // FromLeft: the source panel is the left one.
-        ComicDetailView(std::shared_ptr<ComicSession> Session, bool FromLeft, QWidget* Parent = nullptr);
+        // Place: the name of the source panel.
+        ComicDetailView(std::shared_ptr<ComicSession> Session, const QString& Place, QWidget* Parent = nullptr);
         const std::shared_ptr<ComicSession>& Session() const { return session_; }
-        // The panels changed places.
-        void SetFromLeft(bool Left) { if (std::exchange(fromLeft_, Left) != Left) refresh(); }
+        // The panels changed places. Empty: the source panel is closed.
+        void SetPlace(const QString& Place) { if (std::exchange(place_, Place) != Place) refresh(); }
         void ShowTab(Tab Which);
         Tab CurrentTab() const;
         void Save();
         void Commit();
         // Asks about unsaved changes. Released once the session goes on in another place.
-        bool RequestClose();
+        // Thrown: see LeaveSession.
+        bool RequestClose(QStringList* Thrown = nullptr);
         void Release() { released_ = true; }
         QString StatusLeft() const;
         QString StatusRight() const;
@@ -71,7 +72,8 @@ namespace hc::comic
         void pickPage();
         QList<ComicForm*> forms() const;
         std::shared_ptr<ComicSession> session_;
-        bool fromLeft_, released_ = false;
+        QString place_;
+        bool released_ = false;
         fm::ui::Label *title_, *detail_, *note_, *state_, *empty_, *coverPage_;
         fm::ui::SegmentedControl* places_;
         QTabBar* tabs_;

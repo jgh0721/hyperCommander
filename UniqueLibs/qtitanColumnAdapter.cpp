@@ -488,7 +488,7 @@ bool QtitanColumnAdapter::eventFilter(QObject* Watched, QEvent* Event)
 QString QtitanColumnAdapter::PaneKey() const
 {
     for (auto* Parent = owner_.data(); Parent; Parent = Parent->parentWidget())
-        if (Parent->objectName() == "cmpLeftPanel" || Parent->objectName() == "cmpRightPanel") return Parent->objectName();
+        if (const auto Key = Parent->property("hc.columnKey").toString(); !Key.isEmpty()) return Key;
     return "default";
 }
 

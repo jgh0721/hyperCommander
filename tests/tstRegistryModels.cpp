@@ -255,6 +255,16 @@ void RegistryModelsTests::navigationAndRestore()
     Navigation.Forward(); QTRY_VERIFY(!Navigation.Pending()); QCOMPARE(Navigation.Path(), UserRoot.Child("A").Path());
     const auto Saved = Navigation.CaptureState(); Navigation.Navigate({}); QTRY_VERIFY(!Navigation.Pending()); QVERIFY(!Navigation.Current());
     Navigation.RestoreState(Saved); QTRY_VERIFY(!Navigation.Pending()); QCOMPARE(Navigation.Path(), UserRoot.Child("A").Path());
+    auto Missing = Saved;
+    Missing["path"] = "HKCU\\A\\missing\\leaf";
+    const int Mutations = Backend->mutations_;
+    Navigation.RestoreState(Missing);
+    QTRY_VERIFY(!Navigation.Pending()); QVERIFY(Navigation.FellBack());
+    QCOMPARE(Navigation.Path(), UserRoot.Child("A").Path());
+    Navigation.RestoreState({{"path", "HKCU\\B"}});
+    Navigation.CancelRestore(); QCoreApplication::processEvents();
+    QVERIFY(!Navigation.Pending()); QCOMPARE(Navigation.Path(), UserRoot.Child("A").Path());
+    QCOMPARE(Backend->mutations_, Mutations);
     Navigation.Navigate("HKCU\\does-not-exist"); QTRY_COMPARE(Errors.size(), 1); QCOMPARE(Navigation.Path(), UserRoot.Child("A").Path());
     Navigation.Navigate("HKCU\\A\\nested"); Navigation.Navigate("HKCU\\B");
     QTRY_VERIFY(!Navigation.Pending()); QCOMPARE(Navigation.Path(), UserRoot.Child("B").Path());

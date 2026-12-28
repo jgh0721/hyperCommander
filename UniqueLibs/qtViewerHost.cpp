@@ -125,12 +125,136 @@ QtViewerHost::QtViewerHost(QWidget* Main, hc::plugins::PluginViewerService::Mate
         service_->Collect();
         if (!IsIdle()) return;
         closeTimer_->stop();
-        if (main_) {
-            main_->setProperty("hc.viewer.closePending", false);
-            if (auto Retry = std::exchange(retryClose_, {})) Retry();
-            else main_->close();
-        }
+        const QPointer<QtViewerHost> Alive(this);
+        retryClose();
+        if (Alive && pluginViewer_ && !closeTimer_->isActive()) pluginViewer_->SetClosing(false);
     });
+    exitTimer_ = new QTimer(this); exitTimer_->setInterval(16);
+    connect(exitTimer_, &QTimer::timeout, this, &QtViewerHost::pumpExit);
+}
+void QtViewerHost::retryClose()
+{
+    if (!main_) return;
+    main_->setProperty("hc.viewer.closePending", false);
+    const QPointer<QtViewerHost> Alive(this);
+    const auto Retry = std::exchange(retryClose_, {});
+    retrying_ = true;
+    const bool Closed = Retry ? Retry() : main_->close();
+    if (!Alive) return;
+    retrying_ = false;
+    if (Closed || !main_ || main_->property("hc.viewer.closePending").toBool() || (keeper_.continues_ && keeper_.continues_())) return;
+    Abandon();
+}
+void QtViewerHost::Abandon()
+{
+    if (keeper_.resume_) keeper_.resume_();
+    if (keeper_.abandoned_) keeper_.abandoned_();
+}
+void QtViewerHost::DocumentsDone(bool Kept)
+{
+    if (!std::exchange(documentsAsked_, false) || !main_) return;
+    if (!Kept) {
+        main_->setProperty("hc.viewer.closePending", false);
+        retryClose_ = {};
+        if (keeper_.abandoned_) keeper_.abandoned_();
+        return;
+    }
+    const QPointer<QtViewerHost> Alive(this);
+    agreed_ = documentsKept_ = true;
+    retryClose();
+    if (Alive) agreed_ = documentsKept_ = false;
+}
+QList<QtViewerHost::LostDocument> QtViewerHost::Losing() const
+{
+    QList<LostDocument> Result;
+    for (const auto& Surface : surfaces_) {
+        if (!Surface || Surface->window() != main_ || (Surface->Unsaved() && keeper_.place_ && keeper_.place_(Surface))) continue;
+        if (const auto Name = Surface->DirtyName(); !Name.isEmpty()) Result.append({Surface.data(), Name, true, Surface->Content().value_or(hc::ui::UnsavedItem{})});
+    }
+    if (keeper_.losing_) Result += keeper_.losing_();
+    return Result;
+}
+void QtViewerHost::Drop(const QList<LostDocument>& Items)
+{
+    dropped_.clear();
+    for (const auto& Item : Items) if (auto* Surface = dynamic_cast<QtViewerSurface*>(Item.view_.data())) dropped_.append({Surface, Item.content_});
+    if (keeper_.drop_) keeper_.drop_(Items);
+}
+const QtViewerHost::Dropped* QtViewerHost::answerOf(const QtViewerSurface* Surface) const
+{
+    const auto Item = std::ranges::find_if(dropped_, [Surface](const auto& Each) { return Surface && Each.surface_ == Surface; });
+    return Item == dropped_.end() ? nullptr : &*Item;
+}
+void QtViewerHost::revoke(QtViewerSurface* Surface)
+{
+    dropped_.removeIf([Surface](const auto& Each) { return Each.surface_ == Surface; });
+    refused_.push_back(Surface);
+}
+bool QtViewerHost::canExit(const QtViewerSurface* Surface) const
+{
+    if (answerOf(Surface)) return true;
+    if (std::ranges::any_of(refused_, [Surface](const auto& Item) { return Item == Surface; })) return false;
+    return Surface->Unsaved() ? keeper_.place_ && keeper_.place_(Surface) : Surface->CanUnpin();
+}
+// 미리 보기가 여러 워크스페이스에 열려 있어도 한 번에 닫는다. 뷰어들이 같은 복구 색인을 잠그므로 하나씩 묻는다.
+void QtViewerHost::pumpExit()
+{
+    using State = QtViewerSurface::Exit;
+    bool Refused = false;
+    while (exitAt_ < exits_.size()) {
+        auto& Item = exits_[exitAt_];
+        auto* Surface = Item.surface_.data();
+        const auto* Answer = answerOf(Surface);
+        const bool Drops = Answer != nullptr;
+        auto Now = !Surface ? State::Clean : Drops ? State::Waiting : Item.asked_ ? Surface->ExitState() : State::Retry;
+        if (Drops) {
+            const auto Reply = Surface->Check(Answer->content_);
+            if (Reply != hc::ui::CloseReply::Waiting) Now = Reply == hc::ui::CloseReply::Closed ? State::Clean : State::Refused;
+        }
+        if (Now == State::Retry) {
+            // 고친 것이 없는데 그리기가 끝나지 않은 뷰어는 오래 기다리지 않는다.
+            if (Item.asked_ && !Surface->Unsaved() && Surface->CanUnpin() && exitClock_.elapsed() > 1000) Now = State::Clean;
+            else {
+                // 기다리는 사이에 고치기 시작했을 수 있다.
+                const bool Unsaved = Surface->Unsaved().has_value();
+                Item.kept_ = Unsaved && keeper_.place_ ? keeper_.place_(Surface) : std::function<void()>{};
+                if ((Unsaved && !Item.kept_) || !Surface->PrepareExit()) Now = State::Refused;
+                else { Item.asked_ = true; Now = State::Waiting; }
+            }
+        }
+        if (Now == State::Waiting) {
+            if (exitClock_.elapsed() < (hurried_ ? 1000 : 5000)) return;
+            exitTimer_->stop();
+            const QPointer<QtViewerHost> Alive(this);
+            const auto Rest = exits_.size() - exitAt_;
+            hc::ui::MessageDialog Box(QMessageBox::Question, QObject::tr("문서 보관"),
+                (Rest > 1 ? QObject::tr("뷰어가 문서를 보관하고 있습니다. 남은 문서는 %1개입니다. 더 기다리시겠습니까?").arg(Rest)
+                    : QObject::tr("뷰어가 문서를 보관하고 있습니다. 더 기다리시겠습니까?"))
+                    + '\n' + QObject::tr("지금 끝내면 마지막에 고친 내용이 빠질 수 있습니다."),
+                QMessageBox::NoButton, main_);
+            Box.setObjectName("hc.viewer.waitExit");
+            auto* Wait = Box.addButton(QObject::tr("더 기다리기"), QMessageBox::AcceptRole);
+            auto* Leave = Box.addButton(QObject::tr("지금 끝내기"), QMessageBox::DestructiveRole);
+            Box.setDefaultButton(Wait); Box.setEscapeButton(Wait);
+            if (!hurried_) Box.exec();
+            if (!Alive) return;
+            exitTimer_->start();
+            if (!hurried_ && Box.clickedButton() != Leave) { exitClock_.start(); return; }
+            hurried_ = true;
+            Now = Item.kept_ ? State::Kept : State::Clean;
+        }
+        if (Now == State::Refused) { revoke(Surface); Refused = true; break; }
+        // 보관한 문서는 뷰어에서 이미 닫혔다. 창이 닫히지 않으면 부른 쪽이 다시 연다.
+        if (Now == State::Kept && Surface) { if (Item.kept_) Item.kept_(); Surface->Close(); }
+        ++exitAt_;
+        // 버리기로 한 것은 맨 뒤에 모여 있다. 하나마다 새로 세지 않고 모두 합쳐 한 번만 기다린다.
+        if (!Drops) exitClock_.start();
+    }
+    exitTimer_->stop(); exits_.clear(); exitAt_ = 0;
+    const QPointer<QtViewerHost> Alive(this);
+    agreed_ = !Refused;
+    retryClose();
+    if (Alive) agreed_ = false;
 }
 QtViewerHost::~QtViewerHost()
 {
@@ -236,6 +360,15 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     if (!pluginViewer_ || Inputs.empty()) return nullptr;
     const bool Recyclable = matchesPrepared(Options);
     const bool Standalone = Options.approval_.reviewed_.compatibility_ == "hyperviewer-v1";
+    if (Inputs.front().sessionId_.isEmpty()) Inputs.front().sessionId_ = Options.sessionId_;
+    // 다른 뷰어에 원본만 열면 사용자가 보관한 편집본을 잃어버린 것처럼 보인다.
+    if (std::ranges::any_of(Inputs, [](const auto& Input) { return !Input.sessionId_.isEmpty(); })) {
+        if (!Standalone) {
+            if (Completion) Completion(false, "document-session-unsupported");
+            return nullptr;
+        }
+        AutomaticViewers = {};
+    }
     const bool EpubStandalone = Standalone && Completion && std::any_of(Inputs.begin(), Inputs.end(), [](const auto& Input) {
         return Input.source_ && QFileInfo(QString::fromStdString(Input.source_->Describe().name_)).suffix().compare("epub", Qt::CaseInsensitive) == 0;
     });
@@ -288,9 +421,9 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
         Window->escape_ = [Surface] { if (Surface->IsReady()) Surface->SendDocument({{"action", "escape"}}); };
     Window->closeRequested_ = [Surface, Sequence = std::uint64_t(0)]() mutable {
         const auto Details = Surface->Details();
-        if (!Details.documentChannel_ || Details.idle_ || (Details.host_.processId_ && !Details.host_.running_)
-            || Details.documentState_["closeRequested"].toBool()) return true;
-        if (Sequence && Details.commandSequence_ < Sequence) return false;
+        if (!Details.documentChannel_ || Details.idle_ || (Details.host_.processId_ && !Details.host_.running_)) return true;
+        if (!Details.HasDocumentState(Sequence)) return false;
+        if (Details.documentState_["closeRequested"].toBool()) return true;
         const auto Sent = Surface->SendDocument({{"action", "requestViewerClose"}});
         if (Sent.HasValue()) Sequence = Sent.Value();
         return false;
@@ -298,6 +431,7 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     const auto Expected = Inputs.size();
     auto PreparedInputs = Prepared || Pending ? Inputs : std::vector<hc::plugins::HostedViewerSession::DocumentInput>{};
     Options.video_ = Inputs.front().video_;
+    Options.sessionId_ = Inputs.front().sessionId_;
     Options.writer_ = Inputs.front().writer_; auto First = Inputs.front().source_; Inputs.erase(Inputs.begin());
     if (Prepared || Pending) Inputs.clear();
     // Any other close destroyed the HWND, so only the helper's accepted close can recycle.
@@ -465,10 +599,28 @@ bool QtViewerHost::eventFilter(QObject* Object, QEvent* Event)
 {
     if (Object == main_ && Event->type() == QEvent::Close)
     {
+        if (!exits_.empty() || documentsAsked_) { static_cast<QCloseEvent*>(Event)->ignore(); return true; }
+        // 트레이에 숨는 것은 끝내기가 아니다. 고치던 미리 보기와 F3 창은 그대로 둔다.
+        const bool Hiding = keeper_.hiding_ && keeper_.hiding_();
+        const auto Stays = [this, Hiding](const QtViewerSurface* Surface) { return Hiding && Surface->AsksToClose(); };
+        bool Left = false;
+        std::vector<Exiting> Waiting;
         for (const auto& Surface : surfaces_) {
-            if (Surface && !Surface->RequestClose()) {
+            if (!Surface) continue;
+            if (Stays(Surface)) { Left = true; continue; }
+            if (agreed_) {
+                // 확인한 뒤 창이 닫히기까지 더 고쳤을 수 있다.
+                const auto* Answer = answerOf(Surface);
+                const auto Now = Answer ? Surface->Content() : std::nullopt;
+                if (!Now || *Now == Answer->content_) continue;
+                revoke(Surface);
+            }
+            if (canExit(Surface)) { Waiting.push_back({Surface}); continue; }
+            if (keeper_.reveal_ && Surface->IsPinned()) keeper_.reveal_(Surface);
+            if (!Surface->RequestClose()) {
                 // The helper may be waiting for a save/discard decision. Leave
                 // every session alive; the user can retry exit after resolving it.
+                refused_.clear();
                 static_cast<QCloseEvent*>(Event)->ignore();
                 return true;
             }
@@ -480,7 +632,29 @@ bool QtViewerHost::eventFilter(QObject* Object, QEvent* Event)
         for (auto* Window : main_->findChildren<QDialog*>("hc.document.workspace")) {
             auto* Surface = Window->findChild<QtPluginViewerSurface*>();
             if (!Surface || !Surface->Details().documentChannel_) continue;
+            if (Hiding && std::ranges::any_of(Surface->Details().documentState_["documents"].toArray(), [](const QJsonValue& Item) { return Item["dirty"].toBool() || Item["saving"].toBool(); })) { Left = true; continue; }
             if (!Window->close()) { static_cast<QCloseEvent*>(Event)->ignore(); return true; }
+        }
+        refused_.clear();
+        if (!Waiting.empty()) {
+            // 버리기로 한 것은 마지막에 확인한다. 앞에서 기다리는 동안 고친 것까지 알 수 있다.
+            std::ranges::stable_partition(Waiting, [this](const auto& Item) { return !answerOf(Item.surface_); });
+            exits_ = std::move(Waiting); exitAt_ = 0; hurried_ = false;
+            exitClock_.start(); exitTimer_->start();
+            main_->setProperty("hc.viewer.closePending", true);
+            static_cast<QCloseEvent*>(Event)->ignore(); return true;
+        }
+        if (!Hiding && !documentsKept_ && keeper_.documents_) {
+            documentsAsked_ = true;
+            if (!keeper_.documents_()) {
+                main_->setProperty("hc.viewer.closePending", true);
+                static_cast<QCloseEvent*>(Event)->ignore(); return true;
+            }
+            documentsAsked_ = false;
+        }
+        if (Left) {
+            for (const auto& Surface : surfaces_) if (Surface && !Stays(Surface)) Surface->Close();
+            return QObject::eventFilter(Object, Event);
         }
         CloseAll();
         if (!IsIdle())
@@ -488,6 +662,7 @@ bool QtViewerHost::eventFilter(QObject* Object, QEvent* Event)
             // The updater must retain its restart request across this deferred
             // close, while still cancelling it for a genuine close rejection.
             main_->setProperty("hc.viewer.closePending", true);
+            if (pluginViewer_) pluginViewer_->SetClosing(true);
             static_cast<QCloseEvent*>(Event)->ignore(); closeTimer_->start(); return true;
         }
     }

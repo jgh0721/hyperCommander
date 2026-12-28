@@ -15,6 +15,8 @@ public:
     explicit RegistryPolicyEditor(QWidget* Parent = nullptr);
     bool SetPolicy(const RegistryPolicyEntry& Entry);
     bool IsModified() const;
+    QJsonObject CaptureInput() const;
+    bool RestoreInput(const RegistryPolicyEntry& Current, const QJsonObject& Input);
     PolicyState State() const;
     QVariantMap Options() const;
     const RegistryPolicyEntry& Entry() const { return entry_; }

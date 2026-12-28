@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpPanelGit.hpp"
+
+/// UIs
+#include "panelSet.hpp"
 #include "UniqueLibs/gitDisplay.hpp"
 #include "UniqueLibs/gitColumns.hpp"
 #include "UniqueLibs/gitExtraction.hpp"
@@ -17,6 +20,7 @@
 #include "dialogShell.hpp"
 #include "gitCopyDialog.hpp"
 #include "UniqueLibs/git/runtime/gitRuntime.hpp"
+#include <QCryptographicHash>
 #include <QProgressDialog>
 #include <QStandardPaths>
 
@@ -322,6 +326,8 @@ public:
     Prepared data_;
     std::stop_source stop_, columns_;
     QByteArray branch_, newer_, ignored_, peer_;
+    // 짝이던 탭과, 함께 이동을 끈 상대 탭. 탭을 오가다 다시 마주 보면 같은 짝과 선택을 되살린다.
+    QString peerTab_, apart_;
     QString label_, name_, lastPath_;
     bool changed_ = false, following_ = false, publishing_ = false, recorded_ = false, chosen_ = false;
     std::optional<hc::columns::ColumnProfile> origin_;
@@ -492,8 +498,69 @@ void GitPanel::Initialize()
 
 CmpPanel* GitPanel::other() const
 {
-    for (auto* Panel : panel_->window()->findChildren<CmpPanel*>())
-        if (Panel != panel_) return Panel;
+    const auto* Set = CPanelSet::Owner(panel_);
+    return Set ? Set->Target(panel_) : nullptr;
+}
+
+CViewT* GitPanel::Preview() const { return preview_; }
+
+QString GitPanel::frontTab() const
+{
+    const auto State = panel_->retrieveFocusState();
+    return State ? State->workspace_.id_ : QString{};
+}
+
+CmpPanel* GitPanel::partner() const
+{
+    const auto* Set = CPanelSet::Owner(panel_);
+    if (!Set || Set->Count() < 3) return other();
+    const auto* Git = pair_ && CPanelSet::Owner(pair_) == Set ? pair_->Git() : nullptr;
+    return Git && Git->pair_ == panel_ && pairTab_ == frontTab() && Git->pairTab_ == Git->frontTab() ? pair_.data() : nullptr;
+}
+
+// 셋 이상일 때 새로 마주 볼 패널. 이미 다른 패널과 짝인 곳은 건드리지 않는다.
+CmpPanel* GitPanel::candidate() const
+{
+    const auto* Set = CPanelSet::Owner(panel_);
+    const auto* Here = session();
+    if (!Set || !Here) return nullptr;
+    const auto Free = [](CmpPanel* Panel) { return Panel && Panel->Git() && Panel->Git()->session() && !Panel->Git()->partner(); };
+    if (!Here->peerTab_.isEmpty())
+        for (auto* Panel : Set->Panels())
+            if (Panel != panel_ && Free(Panel) && Panel->Git()->frontTab() == Here->peerTab_) return Panel;
+    auto* Next = other();
+    return Free(Next) ? Next : nullptr;
+}
+
+// 짝을 양쪽에서 함께 푼다. 상대가 그새 다른 짝을 맺었으면 그대로 둔다.
+void GitPanel::unpair()
+{
+    const auto Held = std::exchange(pair_, {});
+    pairTab_.clear();
+    auto* Git = Held ? Held->Git() : nullptr;
+    if (!Git || Git->pair_ != panel_) return;
+    Git->pair_.clear();
+    const auto Tab = std::exchange(Git->pairTab_, {});
+    auto* There = Git->session();
+    if (!There || Tab != Git->frontTab() || There->peer_.isEmpty()) return;
+    There->peer_.clear();
+    Git->refreshColumns(There, There->changed_);
+    Held->syncPanelChrome();
+    emit Held->sigTerminalChanged();
+}
+
+GitPanel* GitPanel::beside() const
+{
+    auto* Peer = other();
+    return (Peer ? Peer : panel_)->Git();
+}
+
+CmpPanel* GitPanel::previewPanel() const
+{
+    const auto* Set = preview_ ? CPanelSet::Owner(panel_) : nullptr;
+    if (!Set) return nullptr;
+    for (auto* Panel : Set->Shown())
+        if (Panel != panel_ && Panel->GetFocusView(Panel->CurrentTabIndex()) == preview_) return Panel;
     return nullptr;
 }
 
@@ -728,7 +795,7 @@ void GitPanel::DirectoryChanged(CFSModel* Model, const hc::storage::Locator& Whe
         delete Session;
         if (model() == Model) {
             linked_ = false;
-            if (auto* Peer = other(); Peer && Peer->Git()) Peer->Git()->linked_ = false;
+            if (auto* Peer = partner(); Peer && Peer->Git()) Peer->Git()->linked_ = false;
             updatePeer();
         }
         return;
@@ -757,7 +824,7 @@ void GitPanel::DirectoryChanged(CFSModel* Model, const hc::storage::Locator& Whe
             return;
         }
         if (!Following && linked_ && !Session->peer_.isEmpty()) {
-            auto* Peer = other();
+            auto* Peer = partner();
             auto* Partner = Peer && Peer->Git() ? Peer->Git()->session() : nullptr;
             if (!Partner) { linked_ = false; refreshColumns(Session, Session->changed_); return; }
             auto There = Partner->data_.at_;
@@ -1029,15 +1096,40 @@ bool GitPanel::Status()
 
 void GitPanel::updatePeer()
 {
-    auto* Peer = other();
-    if (!Peer || !Peer->Git()) return;
     auto* Here = session();
+    const auto Facing = [Here](const CmpPanel* Panel) {
+        const auto* There = Panel && Panel->Git() ? Panel->Git()->session() : nullptr;
+        return Here && There && (Here->data_.repository_ || Here->following_) &&
+            (There->data_.repository_ || There->following_) && Here->data_.at_.repository_ == There->data_.at_.repository_;
+    };
+    const auto* Set = CPanelSet::Owner(panel_);
+    const bool Many = Set && Set->Count() > 2;
+    auto* Peer = partner();
+    bool Fresh = false;
+    if (Many && !Facing(Peer)) {
+        unpair();
+        Peer = candidate();
+        Fresh = Facing(Peer);
+        if (!Fresh) Peer = nullptr;
+    }
+    if (!Peer || !Peer->Git()) {
+        // 마주 볼 패널이 없어졌다. 상대 커밋을 남겨 두면 없는 쪽과 계속 비교한다.
+        if (Here) Here->peer_.clear();
+        linked_ = false;
+        return;
+    }
     auto* There = Peer->Git()->session();
-    const bool Both = Here && There && (Here->data_.repository_ || Here->following_) &&
-        (There->data_.repository_ || There->following_) && Here->data_.at_.repository_ == There->data_.at_.repository_;
+    const bool Both = Facing(Peer);
     // 새로 마주 본 커밋끼리는 처음에 함께 이동한다. 하위 폴더 이동 중 사용자가 끈 상태는 보존한다.
     const bool Entering = Both && !Here->following_ && !There->following_ && Here->peer_.isEmpty() && There->peer_.isEmpty();
-    if (Entering) linked_ = Peer->Git()->linked_ = true;
+    if (Fresh) linked_ = Peer->Git()->linked_ = Here->apart_.isEmpty() || Here->apart_ != Peer->Git()->frontTab();
+    else if (Entering) linked_ = Peer->Git()->linked_ = true;
+    if (Both) {
+        pair_ = Peer;
+        Peer->Git()->pair_ = panel_;
+        There->peerTab_ = pairTab_ = frontTab();
+        Here->peerTab_ = Peer->Git()->pairTab_ = Peer->Git()->frontTab();
+    }
     if (Here) Here->peer_ = Both ? There->data_.at_.commit_ : QByteArray{};
     const auto Next = Both ? Here->data_.at_.commit_ : QByteArray{};
     if (There && There->peer_ != Next) {
@@ -1046,6 +1138,21 @@ void GitPanel::updatePeer()
         Peer->syncPanelChrome();
         emit Peer->sigTerminalChanged();
     }
+}
+
+void GitPanel::TabLeaving(const QString& Id)
+{
+    if (pairTab_ == Id) unpair();
+    // 이동한 이력 탭과 다른 작업공간의 비교 화면을 연결한 채 두지 않는다.
+    const auto View = std::exchange(preview_, {});
+    auto* Set = View ? CPanelSet::Owner(View) : nullptr;
+    auto* Peer = Set ? Set->PanelOf(View) : nullptr;
+    if (!Peer) return;
+    for (int I = 0; I < Peer->TabCount(); ++I)
+        if (Peer->GetFocusView(I) == View.data()) {
+            Peer->CloseQuickView(I);
+            break;
+        }
 }
 
 void GitPanel::Adopt(CFSModel* Model)
@@ -1125,7 +1232,7 @@ void GitPanel::relocate()
     if (Session->data_.error_ == git::code::Untrusted || Session->data_.error_ == git::code::ProgramMissing
         || Session->data_.error_ == git::code::ProgramOld) {
         const auto Known = git::RepositoryRegistry::Shared().Find(At.repository_);
-        if (Known && other()) other()->Git()->history(Known->path_);
+        if (Known) beside()->history(Known->path_);
         return;
     }
     auto* Dialog = new QFileDialog(panel_, tr("저장소 위치 고르기"));
@@ -1201,11 +1308,24 @@ void GitPanel::Switched()
     auto* Session = session();
     if (Session) updateBranch(Session);
     else if (!candidatePath_.isEmpty() && Settings()["branchButton"].toBool(true)) probe_->start(150);
-    auto* Peer = other();
+    // 셋 이상이면 떠난 탭의 짝이 대상이 아닌 패널에 있을 수 있다.
+    auto* Peer = pair_ ? pair_.data() : other();
     if (!Peer || !Peer->Git() || (!Session && !Peer->Git()->session())) return;
     const auto Previous = Session ? Session->peer_ : QByteArray{};
     updatePeer();
     if (Session && Session->peer_ != Previous && !model()->IsLoading()) refreshColumns(Session, Session->changed_);
+}
+
+void GitPanel::PanelsChanged()
+{
+    auto* Here = session();
+    if (!Here) return;
+    const auto Previous = Here->peer_;
+    updatePeer();
+    if (Here->peer_ == Previous) return;
+    if (!model()->IsLoading()) refreshColumns(Here, Here->changed_);
+    panel_->syncPanelChrome();
+    emit panel_->sigTerminalChanged();
 }
 
 gui::Page* GitPanel::Page(CViewT* View)
@@ -1267,7 +1387,7 @@ void GitPanel::history(const QString& Path, const QString& Repository, const QBy
     panel_->syncPanelChrome();
     if (!panel_->IsRestoring()) {
         if (auto* Window = qobject_cast<QMainUI*>(panel_->window()); Window && Window->Solo() && Window->Solo()->IsHidden(panel_))
-            Window->Solo()->ShowOnly(panel_->objectName() == "cmpRightPanel" ? 1 : 0);
+            Window->Solo()->ShowOnly(panel_);
         emit panel_->sig_NotifyPanelActivated();
         panel_->SetFocusView(Index);
         emit panel_->sigViewSettingsChanged();
@@ -1292,7 +1412,7 @@ void GitPanel::Bind(CViewT* View)
     });
     connect(History, &gui::Page::sigOpenCommit, Life, [this](const auto& Choice) { open(Choice); });
     connect(History, &gui::Page::sigFileHistory, Life, [this](const auto& Id, const auto& Commit, const auto& Path) {
-        if (auto* Peer = other()) Peer->Git()->history({}, Id, Commit, Path);
+        beside()->history({}, Id, Commit, Path);
     });
     connect(History, &gui::Page::sigSettings, Life, [this] { Execute("hc.git.settings"); });
     connect(History, &gui::Page::sigSelectionChanged, Life, [this] { FollowSelection(); });
@@ -1304,9 +1424,9 @@ void GitPanel::Bind(CViewT* View)
 
 void GitPanel::open(const gui::OpenCommitChoice& Choice)
 {
-    auto* Target = Choice.newTab_ ? panel_ : other();
-    if (!Target) return;
-    if (Choice.newTab_) {
+    auto* Peer = Choice.newTab_ ? nullptr : other();
+    auto* Target = Peer ? Peer : panel_;
+    if (!Peer) {
         if (Target->TabCount() >= 64) { notice(tr("새 탭을 열 수 없습니다.")); return; }
         Target->AddTab();
     }
@@ -1316,14 +1436,17 @@ void GitPanel::open(const gui::OpenCommitChoice& Choice)
     Target->SetFocusView(Target->CurrentTabIndex());
 }
 
-void GitPanel::showDiff(const gui::DiffRequest& Request)
+void GitPanel::showDiff(const gui::DiffRequest& Request, CmpPanel* Into)
 {
     if (Request.repository_.isEmpty() || (Request.old_.kind_ == gui::DiffSide::Kind::None &&
         Request.new_.kind_ == gui::DiffSide::Kind::None)) {
         if (auto* Existing = Diff(preview_)) Existing->Clear();
         return;
     }
-    auto* Peer = other();
+    // 이미 보이는 차이 화면을 이어 쓴다. 셋 이상이면 그 사이에 대상이 바뀌었을 수 있다. 다른 패널이 없으면 옆에 잠시 연다.
+    auto* Set = CPanelSet::Owner(panel_);
+    auto* Peer = Into ? Into : previewPanel();
+    if (!Peer && Set) Peer = Set->TargetOrTemporary(panel_);
     if (!Peer) return;
     const int Index = Peer->UseFileTab();
     const auto State = Peer->vecTabStates.value(Index);
@@ -1337,21 +1460,51 @@ void GitPanel::showDiff(const gui::DiffRequest& Request)
         State->QuickView = View;
         Peer->replacePage(Index, View);
         connect(View, &CViewT::sig_NotifyViewActivated, Peer, &CmpPanel::sig_NotifyPanelActivated);
-        connect(Preview, &gui::DiffView::sigCompare, this, &GitPanel::compare);
-        connect(Preview, &gui::DiffView::sigChanged, Peer, [Peer] { Peer->syncPanelChrome(); Peer->UpdateStatus(); });
+        // 탭을 다른 패널로 옮긴 뒤에는 그 패널의 상태 줄을 고친다.
+        connect(Preview, &gui::DiffView::sigChanged, View, [View] {
+            const auto* Shown = CPanelSet::Owner(View);
+            if (auto* Panel = Shown ? Shown->PanelOf(View) : nullptr) { Panel->syncPanelChrome(); Panel->UpdateStatus(); }
+        });
         emit Peer->sigContentChanged();
     }
-    preview_ = State->QuickView;
+    if (preview_ != State->QuickView) {
+        // 다른 패널이 열어 둔 화면을 넘겨받을 수 있다. 비교 단추와 닫기는 지금 보이는 차이의 주인만 듣는다.
+        for (auto* Panel : Set->Shown()) if (auto* Git = Panel->Git(); Git && Git != this && Git->preview_ == State->QuickView) Git->preview_.clear();
+        disconnect(Preview, &gui::DiffView::sigCompare, nullptr, nullptr);
+        connect(Preview, &gui::DiffView::sigCompare, this, &GitPanel::compare);
+        preview_ = State->QuickView;
+    }
     Preview->Show(Request);
     Peer->syncPanelChrome();
 }
 
 void GitPanel::FollowSelection()
 {
-    if (!preview_ || !other() || other()->GetFocusView(other()->CurrentTabIndex()) != preview_) return;
-    const auto Request = page() ? page()->CurrentDiff() : selected({});
-    if (Request) showDiff(*Request);
+    if (!previewPanel()) return;
+    if (const auto Request = currentDiff()) showDiff(*Request);
     else if (auto* Existing = Diff(preview_)) Existing->Clear();
+}
+
+std::optional<gui::DiffRequest> GitPanel::currentDiff() const { return page() ? page()->CurrentDiff() : selected({}); }
+
+QString GitPanel::DiffKey() const
+{
+    if (const auto* Session = page() ? nullptr : session(); Session && Session->comparing_) return {};
+    const auto Request = currentDiff();
+    if (!Request || Request->repository_.isEmpty()) return {};
+    QCryptographicHash Hash(QCryptographicHash::Sha256);
+    bool Any = false;
+    for (const auto& Side : {Request->old_, Request->new_}) {
+        Any |= Side.kind_ != gui::DiffSide::Kind::None;
+        Hash.addData(QByteArray::number(int(Side.kind_)) + ' ' + Side.commit_ + ' ' + Side.path_ + '\n');
+    }
+    Hash.addData(Request->repository_.toUtf8());
+    return Any ? QString::fromLatin1(Hash.result().toHex()) : QString{};
+}
+
+void GitPanel::ShowPreview(CmpPanel* Into)
+{
+    if (const auto Request = currentDiff()) showDiff(*Request, Into);
 }
 
 std::optional<gui::DiffRequest> GitPanel::selected(const QModelIndex& Index) const
@@ -1387,7 +1540,12 @@ std::optional<gui::DiffRequest> GitPanel::selected(const QModelIndex& Index) con
 bool GitPanel::Blocked(const QString& Id) const
 {
     if (!session()) return false;
-    if (Id == "hc.file.copy" && other() && other()->Git() && other()->Git()->session()) return true;
+    if (const auto* Peer = Id == "hc.file.copy" ? other() : nullptr) {
+        const auto* Set = CPanelSet::Owner(panel_);
+        const auto* Folder = Set && Set->Count() > 2 ? Peer->TargetModel() : nullptr;
+        // 셋 이상이면 복사 창이 처음에 적는 폴더로 판단한다. 화면이 덮은 폴더가 커밋일 수도, 아닐 수도 있다.
+        if (Set && Set->Count() > 2 ? Folder && git::IsGit(Folder->WorkspaceLocation()) : Peer->Git() && Peer->Git()->session()) return true;
+    }
     static const QSet<QString> Writes{"hc.file.rename", "hc.file.mkdir", "hc.file.move", "hc.file.delete", "hc.file.new",
         "hc.file.edit", "hc.file.batchRename", "hc.file.attributes", "hc.file.normalize", "hc.file.mklink", "hc.file.permissions",
         "hc.file.ads.allowInternetBlock", "hc.clipboard.cut", "hc.clipboard.paste", "hc.navigate.compatibility", "hc.file.runAsAdmin",
@@ -1632,9 +1790,9 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
         }
         const auto State = panel_->retrieveFocusState();
         if (State && Diff(State->QuickView)) return panel_->CloseQuickView(panel_->CurrentTabIndex());
-        if (preview_ && other() && other()->GetFocusView(other()->CurrentTabIndex()) == preview_) {
+        if (auto* Shown = previewPanel()) {
             preview_.clear();
-            return other()->CloseQuickView(other()->CurrentTabIndex());
+            return Shown->CloseQuickView(Shown->CurrentTabIndex());
         }
     }
     if (auto* History = page(); History && History->CanExecute(Id)) return History->Execute(Id);
@@ -1661,7 +1819,7 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
             if (!Known) return true;
             Path = Known->path_;
         }
-        if (auto* Peer = other()) Peer->Git()->history(Path);
+        beside()->history(Path);
         return true;
     }
     if (Id == "hc.git.fileHistory" && !Session) {
@@ -1673,13 +1831,14 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
         const auto File = model()->GetFileFullPath(Item);
         Background(this, [File, Options = Settings()] {
             return git::Repository::Open(QFileInfo(File).absolutePath(), Options, {});
-        }, [this, File](const auto& Repo) {
-            if (!other()) return;
-            if (!Repo.HasValue()) { other()->Git()->history(QFileInfo(File).absolutePath()); return; }
+        }, [this, File, Target = QPointer<CmpPanel>(beside()->panel_)](const auto& Repo) {
+            // 저장소를 여는 동안 다른 패널을 써도 처음 정한 패널에 연다. 그 패널이 닫혔으면 그만둔다.
+            if (!Target || !CPanelSet::Owner(Target)) return;
+            if (!Repo.HasValue()) { Target->Git()->history(QFileInfo(File).absolutePath()); return; }
             const auto& Info = Repo.Value()->Info();
             const auto Relative = QDir(Info.workTree_).relativeFilePath(File).toUtf8();
             if (Relative.startsWith("../")) return;
-            other()->Git()->history({}, Info.id_, {}, Relative);
+            Target->Git()->history({}, Info.id_, {}, Relative);
         });
         return true;
     }
@@ -1691,7 +1850,7 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
             const auto& Preferred = Session->parentComparison_ ? Request->new_ : Request->old_;
             const auto& Fallback = Session->parentComparison_ ? Request->old_ : Request->new_;
             const auto& Side = Preferred.path_.isEmpty() ? Fallback : Preferred;
-            if (other() && !Side.path_.isEmpty()) other()->Git()->history({}, At.repository_, Side.commit_, Side.path_);
+            if (!Side.path_.isEmpty()) beside()->history({}, At.repository_, Side.commit_, Side.path_);
         } else if (Id == "hc.file.compare") compare(*Request);
         else if (Id == "hc.viewer.quick") {
             // 목록보다 차이가 늦게 오면 같은 파일에 대한 요청만 그 결과로 처리한다.
@@ -1714,17 +1873,20 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
     if (!Id.startsWith("hc.git.")) return false;
     if (Id == "hc.git.copyAddress") QApplication::clipboard()->setText(git::Address(At));
     else if (Id == "hc.git.copyCommitId") QApplication::clipboard()->setText(QString::fromLatin1(At.commit_));
-    else if (Id == "hc.git.linkPanels" && other()) {
+    else if (auto* Peer = Id == "hc.git.linkPanels" ? partner() : nullptr) {
         linked_ = !linked_;
-        other()->Git()->linked_ = linked_;
+        Peer->Git()->linked_ = linked_;
+        auto* Partner = Peer->Git()->session();
+        Session->apart_ = linked_ ? QString{} : Peer->Git()->frontTab();
+        if (Partner) Partner->apart_ = linked_ ? QString{} : frontTab();
         panel_->syncPanelChrome();
-        other()->syncPanelChrome();
+        Peer->syncPanelChrome();
         emit panel_->sigTerminalChanged();
-        emit other()->sigTerminalChanged();
-        if (linked_ && other()->Git()->session()) {
-            auto There = other()->Git()->session()->data_.at_;
+        emit Peer->sigTerminalChanged();
+        if (linked_ && Partner) {
+            auto There = Partner->data_.at_;
             There.path_ = At.path_;
-            other()->Git()->Navigate(other()->CurrentTabIndex(), git::Address(There), true, true);
+            Peer->Git()->Navigate(Peer->CurrentTabIndex(), git::Address(There), true, true);
         }
     } else if (Id == "hc.git.keep") {
         Session->ignored_ = std::exchange(Session->newer_, {});
@@ -1919,9 +2081,17 @@ namespace
 void GitPanel::copy(const QString& Repository, const QByteArray& Commit, const QList<QByteArray>& Paths, bool Archive)
 {
     using namespace hc::storage;
-    auto* Peer = other();
+    const auto* Set = CPanelSet::Owner(panel_);
+    const auto* Peer = other();
     QString Target = Peer ? Peer->CurrentPath() : QString{};
-    if (!QDir::isAbsolutePath(Target)) Target = QDir::homePath();
+    if (Peer && Set->Count() > 2) {
+        // 다른 복사와 같은 폴더를 처음 값으로 쓴다. 터미널이나 미리 보기가 그 폴더를 덮고 있을 수 있다.
+        const auto* Folder = Peer->TargetModel();
+        const auto Where = Folder ? Folder->WorkspaceLocation() : hc::storage::Locator{};
+        Target = Folder && (Where.kind_ == LocatorKind::Local || Where.kind_ == LocatorKind::Smb) ? Folder->GetCurrentPathWithRoot() : QString{};
+    }
+    // 받을 폴더가 없으면 묻는다. 아무 폴더나 적어 두면 그대로 눌러 엉뚱한 곳에 풀게 된다.
+    if (!QDir::isAbsolutePath(Target)) Target = Archive || (Set && Set->Count() == 2) ? QDir::homePath() : QString{};
     git::Location Root{Repository, Commit, {}, true};
     hc::ui::GitCopyDialog Choices;
     if (!Archive) {

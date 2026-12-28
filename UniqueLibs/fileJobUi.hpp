@@ -43,6 +43,23 @@ public:
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
     hc::operations::JobScheduler& Scheduler() { return scheduler_; }
     bool IsUiPending(const std::string& Id) const { return pending_.contains(Id); }
+    // 창을 닫으면 취소되는 작업. 다른 PC 에서 이어지는 것은 들어가지 않는다.
+    QList<hc::operations::JobSnapshot> ClosingJobs() const;
+    // 창을 닫지 않고 트레이에 숨기기만 한다. 작업은 계속한다.
+    void KeepOnClose(bool On) { keepOnClose_ = On; }
+    // 작업을 취소하고 끝나기를 기다렸다가 창을 다시 닫는 중이다.
+    bool IsClosing() const { return closing_; }
+    // 취소한 작업이 아직 끝나지 않았다. 끝나는 대로 창을 다시 닫는다.
+    bool Draining() const { return closing_ && blocksClosing(); }
+    // 작업은 모두 정리했지만 뷰어를 기다리다가 끝내기를 그만두었다. 새 작업을 다시 받는다.
+    void Reopen();
+    // 작업을 정리한 뒤 다시 닫았는데 창이 남았다.
+    std::function<void()> stayed_;
+    // 메뉴 줄이 좁으면 파일 작업 단추를 그림과 숫자로 줄인다. 너비는 지금 모습과 상관없이 같은 값이다.
+    void SetIndicatorCompact(bool On);
+    int IndicatorWidth(bool Compact) const;
+    // 기다린 뒤 창을 닫는 방법. 비어 있으면 창을 그냥 닫는다. 닫지 못했으면 false.
+    std::function<bool()> retryClose_;
     using PreparedRetry = std::function<hc::storage::Result<hc::operations::PreparedJob>(const hc::operations::JobResult&, hc::storage::OperationContext)>;
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::PreparedJob Job, const QString& Label,
         PreparedRetry Retry = {}, std::function<void(const std::string&)> Resubmitted = {}, bool Background = false, bool ShowForeground = true);
@@ -156,7 +173,7 @@ private:
     std::string interactionPasswordRequest_;
     std::string attentionRequest_;
     QTimer* timer_ = nullptr;
-    bool closing_ = false;
+    bool closing_ = false, keepOnClose_ = false;
     QDialog* manager_ = nullptr;
     QTreeWidget* jobList_ = nullptr;
     QTabBar* filter_ = nullptr;
@@ -192,6 +209,8 @@ private:
     std::map<std::string, hc::storage::OperationContext> retryContexts_;
     QPushButton* managerOpen_ = nullptr;
     QPushButton* indicator_ = nullptr;
+    QString indicatorText_, indicatorShort_;
+    bool indicatorCompact_ = false;
     std::function<MutationSubmitted(const QStringList&)> beforeMutation_;
     QCheckBox* autoClose_ = nullptr;
     bool detailed_ = false;

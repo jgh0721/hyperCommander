@@ -131,10 +131,16 @@ namespace hc::document
             if (Item.contains("generation") && (!Unsigned(Item["generation"], Generation) || !Generation)) return false;
             return std::pair{Generation, Revision} >= Stamp(Document);
         }
-        bool StoreBytes(const QString& Path, const QByteArray& Bytes)
+        Result<Unit> WriteBytes(const QString& Path, const QByteArray& Bytes, const char* Code)
         {
             QSaveFile File(Path); File.setDirectWriteFallback(false);
-            return File.open(QIODevice::WriteOnly) && File.write(Bytes) == Bytes.size() && File.commit();
+            if (!File.open(QIODevice::WriteOnly) || File.write(Bytes) != Bytes.size() || !File.commit())
+                return RecoveryWriteFailure(File, Code);
+            return Unit{};
+        }
+        bool StoreBytes(const QString& Path, const QByteArray& Bytes)
+        {
+            return WriteBytes(Path, Bytes, "document-recovery-write").HasValue();
         }
         Result<QJsonArray> Index(const QString& Root)
         {
@@ -410,6 +416,7 @@ namespace hc::document
             {"revision", QString::number(Snapshot.document_.revision_)}, {"savedRevision", QString::number(Snapshot.document_.savedRevision_)},
             {"utcMs", QString::number(Snapshot.utcMs_)}, {"sha256", QString::fromStdString(Snapshot.checksum_)},
             {"bytes", QString::fromLatin1(Bytes.toBase64())}};
+        if (Snapshot.viewId_ == "pdf" && !Snapshot.ownerWindow_.empty()) Record["ownerWindow"] = QString::fromStdString(Snapshot.ownerWindow_);
         if (Snapshot.text_) {
             Record["schemaVersion"] = 4; Record["payloadEncoding"] = "utf-8";
             Record["text"] = TextState(*Snapshot.text_); Record["ownerWindow"] = QString::fromStdString(Snapshot.ownerWindow_);
@@ -433,8 +440,9 @@ namespace hc::document
         }
         const auto Payload = QJsonDocument(Record).toJson(QJsonDocument::Compact);
         // Older generations go only after the disk returned this one complete.
-        if (!StoreBytes(QString::fromStdString(Snapshot.snapshotPath_), Payload)
-            || !ReadsBack(QString::fromStdString(Snapshot.snapshotPath_), Payload)) return Failure("document-recovery-write");
+        const auto Path = QString::fromStdString(Snapshot.snapshotPath_);
+        if (auto Saved = WriteBytes(Path, Payload, "document-recovery-write"); !Saved.HasValue()) return Saved.Failure();
+        if (!ReadsBack(Path, Payload)) return Failure("document-recovery-write");
         QJsonArray Next; Next.append(QJsonObject{{"documentId", Id}, {"generation", QString::number(Snapshot.document_.generation_)}, {"revision", QString::number(Snapshot.document_.revision_)}, {"path", Name}});
         QStringList Pins;
         for (const auto& SessionId : Sessions()) {
@@ -499,6 +507,8 @@ namespace hc::document
                 return Failure("document-recovery-text-schema");
             ClampPositions(State, Schema == 5 ? Result.files_->textBytes_ : std::uint64_t(Bytes.size()));
             Result.text_ = std::move(State);
+        }
+        if (Result.text_ || Json["viewId"] == "pdf") {
             Result.ownerWindow_ = Json["ownerWindow"].toString().toStdString();
             if (!Result.ownerWindow_.empty() && !IdValid(Result.ownerWindow_)) return Failure("document-recovery-owner");
         }
@@ -594,11 +604,16 @@ namespace hc::document
     }
     Result<std::vector<RecoverySnapshot>> DocumentRecoveryStore::List()
     {
+        return List({});
+    }
+    Result<std::vector<RecoverySnapshot>> DocumentRecoveryStore::List(const DocumentId& Only)
+    {
         auto Entries = Index(root_); if (!Entries.HasValue()) return Entries.Failure();
         std::set<DocumentId> Seen; std::vector<RecoverySnapshot> Result;
         std::map<DocumentId, std::size_t> Selected;
         for (const auto& Value : Entries.Value()) {
             const auto Item = Value.toObject(); const auto Name = Item["path"].toString();
+            if (!Only.empty() && Item["documentId"].toString().toStdString() != Only) continue;
             auto Record = Read((root_ + "/" + Name).toStdString());
             std::uint64_t Revision = 0, Generation = 0;
             if (!Record.HasValue() || Record.Value().document_.id_ != Item["documentId"].toString().toStdString()
@@ -612,6 +627,8 @@ namespace hc::document
             } else if (Stamp(Record.Value().document_) > Stamp(Result[Previous->second].document_))
                 Result[Previous->second] = std::move(Record.Value());
         }
+        // 뷰어가 만든 세션은 색인에 올린 사본만 가리킨다.
+        if (!Only.empty()) return Result;
         // Import valid P0 aliases without exposing unindexed P1 generations.
         for (const auto& Name : QDir(root_).entryList({"*.json"}, QDir::Files)) {
             if (!QRegularExpression("^[0-9a-f]{32}\\.json$").match(Name).hasMatch()) continue;
@@ -706,8 +723,7 @@ namespace hc::document
                 return Failure("document-hotexit-session-snapshot");
         }
         auto Json = Session; Json["schemaVersion"] = 1; Json["windowId"] = Id;
-        if (!StoreBytes(root_ + "/sessions/" + Id + ".json", QJsonDocument(Json).toJson(QJsonDocument::Compact))) return Failure("document-hotexit-session-write");
-        return Unit{};
+        return WriteBytes(root_ + "/sessions/" + Id + ".json", QJsonDocument(Json).toJson(QJsonDocument::Compact), "document-hotexit-session-write");
     }
     bool DocumentRecoveryStore::RemoveSession(const QString& Id)
     {

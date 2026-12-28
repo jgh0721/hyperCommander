@@ -38,6 +38,8 @@ namespace hc::rules
         bool KeepAlive();
         bool StartAtLogin(bool Automation) const;
         bool ConfirmExit(QWidget* Parent) const;
+        // 창을 닫으면 끝내지 않고 트레이에 숨기는가.
+        bool CanHideToTray() const;
         bool HideToTray();
         void Refresh();
         void Wake();

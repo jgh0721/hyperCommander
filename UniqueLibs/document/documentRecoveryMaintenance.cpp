@@ -243,12 +243,14 @@ namespace hc::document::recovery
         return !QFileInfo::exists( Path ) || QFile::remove( Path );
     }
 
-    std::vector< Item > ListItems( const QString& Root, const Policy& Settings, const QDateTime& Now )
+    std::vector< Item > ListItems( const QString& Root, const Policy& Settings, const QDateTime& Now, const QString& Profile )
     {
         std::vector< Item > Result;
         DocumentRecoveryStore Store( Root );
-        QSet< QString > LiveDocuments, HotDocuments, LiveDrafts, HotDrafts;
+        QSet< QString > LiveDocuments, HotDocuments, LiveDrafts, HotDrafts, Foreign;
         for( const auto& Session : ScanSessions( Store, Root ) ) {
+            if( !Profile.isNull() && !Session.profile_.isEmpty() && Session.profile_ != Profile )
+                for( const auto& Id : Session.documents_ ) Foreign.insert( Id );
             if( Session.live_ ) { for( const auto& Id : Session.documents_ ) LiveDocuments.insert( Id ); for( const auto& Draft : Session.drafts_ ) LiveDrafts.insert( Draft ); }
             else if( Session.clean_ ) { for( const auto& Id : Session.documents_ ) HotDocuments.insert( Id ); for( const auto& Draft : Session.drafts_ ) HotDrafts.insert( Draft ); }
         }
@@ -263,6 +265,7 @@ namespace hc::document::recovery
             std::sort( Sorted.begin(), Sorted.end(), []( const auto& Left, const auto& Right ) { return Left.utcMs_ > Right.utcMs_; } );
             for( const auto& Record : Sorted ) {
                 Item Entry; Entry.key_ = QString::fromStdString( Record.document_.id_ ); Entry.path_ = QString::fromStdString( Record.snapshotPath_ );
+                if( Foreign.contains( Entry.key_ ) ) continue;
                 Entry.owner_ = QString::fromStdString( Record.ownerWindow_ );
                 // List() has already validated the record. Hovering must not reopen a file, so the start of the text is read now.
                 if( Record.text_ ) {

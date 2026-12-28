@@ -76,6 +76,32 @@ namespace hc::plugins
             // All native inputs, including SMB and redirected RDP, share the verified direct-read path.
             return QFileInfo(Path).isAbsolute();
         }
+        bool NetworkRestore(const EntrySnapshot& Entry, const QString& Session)
+        {
+            return !Session.isEmpty() && IsDirectNative(Entry) && Entry.locator_.nesting_.empty() && !IsDirectBook(Entry)
+                && (!Entry.id_.revision_ || native::NetworkLocation(Entry.locator_));
+        }
+
+        // 서버를 먼저 열면 복구 사본까지 서버의 응답을 기다린다. 원본을 읽고 비교하는 일은 뷰어에서 따로 한다.
+        Result<QJsonObject> NetworkInput(DocumentViewerClient& Client, const HostedViewerSession::DocumentInput& Input)
+        {
+            if (!Client.NetworkSessions()) return Invalid("document-session-unsupported");
+            const auto Entry = Input.source_->Describe();
+            QJsonObject Item{{"path", QString::fromStdString(Entry.locator_.root_)}, {"displayName", QString::fromUtf8(Entry.name_)},
+                {"localOriginal", true}, {"networkOriginal", true}, {"sessionId", Input.sessionId_}};
+            if (!Entry.id_.revision_) {
+                Item["networkCopyOnly"] = true;
+                return Item;
+            }
+            auto Writer = Input.writer_;
+            if (!Writer && !(Entry.attributes_ & 1u))
+                Writer = MakeNativeWritableStorage(Entry.locator_.kind_, MakeNativeReadProvider(Entry.locator_.kind_));
+            const auto Token = Client.Bind(Input.source_, Writer, {}, {}, {}, false);
+            if (Token.isEmpty()) return Invalid("document-source-binding");
+            Item["sourceToken"] = Token;
+            Item["broker"] = bool(Writer);
+            return Item;
+        }
         // Only the approved built-in reader may borrow the original archive.
         // Keep a read-only handle without write/delete sharing for the complete
         // viewer lifetime; neither a copy nor a full archive hash is needed.
@@ -279,7 +305,8 @@ namespace hc::plugins
         std::chrono::steady_clock::time_point pressedAt_;
         struct Command { std::uint64_t sequence_; int command_, parameter_; QString text_; QJsonObject document_; std::vector<HostedViewerSession::DocumentInput> inputs_; };
         std::deque<Command> queue_;
-        std::uint64_t nextCommand_ = 1;
+        std::uint64_t nextCommand_ = 1, sessionCommand_ = 0;
+        std::chrono::steady_clock::time_point sessionDeadline_;
         void wake() { SetEvent(wake_.Get()); }
         // The following helpers without a lock expect mutex_ to be held.
         void publish() { if (observer_) observer_(); }
@@ -325,7 +352,12 @@ namespace hc::plugins
     PluginViewerDetails HostedViewerSession::Details() const
     {
         PluginViewerDetails Value; std::function<HostSnapshot()> Observation;
-        { std::lock_guard Lock(state_->mutex_); Value = state_->details_; Observation = state_->observation_; }
+        {
+            std::lock_guard Lock(state_->mutex_); Value = state_->details_; Observation = state_->observation_;
+            // 호스트의 명령 채널 자체가 응답하지 않을 때도 창에서 기다릴지 선택할 수 있다.
+            Value.sessionTimeout_ = state_->sessionCommand_ > Value.commandSequence_
+                && std::chrono::steady_clock::now() >= state_->sessionDeadline_;
+        }
         if (Observation) { auto Host = Observation(); if (Host.processId_) Value.host_ = std::move(Host); }
         const auto Runtime = Value.host_.runtime_;
         Value.uiSuspect_ = Runtime["probeFailures"].toInt() > 0;
@@ -414,6 +446,13 @@ namespace hc::plugins
         if (Request.isEmpty() || QJsonDocument(Request).toJson(QJsonDocument::Compact).size() > document::HostPayloadLimit / 2 || state_->queue_.size() >= 16)
             return Error{ErrorCategory::BudgetExceeded, "document-command-budget"};
         const auto Sequence = state_->nextCommand_++;
+        const auto Action = Request["action"].toString();
+        if (Action == "park" || Action == "discardSession" || Action == "closeCleanSession" || Action == "sessionResult") {
+            if (!state_->details_.viewerSessions_) return Error{ErrorCategory::Unsupported, "document-session-unsupported"};
+            if (state_->sessionCommand_ > state_->details_.commandSequence_) return Invalid("document-session-busy");
+            state_->sessionCommand_ = Sequence;
+            state_->sessionDeadline_ = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        }
         state_->queue_.push_back({Sequence, 6, 0, {}, std::move(Request)}); state_->wake(); return Sequence;
     }
     Result<std::uint64_t> HostedViewerSession::OpenDocuments(std::vector<DocumentInput> Inputs, bool ReplacePrepared)
@@ -454,6 +493,14 @@ namespace hc::plugins
     }
     void HostedViewerSession::SetObserver(std::function<void()> Observer)
     { std::lock_guard Lock(state_->mutex_); state_->observer_ = std::move(Observer); state_->publish(); }
+    std::shared_ptr<IContentSource> PluginViewerService::NetworkSessionSource(const QString& Path)
+    {
+        if (!QDir::isAbsolutePath(Path) || Path.contains(QChar::Null)) return {};
+        EntrySnapshot Entry;
+        Entry.locator_ = {QDir::fromNativeSeparators(Path).startsWith("//") ? LocatorKind::Smb : LocatorKind::Local, Path.toStdString()};
+        Entry.name_ = QFileInfo(Path).fileName().toStdString();
+        return std::make_shared<ProviderContentSource>(nullptr, std::move(Entry));
+    }
     PluginViewerService::PluginViewerService(MaterializerFactory Factory, std::size_t MaxSessions)
         : factory_(std::move(Factory)), maxSessions_(MaxSessions) {}
     PluginViewerService::~PluginViewerService() { CancelAll(); tasks_.clear(); }
@@ -666,7 +713,58 @@ namespace hc::plugins
                     return Error{ErrorCategory::AccessDenied, "plugin-configured-binary-mismatch", {"wlx"}};
                 HostProfile Profile; Profile.formats_ = {PluginFormat::Wlx, PluginFormat::DopusViewer}; Profile.extensions_ = {Extension::Viewer, Extension::Metadata, Extension::ContentConvert}; Profile.supportsIsolation_ = true;
                 auto Admission = Admit(Inspected.Value().manifest_, Options.approval_, Profile); if (!Admission.HasValue()) return Admission.Failure();
-                if (!Source) {
+                const auto OpenPrepared = [&](bool Restoring, std::uint64_t Sequence) -> Result<bool> {
+                    std::pair<std::uint32_t, std::uint32_t> Size;
+                    { std::lock_guard Lock(State->mutex_); Size = *State->size_; }
+                    const bool Preview = Restoring && Options.purpose_ == ViewerPurpose::QuickPreview;
+                    QJsonObject Request{{"parent", ParentWindow}, {"file", ""}, {"width", int(Size.first)},
+                        {"height", int(Size.second)}, {"flags", Options.flags_}, {"preview", Preview}, {"prepareOnly", true}};
+                    if (Preview && Options.compactPreview_) Request["compactPreview"] = true;
+                    if (Preview && Options.documentTab_) Request["documentTab"] = true;
+                    if (Restoring && !Options.textFont_.isEmpty()) Request["textFont"] = Options.textFont_;
+                    auto Opened = UiCall([&](OperationContext Calls) { return Host->ViewerCall(WireKind::ViewerOpen, Request, Calls); });
+                    if (!Opened.HasValue()) return Opened.Failure();
+                    Document = std::make_unique<DocumentViewerClient>(*Host, Request["documentTab"].toBool());
+                    auto Hello = UiCall([&](OperationContext Calls) { return Document->Hello(Calls); }); if (!Hello.HasValue()) return Hello.Failure();
+                    auto Prepared = UiCall([&](OperationContext Calls) { return Document->Execute({{"action", "prepareViewer"}}, Calls); });
+                    if (!Prepared.HasValue()) return Prepared.Failure();
+                    auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); });
+                    if (!Current.HasValue()) return Current.Failure();
+                    if (!Current.Value()["documents"].toArray().isEmpty()) return Invalid("viewer-prepare-has-documents");
+                    QJsonObject Reply;
+                    if (Restoring) {
+                        auto Input = NetworkInput(*Document, {Source, Options.writer_, {}, Options.sessionId_});
+                        if (!Input.HasValue()) return Input.Failure();
+                        auto Bound = UiCall([&](OperationContext Calls) {
+                            return Document->Call("OpenDocuments", {{"documents", QJsonArray{Input.Value()}}}, {}, {}, Calls);
+                        });
+                        if (!Bound.HasValue()) return Bound.Failure();
+                        Reply = Bound.Value();
+                    }
+                    std::lock_guard Lock(State->mutex_);
+                    State->details_.host_ = Host->Snapshot();
+                    State->observation_ = Host->Observe();
+                    State->forceStop_ = Host->ForceStopSource();
+                    if (State->size_ && *State->size_ == Size) State->size_.reset();
+                    State->details_.window_ = Opened.Value()["window"].toString();
+                    State->details_.child_ = Opened.Value()["viewer"].toString();
+                    State->details_.documentChannel_ = true;
+                    State->details_.viewerSessions_ = Document->ViewerSessions();
+                    State->details_.networkSessions_ = Document->NetworkSessions();
+                    State->details_.documentState_ = Current.Value();
+                    // 네트워크 복원 전의 빈 상태다. 아래에서 올리는 복원 명령 번호는 다음 Poll에서 반영한다.
+                    State->details_.documentStateSequence_ = State->details_.commandSequence_;
+                    if (Restoring) {
+                        State->details_.viewer_.source_ = Source->Describe();
+                        State->details_.documentReply_ = Reply;
+                        State->details_.commandSequence_ = Sequence;
+                    }
+                    State->details_.viewer_.status_ = ViewerStatus::Ready;
+                    State->details_.selectedCandidate_ = Index; State->publish();
+                    return true;
+                };
+                const bool Restoring = Source && NetworkRestore(Source->Describe(), Options.sessionId_);
+                if (!Source || Restoring) {
                     // Preparation owns a process/window/channel, never an input lease or document.
                     // Keep the same inspected manifest and admission checks as a real open.
                     if (!Dopus || Inspected.Value().manifest_.id_ != "builtin.hyperviewer"
@@ -679,31 +777,7 @@ namespace hc::plugins
                     if (!Started.HasValue()) return Started.Failure(); Host = std::move(Started.Value());
                     ArchiveBroker->BindClient(Host->Snapshot().processId_);
                     auto Probe = UiCall([&](OperationContext Calls) { return Host->Probe(Calls); }); if (!Probe.HasValue()) return Probe.Failure();
-                    std::pair<std::uint32_t, std::uint32_t> Size;
-                    { std::lock_guard Lock(State->mutex_); Size = *State->size_; }
-                    auto Opened = UiCall([&](OperationContext Calls) { return Host->ViewerCall(WireKind::ViewerOpen, {{"parent", ParentWindow}, {"file", ""},
-                        {"width", int(Size.first)}, {"height", int(Size.second)}, {"flags", Options.flags_},
-                        {"preview", false}, {"prepareOnly", true}}, Calls); });
-                    if (!Opened.HasValue()) return Opened.Failure();
-                    Document = std::make_unique<DocumentViewerClient>(*Host);
-                    auto Hello = UiCall([&](OperationContext Calls) { return Document->Hello(Calls); }); if (!Hello.HasValue()) return Hello.Failure();
-                    auto Prepared = UiCall([&](OperationContext Calls) { return Document->Execute({{"action", "prepareViewer"}}, Calls); });
-                    if (!Prepared.HasValue()) return Prepared.Failure();
-                    auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); });
-                    if (!Current.HasValue()) return Current.Failure();
-                    if (!Current.Value()["documents"].toArray().isEmpty()) return Invalid("viewer-prepare-has-documents");
-                    std::lock_guard Lock(State->mutex_);
-                    State->details_.host_ = Host->Snapshot();
-                    State->observation_ = Host->Observe();
-                    State->forceStop_ = Host->ForceStopSource();
-                    if (State->size_ && *State->size_ == Size) State->size_.reset();
-                    State->details_.window_ = Opened.Value()["window"].toString();
-                    State->details_.child_ = Opened.Value()["viewer"].toString();
-                    State->details_.documentChannel_ = true;
-                    State->details_.documentState_ = Current.Value();
-                    State->details_.viewer_.status_ = ViewerStatus::Ready;
-                    State->details_.selectedCandidate_ = Index; State->publish();
-                    return true;
+                    return OpenPrepared(Restoring, 0);
                 }
                 if (!Entry)
                 {
@@ -876,6 +950,8 @@ namespace hc::plugins
                     }
                     Lease.reset(); NativePrefix.clear(); Detection = {}; PrefixReady = ExtensionReady = false;
                     Source = Next->inputs_.front().source_; Options.video_ = Next->inputs_.front().video_; Options.writer_ = Next->inputs_.front().writer_; Entry = Source->Describe();
+                    Options.sessionId_ = Next->inputs_.front().sessionId_;
+                    if (NetworkRestore(*Entry, Options.sessionId_)) return OpenPrepared(true, Next->sequence_);
                     Detection.size_ = Entry->size_;
                     {
                         std::lock_guard Lock(State->mutex_); auto& Details = State->details_;
@@ -918,7 +994,10 @@ namespace hc::plugins
                     {"width", static_cast<int>(Size.first)}, {"height", static_cast<int>(Size.second)}, {"flags", Options.flags_}, {"preview", Options.purpose_ == ViewerPurpose::QuickPreview}};
                 if (Options.compactPreview_ && Options.purpose_ == ViewerPurpose::QuickPreview
                     && Inspected.Value().manifest_.id_ == "builtin.hyperviewer" && Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1")
+                {
                     OpenRequest["compactPreview"] = true;
+                    if (Options.documentTab_) OpenRequest["documentTab"] = true;
+                }
                 if (!Options.textFont_.isEmpty()) OpenRequest["textFont"] = Options.textFont_;
                 if (DirectInputAllowed) { const auto Prefix = ReadPrefix(Source); if (!Prefix.isEmpty()) OpenRequest["readPrefix"] = Prefix; }
                 QTemporaryFile Carrier(QDir::tempPath() + "/hc-view-XXXXXX.txt");
@@ -945,10 +1024,12 @@ namespace hc::plugins
                 }
                 WlxLoadCache::Remember(LoadKey, true);
                 if (Inspected.Value().manifest_.compatibility_ == "hyperviewer-v1") {
-                    Document = std::make_unique<DocumentViewerClient>(*Host);
+                    Document = std::make_unique<DocumentViewerClient>(*Host, OpenRequest["documentTab"].toBool());
                     auto Ready = UiCall([&](OperationContext Calls){ return Document->Hello(Calls); }); if (!Ready.HasValue()) return Ready.Failure();
                     { std::lock_guard Lock(State->mutex_);
                       State->details_.documentChannel_ = true;
+                      State->details_.viewerSessions_ = Document->ViewerSessions();
+                      State->details_.networkSessions_ = Document->NetworkSessions();
                       State->details_.window_ = Opened.Value()["window"].toString();
                       State->details_.child_ = Opened.Value()["viewer"].toString(); }
                     // Ready negotiates the channel; the asynchronous SDK Load
@@ -960,7 +1041,12 @@ namespace hc::plugins
                         const auto PollStarted = std::chrono::steady_clock::now();
                         auto Current = UiCall([&](OperationContext Calls) { return Document->Call("DocumentState", {}, {}, {}, Calls); }); if (!Current.HasValue()) return Current.Failure();
                         const auto PollTime = std::chrono::steady_clock::now() - PollStarted;
-                        { std::lock_guard Lock(State->mutex_); State->details_.documentState_=Current.Value(); State->publish(); }
+                        {
+                            std::lock_guard Lock(State->mutex_);
+                            State->details_.documentState_ = Current.Value();
+                            State->details_.documentStateSequence_ = State->details_.commandSequence_;
+                            State->publish();
+                        }
                         const auto Slots = Current.Value()["documents"].toArray();
                         // An empty helper is idle before the queued SDK load starts.
                         // Wait for that specific slot, otherwise its delayed load can
@@ -1011,9 +1097,16 @@ namespace hc::plugins
                     const auto Writeback = !ReadOnlyBook && ArchiveSource ? ArchiveSource->GetArchiveWriteback() : ProviderContentSource::ArchiveWriteback{};
                     const auto Token = Document->Bind(Source, Writer, Writeback, Lease, Hash, Options.purpose_ != ViewerPurpose::QuickPreview);
                     if (Token.isEmpty()) return Invalid("document-source-binding");
+                    const bool Network = native::NetworkLocation(Entry->locator_);
+                    const bool Local = DirectInputAllowed && Document->ViewerSessions() && IsDirectNative(*Entry) && Entry->locator_.nesting_.empty()
+                        && (!Network || Document->NetworkSessions()) && Lease->LocalPath() == Entry->locator_.root_;
+                    if (!Options.sessionId_.isEmpty() && !Local) return Invalid("document-session-unsupported");
                     auto Bound = UiCall([&](OperationContext Calls) { return Document->Call("OpenDocuments", {{"documents", QJsonArray{QJsonObject{{"path", QString::fromStdString(Lease->LocalPath())},
+                        {"localOriginal", Local}, {"networkOriginal", Network}, {"sessionId", Options.sessionId_},
                         {"displayName", QString::fromUtf8(Entry->name_)}, {"readingSource",ReadingSource(*Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)}, {"hostSlot", true}, {"bindExistingHost", true}, {"archiveFolder", Document->HasArchiveFolder(Token)}, {"readOnlyBook",ReadOnlyBook}, {"sha256", QString::fromLatin1(Hash.toHex())}}}}}, {}, {}, Calls); });
                     if (!Bound.HasValue()) return Bound.Failure();
+                    std::lock_guard Lock(State->mutex_);
+                    State->details_.documentReply_ = Bound.Value();
                     }
                     std::lock_guard Lock(State->mutex_); State->details_.documentChannel_ = true;
                 }
@@ -1144,6 +1237,12 @@ namespace hc::plugins
                         QJsonArray Inputs; const bool Replacing = HostedViewerSession::State::Replaces(*Command);
                         auto Reading = Calls; if (Replacing && State->replaceable_) Reading.stopToken_ = State->BeginInput();
                         for (const auto& Input : Command->inputs_) {
+                            if (NetworkRestore(Input.source_->Describe(), Input.sessionId_)) {
+                                auto Item = NetworkInput(*Document, Input);
+                                if (!Item.HasValue()) { Result = Item.Failure(); break; }
+                                Inputs.append(Item.Value());
+                                continue;
+                            }
                             PreparationStage("materialize");
                             const bool DirectBook=bool(ArchiveBroker) && IsDirectBook(Input.source_->Describe());
                             const bool DirectImage=bool(ArchiveBroker) && IsDirectNative(Input.source_->Describe());
@@ -1183,7 +1282,12 @@ namespace hc::plugins
                             auto Prefix = Remote ? static_cast<RemoteLease*>(Materialized.Value().get())->Prefix() : ReadPrefix(Input.source_);
                             Prefix["video"] = Input.video_;
                             Prefix["temporary"] = !DirectImage;
+                            const bool Network = native::NetworkLocation(Entry.locator_);
+                            const bool Local = Document->ViewerSessions() && DirectImage && Entry.locator_.nesting_.empty()
+                                && (!Network || Document->NetworkSessions()) && Materialized.Value()->LocalPath() == Entry.locator_.root_;
+                            if (!Input.sessionId_.isEmpty() && !Local) { Result = Invalid("document-session-unsupported"); break; }
                             Inputs.append(QJsonObject{{"path", QString::fromStdString(Materialized.Value()->LocalPath())},
+                                {"localOriginal", Local}, {"networkOriginal", Network}, {"sessionId", Input.sessionId_},
                                 {"displayName", QString::fromUtf8(Entry.name_)}, {"readPrefix", Prefix}, {"readingSource",ReadingSource(Entry)}, {"sourceToken", Token}, {"broker", bool(Writer) || bool(Writeback)},
                                 {"archiveFolder", Document->HasArchiveFolder(Token)}});
                         }
@@ -1240,7 +1344,9 @@ namespace hc::plugins
                         const auto Tab = Item.toObject();
                         Working |= Tab["loading"].toBool() || Tab["saving"].toBool() || !Tab["archiveImageStep"].toObject().isEmpty();
                     }
-                    std::lock_guard Lock(State->mutex_); State->details_.documentState_ = Value;
+                    std::lock_guard Lock(State->mutex_);
+                    State->details_.documentState_ = Value;
+                    State->details_.documentStateSequence_ = State->details_.commandSequence_;
                 }
                 HostState = Host->Snapshot();
                 { std::lock_guard Lock(State->mutex_); State->details_.host_ = HostState; State->publish(); }

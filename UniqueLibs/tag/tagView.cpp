@@ -1,5 +1,8 @@
 ﻿#include "stdafx.h"
 #include "tagView.hpp"
+#include "HyperCommander/UIs/registryDraftNotice.hpp"
+#include <QJsonDocument>
+#include <QScrollBar>
 #include "UniqueLibs/qtDialogOutline.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
 #include "tagTransformDialog.hpp"
@@ -236,6 +239,8 @@ namespace hc::tag
         }
         form_=new TagForm(model_,quick_,Splitter);
         BindForm(form_);
+        recovery_=new hc::ui::DraftNotice(this);
+        Root->addWidget(recovery_);
         Root->addWidget(Splitter,1);
         if (!quick_) {
             Splitter->setStretchFactor(0,1);
@@ -243,6 +248,7 @@ namespace hc::tag
         }
         connect(model_,&TagGridModel::changed,this,&TagView::updateButtons);
         connect(model_,&TagGridModel::loaded,this,[this](int I) {
+            if (pending_) { checkDraft(); return; }
             if (selected_.contains(I)) {
                 refresh();
                 if (!waitingField_.isEmpty()) FocusEditor(QString(waitingField_));
@@ -624,8 +630,12 @@ namespace hc::tag
 
     void TagView::BindForm(TagForm* Form)
     {
-        if (active_ && active_!=Form) disconnect(active_,nullptr,this,nullptr);
+        // 두 칸 보기로 늦게 전환되어도 되살린 편집 위치와 미완성 입력을 넘긴다.
+        const auto Input=active_ && !pending_ && Dirty() ? active_->CaptureInput() : QJsonObject{};
+        if (active_) disconnect(active_,nullptr,this,nullptr);
         active_=Form;
+        Form->setEnabled(!pending_);
+        connect(Form,&TagForm::caretChanged,this,[this]{if (!pending_ && Dirty()) emit draftChanged();});
         if (!quick_) connect(Form,&TagForm::save,this,[this]{Save();});
         connect(Form,&TagForm::revert,this,[this]{if (quick_) emit finished(); else Revert();});
         connect(Form,&TagForm::artMenu,this,&TagView::ArtworkMenu);
@@ -644,6 +654,7 @@ namespace hc::tag
         });
         connect(Form,&TagForm::edited,this,&TagView::updateButtons);
         Form->Bind(selected_,true);
+        if (!Input.isEmpty()) Form->RestoreInput(Input);
     }
 
     void TagView::refresh()
@@ -658,7 +669,7 @@ namespace hc::tag
         emit selectionChanged();
     }
 
-    bool TagView::Dirty() const { return model_->Dirty() || (active_ && !active_->Valid()); }
+    bool TagView::Dirty() const { return pending_.has_value() || model_->Dirty() || (active_ && !active_->Valid()); }
     QString TagView::Status(QStringList* Warnings) const
     {
         QString Operation;
@@ -673,15 +684,21 @@ namespace hc::tag
     }
     void TagView::updateButtons()
     {
-        if (active_) active_->SetDirty(model_->Dirty());
+        const bool Modified=Dirty();
+        if (!pending_ && (Modified || wasDirty_)) {
+            wasDirty_=Modified;
+            if (!Modified) recovery_->Clear();
+            emit draftChanged();
+        }
+        if (active_) active_->SetDirty(!pending_ && model_->Dirty());
         if (buttons_.size()>=2) {
-            buttons_[0]->setEnabled(!saving_ && model_->Dirty() && active_ && active_->Valid());
+            buttons_[0]->setEnabled(!pending_ && !saving_ && model_->Dirty() && active_ && active_->Valid());
             buttons_[1]->setEnabled(!saving_ && Dirty());
-            const bool Ready=!saving_ && active_ && active_->Valid() && !Targets().isEmpty();
+            const bool Ready=!pending_ && !saving_ && active_ && active_->Valid() && !Targets().isEmpty();
             for (int I=2;I<=4;++I) buttons_[I]->setEnabled(Ready && (I!=4 || !Targets(Kind::All,"tag.track").isEmpty()));
             auto* Lookup=buttons_[5];
             const bool Video=VideoLookup();
-            const bool Available=!Targets(Video ? Kind::Video : Kind::Audio).isEmpty();
+            const bool Available=!pending_ && !Targets(Video ? Kind::Video : Kind::Audio).isEmpty();
             const auto Label=Video ? tr("작품 정보") : tr("매칭");
             if (Lookup->text()!=Label) { Lookup->setText(Label); fitToolbar(); }
             Lookup->setEnabled(Available);
@@ -705,8 +722,10 @@ namespace hc::tag
 
     QString TagView::CurrentColumn() const
     {
-        const auto* Column=view_ ? view_->getColumn(view_->focusedColumnIndex()) : nullptr;
-        return Column ? model_->Keys().value(view_->getDataBinding(Column)->column()) : QString{};
+        const int Index=view_ && view_->getColumnCount() ? view_->focusedColumnIndex() : -1;
+        const auto* Column=Index>=0 && Index<view_->getColumnCount() ? view_->getColumn(Index) : nullptr;
+        const auto* Binding=Column ? view_->getDataBinding(Column) : nullptr;
+        return Binding ? model_->Keys().value(Binding->column()) : QString{};
     }
 
     void TagView::focusColumn(const QString& Key,int Position)
@@ -724,16 +743,17 @@ namespace hc::tag
     {
         QJsonObject Columns,Custom;
         QJsonArray Hidden;
-        if (view_) for (int I=0;I<model_->columnCount();++I) {
+        if (view_ && view_->getColumnCount()) for (int I=0;I<model_->columnCount();++I) {
             const auto* C=static_cast<Qtitan::GridTableColumn*>(view_->getColumnByModelColumn(I));
-            const auto Key=model_->Keys()[I];
+            const auto Key=model_->Keys().value(I);
             if (C) {
                 Columns[Key]=C->width();
                 if (!C->isVisible()) Hidden.append(Key);
                 if (resized_.contains(Key) || C->width()!=defaults_.value(Key)) Custom[Key]=C->width();
             }
         }
-        const auto* Current=view_ ? view_->getColumn(view_->focusedColumnIndex()) : nullptr;
+        const int Focus=view_ && view_->getColumnCount() ? view_->focusedColumnIndex() : -1;
+        const auto* Current=Focus>=0 && Focus<view_->getColumnCount() ? view_->getColumn(Focus) : nullptr;
         return {{"kind","tag"},{"layout",detail_ ? "two" : "one"},{"columns",Columns},{"customWidths",Custom},
             {"columnSet",model_->Keys().mid(0,model_->DefaultCount()).join("|")},{"currentColumn",CurrentColumn()},
             {"hidden",Hidden},{"extra",QJsonArray::fromStringList(model_->Keys().mid(model_->DefaultCount()))},
@@ -1315,6 +1335,9 @@ namespace hc::tag
     {
         bool Reload=model_->MissingCount()>0;
         for (int I=0;I<model_->rowCount();++I) Reload|=model_->Row(I).original_.state_==meta::ReadState::Stale;
+        pending_.reset();
+        if (active_) active_->setEnabled(true);
+        recovery_->Clear();
         model_->Revert();
         message_.clear();
         refresh();
@@ -1441,7 +1464,7 @@ namespace hc::tag
 
     bool TagView::Save()
     {
-        if (saving_ || submitting_ || !active_ || !active_->Valid()) return false;
+        if (pending_ || saving_ || submitting_ || !active_ || !active_->Valid()) return false;
         for (int I=0;I<model_->rowCount();++I) {
             const auto& R=model_->Row(I);
             if (!R.missing_ && R.Dirty() && (!R.detailed_ || R.original_.state_!=meta::ReadState::Hit)) {
@@ -1643,5 +1666,153 @@ namespace hc::tag
         }
         updateArtwork();
         emit selectionChanged();
+    }
+}
+
+namespace hc::tag
+{
+    QJsonObject TagView::CaptureView() const
+    {
+        auto State=CaptureState();
+        QJsonArray Selected;
+        for (int I : selected_) if (I>=0 && I<model_->rowCount()) Selected.append(model_->Row(I).path_);
+        State["selected"]=Selected;
+        if (search_) State["filter"]=search_->text();
+        if (kinds_) State["mediaKind"]=kinds_->checkedId();
+        if (view_ && view_->getColumnCount() && view_->modelController()) {
+            if (const auto* Scroll=view_->verticalScrollBar()) State["scroll"]=Scroll->value();
+            State["marked"]=marked_>0;
+            const int Current=cursor();
+            if (Current>=0 && Current<model_->rowCount()) State["cursor"]=model_->Row(Current).path_;
+        }
+        return State;
+    }
+
+    void TagView::RestoreView(const QJsonObject& State)
+    {
+        RestoreState(State);
+        if (!view_) return;
+        if (kinds_ && State.contains("mediaKind")) {
+            const int K=State["mediaKind"].toInt();
+            if (auto* Button=kinds_->button(K)) { Button->setChecked(true); filter(K); }
+        }
+        if (search_) search_->setText(State["filter"].toString());
+        QStringList Paths;
+        for (const auto& Path : State["selected"].toArray()) Paths.append(Path.toString());
+        if (!Paths.isEmpty()) Select(Paths);
+        const auto Current=State["cursor"].toString();
+        if (!State["marked"].toBool(true)) view_->deselectAll();
+        for (int I=0;!Current.isEmpty() && I<proxy_->rowCount();++I) {
+            const auto Index=proxy_->index(I,0);
+            if (!selectable(Index) || model_->Row(Index.data(Qt::UserRole).toInt()).path_!=Current) continue;
+            const auto Row=view_->getRow(Index);
+            if (Row.isValid()) view_->setFocusedRowIndex(Row.rowIndex(),Qt::ControlModifier);
+            break;
+        }
+        selection();
+        view_->verticalScrollBar()->setValue(State["scroll"].toInt());
+    }
+
+    std::optional<workspace::Draft> TagView::CaptureDraft() const
+    {
+        if (pending_) return pending_;
+        if (!Dirty()) return {};
+        workspace::Draft Item;
+        Item.key_.kind_="tag";
+        Item.touched_=QDateTime::currentDateTimeUtc();
+        QJsonArray Rows;
+        for (int I=0;I<model_->rowCount();++I) {
+            const auto& Row=model_->Row(I);
+            if (!Row.Dirty() && (!active_ || active_->Valid() || !selected_.contains(I))) continue;
+            if (Rows.isEmpty()) Item.title_=Row.name_;
+            Rows.append(TagForm::CaptureRow(Row));
+        }
+        Item.body_["rows"]=Rows;
+        if (active_) {
+            Item.body_["input"]=active_->CaptureInput();
+            QJsonArray Paths;
+            for (int I : selected_) Paths.append(model_->Row(I).path_);
+            Item.body_["selection"]=Paths;
+        }
+        return Item;
+    }
+
+    bool TagView::RestoreDraft(const workspace::Draft& Item)
+    {
+        if (Dirty() || !Park() || Item.key_.kind_!="tag" || Item.body_["rows"].toArray().isEmpty()) return false;
+        pending_=Item;
+        if (active_) active_->setEnabled(false);
+        wasDirty_=true;
+        updateButtons();
+        checkDraft();
+        return true;
+    }
+
+    void TagView::checkDraft()
+    {
+        if (!pending_) return;
+        QHash<QString,int> ByPath;
+        for (int I=0;I<model_->rowCount();++I) ByPath.insert(model_->Row(I).path_,I);
+        QList<int> Need;
+        const auto Rows=pending_->body_["rows"].toArray();
+        for (const auto& Entry : Rows) {
+            const int I=ByPath.value(Entry.toObject()["path"].toString(),-1);
+            if (I>=0 && !model_->Row(I).missing_ && model_->Row(I).Media() && !model_->Row(I).detailed_) Need.append(I);
+        }
+        if (!Need.isEmpty()) { model_->Details(Need); return; }
+        // 여러 파일을 한꺼번에 고친 경우 일부만 적용된 것처럼 보이지 않게 전부 확인한 뒤 넘긴다.
+        QHash<int,TagRow> Restored;
+        for (const auto& Entry : Rows) {
+            const auto Object=Entry.toObject();
+            const int I=ByPath.value(Object["path"].toString(),-1);
+            if (I>=0) Restored.insert(I,model_->Row(I));
+            if (I<0 || !TagForm::RestoreRow(Restored[I],Object)) {
+                recovery_->Missing(tr("그사이 파일이 바뀌었거나 없어졌습니다"),Object["path"].toString(),
+                    QString::fromUtf8(QJsonDocument(Rows).toJson()),[this]{
+                        pending_.reset();
+                        if (active_) active_->setEnabled(true);
+                        recovery_->Clear();
+                        updateButtons();
+                    });
+                return;
+            }
+        }
+        auto Input=pending_->body_["input"].toObject();
+        QSet<QString> Paths;
+        for (const auto& Path : pending_->body_["selection"].toArray()) Paths.insert(Path.toString());
+        QSet<QString> Selected;
+        for (int I : selected_) Selected.insert(model_->Row(I).path_);
+        if (Paths!=Selected) {
+            // 확인을 기다리던 동안 사용자가 고른 다른 파일에 미완성 글을 붙이지 않는다.
+            const auto Fields=Input["fields"].toObject();
+            for (auto It=Fields.begin();It!=Fields.end();++It)
+                if (It.value().toObject()["invalid"].toBool()) {
+                    recovery_->Missing(tr("편집하던 파일의 선택이 바뀌었습니다"),tr("고치던 값은 복사하거나 버릴 수 있습니다."),
+                        QString::fromUtf8(QJsonDocument(pending_->body_).toJson()),[this]{Revert();});
+                    return;
+                }
+            Input={};
+        }
+        const auto Time=hc::ui::DraftNotice::Time(*pending_);
+        for (auto It=Restored.begin();It!=Restored.end();++It) model_->Row(It.key())=std::move(It.value());
+        for (auto It=Restored.begin();It!=Restored.end();++It) model_->Notify(It.key());
+        refresh();
+        if (active_) {
+            active_->setEnabled(true);
+            if (!Input.isEmpty()) active_->RestoreInput(Input);
+        }
+        pending_.reset();
+        recovery_->Show(tr("저장하지 않은 변경을 되살렸습니다"),tr("%1에 고치던 태그입니다.").arg(Time));
+        updateButtons();
+    }
+
+    void TagView::ShowExpired(const workspace::Draft& Item,int Days)
+    {
+        if (!pending_) recovery_->Expired(Item,Days);
+    }
+
+    void TagView::ShowUnreadable(int Count)
+    {
+        if (!pending_) recovery_->Unreadable(Count,[this]{recovery_->Clear(); emit removeUnreadableRequested();});
     }
 }

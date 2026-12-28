@@ -5,11 +5,13 @@
 #include "Components/terminalPage.hpp"
 #include "dlgOpts.hpp"
 #include "panelPathBar.hpp"
+#include "panelSet.hpp"
 
 /// 고유 라이브러리
 #include "UniqueLibs/builtInFsModel.hpp"
 #include "UniqueLibs/cmnHCUtils.hpp"
 #include "UniqueLibs/errorPanelView.hpp"
+#include "UniqueLibs/git/core/gitLocation.hpp"
 #include "UniqueLibs/plugin/wfxMount.hpp"
 #include "UniqueLibs/remote/linkFailure.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
@@ -383,7 +385,7 @@ void CmpPanel::remoteAction(const QString& Id)
 void CmpPanel::disconnectRemote(const QString& Key)
 {
     Links().Close(Key);
-    for (auto* Panel : window()->findChildren<CmpPanel*>()) {
+    for (auto* Panel : CPanelSet::All(this)) {
         for (const auto& Tab : std::as_const(Panel->vecTabStates)) {
             auto* Model = static_cast<CFSModel*>(Tab->Model);
             if (!Model) continue;
@@ -401,6 +403,13 @@ void CmpPanel::disconnectRemote(const QString& Key)
     }
 }
 
+static QString ReadablePlace(const QString& Path)
+{
+    if (!RemotePanel::IsRemote(Path)) return QDir::toNativeSeparators(hc::wfx::Shown(Path));
+    const auto At = RemotePanel::ParsePath(Path);
+    return At ? RemotePanel::Label(*At, ConnectionProfiles(), true) : RemotePanel::Readable(Path);
+}
+
 QString CmpPanel::PlaceText() const
 {
     const auto* Page = Terminal();
@@ -408,9 +417,32 @@ QString CmpPanel::PlaceText() const
     if (!Page && CurrentTabIndex() >= 0 && ui.tabWidget->currentWidget() &&
         ui.tabWidget->currentWidget()->objectName() == "hc.git.page") return ui.tabWidget->tabText(CurrentTabIndex());
     if (!Page && Path.startsWith("git://") && CurrentTabIndex() >= 0) return ui.tabWidget->tabText(CurrentTabIndex());
-    if (!RemotePanel::IsRemote(Path)) return QDir::toNativeSeparators(hc::wfx::Shown(Path));
-    const auto At = RemotePanel::ParsePath(Path);
-    return At ? RemotePanel::Label(*At, ConnectionProfiles(), true) : RemotePanel::Readable(Path);
+    return ReadablePlace(Path);
+}
+
+CFSModel* CmpPanel::TargetModel() const
+{
+    const auto* Grid = qobject_cast<CGridView*>(GetFocusView(CurrentTabIndex()));
+    auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
+    // 도구 화면이나 미리 보기가 덮은 패널에서는 마지막에 쓴 폴더 탭이다. 패널이 둘일 때는 전부터 원본 폴더를 처음 값으로 보였다.
+    if (const auto* Set = CPanelSet::Owner(this); !Model && Set && Set->Count() > 2) Model = FolderModel();
+    return Model && Model->GetRoot() && !Model->IsSearchResults() ? Model : nullptr;
+}
+
+QString CmpPanel::TargetText() const
+{
+    const auto* Model = TargetModel();
+    if (!Model) return {};
+    const auto Location = Model->WorkspaceLocation();
+    const int Tab = FindTab(Model->property("hc.tabId").toString());
+    if (hc::git::IsGit(Location) && Tab >= 0) return ui.tabWidget->tabText(Tab);
+    // 압축 파일 안의 경로는 그 파일부터 센다. 어느 압축 파일인지 함께 적는다.
+    if (Location.kind_ == hc::storage::LocatorKind::Archive) {
+        hc::workspace::TabState Place;
+        Place.location_ = Location;
+        return PlaceText(Place);
+    }
+    return ReadablePlace(RemotePanel::IsRemote(Location) ? RemotePanel::Path(Location) : Model->GetCurrentPathWithRoot());
 }
 
 QString CmpPanel::TitleText() const

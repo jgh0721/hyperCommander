@@ -8,6 +8,7 @@
 /// 모듈
 /// UIs
 #include "HyperCommander/UIs/cmpPanel.hpp"
+#include "HyperCommander/UIs/panelSet.hpp"
 #include "HyperCommander/UIs/registryDialogs.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryView.hpp"
 #include "HyperCommander/UIs/Components/cmpRegistryDetailView.hpp"
@@ -222,7 +223,8 @@ CmpPanel* RegistryCommands::currentDetailPanel() const
     if (qobject_cast<CRegistryDetailView*>(ActivePanel->GetFocusView(ActivePanel->CurrentTabIndex()))) return ActivePanel;
     auto* View = ActivePanel->RegistryView();
     if (!View) return nullptr;
-    for (auto* Panel : main_->findChildren<CmpPanel*>())
+    const auto* Set = CPanelSet::Of(main_);
+    for (auto* Panel : Set ? Set->Shown() : QList<CmpPanel*>{})
         if (auto* Detail = qobject_cast<CRegistryDetailView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
             Detail && Detail->Source() == View) return Panel;
     return nullptr;
@@ -234,20 +236,14 @@ bool RegistryCommands::eventFilter(QObject* Watched, QEvent* Event)
         if (main_) main_->statusBar()->showMessage(compareProcesses_ ? tr("HyperCompare가 임시 비교 파일을 사용 중입니다. 비교 창을 닫은 뒤 종료하세요.") : tr("레지스트리 작업이 끝난 뒤 닫을 수 있습니다."), 5000);
         static_cast<QCloseEvent*>(Event)->ignore(); return true;
     }
-    if (Watched == main_ && Event->type() == QEvent::Close) {
-        for (auto* Detail : main_->findChildren<CRegistryDetailView*>()) if (!Detail->RequestClose()) {
-            static_cast<QCloseEvent*>(Event)->ignore(); return true;
-        }
-    }
     return QObject::eventFilter(Watched, Event);
 }
-CRegistryDetailView* RegistryCommands::openDetail(CRegistryView* View)
+CRegistryDetailView* RegistryCommands::openDetail(CRegistryView* View, CmpPanel* Into)
 {
     if (!View || !main_) return nullptr;
-    CmpPanel* SourcePanel = nullptr;
-    for (auto* Panel : main_->findChildren<CmpPanel*>()) if (Panel->RegistryView() == View) { SourcePanel = Panel; break; }
-    auto* Left = main_->findChild<CmpPanel*>("cmpLeftPanel"); auto* Right = main_->findChild<CmpPanel*>("cmpRightPanel");
-    auto* Other = SourcePanel == Left ? Right : SourcePanel == Right ? Left : nullptr; if (!Other) return nullptr;
+    auto* Set = CPanelSet::Owner(View);
+    auto* SourcePanel = Set ? Set->PanelOf(View) : nullptr;
+    auto* Other = SourcePanel && SourcePanel->RegistryView() == View ? Into ? Into : Set->TargetOrTemporary(SourcePanel) : nullptr; if (!Other) return nullptr;
     auto* Detail = Other->OpenRegistryDetailView(Other->UseFileTab(), View); if (!Detail) return nullptr;
     if (!Detail->property("hc.registry.commandsConnected").toBool()) {
         Detail->setProperty("hc.registry.commandsConnected", true);
@@ -257,7 +253,9 @@ CRegistryDetailView* RegistryCommands::openDetail(CRegistryView* View)
                 View->Navigate(Link.target->Path(), Link.target == Link.source ? std::optional<QString>(Link.sourceName) : std::nullopt);
             } else if (!Link.file.isEmpty()) {
                 auto* Panel = active_ ? active_() : nullptr;
-                if (Panel) { Panel->AddTab(); Panel->RevealFile(Link.file); emit Panel->sig_NotifyPanelActivated(); Panel->SetFocusView(Panel->CurrentTabIndex()); }
+                // 임시 칸에는 새 탭을 열 수 없다.
+                if (const auto* Set = CPanelSet::Owner(Panel); Set && Panel->IsTemporary()) Panel = Set->Target(Panel);
+                if (Panel && Panel->AddTabOrTell()) { Panel->RevealFile(Link.file); emit Panel->sig_NotifyPanelActivated(); Panel->SetFocusView(Panel->CurrentTabIndex()); }
             }
         });
         connect(Detail, &CRegistryDetailView::PolicySaveRequested, this, [this, Detail] { savePolicy(Detail); });

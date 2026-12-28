@@ -2,6 +2,7 @@
 
 /// 모듈
 /// UIs
+#include "HyperCommander/UIs/panelSet.hpp"
 /// 기타 헤더파일
 /// 고유 라이브러리
 #include "video/service/videoClient.hpp"
@@ -49,6 +50,9 @@ public:
     void StepLast(int Direction);
     void Minimized();
     void HiddenToTray();
+    // 워크스페이스를 떠나고 들어온다. PIP 는 계속 재생한다.
+    void Leave();
+    void Enter();
     // The returned callback binds the reservation to a job, or rolls it back on submission failure.
     std::function<void(const std::string&)> Release(const QStringList& Paths);
     void Rename(const std::string& Job, const QString& From, const QString& To);
@@ -62,7 +66,8 @@ private:
     QJsonObject transfer();
     bool blocked(const QString& Path) const;
     bool candidate(const hc::storage::EntrySnapshot& Entry) const;
-    void clear();
+    void stopLoading();
+    void drop();
     void configure(bool Initial);
     void save(const QString& Key, QJsonValue Value);
     void prepare(Source Content, bool Pip, std::function<void(Request, Lease)> Ready,
@@ -120,6 +125,13 @@ private:
     qint64 token_ = 0, size_ = -1, pipSize_ = -1;
     std::map<std::string, Mutation> mutations_;
     std::optional<Resume> resume_;
+    // 지금 영상을 품은 미리 보기. 숨은 워크스페이스에 있을 수 있어 지금 화면의 미리 보기와 다르다.
+    // 다른 워크스페이스에서 영상을 새로 열면 그 화면을 닫고 멈춘 자리를 left_ 에 적는다.
+    QPointer<CQuickView> shown_;
+    QHash<const CQuickView*, Resume> left_;
+    void yield();
+    bool hidden() const;
+    CPanelSet::QuickState* stateOf(const CQuickView* View) const;
     std::optional<Replacement> replacing_;
     std::optional<bool> pendingTake_;
 };

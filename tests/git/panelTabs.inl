@@ -159,7 +159,7 @@ void exerciseGitTabs()
     Second1.location_ = ToLocator(At(Second, "src"));
     Second1.view_ = {};
     Group.left_.append(Second1);
-    if (!Panel->IsLeft()) std::swap(Group.left_, Group.right_);
+    if (CPanelSet::Owner(Panel)->IndexOf(Panel) != 0) std::swap(Group.left_, Group.right_);
     const auto Read = hc::tabs::ReadGroups(QJsonObject{{"version", 1}, {"items", QJsonArray{hc::tabs::EncodeGroup(Group)}}});
     QCOMPARE(Read.size(), 1);
     const int Grouped = Panel->TabCount();
