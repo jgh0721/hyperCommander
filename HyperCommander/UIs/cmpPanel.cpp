@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
+#include "UniqueLibs/fileContextProbes.hpp"
 #include "UniqueLibs/gitDisplay.hpp"
 #include "UniqueLibs/productDefaults.hpp"
 #include "startupTrace.hpp"
@@ -2028,7 +2029,8 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
         if (openRemoteFile(ModelIndex)) return;
         // 해당 확장자를 처리할 수 있다고 주장하는 플러그인이 있다면 처리를 맡긴다. 
         const auto StPlugInMgr = TyStPlugInMgr::GetInstance();
-        std::wstring Src = State->Model->GetFileFullPath( ModelIndex ).toStdWString();
+        const auto FilePath = State->Model->GetFileFullPath( ModelIndex );
+        const auto Src = FilePath.toStdWString();
         const auto VecWCXs = StPlugInMgr->RetrieveWCXByExts( EntryInfo->Ext_, EntryInfo->Name_ );
 
         if( VecWCXs.count() > 0 )
@@ -2062,6 +2064,11 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
             shinfo.nShow = SW_NORMAL;
             shinfo.lpVerb = L"open";
             shinfo.lpFile = Src.c_str();
+            // BIOSRenamer 같은 도구는 작업 폴더에서 함께 배포된 파일을 찾는다.
+            const auto Folder = hc::filecontext::IsRunnableName( EntryInfo->Name_ )
+                ? QDir::toNativeSeparators( QFileInfo( FilePath ).absolutePath() ).toStdWString()
+                : std::wstring{};
+            shinfo.lpDirectory = Folder.empty() ? nullptr : Folder.c_str();
 
             ShellExecuteExW( &shinfo );
 
