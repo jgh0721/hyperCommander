@@ -737,8 +737,7 @@ QList<int> ImageWatermarkController::workPages(QSet<int> &Visible) const
     else
     {
         const int Index = view_->index_;
-        const int Next = view_->direction_ > 0 ? Index + view_->groupCount(Index) :
-            view_->previousGroups_.value(Index, Index >= 2 && view_->groupCount(Index - 2) == 2 ? Index - 2 : Index - 1);
+        const int Next = view_->direction_ > 0 ? Index + view_->groupCount(Index) : view_->previousGroup();
         if (Next >= 0 && Next < view_->sizes_.size())
             for (int I = 0; I < view_->groupCount(Next); ++I) Pages.append(Next + I);
     }

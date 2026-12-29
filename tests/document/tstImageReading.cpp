@@ -6945,6 +6945,80 @@ private slots:
         View.Move(1); QCOMPARE(View.State()["page"].toInt(),1); QCOMPARE(View.State()["part"].toInt(),1);
         View.Move(1); QTRY_COMPARE(View.State()["presentedPage"].toInt(),2);
     }
+    void comicSliderSpreadRoundTrip_data()
+    {
+        QTest::addColumn<bool>("Rtl");
+        QTest::newRow("left-to-right") << false;
+        QTest::newRow("right-to-left") << true;
+    }
+    void comicSliderSpreadRoundTrip()
+    {
+        QFETCH(bool, Rtl);
+        QTemporaryDir Root;
+        for (int I = 0; I < 7; ++I)
+            QVERIFY(Picture(I == 3 ? Qt::red : Qt::blue, QSize(80, 120)).save(Root.filePath(QString::number(I) + ".png")));
+        auto Book = OpenImageBook(Root.path());
+        QVERIFY(Book.HasValue());
+        ImageReadingView View;
+        View.SetPrivate(true);
+        View.resize(1000, 700);
+        View.Load(Book.Value());
+        const bool OldRtl = View.State()["rtl"].toBool(), OldCover = View.State()["cover"].toBool();
+        const auto Restore = qScopeGuard([&] { View.SetRightToLeft(OldRtl); View.SetCover(OldCover); });
+        View.SetMode(ImageReadingView::Comic);
+        View.SetRightToLeft(Rtl);
+        View.SetCover(false);
+        View.SetFit(1);
+        View.show();
+        const auto Check = [&](int First, int Last) {
+            QTRY_COMPARE(View.State()["presentedPage"].toInt(-1), First);
+            QTRY_COMPARE(View.State()["presentedLastPage"].toInt(-1), Last);
+            if (First == 3) {
+                const auto Frame = View.viewport()->grab().toImage();
+                QVERIFY(Frame.pixelColor(Frame.width() * (Rtl ? 3 : 1) / 4, Frame.height() / 2).red() > 200);
+            }
+        };
+        Check(0, 1);
+        View.Move(1);
+        Check(2, 3);
+        // The slider chooses the second page of an old spread as the first of a new one.
+        View.SeekProgress(3);
+        Check(3, 4);
+        View.Move(-1);
+        Check(1, 2);
+        View.Move(-1);
+        Check(0, 0);
+        View.Move(1);
+        Check(1, 2);
+        View.Move(1);
+        Check(3, 4);
+        View.Move(1);
+        Check(5, 6);
+        View.Move(-1);
+        Check(3, 4);
+
+        // A fresh seek or an explicit one-page step can realign the spreads.
+        View.SeekProgress(2);
+        Check(2, 3);
+        View.Move(1, true);
+        Check(3, 4);
+        View.Move(-1);
+        Check(1, 2);
+
+        // Turn back before the preceding pages' dimensions have arrived. Even when they
+        // load later, the previous frame must not include the page chosen by the slider.
+        View.Load(Book.Value());
+        View.SetMode(ImageReadingView::Comic);
+        View.SetFit(1);
+        auto *Slider = View.findChild<QSlider *>("imageNavigatorProgress");
+        QVERIFY(Slider);
+        Slider->setValue(3);
+        QCOMPARE(View.CurrentPage(), 3);
+        View.Move(-1);
+        Check(2, 2);
+        View.Move(1);
+        Check(3, 4);
+    }
     void comicFitToWindowKeepsViewportStable()
     {
         QTemporaryDir Root;

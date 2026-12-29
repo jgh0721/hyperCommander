@@ -177,7 +177,10 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     QSizeF webtoonPageSize(const QSize &SourceSize) const;
     QList<Placement> webtoonPlacements(qreal Position, qreal Begin, qreal End, qreal Width) const;
     QList<Placement> placements(int Index = -1, bool FullWidth = false) const;
+    bool canPairWithNext(int Index) const;
     int groupCount(int Index) const;
+    int previousGroup() const;
+    void navigateTo(int Index, double Relative, bool Turn);
     bool layoutReady(int Index) const;
     void rememberSize(int Page, QSize Size);
     const ImagePageContent* pageSource(int Page) const;
@@ -220,7 +223,8 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     QHash<int, std::shared_ptr<std::stop_source>> sourceStops_;
     QSet<int> knownSizes_;
     QHash<int, quint64> contentVersions_;
-    QHash<int, int> previousGroups_;
+    // A page turn must never place a visited spread's first page at the end of another spread.
+    QSet<int> spreadStarts_;
     int direction_ = 1;
     qreal webtoonLookahead_ = 1;
     QElapsedTimer scrollClock_;

@@ -83,7 +83,6 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
 {
     connect(&ComicDirection::Instance(), &ComicDirection::Changed, this, [this](bool Enabled) {
         rtl_ = Enabled;
-        previousGroups_.clear();
         if (book_ && !suspended_ && mode_ != Webtoon) rebuild();
     });
     animation_ = new ImageFramePlayer(this);
@@ -246,7 +245,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     scrollClock_.invalidate(); webtoonLookahead_ = 1; direction_ = 1;
     tiles_.clear();
     sources_.clear();
-    knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
+    knownSizes_.clear(); contentVersions_.clear(); spreadStarts_.clear();
     presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
     renderRequests_ = sourceReads_ = presentedFrames_ = 0;
     pending_.clear();
@@ -345,7 +344,7 @@ void ImageReadingView::expandSubpages()
         Cancel();book_=std::move(Result.Value());index_=Index;currentSource_=Page;
         watermarks_->RestoreTabPolicy(TabPolicy);
         sources_.clear();tiles_.clear();pageErrors_.clear();passingErrors_.clear();pageWarnings_.clear();upscaleErrors_.clear();
-        knownSizes_.clear(); contentVersions_.clear(); previousGroups_.clear();
+        knownSizes_.clear(); contentVersions_.clear(); spreadStarts_.clear();
         presentedTiles_.clear(); presentedPage_ = presentedLastPage_ = -1;
         sizes_.fill(QSize(1000,1400),book_->pages_.size());
         if(!Page.image_.isNull()){
@@ -460,7 +459,7 @@ void ImageReadingView::SetMode(Mode Value, bool UserSelected)
     if(UserSelected)modeOrigin_="user";
     if (mode_ == Value) {if(UserSelected)changed();return;}
     mode_ = Value;
-    previousGroups_.clear(); presentedTiles_.clear(); presentedPage_ = -1;
+    spreadStarts_.clear(); presentedTiles_.clear(); presentedPage_ = -1;
     splitPart_ = 0;
     rebuild();
     changed();
@@ -479,14 +478,14 @@ void ImageReadingView::SetCover(bool Enabled)
 {
     cover_ = Enabled;
     AppSettings Settings; Settings.setValue("imageView/comic/coverAlone", Enabled);
-    previousGroups_.clear();
+    spreadStarts_.clear();
     rebuild();
     changed();
 }
 void ImageReadingView::SetSplit(bool Enabled)
 {
     split_ = Enabled;
-    previousGroups_.clear();
+    spreadStarts_.clear();
     splitPart_ = 0;
     rebuild();
     changed();
@@ -678,13 +677,21 @@ void ImageReadingView::setScrollPosition(qreal Value)
     const auto Max = qMax(qreal(0), extent_ - viewport()->height());
     verticalScrollBar()->setValue(Max > 0 ? qBound(0, int(Value / Max * ScrollRange), ScrollRange) : 0);
 }
+bool ImageReadingView::canPairWithNext(int Index) const
+{
+    return mode_ == Comic && !split_ && !(cover_ && Index == 0) && viewport()->width() >= viewport()->height()
+        && Index >= 0 && Index + 1 < sizes_.size() && !spreadStarts_.contains(Index + 1)
+        && !std::binary_search(book_->chapterStarts_.cbegin(), book_->chapterStarts_.cend(), Index + 1);
+}
 int ImageReadingView::groupCount(int Index) const
 {
-    if (mode_ != Comic || split_ || (cover_ && Index == 0) || viewport()->width() < viewport()->height()
-        || Index < 0 || Index + 1 >= sizes_.size() || !knownSizes_.contains(Index) || !knownSizes_.contains(Index+1)) return 1;
-    if (std::binary_search(book_->chapterStarts_.cbegin(), book_->chapterStarts_.cend(), Index + 1)) return 1;
+    if (!canPairWithNext(Index) || !knownSizes_.contains(Index) || !knownSizes_.contains(Index + 1)) return 1;
     const auto Portrait = [this](int Page) { const auto S = sizes_[Page]; return S.width() < S.height(); };
     return Portrait(Index) && Portrait(Index+1) && !pageErrors_.contains(Index) && !pageErrors_.contains(Index+1) ? 2 : 1;
+}
+int ImageReadingView::previousGroup() const
+{
+    return index_ - groupCount(index_ - 2);
 }
 bool ImageReadingView::layoutReady(int Index) const
 {
@@ -692,8 +699,7 @@ bool ImageReadingView::layoutReady(int Index) const
     if (pageErrors_.contains(Index)) return true;
     if (!knownSizes_.contains(Index)) return false;
     const auto S = sizes_[Index];
-    return mode_ != Comic || split_ || (cover_ && Index == 0) || viewport()->width() < viewport()->height()
-        || S.width() >= S.height() || Index+1 >= sizes_.size() || knownSizes_.contains(Index+1) || pageErrors_.contains(Index+1);
+    return !canPairWithNext(Index) || S.width() >= S.height() || knownSizes_.contains(Index + 1) || pageErrors_.contains(Index + 1);
 }
 void ImageReadingView::rememberSize(int Page, QSize Size)
 {
@@ -1309,13 +1315,19 @@ void ImageReadingView::prefetch()
     for (const auto &P : Shown)
         if (!pageSource(P.page_)) return;
     if (!sourceStops_.isEmpty()) return;
-    const int Next=index_+groupCount(index_), Previous=previousGroups_.value(index_,index_>=2 && groupCount(index_-2)==2 ? index_-2 : index_-1);
+    const int Next = index_ + groupCount(index_), Previous = previousGroup();
     const QList<int> Groups = direction_ > 0 ? QList<int>{Next,Previous} : QList<int>{Previous,Next};
     for (const int Page : Groups) {
         if (Page == Groups.last())
             if (const auto Ahead = missingAhead()) { requestSource(*Ahead); return; }
         if (Page < 0 || Page >= sizes_.size() || Page == index_ || pageErrors_.contains(Page)) continue;
         if (!pageSource(Page) && !pageErrors_.contains(Page)) { requestSource(Page); return; }
+        // After a seek, learn both sizes before preparing the previous spread.
+        if (Page == index_ - 1 && canPairWithNext(Page - 1) && sizes_[Page].width() < sizes_[Page].height()
+            && !knownSizes_.contains(Page - 1) && !pageErrors_.contains(Page - 1)) {
+            requestSource(Page - 1);
+            return;
+        }
         if (!layoutReady(Page)) { requestSource(Page+1); return; }
         if (transitionPending_ || presentedPage_ != index_ || workers_) return;
         for (const auto& P : placements(Page)) {
@@ -1465,10 +1477,21 @@ void ImageReadingView::resizeEvent(QResizeEvent *Event)
 }
 void ImageReadingView::GoTo(int Index, double Relative)
 {
+    navigateTo(Index, Relative, false);
+}
+void ImageReadingView::navigateTo(int Index, double Relative, bool Turn)
+{
     if (!book_ || Index < 0 || Index >= book_->pages_.size())
         return;
     if (index_ != Index)
     {
+        // Direct jumps and explicit single-page steps choose a new pairing. For ordinary
+        // turns keep both boundaries, even if a neighbour's size arrives after the turn.
+        if (Turn && mode_ == Comic && !split_ && viewport()->width() >= viewport()->height())
+            spreadStarts_.insert(index_);
+        else
+            spreadStarts_.clear();
+        if (mode_ == Comic) spreadStarts_.insert(Index);
         resetAnimation();
         currentSource_ = {};
     }
@@ -1551,14 +1574,9 @@ void ImageReadingView::Move(int Direction, bool OnePage)
         if (Before != verticalScrollBar()->value())
             return;
     }
-    int Step = 1;
-    if (mode_ == Comic && !OnePage && Direction > 0)
-        Step = placements().size();
-    if (mode_ == Comic && !OnePage && !split_ && Direction < 0) {
-        const int Previous = previousGroups_.value(index_, index_ >= 2 && groupCount(index_-2) == 2 ? index_-2 : index_-1);
-        Step = index_ - Previous;
-    }
-    const int Next = index_ + Direction * Step;
+    int Next = index_ + Direction;
+    if (mode_ == Comic && !OnePage)
+        Next = Direction > 0 ? index_ + groupCount(index_) : previousGroup();
     if (Next >= book_->pages_.size())
     {
         if (automaticNext_)
@@ -1567,8 +1585,7 @@ void ImageReadingView::Move(int Direction, bool OnePage)
     }
     if (Next < 0)
         return;
-    if (Direction > 0) previousGroups_[Next] = index_;
-    GoTo(Next);
+    navigateTo(Next, 0, !OnePage);
     if (Direction < 0 && split_) { splitPart_ = 1; rebuild(false); }
 
 }
