@@ -159,7 +159,7 @@ int main(int Argc, char** Argv)
             OfficeAssetHashes(), Error, true) ? 0 : 1;
     }
     if (Args.size()==2 && Args[1]=="--office-engine-version") {
-        constexpr char Version[]="0.20.0";
+        constexpr auto& Version = OfficeEngineVersion;
         DWORD Written=0;
         return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),Version,sizeof(Version)-1,&Written,nullptr)
             && Written==sizeof(Version)-1 ? 0 : 1;

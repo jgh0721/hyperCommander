@@ -238,7 +238,7 @@ if(RHWP_SOURCE)
     include("${CMAKE_CURRENT_LIST_DIR}/OfficeEngine.cmake")
     execute_process(COMMAND "${SOURCE}/HyperEditorWeb.exe" --office-engine-version
         OUTPUT_VARIABLE OfficeVersion OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE OfficeProbe TIMEOUT 15)
-    if(OfficeProbe EQUAL 0 AND OfficeVersion STREQUAL "0.20.0")
+    if(OfficeProbe EQUAL 0 AND OfficeVersion STREQUAL "${HC_OFFICE_ENGINE_VERSION}")
         file(MAKE_DIRECTORY "${SOURCE}/Libs/Office")
         foreach(Name Input IN ZIP_LISTS HC_OFFICE_NAMES HC_OFFICE_SOURCES)
             file(COPY_FILE "${Input}" "${SOURCE}/Libs/Office/${Name}" ONLY_IF_DIFFERENT)

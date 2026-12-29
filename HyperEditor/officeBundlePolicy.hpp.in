@@ -4,6 +4,8 @@
 #include <QByteArray>
 
 namespace hc::document {
+    inline constexpr char OfficeEngineVersion[] = "@HC_OFFICE_ENGINE_VERSION@";
+
     inline QMap<QString,QByteArray> OfficeAssetHashes()
     {
         return {
