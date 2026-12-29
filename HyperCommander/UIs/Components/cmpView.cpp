@@ -4570,8 +4570,13 @@ CQuickView::CQuickView( QWidget* Parent, Qt::WindowFlags f )
 void CQuickView::FollowSelection()
 {
     if (video_) return;
-    if (surface_) surface_->ResumeFollowing();
-    else { release(); emit FollowSelectionRequested(); }
+    if (surface_ && (held_ || (IsPinned() && !surface_->CanUnpin()))) {
+        surface_->ResumeFollowing();
+        return;
+    }
+    // 같은 항목이면 페이지와 확대 상태를 그대로 둔다. 선택 비교는 파일 패널이 맡는다.
+    emit ReturnFocusRequested();
+    if (Unpin()) emit FollowSelectionRequested(false);
 }
 
 void CQuickView::refreshKeys()
@@ -4581,7 +4586,8 @@ void CQuickView::refreshKeys()
     for (auto It = Values.cbegin(); It != Values.cend(); ++It) {
         const auto Id = hc::ui::CommandId(It.value());
         const int Slot = Id == "hc.viewer.returnFocus" ? ForeignReturn : Id == "hc.viewer.followSelection" ? ForeignFollow
-            : Id == "hc.viewer.close" ? ForeignClose : Id == "hc.viewer.fullscreen" ? ForeignFullscreen
+            : Id == "hc.viewer.close" ? ForeignClose : Id == "hc.viewer.quick" ? ForeignQuick
+            : Id == "hc.viewer.fullscreen" ? ForeignFullscreen
             : Id != "hc.panel.toggleSolo" ? -1 : It.key().keyboardModifiers() == Qt::NoModifier ? ForeignSoloPlain : ForeignSolo;
         if (Slot >= 0 && Keys[Slot].key() == Qt::Key_unknown) Keys[Slot] = It.key();
     }
@@ -4601,7 +4607,7 @@ void CQuickView::refreshKeys()
     Bind(followAction_, tr("선택 따라가기"), {Sequence(Keys[ForeignFollow])});
     // 미리 보기 안에서는 빠른 보기 키(Ctrl+Q)로도 닫는다(열 때와 같은 키).
     QList<QKeySequence> Close{Sequence(Keys[ForeignClose])};
-    const QKeySequence Toggle(hc::defaults::AuxiliaryShortcut("quickView.close"));
+    const auto Toggle = Sequence(Keys[ForeignQuick]);
     if (!Close.contains(Toggle)) Close.append(Toggle);
     Bind(closeAction_, tr("미리 보기 닫기"), Close);
     if (surface_) surface_->SetReturnKey(returnKey_);
@@ -4887,7 +4893,7 @@ bool CQuickView::nativeEventFilter(const QByteArray&, void* Message, qintptr* Re
     // Leave the dispatcher first: the receiver moves the Win32 focus and may close this view.
     QTimer::singleShot(0, this, [this, Slot] {
         if (Slot == ForeignFollow) FollowSelection();
-        else if (Slot == ForeignClose) emit CloseRequested();
+        else if (Slot == ForeignClose || Slot == ForeignQuick) emit CloseRequested();
         else if (Slot == ForeignFullscreen) emit FullscreenKeyPressed();
         else if (Slot == ForeignSoloPlain || Slot == ForeignSolo) emit SoloKeyPressed(Slot == ForeignSolo);
         else emit ReturnFocusRequested();
@@ -4931,7 +4937,7 @@ void CQuickView::openContent(QtViewerHost& Host, std::shared_ptr<hc::storage::IC
         Host.HoldPreview(this);
         connect(surface_, &QtViewerSurface::CloseRequested, this, &CQuickView::CloseRequested);
         connect(surface_, &QtViewerSurface::ReturnFocusRequested, this, &CQuickView::ReturnFocusRequested);
-        connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, [this] { release(); emit FollowSelectionRequested(); });
+        connect(surface_, &QtViewerSurface::FollowSelectionRequested, this, [this](bool Closed) { release(); emit FollowSelectionRequested(Closed); });
         connect(surface_, &QtViewerSurface::FullscreenRequested, this, &CQuickView::FullscreenRequested);
         connect(surface_, &QtViewerSurface::DocumentInfoChanged, this, &CQuickView::refreshBar);
         surface_->SetFullscreen(fullscreen_, fullscreenKey_);
@@ -5192,7 +5198,7 @@ void CQuickView::CloseView()
 void CQuickView::EnsureKeyboardFocusOnView() const
 {
     entered_ = true;
-    if (surface_ && surface_->isVisible()) surface_->Pin();
+    if (surface_ && surface_->isVisible()) surface_->EnterPreview();
     if (focusProxy()) focusProxy()->setFocus();
     const_cast<CQuickView*>(this)->refreshBar();
 }

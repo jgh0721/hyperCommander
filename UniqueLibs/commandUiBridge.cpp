@@ -1315,7 +1315,7 @@ Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocat
         returnQuickFocus();
         return CommandOutcome{};
     }
-    // 미리 보기 도구 줄의 '선택 따라가기'와 같다: 고정된 미리 보기를 닫고(저장 확인을 거쳐) 현재 선택을 다시 연다.
+    // 미리 보기 도구 줄의 '선택 따라가기'와 같다: 미리 보기에서 현재 선택을 다시 따라간다.
     if (Invocation.id_ == "hc.viewer.followSelection") {
         if (!quick().view_) return Error{ErrorCategory::Unavailable, "preview-closed"};
         quick().view_->FollowSelection();
@@ -3995,7 +3995,10 @@ bool CommandUiBridge::openQuick(CmpPanel* SourcePanel, CmpPanel* Into)
     connect(quick().view_, &CQuickView::CloseRequested, this, [this, Preview = quick().view_] {
         if (Preview && quick().view_ == Preview) closeQuick();
     }, Qt::QueuedConnection);
-    connect(quick().view_, &CQuickView::FollowSelectionRequested, this, [this] { quick().key_.clear(); refreshPreview(); });
+    connect(quick().view_, &CQuickView::FollowSelectionRequested, this, [this](bool Closed) {
+        if (Closed) quick().key_.clear();
+        refreshPreview();
+    });
     connect(quick().view_, &CQuickView::ReturnFocusRequested, this, &CommandUiBridge::returnQuickFocus);
     video_->Bind(quick().view_);
     return true;
@@ -4096,10 +4099,18 @@ void CommandUiBridge::refreshPreview()
     // 끝내는 동안 새로 열면 창이 그 뷰어까지 기다리느라 닫히지 않는다.
     if (main_->property("hc.viewer.closePending").toBool()) return;
     if (quick().panel_->GetFocusView(quick().panel_->CurrentTabIndex()) != quick().view_) return;
+    // 클릭과 Tab은 고정하지 않는다. 다만 마지막 편집이 아직 보고되지 않았을 수 있어
+    // 실제로 다른 항목으로 넘어갈 때만 뷰어의 확인을 기다린다.
+    const auto CanReplace = [this] {
+        auto* Surface = quick().view_->findChild<QtViewerSurface*>();
+        if (!Surface || !Surface->WasInteracted() || !Surface->NeedsReply()) return true;
+        Surface->ResumeFollowing(true);
+        return false;
+    };
     auto* Model = PanelModel(quick().source_);
     auto* View = qobject_cast<CGridView*>(quick().source_->GetFocusView(quick().source_->CurrentTabIndex()));
     if (!Model || !View || !Model->CanUseSnapshot() || !Model->ProviderEnabled())
-    { quick().view_->CloseView(); quick().key_.clear(); return; }
+    { if (CanReplace()) { quick().view_->CloseView(); quick().key_.clear(); } return; }
     // The selection timer can run before the action timer applies a completed
     // rename. Resolve its destination first so we never preview an interim row.
     finishCreatedFileFocus();
@@ -4107,12 +4118,13 @@ void CommandUiBridge::refreshPreview()
     const auto Index = Focused.isValid() && Focused.type() == Qtitan::GridRow::DataRow ? SourceIndex(Focused.modelIndex(0)) : QModelIndex{};
     const auto Entry = Index.isValid() ? Model->GetFileInfo(Index) : nsHC::TySpFileSource{};
     if (!Entry || !Entry->storageEntry_)
-    { quick().view_->CloseView(); quick().key_.clear(); return; }
+    { if (CanReplace()) { quick().view_->CloseView(); quick().key_.clear(); } return; }
     const auto Key = previewKey(Model, Index);
     syncPreviewPosition();
     if (quick().key_ == Key) {
         if (!quick().view_->HasVideo() || View->SelectedSourceIndexes().size() <= 1) return;
     } else if (quick().key_ == Key + "#multiple" && View->SelectedSourceIndexes().size() > 1) return;
+    if (!CanReplace()) return;
     quick().key_ = Key;
     Dispatch("hc.viewer.preview", {}, "preview", Index);
 }

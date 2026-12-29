@@ -548,7 +548,7 @@ public:
     bool                            IsPinned() const;
     void                            CloseView() override;
     void                            EnsureKeyboardFocusOnView() const override;
-    // 도구 줄의 '선택 따라가기'(hc.viewer.followSelection): 고정된 미리 보기를 닫고 현재 선택을 다시 연다.
+    // 도구 줄의 '선택 따라가기'(hc.viewer.followSelection): 현재 선택이 바뀌었을 때만 미리 보기를 교체한다.
     void                            FollowSelection();
 
     // 탭에 보이는 이름과 고침 표시.
@@ -602,7 +602,7 @@ signals:
     void                            Changed();
     void                            CloseRequested();
     void                            ReturnFocusRequested();
-    void                            FollowSelectionRequested();
+    void                            FollowSelectionRequested(bool Closed);
     // 보관해 둔 문서를 다 읽었다. 열지 못했으면 Error 가 비어 있지 않다.
     void                            Resumed(const QString& Error);
     // 되살린 문서를 사용자가 닫았거나 다시 선택을 따라가게 했다.
@@ -631,7 +631,7 @@ private:
     // A left click enters once the button is up, so the control under it keeps the press.
     bool                            mouseDown_ = false, pressedInside_ = false;
     QKeyCombination                 returnKey_{ Qt::Key_unknown };
-    enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignFullscreen, ForeignSoloPlain, ForeignSolo, ForeignKeyCount };
+    enum ForeignKeyIndex { ForeignReturn, ForeignFollow, ForeignClose, ForeignQuick, ForeignFullscreen, ForeignSoloPlain, ForeignSolo, ForeignKeyCount };
     struct ForeignKey { QKeyCombination key_{ Qt::Key_unknown }; int hotKeyId_ = 0; bool refused_ = false; };
     std::array<ForeignKey, ForeignKeyCount> foreignKeys_{};
     void                            updateForeignKeys();

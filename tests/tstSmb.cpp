@@ -18503,6 +18503,7 @@ private slots:
         QVERIFY(BookModel.Replace(hc::document::epub::NewBookFirstChapter, Chapter).isEmpty());
         const auto LongBook = BookModel.Export(); QVERIFY2(LongBook.error_.isEmpty(), qPrintable(LongBook.error_));
         QVERIFY(Put("book.epub", LongBook.bytes_));
+        QVERIFY(!makeComic(Directory.path(), "comic.cbz", 5, {}, {600, 900}).isEmpty());
         auto* Source = panels_.front(); auto* Target = panels_.back();
         for (auto* Panel : panels_) {
             static_cast<CFSModel*>(model(Panel))->SetProviderEnabled(true);
@@ -18588,8 +18589,8 @@ private slots:
             return true;
         };
         // The second EPUB pass reopens the host cached by the first close.
-        int EpubPasses = 0;
-        for (const auto& Name : QStringList{"note.txt", "note.md", "note.rst", "pages.pdf", "picture.png", "book.epub", "book.epub"}) {
+        int EpubPasses = 0, ComicPasses = 0;
+        for (const auto& Name : QStringList{"note.txt", "note.md", "note.rst", "comic.cbz", "comic.cbz", "pages.pdf", "picture.png", "book.epub", "book.epub"}) {
             const bool Epub = Name.endsWith(".epub");
             if (Epub && !QFileInfo::exists(QCoreApplication::applicationDirPath() + "/HyperEpubWeb.exe")) {
                 qInfo() << Name << "skipped: HyperEpubWeb.exe is not in this package";
@@ -18650,7 +18651,7 @@ private slots:
             if (Epub) qInfo() << "epub-passive-input-enabled" << Record()["view"].toObject()["epub"].toObject()["inputEnabled"].toBool();
             QCOMPARE(PassiveForeignSamples, 0);
             // The second EPUB pass enters with a click straight into the reader: that is the user's entry too.
-            const bool Click = Epub && ++EpubPasses == 2;
+            const bool Click = (Epub && ++EpubPasses == 2) || (Name == "comic.cbz" && ++ComicPasses == 2);
             Owners.clear(); LastOwner.clear(); Since.restart(); Sampler.start();
             if (Click) {
                 const auto Center = Native->mapToGlobal(Native->rect().center()) * Native->devicePixelRatioF();
@@ -18665,9 +18666,10 @@ private slots:
                     return QString(" epub focusAcknowledged=%1 inputEnabled=%2 inputFocused=%3 readerFocused=%4 joined=%5").arg(Epub["focusAcknowledged"].toBool())
                         .arg(Epub["inputEnabled"].toBool()).arg(Epub["inputFocused"].toBool()).arg(Epub["readerFocused"].toBool()).arg(Epub["readerInputJoined"].toBool()); }()
                 + " owners=[" + Owners.join(", ") + "]"), 10000);
-            if (Click) { QTest::qWait(500); QVERIFY2(InPreviewProcess("HyperEpubWeb.exe"), qPrintable("click entry was taken back: owners=[" + Owners.join(", ") + "]")); }
+            if (Click) { QTest::qWait(500); QVERIFY2(InPreviewProcess(Epub ? "HyperEpubWeb.exe" : QString()), qPrintable("click entry was taken back: owners=[" + Owners.join(", ") + "]")); }
             Sampler.stop();
             qInfo() << Name << "entered:" << Describe();
+            QVERIFY(!Quick->IsPinned());
             if (Epub) {
                 // Both the surface and its native anchor can announce FocusIn.
                 // Repeated entry must retain the nested reader's real keyboard.
@@ -18715,6 +18717,19 @@ private slots:
                         << "epub locator changed" << (Before["epub"].toObject()["locator"] != After["epub"].toObject()["locator"]);
             }
             QVERIFY2(InPreviewProcess(Epub ? "HyperEpubWeb.exe" : QString()), qPrintable(Name + " lost the preview keyboard: " + Describe()));
+            if (Name == "comic.cbz") {
+                QVERIFY(!Quick->IsPinned());
+                if (Click) {
+                    QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
+                    QTRY_VERIFY_WITH_TIMEOUT(InGrid(), 5000);
+                    QVERIFY(Focus("picture.png").isValid());
+                    QTRY_VERIFY_WITH_TIMEOUT(Native->IsReady() && Native->Snapshot().source_.name_ == "picture.png", 15000);
+                    QVERIFY(Dispatch("hc.viewer.close", Index));
+                } else QVERIFY(Press({VK_CONTROL, 'Q'}));
+                QTRY_VERIFY2_WITH_TIMEOUT(Quick.isNull(), qPrintable(Describe()), 15000);
+                QTRY_VERIFY_WITH_TIMEOUT(InGrid(), 5000);
+                continue;
+            }
             if (Name == "picture.png") {
                 // The close key (default Ctrl+Alt+F10) also reaches the preview from a plugin process.
                 QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F10}));
@@ -18724,9 +18739,16 @@ private slots:
             }
             if (Name == "pages.pdf") {
                 // So does the follow-selection key (default Ctrl+Alt+F11): the panel takes the keyboard back, the preview stays.
+                const auto Document = Record()["documentId"].toString();
+                QVERIFY(!Document.isEmpty());
+                Quick->findChild<QtViewerSurface*>()->Pin();
+                QVERIFY(Quick->IsPinned());
                 QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F11}));
                 QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " follow key: " + Describe()), 5000);
+                QTest::qWait(750);
                 QVERIFY(!Quick.isNull());
+                QVERIFY(!Quick->IsPinned());
+                QCOMPARE(Record()["documentId"].toString(), Document);
             } else {
                 QVERIFY(Press({VK_CONTROL, VK_MENU, VK_F12}));
                 QTRY_VERIFY2_WITH_TIMEOUT(InGrid(), qPrintable(Name + " return key: " + Describe()), 5000);

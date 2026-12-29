@@ -542,24 +542,26 @@ bool QtViewerSurface::IsPinned() const
     const auto Details = S.pluginViewer_->Details();
     // WLX cannot report unsaved edits. Following selection allows replacement even after Tab or a click.
     if (S.selectedPlugin_ && S.selectedPlugin_->options_.followSelection_ && !Details.documentChannel_) return false;
-    if (S.pluginViewer_->WasInteracted() || Details.directOriginal_ || Details.externalArchive_) S.previewPinned_ = true;
+    if ((!Details.documentChannel_ && S.pluginViewer_->WasInteracted()) || Details.directOriginal_ || Details.externalArchive_) S.previewPinned_ = true;
     if (Details.documentChannel_) {
         for (const auto& Item : Details.documentState_["documents"].toArray()) {
             const auto Record = Item.toObject();
             if (Record["dirty"].toBool() || Record["saving"].toBool() || Record["archivePending"].toBool() || Record["archiveUpdating"].toBool()) S.previewPinned_ = true;
         }
     }
-    // Entering the preview pins it (Pin: Tab, or a click into a child of another process; WasInteracted: a click or
-    // key in the plugin host). A native focus inside the child is no evidence: the EPUB reader and a reopened host
-    // take it themselves, and a host thread outside HyperCommander's input still reports its last own focus.
     if (S.previewPinned_ && S.ready_) S.SetStatus(tr("편집 보호를 위해 현재 파일 유지 · 닫을 때 변경 내용을 확인합니다."));
     return S.previewPinned_;
+}
+void QtViewerSurface::EnterPreview()
+{
+    if (state_->request_.purpose_ == ViewerPurpose::QuickPreview && state_->pluginViewer_)
+        state_->pluginViewer_->EnterPreview();
 }
 void QtViewerSurface::Pin()
 {
     if (state_->request_.purpose_ != ViewerPurpose::QuickPreview) return;
     state_->previewPinned_ = true;
-    if (state_->pluginViewer_) state_->pluginViewer_->EnterPreview();
+    EnterPreview();
 }
 bool QtViewerSurface::CanUnpin() const
 {
@@ -692,7 +694,7 @@ bool QtViewerSurface::NeedsReply() const
     if (HasChanges() || (S.resumed_ && !activeDocument().isEmpty())) return true;
     // 사용자가 들어간 문서는 마지막 편집이 아직 상태에 나타나지 않았을 수 있다. 읽는 중에는 고칠 수 없다.
     const auto Record = heldDocument();
-    return !Record.isEmpty() && !Record["loading"].toBool() && IsPinned();
+    return !Record.isEmpty() && !Record["loading"].toBool() && (WasInteracted() || IsPinned());
 }
 hc::ui::CloseReply QtViewerSurface::Retire(const std::optional<hc::ui::UnsavedItem>& Approved)
 {
@@ -751,12 +753,12 @@ QMenu* QtViewerSurface::OptionsMenu() const { return state_->options_; }
 void QtViewerSurface::SetBare() { state_->bare_ = true; state_->SyncChrome(); }
 void QtViewerSurface::SetFullscreen(bool Active, const QString& Key)
 { if (state_->pluginViewer_) state_->pluginViewer_->SetFullscreen(Active, Key); }
-void QtViewerSurface::ResumeFollowing()
+void QtViewerSurface::ResumeFollowing(bool Automatic)
 {
     auto& S = *state_;
-    emit ReturnFocusRequested();
+    if (!Automatic) emit ReturnFocusRequested();
     if (!S.pluginViewer_ || !S.pluginViewer_->Details().documentChannel_) {
-        if (RequestClose()) { Close(); emit FollowSelectionRequested(); }
+        if (!Automatic && RequestClose()) { Close(); emit FollowSelectionRequested(true); }
         return;
     }
     // 앞의 따라가기가 답을 기다리는 중이면 그것이 마친다. 그 사이에 누른 닫기도 그쪽이 기억한다.
@@ -766,7 +768,7 @@ void QtViewerSurface::ResumeFollowing()
     if (!Sent.HasValue()) return;
     S.resuming_ = true; S.leaving_ = false;
     auto* Timer = new QTimer(this); Timer->setInterval(25);
-    connect(Timer, &QTimer::timeout, this, [this, Timer, Id, Sequence = Sent.Value(), Attempts = 0]() mutable {
+    connect(Timer, &QTimer::timeout, this, [this, Timer, Id, Automatic, Sequence = Sent.Value(), Attempts = 0]() mutable {
         const auto Details = state_->pluginViewer_->Details();
         const bool Gone = Details.viewer_.id_ != Id || ++Attempts > 400;
         if (!Gone && !Details.HasDocumentState(Sequence)) return;
@@ -784,8 +786,16 @@ void QtViewerSurface::ResumeFollowing()
             return;
         }
         if (Gone) return;
+        if (Automatic) {
+            // 마지막 키 입력까지 확인한 뒤 패널이 현재 선택을 다시 비교한다.
+            if (Clean && !IsPinned()) {
+                state_->pluginViewer_->LeavePreview();
+                emit FollowSelectionRequested(false);
+            }
+            return;
+        }
         if (Clean) {
-            Close(); emit FollowSelectionRequested();
+            Close(); emit FollowSelectionRequested(true);
         } else state_->Notice(tr("미저장 변경 또는 진행 중인 작업이 있습니다. 저장을 마친 뒤 선택 따라가기를 누르십시오."));
     });
     Timer->start();
@@ -813,7 +823,7 @@ bool QtViewerSurface::RequestClose()
     }
     // 같은 뷰어로 다른 문서를 여는 중이면, 보낸 닫기 요청을 새 문서가 지워 영영 닫히지 않는다. 고친 것이 없으면 바로 닫는다.
     // 들어간 적이 없는 미리 보기도 답을 기다리는 사이에 고른 파일로 바뀔 수 있다. 고칠 수 없었으므로 물을 것이 없다.
-    const bool Following = S.request_.purpose_ == ViewerPurpose::QuickPreview && !IsPinned();
+    const bool Following = S.request_.purpose_ == ViewerPurpose::QuickPreview && !IsPinned() && !WasInteracted();
     if ((!S.pluginViewer_->IsReady() || Following) && !S.resumed_ && !Details.externalArchive_ && !Details.directOriginal_ && !AsksToClose()) return true;
     // 지금 보내면 따라가기가 문서를 다시 열면서 이 요청까지 버린다.
     if (S.resuming_) { S.leaving_ = true; return false; }

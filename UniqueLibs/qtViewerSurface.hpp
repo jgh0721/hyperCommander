@@ -26,6 +26,7 @@ public:
     void Close();
     bool RequestClose();
     bool IsPinned() const;
+    void EnterPreview();
     void Pin();
     // 들어가서 고치지 않은 미리 보기를 다시 선택을 따라가게 한다. 문서는 그대로 둔다. 고친 내용이 있으면 false.
     bool Unpin();
@@ -61,7 +62,7 @@ public:
     void SetBare();
     // A click or key in the plugin's window since the preview opened.
     bool WasInteracted() const;
-    void ResumeFollowing();
+    void ResumeFollowing(bool Automatic = false);
     void SetReturnKey(QKeyCombination Key);
     enum class PreviewMode { Default, Compact };
     struct DocumentInfo
@@ -97,7 +98,7 @@ signals:
     void LinkRequested(const QUrl& Url);
     void CloseRequested();
     void ReturnFocusRequested();
-    void FollowSelectionRequested();
+    void FollowSelectionRequested(bool Closed);
     void ActivityChanged(const QString& Text);
     void DocumentInfoChanged();
     void FullscreenRequested(bool Enter);
