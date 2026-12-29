@@ -37,6 +37,8 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QPdfWriter>
 #include <QPainter>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QtTest>
 
 namespace hc::document
@@ -44,6 +46,17 @@ namespace hc::document
     // 오프스크린에서는 별도 프로세스의 HWND를 넣지 못한다. 같은 뷰어의 실제 QWidget을 연결한다.
     struct BookTestSurface
     {
+        static DocumentTabs* Documents(QMainUI* Main)
+        {
+            auto& App = Main->Windows();
+            if (auto* Tabs = App.DocumentsIfCreated()) return Tabs;
+            auto* Controller = new QtPluginViewerController(Main,{});
+            hc::plugins::PluginViewerOptions Options;
+            Options.approval_.reviewed_.id_ = "builtin.hyperviewer";
+            auto* Tabs = new DocumentTabs(Controller,std::move(Options),&App);
+            Controller->setParent(Tabs);
+            return Tabs;
+        }
         static void Prepare(DocumentTab* Tab)
         {
             Tab->hide();
@@ -323,6 +336,43 @@ namespace
         }
 
         void options() { hc::tests::BookOptions(main_); }
+
+        void workspaceOptions()
+        {
+            using Theme = fm::style::ThemeManager;
+            auto& Style = Theme::instance();
+            const auto Old = Style.scheme();
+            const auto Restore = qScopeGuard([&] { Style.setScheme(Old); });
+            QMainOpts Dialog(main_);
+            Dialog.show();
+            auto* Area = Dialog.findChild<QWidget*>("hc.settings.pageArea");
+            auto* Windows = Dialog.findChild<QWidget*>("hc.settings.workspace.windows");
+            QVERIFY(Area && Windows);
+            for (bool Dark : {false, true}) {
+                Style.setScheme(Dark ? Theme::Scheme::Dark : Theme::Scheme::Light);
+                Dialog.resize(qMin(1315, Dialog.screen()->availableGeometry().width() - 24), 850);
+                for (const auto* Key : {"workspaces", "books", "workspaces"}) {
+                    const bool Books = QLatin1StringView(Key) == u"books";
+                    Dialog.ShowSearchPage(Key);
+                    QTest::qWait(160);
+                    auto* Page = Dialog.findChild<QWidget*>(Books ? "hc.settings.books" : "hc.settings.workspaces");
+                    QVERIFY(Page && Page->isVisible());
+                    QCOMPARE(Windows->isVisible(), !Books);
+                    QCOMPARE(Area->layout()->contentsMargins(), Books ? QMargins() : QMargins(23, 15, 23, 15));
+                    auto* Scroll = Page->findChild<QScrollArea*>();
+                    QVERIFY(Scroll && Scroll->isVisible());
+                    const int Overflow = Scroll->horizontalScrollBar()->maximum();
+                    qInfo() << "book options viewport, minimum, overflow" << Key << Dialog.size() << Scroll->viewport()->width()
+                            << Scroll->widget()->minimumSizeHint().width() << Overflow;
+                    if (!shots_.isEmpty()) {
+                        const auto Name = QString("Options-%1-%2-%3.png").arg(QString::fromLatin1(Key), Dark ? "dark" : "light")
+                            .arg(qRound(Dialog.devicePixelRatioF() * 100));
+                        QVERIFY(Dialog.grab().save(QDir(shots_).filePath(Name)));
+                    }
+                    QCOMPARE(Overflow, 0);
+                }
+            }
+        }
 
         void lateReader_data()
         {
@@ -907,7 +957,7 @@ namespace
             QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
             Item = B::findWork(store_->listing_,"season");
             V = *Selected(Item);
-            auto* Tabs = main_->findChild<DocumentTabs*>(Qt::FindDirectChildrenOnly);
+            auto* Tabs = main_->Windows().DocumentsIfCreated();
             QVERIFY(Tabs);
             const auto New = [&](const QString& Path) {
                 auto* P = CDocumentPage::Open(*Tabs,{hc::storage::LocatorKind::Local,QDir::toNativeSeparators(Path).toStdString()},{},right_);
@@ -1187,12 +1237,7 @@ void BookIntegration::targetFiles()
 void BookIntegration::readers(bool Follow)
 {
     using namespace hc::document;
-    if (!main_->findChild<DocumentTabs*>(Qt::FindDirectChildrenOnly)) {
-        auto* Controller = new QtPluginViewerController(main_,{});
-        hc::plugins::PluginViewerOptions Options;
-        Options.approval_.reviewed_.id_ = "builtin.hyperviewer";
-        new DocumentTabs(Controller,std::move(Options),main_);
-    }
+    BookTestSurface::Documents(main_);
     const auto Art = store_->images_;
     auto* Shelf = BookPanel::Current(left_)->findChild<B::ShelfPage*>();
     if (Follow) previewStub_ = connect(right_,&CmpPanel::sigNavigationStateChanged,right_,[Panel=right_] {
@@ -1414,6 +1459,120 @@ void BookIntegration::readers(bool Follow)
             Shelf->SetLayout(Layout::Both);
         }
     }
+}
+
+void MultiWindowBooksUi(QMainUI* Main)
+{
+    using namespace hc::document;
+    auto& App = Main->Windows();
+    auto& Bridge = App.Commands();
+    auto* Home = Bridge.For(Main);
+    QVERIFY(Home && Home->Workspaces());
+    auto* Files = Main->Panels()->Active();
+    const QStringList Ids{"hc.file.edit","hc.file.delete","hc.navigate.open","hc.viewer.quick","hc.viewer.fullscreen"};
+    const auto States = [&](CommandWindow* Window) {
+        QList<bool> Values;
+        for (const auto& Id : Ids) if (auto* Action = Window->Action(Id)) Values << Action->isEnabled();
+        return Values;
+    };
+    QTRY_VERIFY(Home->property("hc.booksActive").isValid());
+    const auto Original = States(Home);
+    QCOMPARE(Original.size(),Ids.size());
+    const auto Root = hc::settings::Paths().directory_;
+    QPointer<BookService> Previous = BookService::Existing();
+    auto* Store = new FakeStore(qApp);
+    auto* Service = new BookService({Root,Root+"/covers",true},{},qApp,Store);
+    BookService::UseForTests(Service);
+    const auto Reset = qScopeGuard([&] { BookService::UseForTests(Previous); });
+    hc::ui::workspace::CreateRequest Request;
+    Request.kind_ = hc::ui::workspace::Template::Books;
+    Request.name_ = "Books";
+    Request.icon_ = "book";
+    Request.withFiles_ = Request.resumeLast_ = false;
+    auto Space = Home->Workspaces()->Fill(Request);
+    for (auto& Panel : Space.panels_) for (auto& Tab : Panel.tabs_)
+        Tab.location_ = {hc::storage::LocatorKind::Local,QDir::toNativeSeparators(Root).toStdString()};
+    auto* Added = Main->Workspaces()->Add(Space);
+    QVERIFY(Added && Main->Workspaces()->Switch(Added->Id()));
+    auto* Set = Added->Panels();
+    auto* Left = Set->At(0);
+    auto* Right = Set->At(1);
+    auto* Book = BookPanel::Current(Left);
+    QVERIFY(Book && BookPanel::Current(Right));
+    auto* Shelf = Book->findChild<B::ShelfPage*>();
+    QVERIFY(Shelf);
+    QTRY_COMPARE(States(Home),QList<bool>(Ids.size(),false));
+    QPointer<QMainUI> Other = App.Detach(Added->Id(),Main);
+    QVERIFY(Other);
+    auto* Books = Bridge.For(Other);
+    QVERIFY(Books && Books != Home);
+    QCOMPARE(Bridge.For(Book),Books);
+    QTRY_COMPARE(States(Home),Original);
+    QTRY_VERIFY(Home->property("hc.book.commands").toMap().isEmpty());
+    QTRY_COMPARE(States(Books),QList<bool>(Ids.size(),false));
+
+    Store->listing_ = B::fixture();
+    for (auto& Work : Store->listing_.works_) for (auto& V : Work.volumes_)
+        V.path_ = Root + "/" + QString(V.id_).replace(':','-') + ".cbz";
+    emit Store->changed(++Store->listing_.revision_,{});
+    QTRY_VERIFY(Books->Action("hc.viewer.quick")->isEnabled());
+    auto Pick = Shelf->Capture();
+    Pick.selection_ = {"moon","moon:3"};
+    Shelf->Restore(Pick);
+    QTRY_COMPARE(States(Books),(QList<bool>{true,true,true,true,false}));
+    QPointer<DocumentTabs> Tabs = BookTestSurface::Documents(Other);
+    QVERIFY(Tabs && Tabs->parent() == &App);
+    auto* Controller = Tabs->findChild<QtPluginViewerController*>();
+    QVERIFY(Controller);
+    {
+        CommandScope Scope(Bridge,{Home});
+        QVERIFY(Bridge.ExecuteFrom(Book,"hc.navigate.open"));
+    }
+    QPointer<CDocumentPage> Page = Right->Document();
+    QVERIFY(Page && Page->book_);
+    BookTestSurface::Prepare(Page->Document());
+    const auto Token = BookTestSurface::Binding(Page->Document());
+    QVERIFY(!Token.isEmpty());
+    QCOMPARE(Page->book_->Part().id_,QString("moon:3"));
+    QTRY_VERIFY(Books->Action("hc.viewer.fullscreen")->isEnabled());
+    QCOMPARE(Set->Active(),Right);
+    {
+        CommandScope Scope(Bridge,{Home});
+        QVERIFY(Bridge.ExecuteFrom(Page,"hc.panel.focusLeft"));
+        QTRY_COMPARE(Set->Active(),Left);
+        QCOMPARE(Main->Panels()->Active(),Files);
+        QTest::keyClick(Book,Qt::Key_F11);
+        QTRY_VERIFY(Other->Solo()->Fullscreen().Active());
+        QVERIFY(!Main->Solo()->Fullscreen().Active());
+    }
+    QCOMPARE(App.Merge(Added->Id(),Main),Main);
+    QTRY_VERIFY(!Other);
+    QVERIFY(Tabs && Page && App.DocumentsIfCreated() == Tabs);
+    QCOMPARE(Page->window(),Main);
+    QCOMPARE(Bridge.For(Page),Home);
+    QCOMPARE(BookTestSurface::Binding(Page->Document()),Token);
+    QVERIFY(!Main->Solo()->Fullscreen().Active());
+    QTRY_VERIFY(Home->Action("hc.viewer.fullscreen")->isEnabled());
+    QVERIFY(Bridge.ExecuteFrom(Book,"hc.panel.toggleSolo"));
+    QVERIFY(Main->Solo()->Active() && Main->Solo()->IsHidden(Left));
+    QVERIFY(Bridge.ExecuteFrom(Page,"hc.viewer.fullscreen"));
+    QVERIFY(Main->Solo()->Fullscreen().Active());
+    Other = App.Detach(Added->Id(),Main);
+    QVERIFY(Other && Other->Solo()->Active() && Other->Solo()->IsHidden(Left));
+    QVERIFY(!Main->isFullScreen() && !Other->Solo()->Fullscreen().Active());
+    QTRY_COMPARE(States(Home),Original);
+    QVERIFY(Main->close());
+    QTRY_COMPARE(App.All().size(),1);
+    QCOMPARE(App.Recent(),Other.data());
+    QVERIFY(Page && Tabs && App.DocumentsIfCreated() == Tabs);
+    QCOMPARE(Tabs->findChild<QtPluginViewerController*>(),Controller);
+    QCOMPARE(Right->Document(),Page.data());
+    QCOMPARE(BookTestSurface::Binding(Page->Document()),Token);
+    QVERIFY(Bridge.ExecuteFrom(Page,"hc.viewer.fullscreen"));
+    QTRY_VERIFY(Other->isFullScreen());
+    QVERIFY(Bridge.ExecuteFrom(Page,"hc.viewer.fullscreen"));
+    QVERIFY(Bridge.ExecuteFrom(Page,"hc.panel.toggleSolo"));
+    QTRY_VERIFY(!Other->Solo()->Active() && Left->isVisible());
 }
 
 int RunBookIntegration(int Argc, char** Argv)

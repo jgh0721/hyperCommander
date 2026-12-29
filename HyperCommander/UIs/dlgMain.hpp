@@ -2,6 +2,7 @@
 
 #include "UniqueLibs/commandMgr_Defs.hpp"
 #include "cmpPanel.hpp"
+#include "appWindows.hpp"
 #include "UniqueLibs/qtWorkspaceState.hpp"
 #include "UniqueLibs/workspace/sessionWriter.hpp"
 #include <QDeadlineTimer>
@@ -31,6 +32,8 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     Q_OBJECT
   public:
     QMainUI( QWidget* parent = nullptr, Qt::WindowFlags flags = Qt::WindowFlags() );
+    ~QMainUI() override;
+    CAppWindows&         Windows() const { return CAppWindows::Ensure(); }
     hc::workspace::State CaptureWorkspace() const;
     void                 RestoreWorkspace( const hc::workspace::State& State );
     // 최소화한 창에 묻는 창을 띄우면 함께 가려져 아무도 답할 수 없다.
@@ -124,6 +127,14 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void closeEvent( QCloseEvent* Event ) override;
 
   private:
+    friend class CAppWindows;
+    friend class CWorkspacePage;
+    QMainUI( QWidget* Parent, Qt::WindowFlags Flags, const CAppWindows::Request& Start, CWorkspacePage* Initial = nullptr );
+    hc::workspace::WindowState windowState_;
+    QList<hc::workspace::WindowState> restoreOthers_;
+    QRect fallbackGeometry_;
+    bool deferOpen_ = false;
+    void openInitialPage();
     void applyFonts(const TyColorScheme& ColorScheme);
     void             updateWindowFrame();
     void             applyChromeMetrics();
@@ -135,9 +146,11 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     void             restoreWorkspacePanels(const hc::workspace::State& State);
     // 저장한 탭 없이 시작할 때 쓴다. 이름과 배치는 두고 탭만 홈 폴더 하나로 바꾼다.
     static hc::workspace::Session homeSession(hc::workspace::Session Saved);
-    hc::workspace::Session captureSession() const;
     // 창에 딸린 것이 보고 다루는 워크스페이스를 바꾼다.
     void             usePage( CWorkspacePage* Page );
+    void             unbindPage( CWorkspacePage* Page );
+    void             resetInputFocus();
+    void             saveMoveFocus( CWorkspacePage* Page );
     void             bindPage( CWorkspacePage* Page );
     void             leavePage( CWorkspacePage* Page );
     void             arrivePage( CWorkspacePage* Page );
@@ -151,7 +164,7 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     bool             goesToTray() const;
     void             queueSave( hc::workspace::SessionWriter::Change Type = hc::workspace::SessionWriter::Change::Structure );
     Q_INVOKABLE void initialize();
-    void             initializePanels();
+    void             initializePanels( const CAppWindows::Request& Start, CWorkspacePage* Initial = nullptr );
     // 새 패널의 신호를 창에 잇는다. 패널이 생기는 길은 여럿이지만 잇는 곳은 여기 하나다.
     void             adoptPanel( CWorkspacePage* Page, CmpPanel* Panel );
     void             releasePanel( CWorkspacePage* Page, CmpPanel* Panel );
@@ -197,18 +210,20 @@ class QMainUI : public QMainWindow, public QAbstractNativeEventFilter
     fm::ui::CommandLine*  commandLine_    = nullptr;
     QString               terminalNote_;
     QPointer<QWidget>     lastInputFocus_;
+    quint64               focusGeneration_ = 0;
+    QPointer<CWorkspacePage> focusAfterMove_;
     bool                  inputFocusRestorePending_ = false;
     QPointer<CmpPanel>    activationFocusPanel_;
     QPointer<QWidget>     fileInputWindow_;
     QPointer<CmpPanel>    fileInputPanel_;
     Ui::dlgMain           ui;
     hc::workspace::LoadedSession  session_;
-    hc::workspace::SessionWriter* writer_ = nullptr;
+    QPointer<hc::workspace::SessionWriter> writer_;
     QString                       saveError_;
     bool                  exiting_ = false;
     // quitConfirmed_: 끝내도 된다고 답했다. sessionEnding_: Windows 가 끝난다.
-    // saveSkipped_: 저장하지 못해도 끝내겠다고 답했다. sessionRetry_: Windows 가 끝날 때 다 쓰지 못해 한 번 더 쓴다.
-    bool                  quitConfirmed_ = false, sessionEnding_ = false, saveSkipped_ = false, sessionRetry_ = false;
+    // saveSkipped_: 저장하지 못해도 끝내겠다고 답했다.
+    bool                  quitConfirmed_ = false, sessionEnding_ = false, saveSkipped_ = false;
     // 끝내도 된다고 답한 닫기. 이벤트 루프가 다시 돌면 비운다.
     const QEvent*         answered_ = nullptr;
     bool                  workspaceLoaded_ = false;

@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "nativePathCompletion.hpp"
+#include <QPointer>
 #include "UniqueLibs/productDefaults.hpp"
 
 /// UIs
@@ -105,7 +106,14 @@ public:
         connect(&Themes, &fm::style::ThemeManager::changed, this, [this] { applyAppearance(); });
         connect(&Themes, &fm::style::ThemeManager::fontsChanged, this, [this] { applyFont(); });
         applyFont();
-        Editor->installEventFilter(this); Editor->window()->installEventFilter(this);
+        Editor->installEventFilter(this); Rehost();
+    }
+    void Rehost()
+    {
+        if (host_ == editor_->window()) return;
+        if (host_) { host_->removeEventFilter(this); dismiss(); }
+        host_ = editor_->window();
+        host_->installEventFilter(this);
     }
     ~NativePathCompletion() override { stop_.request_stop(); delete popup_; }
 
@@ -277,6 +285,7 @@ private:
     }
     QIcon folderIcon_, fileIcon_;
     QColor folderColor_, fileColor_;
+    QPointer<QWidget> host_;
     QLineEdit* editor_;
     QString base_, requestedText_;
     bool includeFiles_, composing_ = false, applying_ = false, pending_ = false;
@@ -290,6 +299,13 @@ private:
     QFutureWatcher<QList<CompletionEntry>> watcher_;
     std::stop_source stop_;
 };
+}
+
+void RehostPathCompletions(QWidget* Tree)
+{
+    for (auto* Editor : Tree->findChildren<QLineEdit*>())
+        for (auto* Child : Editor->children())
+            if (auto* Completion = dynamic_cast<NativePathCompletion*>(Child)) Completion->Rehost();
 }
 
 void InstallNativePathCompletion(QLineEdit* Editor, const QString& BaseDirectory, bool IncludeFiles)

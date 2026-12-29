@@ -50,6 +50,11 @@ public:
     using PluginLaunch = std::function<bool(const DocumentHandlerTarget&, std::vector<hc::plugins::HostedViewerSession::DocumentInput>, Completion)>;
     DocumentOpenController(QWidget* Main, Catalog Candidates, PluginLaunch Launch);
     ~DocumentOpenController() override;
+    void SetMain(QWidget* Window);
+    bool Drain(QWidget* Window);
+    bool CanClose() const { return !leasedProcesses_ && pending_.isEmpty(); }
+    std::function<QWidget*(const QString&)> owner_;
+    std::function<void(QWidget*, std::function<void()>)> withOwner_;
     QString Capture(DocumentOpenRequest Request);
     bool Open(const QString& Token);
     void Cancel(const QString& Token);

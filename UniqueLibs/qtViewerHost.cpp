@@ -116,7 +116,10 @@ QtViewerHost::QtViewerHost(QWidget* Main, hc::plugins::PluginViewerService::Mate
     QtViewerSurface::ViewerChoices Choices, QtViewerSurface::ViewerSelection Selection) : QObject(Main), main_(Main),
     service_(std::make_unique<hc::viewer::ViewerService>(hc::viewer::MakeBuiltinViewerRegistry()))
 {
-    if (Factory) pluginViewer_ = std::make_unique<QtPluginViewerController>(Main, std::move(Factory));
+    if (Factory) {
+        pluginViewer_ = std::make_unique<QtPluginViewerController>(Main, std::move(Factory));
+        pluginViewer_->setParent(this);
+    }
     choices_ = std::move(Choices);
     selection_ = std::move(Selection);
     setObjectName("hc.viewer.host"); Main->installEventFilter(this);
@@ -164,11 +167,40 @@ void QtViewerHost::DocumentsDone(bool Kept)
     retryClose();
     if (Alive) agreed_ = documentsKept_ = false;
 }
+void QtViewerHost::SetMain(QWidget* Window)
+{
+    if (main_) main_->removeEventFilter(this);
+    main_ = Window;
+}
+bool QtViewerHost::Drain(QWidget* Window)
+{
+    SetMain(Window);
+    QCloseEvent Event;
+    return !eventFilter(Window, &Event);
+}
+
+void QtViewerHost::ReleaseWindow(QWidget* Window, QWidget* Next)
+{
+    if (main_ == Window) SetMain(Next);
+    if (pluginViewer_) pluginViewer_->ReleaseWindow(Window, Next);
+    if (!Next) return;
+    for (auto* Dialog : Window->findChildren<QDialog*>(QString(), Qt::FindDirectChildrenOnly)) {
+        if (Dialog != preparedWindow_ && Dialog->objectName() != "hc.viewer.full"
+            && Dialog->objectName() != "hc.document.workspace" && !dynamic_cast<ViewerDialog*>(Dialog)) continue;
+        const bool Visible = Dialog->isVisible();
+        const auto Geometry = Dialog->saveGeometry();
+        Dialog->setParent(Next, Dialog->windowFlags());
+        Dialog->restoreGeometry(Geometry);
+        if (Visible) Dialog->show();
+    }
+}
+
 QList<QtViewerHost::LostDocument> QtViewerHost::Losing() const
 {
     QList<LostDocument> Result;
+    const auto Windows = windows_ ? windows_() : QList<QWidget*>{main_.data()};
     for (const auto& Surface : surfaces_) {
-        if (!Surface || Surface->window() != main_ || (Surface->Unsaved() && keeper_.place_ && keeper_.place_(Surface))) continue;
+        if (!Surface || !Windows.contains(Surface->window()) || (Surface->Unsaved() && keeper_.place_ && keeper_.place_(Surface))) continue;
         if (const auto Name = Surface->DirtyName(); !Name.isEmpty()) Result.append({Surface.data(), Name, true, Surface->Content().value_or(hc::ui::UnsavedItem{})});
     }
     if (keeper_.losing_) Result += keeper_.losing_();
@@ -282,7 +314,7 @@ QtViewerSurface* QtViewerHost::CreateSurface(QWidget* Parent)
 }
 QDialog* QtViewerHost::OpenFull(std::shared_ptr<hc::storage::IContentSource> Source)
 {
-    auto* Window = new QDialog(main_); Window->setObjectName("hc.viewer.full"); Window->setAttribute(Qt::WA_DeleteOnClose);
+    auto* Window = new QDialog(Owner()); Window->setObjectName("hc.viewer.full"); Window->setAttribute(Qt::WA_DeleteOnClose);
     Window->setWindowTitle(tr("내장 뷰어")); Window->resize(960, 680);
     auto* Layout = new QVBoxLayout(Window); Layout->setContentsMargins(0, 0, 0, 0);
     auto* Surface = CreateSurface(Window); Layout->addWidget(Surface);
@@ -404,7 +436,8 @@ QDialog* QtViewerHost::OpenPlugin(hc::plugins::PluginViewerOptions Options,
     // A warm viewer that is still starting is ready sooner than a cold start:
     // adopt it now and open the documents on its first Ready.
     const bool Pending = !Prepared && (Warm == hc::viewer::ViewerStatus::Loading || Warm == hc::viewer::ViewerStatus::Ready);
-    auto* Window = Prepared || Pending ? static_cast<ViewerDialog*>(preparedWindow_.data()) : new ViewerDialog(main_);
+    auto* Window = Prepared || Pending ? static_cast<ViewerDialog*>(preparedWindow_.data()) : new ViewerDialog(Owner());
+    if ((Prepared || Pending) && Window->parentWidget() != Owner()) Window->setParent(Owner(), Window->windowFlags());
     // Capture the caller before opening/presenting can change activation.
     Window->RememberPreviousWindow();
     auto* Surface = Prepared || Pending ? preparedSurface_.data() : nullptr;
@@ -629,7 +662,8 @@ bool QtViewerHost::eventFilter(QObject* Object, QEvent* Event)
         // QtViewerSurface. They own editable documents too: ask their document
         // channel before graceful runtime stop, including while a save prompt
         // is already open. A rejected close leaves every runtime and lease alive.
-        for (auto* Window : main_->findChildren<QDialog*>("hc.document.workspace")) {
+        const auto Windows = windows_ ? windows_() : QList<QWidget*>{main_.data()};
+        for (auto* Main : Windows) for (auto* Window : Main->findChildren<QDialog*>("hc.document.workspace")) {
             auto* Surface = Window->findChild<QtPluginViewerSurface*>();
             if (!Surface || !Surface->Details().documentChannel_) continue;
             if (Hiding && std::ranges::any_of(Surface->Details().documentState_["documents"].toArray(), [](const QJsonValue& Item) { return Item["dirty"].toBool() || Item["saving"].toBool(); })) { Left = true; continue; }

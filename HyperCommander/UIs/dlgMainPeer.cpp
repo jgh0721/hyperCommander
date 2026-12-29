@@ -7,6 +7,10 @@
 #include "bookService.hpp"
 #include "panelSet.hpp"
 #include "soloMode.hpp"
+#include "workspaceManager.hpp"
+#include "workspacePage.hpp"
+#include "UniqueLibs/workspace/ui/workspaceModel.hpp"
+#include <QToolButton>
 
 /// 고유 라이브러리
 #include "UniqueLibs/productDefaults.hpp"
@@ -55,6 +59,7 @@ void QMainUI::syncPeerCommandLine()
 
 void QMainUI::syncWindowTitle()
 {
+    if (!workspaces_ || !workspaces_->Current()) return;
     const auto* Panel = retrieveSrcPanel();
     // 탭을 교체하는 동안 잠깐 드러난 파일 보기는 건너뛰고 마지막 배치만 한 번 반영한다.
     if (commandLine_ && (hc::books::BookService::Existing() || commandLine_->property("hc.booksOnly").toBool()) &&
@@ -114,7 +119,17 @@ void QMainUI::syncWindowTitle()
         }
     }
     const auto Name = QCoreApplication::applicationName();
-    setWindowTitle(Place.isEmpty() ? Name : Place + " — " + Name);
+    const auto Workspace = workspaces_->Current()->Name();
+    const bool Detached = !Windows().IsFirst(this);
+    const bool Multiple = Detached || Windows().Recent(this);
+    auto Caption = Place;
+    if (Multiple) Caption = Place.isEmpty() || Place == Workspace ? Workspace : Workspace + " · " + Place;
+    setWindowTitle(Caption.isEmpty() ? Name : Caption + " — " + Name);
+    if (auto* Close = menuWidget() ? menuWidget()->findChild<QToolButton*>("fm.window.close") : nullptr) {
+        const auto Tip = Detached ? hc::ui::workspace::CloseWindowTip(Workspace) : Close->accessibleName();
+        if (Close->toolTip() != Tip) Close->setToolTip(Tip);
+        Close->setAccessibleDescription(Detached ? Tip : QString());
+    }
 }
 
 // 적은 명령은 지우지 않는다. 다시 연결되면 그대로 실행할 수 있다.

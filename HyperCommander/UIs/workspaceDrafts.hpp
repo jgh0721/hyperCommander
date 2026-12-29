@@ -54,6 +54,8 @@ class CWorkspaceDrafts : public QObject
 
     // 탭이나 화면이 바뀌었다. 여러 번 불러도 한 번만 훑는다.
     void                   Queue();
+    void                   Attach( QMainUI* Main );
+    void                   Forget( const QSet<QString>& Tabs );
     void                   SetDays( int Days );
     // 보관한 값의 수. 다른 계정의 값처럼 열 수 없는 것도 센다.
     int                    Count() const;
@@ -89,6 +91,7 @@ class CWorkspaceDrafts : public QObject
     void                   Reveal( const QtViewerSurface* Surface );
     // 창이 닫힌다. 이 뒤로 없어지는 편집 화면은 사용자가 버린 것이 아니다.
     void                   Finish();
+    void                   StopWatching() { closing_ = true; scan_.stop(); }
 
   signals:
     // 저장할 것이 바뀌었다.

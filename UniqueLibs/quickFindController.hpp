@@ -487,7 +487,8 @@ private:
     {
         if (!View) return;
         const auto Config = configuration();
-        View->setProperty("hc.quickFind.text", Query); View->setProperty("hc.quickFind.match", matchMode());
+        // 패널이 다른 창으로 옮겨 가면 검색 입력란보다 오래 살아 있다.
+        View->setProperty("hc.quickFind.text", Query); View->setProperty("hc.quickFind.match", find_ ? matchMode() : QString{});
         View->setProperty("hc.quickFind.highlight", Config.highlight_);
         View->update();
         for (auto* Child : View->findChildren<QWidget*>()) Child->update();

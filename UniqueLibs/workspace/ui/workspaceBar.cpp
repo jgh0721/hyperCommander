@@ -4,6 +4,7 @@
 /// 모듈
 
 /// UIs
+#include "workspaceDrag.hpp"
 #include "workspaceMarks.hpp"
 #include "workspaceWidgets.hpp"
 
@@ -54,6 +55,25 @@ constexpr int Tall = 32, NameRoom = 200, ListWidth = 304, RowTall = 32, ListGap 
 QFont NameFont(const QWidget* On, bool Heavy) { return fm::style::pixelFont(On->font(), 15, Heavy ? QFont::DemiBold : QFont::Normal); }
 int   Height(const QWidget* On) { return qMax(Tall, QFontMetrics(NameFont(On, true)).height() + 12); }
 QString MenuText(QString Text) { return Text.replace('&', QStringLiteral("&&")); }
+
+int Others(const QList<Entry>& Entries)
+{
+    return int(std::count_if(Entries.cbegin(), Entries.cend(), [](const Entry& Item) { return Item.otherWindow_; }));
+}
+
+qreal WindowWidth(int Count, const QWidget* On)
+{
+    return Count ? 24 + QFontMetricsF(NameFont(On, false)).horizontalAdvance(QString::number(Count)) : 0;
+}
+
+void DrawWindows(QPainter* Painter, const QWidget* On, qreal X, int Count)
+{
+    if (!Count) return;
+    PaintMark(Painter, Mark::Window, QRectF(X, On->height() / 2.0 - 6, 12, 12), InkColor(Ink::Link, On), On);
+    Painter->setFont(NameFont(On, false));
+    Painter->setPen(InkColor(Ink::Text, On));
+    Painter->drawText(QRectF(X + 16, 0, WindowWidth(Count, On) - 23, On->height()), Qt::AlignVCenter | Qt::AlignLeft, QString::number(Count));
+}
 }
 
 // ---------------------------------------------------------------- 단추 하나
@@ -68,14 +88,16 @@ public:
         setFocusPolicy(Qt::TabFocus);       // 눌러도 파일 목록의 포커스를 빼앗지 않는다
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     }
-    void Show(const Entry& Value, const QString& Waiting, int Count, bool Compact)
+    void Show(const Entry& Value, const QString& Waiting, int Count, bool Compact, int Others)
     {
         entry_ = Value;
         waiting_ = Waiting;
         count_ = Count;
+        others_ = Others;
         compact_ = Compact;
         auto Text = CWorkspaceButton::tr("워크스페이스: %1").arg(Value.name_);
         if (Value.number_) Text += QStringLiteral(", ") + CWorkspaceButton::tr("번호 %1").arg(Value.number_);
+        if (Others) Text += QStringLiteral(", ") + CWorkspaceButton::tr("다른 창 %1개").arg(Others);
         if (Compact) Text += QStringLiteral(", ") + CWorkspaceButton::tr("모두 %1개").arg(Count);
         if (!Waiting.isEmpty()) Text += QStringLiteral(", ") + Waiting;
         setAccessibleName(Text);
@@ -89,12 +111,12 @@ public:
     int WidthOf(bool Compact) const
     {
         // 테두리와 여백 17, 그림 16, 간격 8, 개수. 답을 기다리는 곳이 있으면 간격 8, 표시 12.
-        if (Compact) return qRound(34 + 16 + 8 + countWidth() + (waiting_.isEmpty() ? 0 : 20));
+        if (Compact) return qRound(34 + 16 + 8 + countWidth() + otherWidth() + (waiting_.isEmpty() ? 0 : 20));
         // 테두리와 여백 17, 그림 16, 간격 8, 이름, 간격 8, 번호, 간격 8, 꺾쇠 16.
         qreal Width = 34 + 16 + 8 + nameWidth() + 8 + 16;
         if (entry_.number_) Width += numberWidth() + 8;
         if (!waiting_.isEmpty()) Width += waitingWidth() + 8;
-        return qRound(Width);
+        return qRound(Width + otherWidth());
     }
     // 더 좁아지면 이름이 한두 글자만 남는다. 그때는 줄을 가진 쪽이 그림과 개수로 바꾼다.
     QSize minimumSizeHint() const override { return sizeHint(); }
@@ -117,7 +139,8 @@ protected:
         Painter.setPen(InkColor(Ink::Text, this));
         if (compact_) {
             Painter.drawText(QRectF(At, 0, countWidth() + 1, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, QString::number(count_));
-            if (!waiting_.isEmpty()) PaintMark(&Painter, Mark::Warn, QRectF(At + countWidth() + 8, Middle - 6, 12, 12), InkColor(Ink::Warn, this), this);
+            DrawWindows(&Painter, this, At + countWidth() + 8, others_);
+            if (!waiting_.isEmpty()) PaintMark(&Painter, Mark::Warn, QRectF(At + countWidth() + 8 + otherWidth(), Middle - 6, 12, 12), InkColor(Ink::Warn, this), this);
             return;
         }
         Painter.drawText(QRectF(At, 0, Room + 1, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, Metrics.elidedText(entry_.name_, Qt::ElideRight, Room));
@@ -128,6 +151,8 @@ protected:
             Painter.drawText(QRectF(At, 0, numberWidth() + 1, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, QString::number(entry_.number_));
             At += numberWidth() + 8;
         }
+        DrawWindows(&Painter, this, At, others_);
+        At += otherWidth();
         if (!waiting_.isEmpty()) {
             PaintMark(&Painter, Mark::Warn, QRectF(At, Middle - 6, 12, 12), InkColor(Ink::Warn, this), this);
             Painter.setFont(NameFont(this, false));
@@ -138,11 +163,12 @@ protected:
     }
     void keyPressEvent(QKeyEvent* Event) override
     {
-        if (Event->key() == Qt::Key_Return || Event->key() == Qt::Key_Enter || Event->key() == Qt::Key_Down) { emit pressed(); return; }
+        if (Event->key() == Qt::Key_Return || Event->key() == Qt::Key_Enter || Event->key() == Qt::Key_Down) { click(); return; }
         QPushButton::keyPressEvent(Event);
     }
 
 private:
+    qreal otherWidth() const { return WindowWidth(others_, this); }
     qreal nameWidth() const { return qMin<qreal>(NameRoom, QFontMetricsF(NameFont(this, true)).horizontalAdvance(entry_.name_)); }
     qreal numberWidth() const { return QFontMetricsF(fm::style::pixelFont(font(), 12)).horizontalAdvance(QString::number(entry_.number_)); }
     qreal countWidth() const { return QFontMetricsF(NameFont(this, true)).horizontalAdvance(QString::number(count_)); }
@@ -150,7 +176,7 @@ private:
 
     Entry   entry_;
     QString waiting_;
-    int     count_ = 0;
+    int     count_ = 0, others_ = 0;
     bool    open_ = false, compact_ = false;
 };
 
@@ -166,15 +192,18 @@ public:
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         setAttribute(Qt::WA_Hover);
     }
-    void Show(const Entry& Value)
+    void Show(const Entry& Value, int Count)
     {
         entry_ = Value;
+        others_ = Value.current_ ? Count : 0;
         setObjectName(QStringLiteral("hc.workspace.segment.") + Value.id_);
         setChecked(Value.current_);
         // Tab 은 지금 것에서 한 번만 멈추고 ←→로 옮긴다.
         setFocusPolicy(Value.current_ ? Qt::TabFocus : Qt::NoFocus);
         auto Text = CWorkspaceButton::tr("워크스페이스: %1").arg(Value.name_);
         if (Value.number_) Text += QStringLiteral(", ") + CWorkspaceButton::tr("번호 %1").arg(Value.number_);
+        if (Value.otherWindow_) Text += QStringLiteral(", ") + OtherText();
+        if (others_) Text += QStringLiteral(", ") + CWorkspaceButton::tr("다른 창 %1개").arg(others_);
         if (const auto Badge = BadgeText(Value); !Badge.isEmpty()) Text += QStringLiteral(", ") + Badge;
         setAccessibleName(Text);
         setToolTip(Text);
@@ -184,14 +213,14 @@ public:
     const Entry& Value() const { return entry_; }
     void SetHovered(bool On) { if (std::exchange(hovered_, On) != On) update(); }
     // 만들기 전에 재는 너비. 첫 칸의 1 px 는 어느 칸이 될지 몰라 늘 더한다.
-    static int WidthFor(const Entry& Value, const QWidget* On)
+    static int WidthFor(const Entry& Value, const QWidget* On, int Count)
     {
-        return qRound(32 + 16 + 8 + NameWidth(Value, On, Value.current_) + 1 + (!Value.current_ && Value.badge_ == Badge::Answer ? 20 : 0)) + 1;
+        return qRound(32 + 16 + 8 + NameWidth(Value, On, Value.current_) + WindowWidth(Value.current_ ? Count : 0, On) + 1 + (!Value.current_ && Value.badge_ == Badge::Answer ? 20 : 0)) + 1;
     }
     QSize sizeHint() const override
     {
         // 앞칸과 맞닿는 테두리는 뒤 칸이 갖지 않는다: 첫 칸만 왼쪽 1 px 를 더한다.
-        return {qRound(32 + 16 + 8 + nameWidth() + 1 + (alert() ? 20 : 0)) + (first() ? 1 : 0), Height(this)};
+        return {qRound(32 + 16 + 8 + nameWidth() + WindowWidth(others_, this) + 1 + (alert() ? 20 : 0)) + (first() ? 1 : 0), Height(this)};
     }
 
 protected:
@@ -228,6 +257,7 @@ protected:
         Painter.setPen(Color);
         Painter.drawText(QRectF(At, 0, nameWidth() + 1, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
             QFontMetricsF(Font).elidedText(entry_.name_, Qt::ElideRight, nameWidth() + .5));
+        DrawWindows(&Painter, this, At + nameWidth() + 8, others_);
         if (alert()) PaintMark(&Painter, Mark::Warn, QRectF(At + nameWidth() + 8, height() / 2.0 - 6, 12, 12), InkColor(Ink::Warn, this), this);
         if (hasFocus() && window()->testAttribute(Qt::WA_KeyboardFocusChange)) {
             Painter.setPen(QPen(Colors[Token::Focus], 2));
@@ -254,6 +284,7 @@ private:
     qreal nameWidth() const { return NameWidth(entry_, this, isChecked()); }
 
     Entry entry_;
+    int   others_ = 0;
     bool  hovered_ = false;
 };
 
@@ -301,8 +332,8 @@ protected:
     {
         const auto Id = RowAt(Event->position().toPoint());
         const bool Copy = Event->modifiers().testFlag(Qt::ControlModifier);
-        owner_->hover(Id);
-        allowed_ = !Id.isEmpty() && owner_->mayDrop(Id, Event->mimeData(), Copy);
+        allowed_ = owner_->accepts(Id, Event);
+        owner_->hover(allowed_ ? Id : QString());
         update();
         if (!allowed_) { Event->ignore(); return; }
         Event->setDropAction(Copy ? Qt::CopyAction : Qt::MoveAction);
@@ -319,11 +350,11 @@ protected:
         const auto Id = RowAt(Event->position().toPoint());
         const bool Copy = Event->modifiers().testFlag(Qt::ControlModifier);
         const QPointer Owner(owner_);
-        if (Id.isEmpty() || !Owner->mayDrop(Id, Event->mimeData(), Copy)) { Event->ignore(); Owner->closeList(); return; }
+        if (!Owner->accepts(Id, Event)) { Event->ignore(); Owner->closeList(); return; }
         Event->setDropAction(Copy ? Qt::CopyAction : Qt::MoveAction);
         Event->accept();
         Owner->closeList();
-        emit Owner->tabDropped(Id, Event->mimeData(), Copy);
+        emit Owner->tabDropped(Id, Event->source(), Copy);
     }
     void paintEvent(QPaintEvent* Event) override
     {
@@ -367,15 +398,15 @@ CWorkspaceButton::CWorkspaceButton(const QString& TabMime, QWidget* Parent) : QW
     Line->setContentsMargins(0, 0, 0, 0);
     Line->setSpacing(0);
     single_ = new SingleButton(this);
+    watchDrag(single_);
     row_ = new QWidget(this);
     auto* Row = new QHBoxLayout(row_);
     Row->setContentsMargins(0, 0, 0, 0);
     Row->setSpacing(0);
     Line->addWidget(single_);
     Line->addWidget(row_);
-    // 메뉴처럼 누르는 순간 연다. 열린 메뉴를 닫으려고 누른 것이면 다시 열지 않는다.
-    connect(single_, &QPushButton::pressed, this, [this] {
-        single_->setDown(false);
+    // 끌기와 구분하려고 뗄 때 연다. 메뉴를 닫으려고 누른 것이면 다시 열지 않는다.
+    connect(single_, &QPushButton::clicked, this, [this] {
         if (!closed_.isValid() || closed_.elapsed() > 100) OpenMenu();
     });
     for (auto* Timer : {&openTimer_, &switchTimer_, &hideTimer_}) Timer->setSingleShot(true);
@@ -385,10 +416,11 @@ CWorkspaceButton::CWorkspaceButton(const QString& TabMime, QWidget* Parent) : QW
     connect(&openTimer_, &QTimer::timeout, this, &CWorkspaceButton::openList);
     connect(&hideTimer_, &QTimer::timeout, this, &CWorkspaceButton::closeList);
     connect(&switchTimer_, &QTimer::timeout, this, [this] {
-        const auto Id = std::exchange(hovered_, {});
+        const auto Id = hovered_;
+        if (!mayDrop(Id)) { hover({}); return; }
         closeList();
         for (auto* Item : segments_) Item->SetHovered(false);
-        if (const auto* Now = current(); !Id.isEmpty() && (!Now || Now->id_ != Id)) emit switchRequested(Id);
+        if (const auto* Now = current(); !Now || Now->id_ != Id) emit hoverRequested(Id);
     });
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, [this] { single_->update(); row_->update(); });
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::fontsChanged, this, &CWorkspaceButton::refresh);
@@ -414,8 +446,8 @@ const Entry* CWorkspaceButton::waiting() const
 void CWorkspaceButton::SetEntries(const QList<Entry>& Entries)
 {
     entries_ = Entries;
-    // 메뉴 줄은 그림을 쓰지 않는다. 큰 그림을 붙들고 있지 않는다.
-    for (auto& Value : entries_) Value.picture_ = {};
+    // 단추를 끌 때 쓸 지금 창의 그림만 남긴다.
+    for (auto& Value : entries_) if (!Value.current_) Value.picture_ = {};
     refresh();
 }
 
@@ -439,36 +471,63 @@ int CWorkspaceButton::WidthOf(Form Value) const
 {
     if (Value != Form::Whole || !spreads()) return single_->WidthOf(Value == Form::Compact);
     int Width = 0;
-    for (const auto& Item : entries_) Width += SegmentButton::WidthFor(Item, row_);
+    const int Count = Others(entries_);
+    for (const auto& Item : entries_) Width += SegmentButton::WidthFor(Item, row_, Count);
     return Width;
 }
 
 void CWorkspaceButton::refresh()
 {
-    const bool Many = entries_.size() > 1;
+    const bool Many = entries_.size() > 1 || (!entries_.isEmpty() && !recent_.isEmpty());
     wide_ = spreads() && form_ == Form::Whole;
+    const int Count = Others(entries_);
     if (Many) {
         const auto* Now = current();
         const auto* Alert = waiting();
-        single_->Show(Now ? *Now : entries_.first(), Alert ? tr("%1에서 응답 필요").arg(Alert->name_) : QString(), int(entries_.size()), form_ == Form::Compact);
+        single_->Show(Now ? *Now : entries_.first(), Alert ? tr("%1에서 응답 필요").arg(Alert->name_) : QString(), int(entries_.size()), form_ == Form::Compact, Count);
     }
     const int Wanted = wide_ ? int(entries_.size()) : 0;
     while (segments_.size() > Wanted) delete segments_.takeLast();
     while (segments_.size() < Wanted) {
         auto* Item = new SegmentButton(row_);
+        watchDrag(Item);
         connect(Item, &QPushButton::clicked, this, [this, Item] { if (!Item->Value().current_) emit switchRequested(Item->Value().id_); });
         Item->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(Item, &QWidget::customContextMenuRequested, this, &CWorkspaceButton::OpenMenu);
         row_->layout()->addWidget(Item);
         segments_.append(Item);
     }
-    for (int At = 0; At < Wanted; ++At) segments_[At]->Show(entries_[At]);
+    for (int At = 0; At < Wanted; ++At) segments_[At]->Show(entries_[At], Count);
     row_->setVisible(wide_);
     single_->setVisible(!wide_);
     if (!Many) hide();
     else if (parentWidget()) show();
     if (Many) { row_->layout()->activate(); layout()->activate(); }
     updateGeometry();
+}
+
+void CWorkspaceButton::setDropActive(bool On)
+{
+    single_->SetOpen(On || (menu_ && menu_->isVisible()));
+}
+
+void CWorkspaceButton::watchDrag(QPushButton* Source)
+{
+    auto* Drag = new WorkspaceDrag(Source, this, [this, Source] {
+        const auto* Value = current();
+        if (Source != single_) return static_cast<SegmentButton*>(Source)->Value();
+        return Value ? *Value : Entry{};
+    });
+    connect(Drag, &WorkspaceDrag::pictureRequested, this, &CWorkspaceButton::pictureRequested);
+    connect(Drag, &WorkspaceDrag::inside, this, [this](const QString& Id, const QPoint& At) {
+        if (!wide_) return;
+        const auto To = segmentAt(mapFromGlobal(At));
+        if (To.isEmpty() || To == Id) return;
+        for (int Index = 0; Index < entries_.size(); ++Index)
+            if (entries_[Index].id_ == To) { emit reorderRequested(Id, Index); break; }
+    });
+    connect(Drag, &WorkspaceDrag::detach, this, &CWorkspaceButton::detachAtRequested);
+    connect(Drag, &WorkspaceDrag::merge, this, &CWorkspaceButton::mergeAtRequested);
 }
 
 void CWorkspaceButton::watchWindow()
@@ -498,9 +557,10 @@ void CWorkspaceButton::OpenMenu()
     auto* Menu = new fm::ui::Menu(this);
     menu_ = Menu;
     Menu->setObjectName("hc.workspace.menu");
+    Menu->setItemHeight(32);
     Menu->setAttribute(Qt::WA_DeleteOnClose);
     const auto Shadow = Menu->shadowMargins();
-    Menu->setMinimumWidth(328 + Shadow.left() + Shadow.right());
+    Menu->setMinimumWidth(376 + Shadow.left() + Shadow.right());
     const QFontMetrics Metrics(NameFont(this, false));
     const auto* Now = current();
     for (const auto& Value : entries_) {
@@ -508,13 +568,31 @@ void CWorkspaceButton::OpenMenu()
         if (Value.number_) Text += QStringLiteral("\tCtrl+Shift+%1").arg(Value.number_);
         auto* Item = Menu->addAction(WorkspaceIcon(Value.icon_, Menu), Text);
         Item->setData(Value.id_);
-        if (Value.current_) MarkNow(Item, Menu);
+        if (Value.current_ || Value.otherWindow_) MarkNow(Item, Menu, Value.otherWindow_);
         else if (Value.badge_ == Badge::Answer) Item->setProperty("fm.afterLabelIcon", QVariant::fromValue(MarkIcon(Mark::Warn, Menu, Ink::Warn)));
         connect(Item, &QAction::triggered, this, [this, Id = Value.id_] {
             const auto* Now = current();
             if (!Now || Now->id_ != Id) emit switchRequested(Id);
         });
     }
+    Menu->addSeparator();
+    const bool Detached = Now && Now->detached_;
+    const bool HasOthers = Others(entries_) > 0;
+    auto Toggle = Detached ? tr("다시 합치기(&D)") : tr("새 창으로 분리(&D)");
+    if (!detachKey_.isEmpty()) Toggle += '\t' + detachKey_.toString(QKeySequence::NativeText);
+    auto* Detach = Menu->addAction(MarkIcon(Detached ? Mark::Merge : Mark::Detach, Menu), Toggle);
+    Detach->setEnabled(Detached ? HasOthers : Now && Now->canDetach_ && entries_.size() > 1);
+    connect(Detach, &QAction::triggered, this, &CWorkspaceButton::detachRequested);
+    auto GatherText = tr("모든 창 합치기(&M)");
+    if (!gatherKey_.isEmpty()) GatherText += '\t' + gatherKey_.toString(QKeySequence::NativeText);
+    auto* Gather = Menu->addAction(MarkIcon(Mark::Gather, Menu), GatherText);
+    Gather->setEnabled(HasOthers && std::any_of(entries_.cbegin(), entries_.cend(), [](const Entry& Item) { return Item.detached_; }));
+    connect(Gather, &QAction::triggered, this, &CWorkspaceButton::mergeAllRequested);
+    auto ReopenText = tr("최근에 닫은 워크스페이스(&Z)");
+    if (!reopenKey_.isEmpty()) ReopenText += '\t' + reopenKey_.toString(QKeySequence::NativeText);
+    auto* Recent = Menu->addMenu(MarkIcon(Mark::Back, Menu), ReopenText);
+    Recent->menuAction()->setEnabled(!recent_.isEmpty());
+    fillClosed(Recent);
     Menu->addSeparator();
     auto* Back = Menu->addAction(MarkIcon(Mark::Back, Menu), tr("바로 전 워크스페이스(&B)"));
     const bool Known = std::any_of(entries_.cbegin(), entries_.cend(), [this](const Entry& Value) { return !Value.current_ && Value.id_ == previous_; });
@@ -532,10 +610,56 @@ void CWorkspaceButton::OpenMenu()
     Menu->popup(mapToGlobal(QPoint(0, height() + 4)));
 }
 
-bool CWorkspaceButton::mayDrop(const QString& Id, const QMimeData* Data, bool Copy)
+void CWorkspaceButton::SetClosed(const QList<ClosedEntry>& Items)
 {
-    bool Allowed = true;
-    emit dropAsked(Id, Data, Copy, &Allowed);
+    recent_ = Items;
+    refresh();
+}
+
+void CWorkspaceButton::OpenClosedMenu()
+{
+    if (recent_.isEmpty() || menu_) return;
+    auto* Menu = new fm::ui::Menu(this);
+    menu_ = Menu;
+    Menu->setAttribute(Qt::WA_DeleteOnClose);
+    fillClosed(Menu);
+    Menu->popup(mapToGlobal(QPoint(0, height() + 4)));
+}
+
+void CWorkspaceButton::fillClosed(fm::ui::Menu* Menu)
+{
+    Menu->setObjectName("hc.workspace.recent");
+    Menu->setItemHeight(32);
+    const auto Shadow = Menu->shadowMargins();
+    Menu->setMinimumWidth(392 + Shadow.left() + Shadow.right());
+    const QFontMetrics Metrics(NameFont(this, false));
+    const auto Now = QDateTime::currentDateTime();
+    for (const auto& Item : recent_) {
+        const auto Date = Item.closed_.toLocalTime();
+        const auto When = Date.secsTo(Now) < 60 ? tr("방금") : Date.date() == Now.date() ? Date.toString("HH:mm")
+            : Date.date().daysTo(Now.date()) == 1 ? tr("어제") : Date.toString("MM-dd");
+        const auto Text = MenuText(Metrics.elidedText(Item.name_, Qt::ElideRight, 176)) + '\t'
+            + tr("%1 · 패널 %2 · 탭 %3").arg(When).arg(Item.panels_).arg(Item.tabs_);
+        auto* Open = Menu->addAction(WorkspaceIcon(Item.icon_, Menu), Text);
+        connect(Open, &QAction::triggered, this, [this, Id = Item.id_] { emit reopenRequested(Id); });
+    }
+    Menu->addSeparator();
+    connect(Menu->addAction(tr("목록 지우기(&L)")), &QAction::triggered, this, &CWorkspaceButton::clearClosedRequested);
+}
+
+bool CWorkspaceButton::accepts(const QString& Id, const QDropEvent* Event)
+{
+    source_ = Event->source();
+    tab_ = QString::fromUtf8(Event->mimeData()->data(tabMime_));
+    copy_ = Event->modifiers().testFlag(Qt::ControlModifier);
+    return mayDrop(Id);
+}
+
+bool CWorkspaceButton::mayDrop(const QString& Id)
+{
+    if (Id.isEmpty() || tab_.isEmpty()) return false;
+    bool Allowed = false;
+    emit dropAsked(Id, source_, tab_, copy_, &Allowed);
     return Allowed;
 }
 
@@ -558,6 +682,10 @@ QString CWorkspaceButton::segmentAt(const QPoint& At) const
 void CWorkspaceButton::openList()
 {
     if (wide_ || list_) return;
+    if (std::none_of(entries_.cbegin(), entries_.cend(), [this](const Entry& Item) { return mayDrop(Item.id_); })) {
+        single_->SetOpen(false);
+        return;
+    }
     list_ = new DropList(this);
     list_->OpenUnder(single_);
 }
@@ -577,6 +705,7 @@ void CWorkspaceButton::dragEnterEvent(QDragEnterEvent* Event)
     if (!Event->mimeData()->hasFormat(tabMime_)) return;
     hideTimer_.stop();
     if (!wide_) {
+        accepts({}, Event);
         single_->SetOpen(true);
         if (!list_) openTimer_.start();
     }
@@ -588,8 +717,11 @@ void CWorkspaceButton::dragMoveEvent(QDragMoveEvent* Event)
 {
     const auto Id = wide_ ? segmentAt(Event->position().toPoint()) : QString();
     const bool Copy = Event->modifiers().testFlag(Qt::ControlModifier);
-    hover(Id);
-    if (Id.isEmpty() || !mayDrop(Id, Event->mimeData(), Copy)) { Event->ignore(); return; }
+    const bool Changed = copy_ != Copy;
+    const bool Allowed = accepts(Id, Event);
+    if (!wide_ && !list_ && Changed) openTimer_.start();
+    hover(Allowed ? Id : QString());
+    if (!Allowed) { Event->ignore(); return; }
     Event->setDropAction(Copy ? Qt::CopyAction : Qt::MoveAction);
     Event->accept();
 }
@@ -608,10 +740,10 @@ void CWorkspaceButton::dropEvent(QDropEvent* Event)
     const bool Copy = Event->modifiers().testFlag(Qt::ControlModifier);
     hover({});
     closeList();
-    if (Id.isEmpty() || !mayDrop(Id, Event->mimeData(), Copy)) { Event->ignore(); return; }
+    if (!accepts(Id, Event)) { Event->ignore(); return; }
     Event->setDropAction(Copy ? Qt::CopyAction : Qt::MoveAction);
     Event->accept();
-    emit tabDropped(Id, Event->mimeData(), Copy);
+    emit tabDropped(Id, Event->source(), Copy);
 }
 
 // ---------------------------------------------------------------- 입력 상태

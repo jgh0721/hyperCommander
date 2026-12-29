@@ -15,7 +15,7 @@
 
 namespace hc::workspace {
 namespace {
-constexpr int Limit = 4 * 1024 * 1024, WorkspaceLimit = 32, TabLimit = 64;
+constexpr int Limit = 4 * 1024 * 1024, TabLimit = 64;
 constexpr auto TerminalKey = "hc.workspace.terminal";
 constexpr auto DetailKey = "hc.workspace.detail";
 constexpr auto ViewerKey = "hc.workspace.viewerSession";
@@ -114,7 +114,55 @@ bool readPanels(const QJsonArray& Array, QVector<Panel>& Panels, QSet<QString>& 
     return true;
 }
 
-std::optional<Workspace> readWorkspace(const QJsonObject& Object, QSet<QString>& Ids) {
+bool readGeometry(const QJsonValue& Value, QByteArray& Bytes) {
+    if (Value.isUndefined()) return true;
+    if (!text(Value, 262144)) return false;
+    auto Raw = QByteArray::fromBase64Encoding(Value.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+    if (!Raw) return false;
+    Bytes = std::move(Raw.decoded);
+    return true;
+}
+
+QJsonArray rectangle(const QRect& R) { return {R.x(), R.y(), R.width(), R.height()}; }
+QRect readRectangle(const QJsonValue& Value) {
+    const auto A = Value.toArray();
+    if (A.size() != 4) return {};
+    // 손상된 좌표 때문에 오른쪽 끝이나 중심 좌표 계산이 넘치지 않게 한다.
+    for (const auto& N : A) {
+        const auto Coordinate = N.toInt(1000001);
+        if (Coordinate < -1000000 || Coordinate > 1000000) return {};
+    }
+    if (A[2].toInt() <= 0 || A[3].toInt() <= 0) return {};
+    return {A[0].toInt(), A[1].toInt(), A[2].toInt(), A[3].toInt()};
+}
+
+QJsonObject encodePlace(const QByteArray& Geometry, const WindowPosition& Position) {
+    QJsonObject Object{{"geometry", QString::fromLatin1(Geometry.toBase64())}};
+    if (Position.frame_.isValid()) {
+        Object["frame"] = rectangle(Position.frame_);
+        Object["screen"] = Position.work_.screen_;
+        Object["area"] = rectangle(Position.work_.area_);
+    }
+    return Object;
+}
+
+bool readPlace(const QJsonObject& Object, QByteArray& Geometry, WindowPosition& Position) {
+    if (!readGeometry(Object["geometry"], Geometry)) return false;
+    if (!Object.contains("frame")) return Object.contains("geometry");
+    Position = {readRectangle(Object["frame"]), {Object["screen"].toString(), readRectangle(Object["area"])}};
+    return text(Object["screen"], 512) && Position.frame_.isValid() && Position.work_.area_.isValid();
+}
+
+QJsonObject encodeWorkspace(const Workspace& W) {
+    QJsonObject Object{{"id", W.id_}, {"name", W.name_}, {"icon", W.icon_}, {"layout", W.layout_.Encode()},
+                       {"panels", encodePanels(W.panels_)}, {"activePanel", W.activePanel_}, {"target", W.target_},
+                       {"solo", W.solo_}, {"startup", W.startup_ == Startup::Fixed ? "fixed" : "last"}};
+    if (!W.fixed_.isEmpty()) Object["fixed"] = encodePanels(W.fixed_);
+    if (!W.window_.isEmpty() || W.position_.frame_.isValid()) Object["window"] = encodePlace(W.window_, W.position_);
+    return Object;
+}
+
+std::optional<Workspace> readWorkspace(const QJsonObject& Object, QSet<QString>& Ids, QStringList& Dropped) {
     Workspace W;
     W.id_ = Object["id"].toString();
     W.name_ = Object["name"].toString();
@@ -137,7 +185,92 @@ std::optional<Workspace> readWorkspace(const QJsonObject& Object, QSet<QString>&
         QSet<QString> Fixed;
         if (!readPanels(Object["fixed"].toArray(), W.fixed_, Fixed)) return {};
     }
+    if (Object.contains("window") && !readPlace(Object["window"].toObject(), W.window_, W.position_)) {
+        W.window_.clear();
+        W.position_ = {};
+        Dropped.append("workspaces[].window");
+    }
     return W;
+}
+
+const WindowState* primary(const Session& S) {
+    if (S.windows_.isEmpty()) return nullptr;
+    if (S.windows_.size() == 1 && S.implicitWindow_ && S.windows_.first() == *S.implicitWindow_) return nullptr;
+    for (const auto& Window : S.windows_) if (Window.first_) return &Window;
+    return &S.windows_.first();
+}
+
+void readWindows(const QJsonValue& Value, LoadedSession& Loaded, const QSet<QString>& Workspaces) {
+    auto& S = Loaded.state_;
+    QSet<QString> Ids, Visible;
+    bool First = false, Dropped = !Value.isUndefined() && Value.toArray().isEmpty();
+    for (const auto& Item : Value.toArray()) {
+        const auto Object = Item.toObject();
+        WindowState W;
+        W.id_ = Object["id"].toString();
+        W.current_ = Object["current"].toString();
+        if (!identity(W.id_) || Ids.contains(W.id_) || !Workspaces.contains(W.current_) || Visible.contains(W.current_) ||
+            !Object["first"].isBool() || !readPlace(Object, W.geometry_, W.position_)) {
+            Dropped = true;
+            continue;
+        }
+        Ids.insert(W.id_);
+        Visible.insert(W.current_);
+        W.first_ = Object["first"].toBool();
+        W.minimized_ = Object["minimized"].toBool();
+        if (W.first_ && First) {
+            W.first_ = false;
+            Dropped = true;
+        }
+        First |= W.first_;
+        W.previous_ = Object["previous"].toString();
+        if (!Workspaces.contains(W.previous_)) {
+            if (Object.contains("previous") && Object["previous"] != "") Dropped = true;
+            W.previous_.clear();
+        }
+        if (identity(Object["source"]) && Object["source"] != W.id_) W.source_ = Object["source"].toString();
+        else if (Object.contains("source") && Object["source"] != "") Dropped = true;
+        S.windows_.append(std::move(W));
+    }
+    if (Dropped) Loaded.dropped_.append("windows");
+    if (const auto* Main = primary(S)) {
+        S.current_ = Main->current_;
+        S.previous_ = Main->previous_;
+        S.geometry_ = Main->geometry_;
+    } else {
+        S.implicitWindow_ = WindowState{uuid(), S.current_, S.previous_, S.geometry_, true};
+        S.windows_.append(*S.implicitWindow_);
+    }
+}
+
+void readClosed(const QJsonValue& Value, LoadedSession& Loaded) {
+    if (Value.isUndefined()) return;
+    auto& Closed = Loaded.state_.closed_;
+    bool Dropped = !Value.isArray();
+    for (const auto& Item : Value.toArray()) {
+        if (Closed.size() == 20) {
+            Dropped = true;
+            break;
+        }
+        const auto Object = Item.toObject();
+        ClosedWorkspace Entry;
+        Entry.closedAt_ = QDateTime::fromString(Object["closedAt"].toString(), Qt::ISODateWithMs);
+        if (!Entry.closedAt_.isValid() || Entry.closedAt_.timeSpec() != Qt::UTC ||
+            !readPlace(Object, Entry.geometry_, Entry.position_)) {
+            Dropped = true;
+            continue;
+        }
+        // 닫은 사본의 id는 다시 열 때만 현재 목록과 대조한다.
+        QSet<QString> Ids;
+        auto W = readWorkspace(Object["workspace"].toObject(), Ids, Loaded.dropped_);
+        if (!W) {
+            Dropped = true;
+            continue;
+        }
+        Entry.workspace_ = std::move(*W);
+        Closed.append(std::move(Entry));
+    }
+    if (Dropped) Loaded.dropped_.append("closed");
 }
 
 PanelLayout oldLayout(const QByteArray& Bytes, const QStringList& Panels) {
@@ -237,17 +370,40 @@ Session DefaultSession() {
 
 QByteArray EncodeSession(const Session& Value, const QJsonArray& Skipped) {
     QJsonArray Array;
-    for (const auto& W : Value.workspaces_) {
-        QJsonObject Object{{"id", W.id_}, {"name", W.name_}, {"icon", W.icon_}, {"layout", W.layout_.Encode()},
-                           {"panels", encodePanels(W.panels_)}, {"activePanel", W.activePanel_}, {"target", W.target_},
-                           {"solo", W.solo_}, {"startup", W.startup_ == Startup::Fixed ? "fixed" : "last"}};
-        if (!W.fixed_.isEmpty()) Object["fixed"] = encodePanels(W.fixed_);
-        Array.append(Object);
-    }
+    for (const auto& W : Value.workspaces_) Array.append(encodeWorkspace(W));
     for (const auto& Bad : Skipped) Array.append(Bad);
-    QJsonObject Root{{"version", 3}, {"current", Value.current_}, {"previous", Value.previous_}, {"workspaces", Array},
-                     {"geometry", QString::fromLatin1(Value.geometry_.toBase64())}, {"defaults", Value.defaults_},
+    const auto* Main = primary(Value);
+    const auto& Geometry = Main ? Main->geometry_ : Value.geometry_;
+    QJsonObject Root{{"version", 3}, {"current", Main ? Main->current_ : Value.current_},
+                     {"previous", Main ? Main->previous_ : Value.previous_}, {"workspaces", Array},
+                     {"geometry", QString::fromLatin1(Geometry.toBase64())}, {"defaults", Value.defaults_},
                      {"commandHistory", QJsonArray::fromStringList(Value.commandHistory_)}};
+    // 처음 창 하나의 값은 이미 최상위에 있다. 예전 형식 3과 바이트까지 같게 둔다.
+    if (Main && (Value.windows_.size() > 1 || !Main->first_ || !Main->source_.isEmpty() ||
+                 Main->position_.frame_.isValid() || !Value.closed_.isEmpty())) {
+        QJsonArray Windows;
+        for (const auto& W : Value.windows_) {
+            auto Object = encodePlace(W.geometry_, W.position_);
+            Object["id"] = W.id_;
+            Object["current"] = W.current_;
+            Object["previous"] = W.previous_;
+            Object["first"] = W.first_;
+            if (W.minimized_) Object["minimized"] = true;
+            Object["source"] = W.source_;
+            Windows.append(Object);
+        }
+        Root["windows"] = Windows;
+    }
+    if (!Value.closed_.isEmpty()) {
+        QJsonArray Closed;
+        for (const auto& Entry : Value.closed_) {
+            auto Object = encodePlace(Entry.geometry_, Entry.position_);
+            Object["closedAt"] = Entry.closedAt_.toUTC().toString(Qt::ISODateWithMs);
+            Object["workspace"] = encodeWorkspace(Entry.workspace_);
+            Closed.append(Object);
+        }
+        Root["closed"] = Closed;
+    }
     return QJsonDocument(Root).toJson(QJsonDocument::Compact);
 }
 
@@ -369,7 +525,7 @@ LoadedSession DecodeSession(const QByteArray& Bytes) {
     for (const auto& Item : Array) {
         // 실패한 조각이 차지하던 id는 다음 워크스페이스에서 다시 쓸 수 있어야 한다.
         auto Next = Seen;
-        auto W = readWorkspace(Item.toObject(), Next);
+        auto W = readWorkspace(Item.toObject(), Next, Result.dropped_);
         if (!W) {
             Result.skipped_.append(Item);
             continue;
@@ -387,13 +543,7 @@ LoadedSession DecodeSession(const QByteArray& Bytes) {
     S.previous_ = Root["previous"].toString();
     if (!Workspaces.contains(S.previous_)) S.previous_.clear();
     // 공통 보기 값이 잘못돼도 읽어 둔 탭을 버리거나 이후 저장을 막지 않는다.
-    const auto Geometry = Root.value("geometry");
-    if (!Geometry.isUndefined() && !text(Geometry, 262144)) Result.dropped_.append("geometry");
-    else if (Geometry.isString()) {
-        auto Raw = QByteArray::fromBase64Encoding(Geometry.toString().toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
-        if (!Raw) Result.dropped_.append("geometry");
-        else S.geometry_ = std::move(Raw.decoded);
-    }
+    if (!readGeometry(Root.value("geometry"), S.geometry_)) Result.dropped_.append("geometry");
     const auto Defaults = Root.value("defaults");
     if (!Defaults.isUndefined() && !Defaults.isObject()) Result.dropped_.append("defaults");
     else S.defaults_ = Defaults.toObject();
@@ -406,6 +556,8 @@ LoadedSession DecodeSession(const QByteArray& Bytes) {
         else
             for (const auto& Entry : History) S.commandHistory_.append(Entry.toString());
     }
+    readWindows(Root.value("windows"), Result, Workspaces);
+    readClosed(Root.value("closed"), Result);
     return Result;
 }
 
@@ -436,9 +588,11 @@ bool SaveSession(hc::settings::JsonStore& Store, LoadedSession& Previous, const 
         return Fail("workspace-invalid-state");
     const auto Bytes = EncodeSession(Value, Skipped);
     auto Checked = DecodeSession(Bytes);
+    const auto* Main = primary(Value);
     if (!Checked.writable_ || Checked.damaged_ || !Checked.dropped_.isEmpty() || Checked.skipped_ != Skipped ||
-        Checked.state_.workspaces_.size() != Value.workspaces_.size() || Checked.state_.current_ != Value.current_ ||
-        Checked.state_.previous_ != Value.previous_) return Fail("workspace-invalid-state");
+        Checked.state_.workspaces_.size() != Value.workspaces_.size() ||
+        Checked.state_.current_ != (Main ? Main->current_ : Value.current_) ||
+        Checked.state_.previous_ != (Main ? Main->previous_ : Value.previous_)) return Fail("workspace-invalid-state");
     if (!backup(Store.FileName(), Previous)) return Fail("workspace-backup-failed");
     auto Next = Store.Object();
     Next["workspace"] = hc::settings::JsonObject(Bytes);

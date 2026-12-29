@@ -33,6 +33,8 @@ protected:
 private:
     explicit CPanelHead(fm::ui::PanelTabStrip* Strip, QWidget* Bar);
     void refresh();
+    void resizeEvent(QResizeEvent*) override;
+    void placeWidgets();
     void finish(bool Save);
     fm::ui::PanelTabStrip* strip_;
     QWidget* bar_;

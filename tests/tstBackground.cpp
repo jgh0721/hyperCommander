@@ -162,14 +162,23 @@ void BackgroundTests::lifecycle()
     QCOMPARE(History(Root.path()).size(),1);
     QMenu* Menu=nullptr;
     for (auto* W : QApplication::topLevelWidgets()) if (W->objectName()=="hc.rule.tray") Menu=qobject_cast<QMenu*>(W);
-    QVERIFY(Menu && Menu->actions().size()==3);
-    bool Open=false;
+    QVERIFY(Menu && Menu->actions().size()==4);
+    auto* Hide=Menu->actions()[1];
+    auto* Pause=Menu->actions()[2];
+    bool Open=false,Hidden=false;
+    C.hide_=[&]{ Hidden=true; };
+    emit Menu->aboutToShow();
+    QVERIFY(!Hide->isVisible()); // 창이 없으면 숨길 것도 없다.
     C.open_=[&]{ Open=true; C.Window(true); };
     Menu->actions().first()->trigger();
     QVERIFY(Open && !C.Headless());
-    Menu->actions()[1]->trigger();
-    QVERIFY(Menu->actions()[1]->isChecked());
-    Menu->actions()[1]->trigger();
+    emit Menu->aboutToShow();
+    QCOMPARE(Hide->isVisible(),C.CanHideToTray());
+    Hide->trigger();
+    QVERIFY(Hidden);
+    Pause->trigger();
+    QVERIFY(Pause->isChecked());
+    Pause->trigger();
     MSG Signal{};
     Signal.message=WM_POWERBROADCAST;
     Signal.wParam=PBT_APMRESUMEAUTOMATIC;

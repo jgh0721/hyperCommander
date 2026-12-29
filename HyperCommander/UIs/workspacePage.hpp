@@ -19,16 +19,19 @@ class CmpPanel;
 class CPanelSet;
 class CSoloMode;
 class QMainWindow;
+class CWorkspaceManager;
+class CTabManager;
 class QStackedWidget;
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <functional>
 #include <QObject>
 #include <QPixmap>
 #include <QPointer>
 
 
 // 워크스페이스 하나: 이름 · 그림과 패널 배치, 단독 모드. 처음 볼 때까지는 저장한 값만 가지고 있고, 그 뒤로는 화면이 그 값을 대신한다.
-// 화면은 창의 틀(QStackedWidget)에 쌓고 숨기기만 한다. 부모가 바뀌지 않으므로 셸과 문서의 창 핸들이 그대로다.
+// 창 안에서는 화면을 숨기고, 다른 창으로 갈 때도 같은 트리를 새 스택에 붙인다.
 class CWorkspacePage : public QObject
 {
     Q_OBJECT
@@ -37,6 +40,10 @@ class CWorkspacePage : public QObject
     CWorkspacePage( QMainWindow* Window, QStackedWidget* Stack, const hc::workspace::Workspace& Saved, QObject* Parent = nullptr );
     // 화면도 함께 없앤다.
     ~CWorkspacePage() override;
+    QMainWindow*             Attached() const;
+    bool                     IsMoving() const { return moving_; }
+    CWorkspaceManager*       Manager() const;
+    void                     Rehost( QMainWindow* Window, QStackedWidget* Stack );
 
     QString                  Id() const { return saved_.id_; }
     QString                  Name() const { return saved_.name_; }
@@ -79,18 +86,21 @@ class CWorkspacePage : public QObject
 
     // 떠날 때 키 입력을 받던 위젯.
     QPointer<QWidget>        focus_;
+    std::function<void( CTabManager* )> restoreTabs_;
+    QPointer<QWidget>         entered_;
     // 보이지 않게 된 때(QElapsedTimer 의 msecsSinceReference). 보이는 동안은 0.
     qint64                   hiddenAt_ = 0;
 
   private:
+    friend class CAppWindows;
     static constexpr int     PictureWidth = 960;
 
-    QMainWindow*             window_;
+    QPointer<QMainWindow>    window_;
     QPointer<QStackedWidget> stack_;
     hc::workspace::Workspace saved_;
     QPointer<CPanelTree>     tree_;
     CPanelSet*               set_ = nullptr;
     CSoloMode*               solo_ = nullptr;
-    bool                     settled_ = false, opened_ = false, resting_ = false;
+    bool                     settled_ = false, opened_ = false, resting_ = false, moving_ = false;
     QPixmap                  picture_;
 };

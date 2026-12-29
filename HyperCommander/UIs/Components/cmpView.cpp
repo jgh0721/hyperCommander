@@ -83,6 +83,7 @@ using namespace fm::filelist::detail;
 struct RemoteDrag
 {
     QByteArray token_;
+    std::function<void()> removeSelection_;
     QStringList paths_;
     std::vector<hc::operations::OperationSource> sources_;
 };
@@ -910,7 +911,7 @@ CGridView::CGridView( QWidget* Parent, Qt::WindowFlags f )
         if (!panelActive_ || !Index.isValid() || IsEditing() || !Focus
             || (Focus != grid_ && !grid_->isAncestorOf(Focus)) || view_->focusedRow().modelIndex(0) != Index) return;
         if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge())
-            Bridge->PromptFileOperation("hc.file.rename", "cell-click", Index);
+            Bridge->RunFrom(this, [&](CommandWindow*) { Bridge->PromptFileOperation("hc.file.rename", "cell-click", Index); });
     });
     renameTimer_.setInterval(30);
     connect(&renameTimer_, &QTimer::timeout, this, [this] {
@@ -1208,14 +1209,14 @@ void CGridView::ensureThumbnails()
     connect(view_, &Qtitan::GridViewBase::sortingChanged, thumbnailModel_, &ThumbnailModel::Schedule);
     connect(thumbnails_, &fm::filelist::ThumbnailView::activated, this, [this](const QModelIndex& Index) {
         QKeyEvent Event(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(&Event, thumbnailModel_->SourceIndex(Index.row()));
+        TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(this, &Event, thumbnailModel_->SourceIndex(Index.row()));
     });
     connect(thumbnails_, &fm::filelist::ThumbnailView::upRequested, this, [this] {
         if (flatPresentation_) { emit sigFlatExitRequested(); return; }
         QKeyEvent Event(QEvent::KeyPress, Qt::Key_Backspace, Qt::NoModifier);
         auto* Commands = TyStCommandMgr::GetInstance();
-        if (!Commands->ProcessKeyPressEvent(&Event, retrieveCursorIndex()) && Commands->Bridge())
-            Commands->Bridge()->ExecuteCommand("hc.navigate.parent", retrieveCursorIndex());
+        if (!Commands->ProcessKeyPressEvent(this, &Event, retrieveCursorIndex()) && Commands->Bridge())
+            Commands->Bridge()->ExecuteFrom(this, "hc.navigate.parent", retrieveCursorIndex());
     });
     connect(thumbnails_, &fm::filelist::ThumbnailView::sizeChanged, this, [this](int Size) {
         thumbnailSizeOverride_ = Size; emit sigViewSettingsChanged(); requestPresentation();
@@ -3202,7 +3203,7 @@ void CGridView::drainSelectionKeys()
         }
         const auto Key = pendingSelectionKeys_.takeFirst();
         QKeyEvent Event(QEvent::KeyPress, Key.key(), Key.keyboardModifiers());
-        if (!TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(&Event, retrieveCursorIndex()))
+        if (!TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(this, &Event, retrieveCursorIndex()))
             invertSelectionAlongNavigation(Key);
         if (!Alive) return;
     }
@@ -3325,7 +3326,10 @@ bool CGridView::ShowContextMenu(const QModelIndex& Index, MenuOrigin Origin, boo
     if (Origin == MenuOrigin::Keyboard && Background && !SelectedSourceIndexes().isEmpty()) { Background = false; Source = {}; }
     viewClickTimer_.stop();
     const QPointer<CGridView> Alive(this);
-    const bool Shown = Bridge->ExecFileContextMenu(this, Source, Background, Anchor, Origin == MenuOrigin::Keyboard);
+    bool Shown = false;
+    Bridge->RunFrom(this, [&](CommandWindow*) {
+        Shown = Bridge->ExecFileContextMenu(this, Source, Background, Anchor, Origin == MenuOrigin::Keyboard);
+    });
     if (Alive && Origin == MenuOrigin::Keyboard) keyboardMenuClosed_.start();
     return Shown;
 }
@@ -3341,7 +3345,7 @@ QList<QPair<QString, std::function<void()>>> CGridView::shellExtras(const QStrin
             CmpPanel* Panel = nullptr;
             for (auto* Parent = parent(); Parent && !Panel; Parent = Parent->parent()) Panel = qobject_cast<CmpPanel*>(Parent);
             if (Panel) Extras.append({tr("오디오 재생"), [Bridge = QPointer<CommandUiBridge>(Bridge), Panel = QPointer<CmpPanel>(Panel), Source = QPersistentModelIndex(Source)] {
-                if (Bridge && Panel && Source.isValid()) Bridge->StartAudioPreview(Panel, Source);
+                if (Bridge && Panel && Source.isValid()) Bridge->RunFrom(Panel, [&](CommandWindow*) { Bridge->StartAudioPreview(Panel, Source); });
             }});
         }
     return Extras;
@@ -3517,8 +3521,9 @@ void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background,
         if (Event->type() == QEvent::Drop) {
             rightDrop_ = false;
             auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-            if (!Bridge) { Drop->ignore(); return; }
-            Bridge->DropToBin(Paths, Listing);
+            if (!Bridge || !Bridge->RunFrom(this, [&](CommandWindow*) { Bridge->DropToBin(Paths, Listing); })) {
+                Drop->ignore(); return;
+            }
         }
         // 원본을 지우는 일은 HC 의 작업이 한다. 끌어온 프로그램이 다시 지우면 안 된다.
         Drop->setDropAction(!Offered.testFlag(Qt::MoveAction) ? Qt::CopyAction : Event->type() == QEvent::Drop ? Qt::TargetMoveAction : Qt::MoveAction);
@@ -3537,8 +3542,11 @@ void CGridView::HandleFileDrag(QEvent* Event, QWidget* Watched, bool Background,
         if (Right) Action = ChooseFileDropAction(Paths.size(), Destination, Allowed, Watched->mapToGlobal(Drop->position().toPoint()));
         if (!Alive || Action == Qt::IgnoreAction) { Drop->ignore(); return; }
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-        if (!Bridge) { Drop->ignore(); return; }
-        Bridge->DropFiles(Paths, Destination, Action, Internal ? activeRemoteDrag->sources_ : std::vector<hc::operations::OperationSource>{});
+        if (!Bridge || !Bridge->RunFrom(this, [&](CommandWindow*) {
+            const bool Own = activeRemoteDrag && Drop->mimeData()->data("application/x-hypercommander-origin") == activeRemoteDrag->token_;
+            Bridge->DropFiles(Paths, Destination, Action, Internal ? activeRemoteDrag->sources_ : std::vector<hc::operations::OperationSource>{},
+                Own ? activeRemoteDrag->removeSelection_ : std::function<void()>{});
+        })) { Drop->ignore(); return; }
         // HC owns source removal in its asynchronous move job. The source
         // application must not delete it again when the OLE loop returns.
         if (Action == Qt::MoveAction) Action = Qt::TargetMoveAction;
@@ -3664,7 +3672,7 @@ void CGridView::oo_grid_rowDblClicked( Qtitan::RowClickEventArgs* Args )
 
     QKeyEvent Event( QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier );
 
-    Args->setHandled( StCommandMgr->ProcessKeyPressEvent( &Event, Index ) );
+    Args->setHandled( StCommandMgr->ProcessKeyPressEvent( this, &Event, Index ) );
 }
 
 void CGridView::oo_grid_rowFocusChanged( int OldRowIndex, int NewRowIndex )
@@ -3812,7 +3820,7 @@ bool CGridView::middleClick( const QMouseEvent& Event, bool Tile )
     const auto Pressed = std::exchange(middlePress_, {});
     if (!Pressed.isValid()) return false;
     if (Index == QModelIndex(Pressed))
-        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand("hc.tab.openFolder", Index);
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteFrom(this, "hc.tab.openFolder", Index);
     return true;
 }
 
@@ -3975,7 +3983,10 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                     Data.paths_ = Paths;
                     Data.token_ = QUuid::createUuid().toByteArray();
                 }
-                QScopedValueRollback<RemoteDrag*> Active(activeRemoteDrag, Remote ? &Data : nullptr);
+                if (Data.token_.isEmpty()) Data.token_ = QUuid::createUuid().toByteArray();
+                if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge())
+                    Bridge->RunFrom(this, [&](CommandWindow*) { Data.removeSelection_ = Bridge->DragSelection(this, Paths); });
+                QScopedValueRollback<RemoteDrag*> Active(activeRemoteDrag, &Data);
                 QMimeData* Mime = nullptr;
                 // 휴지통에서 끌면 원래 이름으로 꺼낸다. 이때만 이동도 허용한다.
                 const auto* Listing = qobject_cast<CFSModel*>(model_);
@@ -3989,6 +4000,7 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
                     Mime = Files;
                 }
                 auto* Drag = new QDrag(this); Drag->setMimeData(Mime);
+                Mime->setData("application/x-hypercommander-origin", Data.token_);
                 Mime->setData("application/x-hypercommander-drag-button", Button == Qt::RightButton ? "right" : "left");
                 Mime->setData("application/x-hypercommander-source-panel", FilePanelDragToken(this).toUtf8());
                 // Explorer must copy a left drag even on the same volume.
@@ -4146,9 +4158,9 @@ bool CGridView::eventFilter( QObject* Watched, QEvent* Event )
         // 휴지통 목록에서만 Ctrl+R 은 복원이다. 다른 목록에서는 설정한 명령 그대로다.
         if (KeyEvent->key() == Qt::Key_R && KeyEvent->modifiers() == Qt::ControlModifier) {
             const auto* Listing = qobject_cast<CFSModel*>(model_); auto* Bridge = StCommandMgr->Bridge();
-            if (Listing && Bridge && Listing->IsRecycleView()) { Bridge->ExecuteCommand("hc.recycle.restore", retrieveCursorIndex()); return true; }
+            if (Listing && Bridge && Listing->IsRecycleView()) { Bridge->ExecuteFrom(this, "hc.recycle.restore", retrieveCursorIndex()); return true; }
         }
-        if( StCommandMgr->ProcessKeyPressEvent( KeyEvent, retrieveCursorIndex() ) == true )
+        if( StCommandMgr->ProcessKeyPressEvent( this, KeyEvent, retrieveCursorIndex() ) == true )
             return true;
         // Configured commands take priority over the legacy Ctrl+A fallback.
         if (KeyEvent->matches(QKeySequence::SelectAll) && qobject_cast<CFSModel*>(model_)) {

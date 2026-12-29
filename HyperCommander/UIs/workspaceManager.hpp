@@ -15,6 +15,7 @@
 /// 외부 라이브러리
 
 /// 선언 헤더파일들
+class CWorkspaceList;
 class CWorkspacePage;
 class QMainWindow;
 class QStackedWidget;
@@ -40,7 +41,9 @@ class CWorkspaceManager : public QObject
   public:
     static constexpr int       MaxWorkspaces = 32;
 
-    CWorkspaceManager( QMainWindow* Window, QStackedWidget* Stack );
+    CWorkspaceManager( QMainWindow* Window, QStackedWidget* Stack, CWorkspaceList* List = nullptr );
+    CWorkspaceList*            List() const { return list_; }
+    void                       Attach( CWorkspaceList* List, CWorkspacePage* Page );
     ~CWorkspaceManager() override;
 
     // 저장한 목록을 받는다. First 의 화면만 만들고 탭은 아직 열지 않는다. First 가 없으면 마지막에 보던 것이다.
@@ -53,10 +56,10 @@ class CWorkspaceManager : public QObject
     CWorkspacePage*            Current() const { return current_; }
     // 바로 전에 쓰던 것. 없으면 nullptr.
     CWorkspacePage*            Previous() const;
-    const QList<CWorkspacePage*>& Pages() const { return pages_; }
-    int                        Count() const { return int( pages_.size() ); }
+    const QList<CWorkspacePage*>& Pages() const;
+    int                        Count() const { return int( Pages().size() ); }
     int                        IndexOf( const QString& Id ) const;
-    CWorkspacePage*            Find( const QString& Id ) const { return pages_.value( IndexOf( Id ) ); }
+    CWorkspacePage*            Find( const QString& Id ) const { return Pages().value( IndexOf( Id ) ); }
     // 모든 워크스페이스의 탭. 되돌리기를 기다리는 것도 들어간다.
     QSet<QString>              TabIds() const;
     // Any 를 품은 워크스페이스. 되돌리기를 기다리는 것은 들어가지 않는다.
@@ -68,7 +71,7 @@ class CWorkspaceManager : public QObject
     // Leaving 은 곧 지울 수다. 새것이 생긴 뒤에 지우려면 잠깐 한도를 넘어야 한다.
     CWorkspacePage*            Add( hc::workspace::Workspace Value, int At = -1, int Leaving = 0 );
     // 더 넣을 수 있는 수. 되돌리기를 기다리는 것도 자리를 차지한다.
-    int                        Room() const { return MaxWorkspaces - int( pages_.size() + removed_.size() ); }
+    int                        Room() const;
     // 배치와 탭을 그대로 가진 새 것. 다른 id 를 붙이고, 열 설정도 따로 쓴다.
     hc::workspace::Workspace   Copy( const QString& Id, const QString& Name ) const;
     void                       SetLook( const QString& Id, const QString& Name, const QString& Icon );
@@ -127,16 +130,14 @@ class CWorkspaceManager : public QObject
 
     QMainWindow*               window_;
     QPointer<QStackedWidget>   stack_;
-    QList<CWorkspacePage*>     pages_;
-    // 되돌리기를 기다리는 것과 있던 순번.
-    struct Removed { CWorkspacePage* page_ = nullptr; int at_ = 0; };
-    QList<Removed>             removed_;
+    friend class CWorkspaceList;
+    friend class CAppWindows;
+    bool switchTo( const QString& Id, bool Moving, CWorkspaceManager* Donor = nullptr );
+    void retire();
+    CWorkspaceList*            list_;
     CWorkspacePage*            current_ = nullptr;
     QString                    previous_;
-    QJsonObject                defaults_;
-    bool                       ready_ = false, switching_ = false, pictures_ = true;
-    QTimer                     sleep_;
-    int                        sleepMinutes_ = 0;
+    bool                       ready_ = false, switching_ = false;
     QElapsedTimer              clock_;
     qint64                     switched_ = 0, painted_ = 0;
 };

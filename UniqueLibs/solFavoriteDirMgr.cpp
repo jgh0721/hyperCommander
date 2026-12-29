@@ -135,6 +135,25 @@ bool CFavoriteDirMgr::ApplyConfiguration(QVector<TyFavoriteDir> Items, TyEnDrive
     return false;
 }
 
+namespace
+{
+    // 메뉴는 명령을 처리하기 전에 사라질 수 있다. 부착 전의 독립 메뉴만 현재 창을 쓴다.
+    CommandWindow* FavoriteOwner(QMenu* Menu)
+    {
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        if (!Bridge) return nullptr;
+        return Menu->parent() ? Bridge->For(Menu) : Bridge->Current();
+    }
+
+    template<class... Args, class F> auto FavoriteCommand(QMenu* Menu, F Invoke)
+    {
+        return [Owner = QPointer<CommandWindow>(FavoriteOwner(Menu)), Invoke](Args... Values) {
+            auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+            if (Bridge && Owner) Bridge->RunFrom(Owner, [&](CommandWindow*) { Invoke(Values...); });
+        };
+    }
+}
+
 void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
 {
     Q_ASSERT( Menu != nullptr );
@@ -166,9 +185,9 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
                     Caption->setProperty("fm.menuCaption", true);
                 }
                 First = false;
-                RemotePanel::ConnectionAction(Servers, Item, [](const QString& Path) {
+                RemotePanel::ConnectionAction(Servers, Item, FavoriteCommand<const QString&>(Menu, [](const QString& Path) {
                     TyStCommandMgr::GetInstance()->ProcessFavoriteDir("cd " + Path, Path);
-                });
+                }));
             }
         };
         AddGroup({}, {});
@@ -232,9 +251,9 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
                 Open->setObjectName(Id);
                 Open->setToolTip(Display);
                 Open->setProperty("fm.afterLabelIcon", RemotePanel::StatusIcon(Menu, RemotePanel::Sessions::Shared().Status(Key)));
-                connect(Open, &QAction::triggered, this, [Dir] {
+                connect(Open, &QAction::triggered, this, FavoriteCommand(Menu, [Dir] {
                     TyStCommandMgr::GetInstance()->ProcessFavoriteDir(Dir.Command, Dir.Path);
-                });
+                }));
             }
             continue;
         }
@@ -244,9 +263,9 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
         const auto Ac = Menu->addAction( fm::style::glyphIcon( Network ? fm::style::Glyph::Drive : fm::style::Glyph::Folder, Network ? Colors[ Token::KExe ] : Colors[ Token::Folder ] ),
             Tail.isEmpty() ? Caption : Caption + '\t' + Tail );
         Ac->setToolTip( Label );
-        connect( Ac, &QAction::triggered, [Dir]() {
+        connect( Ac, &QAction::triggered, this, FavoriteCommand(Menu, [Dir]() {
             TyStCommandMgr::GetInstance()->ProcessFavoriteDir( Dir.Command, Dir.Path );
-        } );
+        }) );
     }
 
     if( drivesOn_ == DRIVES_ON_BOTTOM )
@@ -263,7 +282,7 @@ void CFavoriteDirMgr::ConstructDirMenu( QMenu* Menu )
     Menu->addSeparator();
 
     Ac = Menu->addAction( fm::style::glyphIcon( fm::style::Glyph::PlusSmall, Colors[ Token::Fg2 ] ), QObject::tr( "현재 폴더 추가(&+)" ) );
-    connect( Ac, &QAction::triggered, this, &CFavoriteDirMgr::NotifyAppendCurrentPath, Qt::QueuedConnection );
+    connect( Ac, &QAction::triggered, this, FavoriteCommand(Menu, [this] { emit NotifyAppendCurrentPath(); }), Qt::QueuedConnection );
     Ac = Menu->addAction( QObject::tr( "환경설정(&C)" ) );
     connect( Ac, &QAction::triggered, this, &CFavoriteDirMgr::OnConfigure );
 }
@@ -335,9 +354,9 @@ void CFavoriteDirMgr::createDrives( QMenu* Menu )
                     Caption += tr( "\t여유 %1" ).arg( QLocale().formattedDataSize( Storage.bytesAvailable(), 1, QLocale::DataSizeTraditionalFormat ) );
             }
             const auto Ac = Parent->addAction( fm::style::glyphIcon( fm::style::Glyph::Drive, fm::style::ThemeManager::instance().colors()[ fm::style::Token::Fg2 ] ), Caption );
-            connect( Ac, &QAction::triggered, [wszDrive]() {
+            connect( Ac, &QAction::triggered, this, FavoriteCommand(Menu, [wszDrive]() {
                 TyStCommandMgr::GetInstance()->NavigateDrive( QModelIndex(), QString::fromWCharArray( wszDrive ) );
-            } );
+            }) );
 
             while( *wszC++ );
 
@@ -391,7 +410,7 @@ void CFavoriteDirMgr::createShellPaths(QMenu* Menu)
         if (!shellPaths_.contains(Choice.Id)) continue;
         auto* Action = Parent->addAction(Choice.Name);
         Action->setData(Choice.Id);
-        connect(Action, &QAction::triggered, this, [Choice] {
+        connect(Action, &QAction::triggered, this, FavoriteCommand(Menu, [Choice] {
             // 휴지통은 설정한 범위로 연다. 네트워크 위치처럼 드라이브를 정할 수 없으면 모든 드라이브를 보인다.
             if (Choice.Id == "recycleBin" && hc::settings::AppSettings().CommittedObject()["options"].toObject()["recycleFavorite"].toString(hc::defaults::DefaultValue("options/recycleFavorite").toString()) == "drive")
                 if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Action("hc.recycle.open") && Bridge->Action("hc.recycle.open")->isEnabled()) {
@@ -403,7 +422,7 @@ void CFavoriteDirMgr::createShellPaths(QMenu* Menu)
                 return;
             }
             TyStCommandMgr::GetInstance()->ProcessFavoriteDir(QStringLiteral("cd ") + Path, {});
-        });
+        }));
     }
 }
 
@@ -412,19 +431,19 @@ void CFavoriteDirMgr::createSystemTools( QMenu* Menu )
     auto* Parent = Menu->addMenu( tr( "시스템 도구(&S)" ) );
     Parent->setObjectName( "hc.favorites.systemToolsMenu" );
     // 즐겨찾기 폴더처럼 현재 탭을 그 보기로 바꾼다. 키 표시는 같은 명령의 현재 키를 따른다.
-    const auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+    const auto* Owner = FavoriteOwner(Menu);
     for( const auto& [Id, Label] : { std::pair{ QStringLiteral( "hc.navigate.systemProcesses" ), tr( "프로세스 관리(&P)" ) },
                                      std::pair{ QStringLiteral( "hc.navigate.systemServices" ), tr( "서비스 관리(&S)" ) },
                                      std::pair{ QStringLiteral( "hc.navigate.systemRegistry" ), tr( "레지스트리 편집기(&R)" ) },
                                      std::pair{ QStringLiteral( "hc.navigate.systemEnvironment" ), tr( "환경 변수(&E)" ) } } )
     {
-        const auto* Command = Bridge ? Bridge->Action( Id ) : nullptr;
+        const auto* Command = Owner ? Owner->Action( Id ) : nullptr;
         const auto Key = Command ? Command->property( "hc.keyLabel" ).toString() : QString{};
         auto* Action = Parent->addAction( Key.isEmpty() ? Label : Label + '\t' + Key );
         Action->setObjectName( "hc.favorites." + Id );
         Action->setEnabled( !Command || Command->isEnabled() );
-        connect( Action, &QAction::triggered, this, [Id] {
+        connect( Action, &QAction::triggered, this, FavoriteCommand(Menu, [Id] {
             if( auto* Target = TyStCommandMgr::GetInstance()->Bridge() ) Target->ExecuteCommand( Id );
-        } );
+        }) );
     }
 }

@@ -12,6 +12,7 @@
 #include "UniqueLibs/workspace/ui/workspaceModel.hpp"
 #include "UniqueLibs/workspace/ui/workspaceSettingsPage.hpp"
 #include "UniqueLibs/workspace/workspaceState.hpp"
+#include "UniqueLibs/workspace/workspaceSettings.hpp"
 
 /// 공통 라이브러리
 
@@ -19,6 +20,7 @@
 
 /// 선언 헤더파일들
 class CmpPanel;
+class CPanelSet;
 class CommandUiBridge;
 class CWorkspaceManager;
 class CWorkspacePage;
@@ -45,6 +47,7 @@ class CWorkspaceSwitcher;
 class CWorkspaceUi : public QObject
 {
     Q_OBJECT
+    friend class CAppWindows;
     Q_MOC_INCLUDE( "HyperCommander/UIs/cmpPanel.hpp" )
 
   public:
@@ -70,7 +73,7 @@ class CWorkspaceUi : public QObject
     QList<RunningItem> Running( const QString& Workspace = {}, const QStringList& Panels = {} ) const;
     // 워크스페이스나 그 패널을 없애면 끊기는 일과 사라지는 내용을 보이고 묻는다. 없으면 묻지 않는다.
     // 묻기 전에 있던 저장하지 않은 내용을 돌려준다. 그만두면 빈 값.
-    std::optional<hc::ui::UnsavedItems> AskLoss( const QString& Workspace, const QStringList& Panels, const QString& Title, QWidget* Parent ) const;
+    std::optional<hc::ui::UnsavedItems> AskLoss( const QString& Workspace, const QStringList& Panels, const QString& Title, QWidget* Parent, bool Confirm = false ) const;
     CreateOptions     Options() const;
     // 틀대로 채운 새 워크스페이스. 만들 수 없으면 패널이 비어 있다.
     hc::workspace::Workspace Fill( const CreateRequest& Request ) const;
@@ -84,7 +87,7 @@ class CWorkspaceUi : public QObject
     void              Delete( const QString& Id );
     void              Manage();
     // 끝내면 끊기는 일이 있으면 한 번 묻는다. 끝내도 되면 true.
-    bool              ConfirmQuit();
+    bool              ConfirmQuit( bool Exiting = false );
     // 되돌리기를 기다리는 것을 마저 지운다. 저장하고 끝내기 전에 부른다.
     void              FinishUndo();
 
@@ -100,13 +103,10 @@ class CWorkspaceUi : public QObject
     // 상태가 바뀐 것 같을 때마다 부른다. 여러 번 불러도 한 번만 다시 만든다.
     void              Refresh();
     // 음악을 틀기 시작했다. 소리가 나는 곳을 적어 둔다.
-    void              AudioStarted();
-
-  signals:
-    // 끌어온 탭을 워크스페이스 이름 위에 놓았다.
-    void              tabDropped( const QString& Id, const QString& Tab, bool Copy );
+    void              AudioStarted( const CmpPanel* Panel );
 
   private:
+    friend struct CommandWindowTests;
     // 카드의 표시 하나와, 그 워크스페이스로 갔을 때 처음 보일 곳.
     struct Mark
     {
@@ -129,7 +129,14 @@ class CWorkspaceUi : public QObject
     void              leaveDialog( const QString& Id );
     void              invokeActive( const QString& Id, int Tries );
     void              go( const QString& Id );
+    void              select( const QString& Id, bool Alternate, bool BadgeClick = false );
+    void              reorder( const QString& Id, int Index );
+    void              detachAt( const QString& Id, const QPoint& At );
+    void              mergeAt( const QString& Id, hc::ui::workspace::CWorkspaceButton* Target );
+    void              applyWindowSettings( const hc::workspace::Settings& Settings );
+    void              updateUndoHeight();
     void              openTab( const QString& Workspace, const QString& Panel, const QString& Tab );
+    static void       activateTab( CPanelSet* Set, const QString& Panel, const QString& Tab );
     void              openFolder( const QString& Place );
     void              notice( const QString& Text ) const;
     QList<hc::ui::workspace::FolderEntry> folders();
@@ -149,7 +156,6 @@ class CWorkspaceUi : public QObject
     QPointer<hc::ui::workspace::CUndoLine>         undo_;
     QTimer                                         refresh_, tick_;
     QList<Visit>                                   visits_;
-    Visit                                          audio_;
     // 전환 화면에 보인 최근 폴더의 원래 위치.
     QHash<QString, hc::storage::Locator>           places_;
     bool                                           asking_ = false, leavingDialog_ = false;

@@ -48,6 +48,11 @@ const Named& Find(const QString& Name)
 }
 }
 
+QString CloseWindowTip(const QString& Name)
+{
+    return QCoreApplication::translate("hc::ui::workspace", "닫기 — ‘%1’ 워크스페이스도 닫습니다").arg(Name);
+}
+
 QStringList IconNames()
 {
     QStringList Result;

@@ -31,11 +31,14 @@ public:
     void HoldPreview(QWidget* Owner);
     struct CachedPreview { QPointer<QWidget> anchor_; std::shared_ptr<hc::plugins::HostedViewerSession> session_; };
     CachedPreview TakePreview(const hc::plugins::PluginViewerOptions& Options);
+    // Window가 사라지기 전에 부른다. 정리 중인 화면을 남은 창 Next로 넘긴다.
+    void ReleaseWindow(QWidget* Window, QWidget* Next);
     void CloseAll();
     bool IsIdle() const;
     // 모두 닫고 끝나기를 기다리는 동안에는 새 뷰어를 띄우지 않는다.
     void SetClosing(bool On) { closing_ = On; }
 private:
+    void park(QWidget* Anchor);
     void collect();
     void follow();
     bool held() const;

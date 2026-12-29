@@ -119,7 +119,7 @@ namespace hc::passwords
     namespace
     {
         using namespace hc::storage;
-        ProviderInteractionReply askWfx(const ProviderInteractionRequest& Query, const OperationContext& Context, bool& Trust)
+        ProviderInteractionReply askWfx(const ProviderInteractionRequest& Query, const OperationContext& Context, bool& Trust, QWidget* Parent)
         {
             const bool Save = Query.kind_ == ProviderInteractionKind::WfxCrypt;
             const bool Resume = Query.kind_ == ProviderInteractionKind::WfxResume;
@@ -130,7 +130,7 @@ namespace hc::passwords
             const auto Caption = Save ? QObject::tr("플러그인이 비밀번호를 저장하려고 합니다")
                 : Resume ? QObject::tr("받다 만 파일이 있습니다")
                 : Secret ? QObject::tr("비밀번호를 입력하세요") : QObject::tr("%1 플러그인의 질문").arg(Plugin);
-            QDialog Dialog(QApplication::activeWindow());
+            QDialog Dialog(Parent ? Parent : QApplication::activeWindow());
             Dialog.setObjectName("hc.wfx.ask"); Dialog.setWindowTitle(Caption);
             auto* Rows = new QVBoxLayout(&Dialog);
             const auto Metrics = hc::ui::FrameMetrics(&Dialog);
@@ -240,20 +240,20 @@ namespace hc::passwords
             if (Resume && Result == 2) return {true, Password("restart")};
             return {Result == QDialog::Accepted, std::move(Value)};
         }
-        Result<ProviderInteractionReply> handleWfx(const ProviderInteractionRequest& Query, const OperationContext& Context)
+        Result<ProviderInteractionReply> handleWfx(const ProviderInteractionRequest& Query, const OperationContext& Context, QWidget* Parent = nullptr)
         {
             bool Trust = false;
             const bool Automatic = Context.workload_.IsAutomatic();
             if (Context.stopToken_.stop_requested()) return Error{ErrorCategory::Cancelled, "cancelled"};
             if (Query.kind_ != ProviderInteractionKind::WfxCrypt) {
                 if (Automatic) return Error{ErrorCategory::AccessDenied, "wfx-interaction-required"};
-                return askWfx(Query, Context, Trust);
+                return askWfx(Query, Context, Trust, Parent);
             }
             auto& Storage = RuntimeStore();
             const auto Plugin = QString::fromStdString(Query.plugin_);
             const auto Name = QString::fromStdString(Query.subject_);
             if (!Storage.ReloadIfChanged()) return Error{ErrorCategory::AccessDenied, "wfx-store-unavailable"};
-            if (Storage.Locked() && (Automatic || Query.type_ == 3 || !UnlockStore(Storage, QApplication::activeWindow())))
+            if (Storage.Locked() && (Automatic || Query.type_ == 3 || !UnlockStore(Storage, Parent ? Parent : QApplication::activeWindow())))
                 return ProviderInteractionReply{false, Password("2")};
             const int Row = Storage.FindWfx(Plugin, Name);
             if (Row < 0 && Query.type_ != 1) return ProviderInteractionReply{false, Password("3")};
@@ -266,7 +266,7 @@ namespace hc::passwords
             if (Automatic) return ProviderInteractionReply{false, Password("4")};
             auto Draft = Storage;
             if (Query.type_ == 1) {
-                if (!Draft.TrustedWfx(Plugin) && !askWfx(Query, Context, Trust).accepted_) return ProviderInteractionReply{false, Password("4")};
+                if (!Draft.TrustedWfx(Plugin) && !askWfx(Query, Context, Trust, Parent).accepted_) return ProviderInteractionReply{false, Password("4")};
                 if (!Draft.SaveWfx(Plugin, Name, QString::fromStdString(Query.initial_), Trust)) return ProviderInteractionReply{false, Password("6")};
             } else if (Query.type_ == 6) {
                 if (!Draft.Remove(Row)) return ProviderInteractionReply{false, Password("4")};
@@ -284,9 +284,9 @@ namespace hc::passwords
     }
 
     hc::storage::Result<hc::storage::ProviderInteractionReply> ShowWfxInteraction(const hc::storage::ProviderInteractionRequest& Query,
-        const hc::storage::OperationContext& Context)
+        const hc::storage::OperationContext& Context, QWidget* Parent)
     {
-        return handleWfx(Query, Context);
+        return handleWfx(Query, Context, Parent);
     }
 
     hc::storage::Task<hc::storage::ProviderInteractionReply> StartWfxInteraction(const hc::storage::ProviderInteractionRequest& Query,

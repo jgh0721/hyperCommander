@@ -9,6 +9,7 @@
 #include "cmnTypeDefs_Name.hpp"
 
 class QMainUI;
+namespace hc::workspace { class TaskbarMenu; }
 class QSHChangeNotify;
 namespace hc::settings { class SingleInstance; class OpenReceiver; }
 namespace hc::rules { class BackgroundController; }
@@ -30,8 +31,8 @@ private:
 
     Q_INVOKABLE void                    initialize();
 
-    void showMain();
-    QMainUI* mainUI = nullptr;
+    QMainUI* showMain();
+    hc::workspace::TaskbarMenu* taskbar_ = nullptr;
     hc::rules::BackgroundController* background_ = nullptr;
     hc::settings::SingleInstance* singleInstance_ = nullptr;
     std::unique_ptr<hc::settings::OpenReceiver> openReceiver_;

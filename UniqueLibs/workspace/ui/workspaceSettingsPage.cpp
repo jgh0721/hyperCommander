@@ -1,9 +1,11 @@
 ﻿#include "stdafx.h"
 #include "workspaceSettingsPage.hpp"
+#include <QScrollArea>
 
 /// 모듈
 
 /// UIs
+#include "multiWindowCard.hpp"
 #include "workspaceBooks.hpp"
 #include "workspaceMarks.hpp"
 #include "workspacePicture.hpp"
@@ -227,11 +229,13 @@ protected:
         PaintButtonFrame(&Painter, this, open_);
         const auto Font = fm::style::pixelFont(font(), 15);
         if (!isEnabled()) Painter.setOpacity(.5);
-        PaintLayoutMark(&Painter, QRectF(17, (height() - 16) / 2.0, 24, 16), shown_, {}, this);
+        const bool Compact = width() < sizeHint().width();
+        if (!Compact) PaintLayoutMark(&Painter, QRectF(17, (height() - 16) / 2.0, 24, 16), shown_, {}, this);
         Painter.setFont(Font);
         Painter.setPen(InkColor(Ink::Text, this));
-        Painter.drawText(QRectF(49, 0, width() - 49 - 40, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, title_);
-        PaintMark(&Painter, Mark::Down, QRectF(width() - 33, (height() - 16) / 2.0, 16, 16), InkColor(Ink::Text, this), this);
+        const int Left = Compact ? 9 : 49, Right = Compact ? 28 : 40;
+        Painter.drawText(QRectF(Left, 0, width() - Left - Right, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, title_);
+        PaintMark(&Painter, Mark::Down, QRectF(width() - (Compact ? 24 : 33), (height() - 16) / 2.0, 16, 16), InkColor(Ink::Text, this), this);
     }
 
 private:
@@ -264,7 +268,7 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
     Prepare(list_);
     listBox_->layout()->addWidget(list_);
     ListRowsBox->addWidget(listBox_);
-    auto* Buttons = new QHBoxLayout;
+    auto* Buttons = listButtons_ = new QHBoxLayout;
     Buttons->setSpacing(RowGap);
     const auto Push = [this](const QString& Text, const char* Name) {
         auto* Button = new QPushButton(Text);
@@ -275,7 +279,7 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
     auto* AddButton = Push(tr("추가(&A)…"), "hc.settings.workspace.add");
     fm::style::setButtonRole(AddButton, fm::style::ButtonRole::Primary);
     auto* Copy = Push(tr("복제(&D)"), "hc.settings.workspace.duplicate");
-    remove_ = Push(tr("삭제(&R)…"), "hc.settings.workspace.remove");
+    remove_ = Push(tr("삭제(&Y)…"), "hc.settings.workspace.remove");
     for (auto* Button : {AddButton, Copy, remove_}) Buttons->addWidget(Button);
     Buttons->addStretch(1);
     ListRowsBox->addLayout(Buttons);
@@ -294,7 +298,7 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
     name_->setMinimumHeight(RowTall);
     icon_ = new CIconButton;
     icon_->setObjectName("hc.settings.workspace.icon");
-    auto* NameLine = FieldRow(new TextLabel(tr("이름(&N)"), 15, Ink::Muted), name_);
+    auto* NameLine = FieldRow(new TextLabel(tr("이름(&I)"), 15, Ink::Muted), name_);
     NameLine->addWidget(name_, 1);
     NameLine->addWidget(icon_);
     Rows->addLayout(NameLine);
@@ -304,13 +308,17 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
     right_->setIcon(MarkIcon(Mark::SplitRight, right_));
     down_ = Push(tr("아래에 추가"), "hc.settings.workspace.splitDown");
     down_->setIcon(MarkIcon(Mark::SplitDown, down_));
-    for (auto* Button : {right_, down_}) Button->setIconSize({16, 16});
+    for (auto* Button : {right_, down_}) {
+        Button->setIconSize({16, 16});
+        Button->setAccessibleName(Button->text());
+    }
+    if (auto* Scroll = qobject_cast<QScrollArea*>(Parent)) Scroll->viewport()->installEventFilter(this);
     auto* LayoutLine = FieldRow(new TextLabel(tr("배치(&L)"), 15, Ink::Muted), layout_);
     for (auto* Button : {static_cast<QPushButton*>(layout_), right_, down_}) LayoutLine->addWidget(Button);
     LayoutLine->addStretch(1);
     Rows->addLayout(LayoutLine);
     Rows->addSpacing(RowGap);
-    auto* Middle = new QHBoxLayout;
+    auto* Middle = middleRow_ = new QHBoxLayout;
     Middle->setSpacing(Edge);
     picture_ = new WorkspacePicture;
     picture_->setObjectName("hc.settings.workspace.picture");
@@ -360,6 +368,10 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
     Rows->addLayout(OpenLine);
     Rows->addStretch(1);
     Upper->addWidget(itemCard_, 1);
+
+    windows_ = new MultiWindowCard;
+    Root->addWidget(windows_);
+    connect(windows_, &MultiWindowCard::edited, this, &CWorkspaceSettingsPage::edited);
 
     // ---- 공통
     auto* CommonCard = new fm::ui::Card(tr("공통"));
@@ -535,12 +547,49 @@ CWorkspaceSettingsPage::CWorkspaceSettingsPage(QWidget* Parent) : QWidget(Parent
 
 // ---------------------------------------------------------------- 공통
 
+bool CWorkspaceSettingsPage::eventFilter(QObject* Watched, QEvent* Event)
+{
+    if (Watched == parentWidget() && (Event->type() == QEvent::Resize || Event->type() == QEvent::Show)) {
+        const int Available = parentWidget()->width();
+        if (!wideWidth_) {
+            ensurePolished();
+            wideWidth_ = ListWidth + Edge + itemCard_->minimumSizeHint().width();
+            const auto Insets = [](const QWidget* Card) {
+                const auto Margins = Card->contentsMargins() + Card->layout()->contentsMargins();
+                return Margins.left() + Margins.right();
+            };
+            listMinimum_ = listButtons_->minimumSize().width() + Insets(listCard_);
+            fixedWidth_ = middleRow_->minimumSize().width() - picture_->width() + Edge + Insets(itemCard_);
+        }
+        const bool Narrow = Available < wideWidth_;
+        for (auto* Button : {right_, down_}) {
+            Button->setText(Narrow ? QString() : Button->accessibleName());
+            Button->setMaximumWidth(Narrow ? RowTall : QWIDGETSIZE_MAX);
+            if (Button->isEnabled()) Button->setToolTip(Narrow ? Button->accessibleName() : QString());
+        }
+        const int List = Narrow ? qMin(ListWidth, listMinimum_) : ListWidth;
+        listButtons_->setSpacing(Narrow && listMinimum_ > ListWidth ? 2 : RowGap);
+        listCard_->setFixedWidth(List);
+        // 긴 번역이 그림과 목록을 줄인 뒤에도 남을 때만 짧은 문구와 배치 이름을 쓴다.
+        const int Editor = Available - List - Edge - 2 * Edge - itemCard_->contentsMargins().left() - itemCard_->contentsMargins().right();
+        const int Fields = Editor - LabelWidth - Edge;
+        layout_->setMaximumWidth(Narrow ? qMax(140, Fields - 2 * (RowTall + RowGap)) : QWIDGETSIZE_MAX);
+        const auto Target = tr("언제나 복사 · 이동의 대상으로(&T)");
+        target_->setText(Narrow && target_->fontMetrics().horizontalAdvance(Target) + 32 > Fields
+                             ? tr("복사 · 이동 대상으로(&T)") : Target);
+        picture_->setFixedWidth(Narrow ? qBound(64, Available - List - fixedWidth_, 260) : 260);
+    }
+    return QWidget::eventFilter(Watched, Event);
+}
+
 void CWorkspaceSettingsPage::Load(const QJsonObject& General)
 {
     const auto Was = std::exchange(filling_, true);
     const auto Saved = General.value("workspaces").toObject();
     writable_ = Saved.value("version").toInt(1) == 1;
     const auto Values = hc::workspace::ReadSettings(General);
+    windows_->Load(Values);
+    windows_->setEnabled(writable_);
     startupId_ = Values.startup_;
     menu_->setCurrentIndex(menu_->findData(Values.menu_));
     pictures_->setChecked(Values.pictures_);
@@ -558,6 +607,7 @@ void CWorkspaceSettingsPage::Store(QJsonObject& General) const
 {
     if (!writable_) return;
     hc::workspace::Settings Values;
+    windows_->Store(Values);
     Values.menu_ = menu_->currentData().toString();
     Values.pictures_ = pictures_->isChecked();
     Values.startup_ = startup_->currentData().toString();
@@ -675,7 +725,7 @@ void CWorkspaceSettingsPage::showPanels()
     const bool Room = Order.size() < PanelLayout::MaxPanels;
     for (auto* Button : {right_, down_}) {
         Button->setEnabled(Room);
-        Button->setToolTip(Room ? QString() : tr("패널은 여섯 개까지 둘 수 있습니다."));
+        Button->setToolTip(Room ? (Button->text().isEmpty() ? Button->accessibleName() : QString()) : tr("패널은 여섯 개까지 둘 수 있습니다."));
     }
     const auto Areas = PanelAreas(Item->layout_);
     QList<PictureBox> Boxes;

@@ -52,6 +52,7 @@ public:
     std::function<void(bool)> suspendAutomation_;
     bool RestartRequested() const { return restartRequested_; }
     bool LaunchPending();
+    void CancelRestart();
 private:
     friend class UpdateControllerTest;
     struct Result { Manifest release_; QString error_, transaction_; };
@@ -66,8 +67,9 @@ private:
     void fetch(const QString& Url, const QString& Destination, std::uint64_t Limit, std::function<void()> Done, int Redirects = 0);
     void fetchArchive(const QString& Origin, const QString& Url, const QString& Partial, std::uint64_t Limit, std::function<void()> Done, int Redirects = 0, int Attempt = 0);
     void run(std::function<Result(std::stop_token)> Work, std::function<void(Result)> Done);
-    QWidget* window_;
+    QPointer<QWidget> window_;
     std::function<bool()> canRestart_;
+    bool restoreIndexService_ = false;
     QNetworkAccessManager* network_;
     QPointer<QNetworkReply> reply_;
     QPointer<UpdateProgressDialog> progress_;

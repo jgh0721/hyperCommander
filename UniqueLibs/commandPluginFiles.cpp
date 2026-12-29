@@ -29,7 +29,7 @@ bool CommandUiBridge::promptPermissions(const Locator& Where, const std::vector<
 {
     namespace Remote = hc::remote::panel;
     if (Entries.empty()) {
-        hc::ui::MessageDialog::information(main_, tr("속성 변경"), tr("변경할 파일이나 폴더를 선택하세요."));
+        hc::ui::MessageDialog::information(mainWidget(), tr("속성 변경"), tr("변경할 파일이나 폴더를 선택하세요."));
         return false;
     }
     const bool Plugin = hc::wfx::IsWfx(Where);
@@ -80,7 +80,7 @@ bool CommandUiBridge::promptPermissions(const Locator& Where, const std::vector<
             return Reply.Failure().category_ == ErrorCategory::AccessDenied ? tr("파일의 소유자만 권한을 바꿀 수 있습니다.") : hc::ui::ErrorText(Reply.Failure());
         };
     }
-    hc::ui::UnixModeDialog Dialog(std::move(Targets), Place, std::move(Apply), Reason, main_);
+    hc::ui::UnixModeDialog Dialog(std::move(Targets), Place, std::move(Apply), Reason, mainWidget());
     Dialog.exec();
     return Dialog.Changed();
 }
@@ -111,14 +111,20 @@ bool CommandUiBridge::openLinkedFiles(const QString& Id, const std::vector<Entry
             Result.files_.append({Reader, Entry.Value()});
         }
         return Result;
-    }, [this, Id](const Found& Result) {
+    }, [this, Id, Origin = CaptureOrigin()](const Found& Result) {
+        CommandScope Scope(*this, Origin);
+        if (!Origin.window_ || !Origin.window_->Main()) return;
         if (!Result.error_.isEmpty()) { statusMessage(tr("문서를 열 수 없습니다: %1").arg(Result.error_), 8000); return; }
         hc::document::DocumentOpenRequest Request;
         Request.intent_ = Id == "hc.file.edit" ? hc::document::DocumentIntent::Edit : hc::document::DocumentIntent::View;
         for (const auto& [Reader, Entry] : Result.files_)
             Request.documents_.push_back({std::make_shared<ProviderContentSource>(Reader, Entry), MakeNativeWritableStorage(Entry.locator_.kind_, Reader)});
-        Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this)] { return !Guard.isNull(); };
-        documents_->Open(documents_->Capture(std::move(Request)));
+        Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this), Origin] {
+            return Guard && Origin.window_ && Origin.window_->Main();
+        };
+        const auto Token = documents_->Capture(std::move(Request));
+        documentOrigins_.insert(Token, Origin);
+        if (!documents_->Open(Token)) documentOrigins_.remove(Token);
     });
     return true;
 }

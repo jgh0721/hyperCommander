@@ -17,7 +17,7 @@
 
 #include "ShlObj.h"
 
-#define GetMainUIPtr() ( ( QMainUI* )MainUI_ )
+#include <QTimer>
 
 using namespace nsCmn;
 using namespace nsCmn::nsCmnQt;
@@ -154,20 +154,68 @@ void CCommandMgr::DelShortcut( QKeyCombination Key, const QString& Id )
 
 QWidget* CCommandMgr::GetMainUI() const
 {
+    if (bridge_) {
+        auto* Window = bridge_->Current();
+        return Window ? Window->Main() : nullptr;
+    }
     return MainUI_;
 }
 
 void CCommandMgr::SetMainUI( QWidget* MainUI )
 {
-    clearGlobalShortcuts(); if (qApp) qApp->removeNativeEventFilter(this);
-    MainUI_ = MainUI;
-    if (bridge_) delete bridge_.data();
-    if (MainUI) {
-        bridge_ = new CommandUiBridge(MainUI);
+    if (!MainUI) return;
+    const bool First = !bridge_;
+    if (First) MainUI_ = MainUI;
+    Ensure(MainUI);
+    if (First) {
         qApp->installNativeEventFilter(this);
-        connect(MainUI, &QObject::destroyed, this, [this] { clearGlobalShortcuts(); MainUI_ = nullptr; });
         Refresh();
     }
+}
+
+void CCommandMgr::Detach(QWidget* Main, QWidget* Next)
+{
+    if (!bridge_ || !bridge_->For(Main)) return;
+    if (MainUI_ == Main) MainUI_ = Next;
+    bridge_->Detach(Main);
+    if (Next) return;
+    clearGlobalShortcuts();
+    if (qApp) qApp->removeNativeEventFilter(this);
+    bridge_->setParent(Main);
+    bridge_.clear();
+}
+
+CommandWindow* CCommandMgr::Ensure(QWidget* Main)
+{
+    if (!Main) return nullptr;
+    if (!bridge_) {
+        bridge_ = new CommandUiBridge(Main);
+        bridge_->setParent(&CAppWindows::Ensure());
+    }
+    auto* Window = bridge_->Attach(Main);
+    if (qobject_cast<QMainUI*>(Main)) bridge_->initializeWindow(Window);
+    return Window;
+}
+
+bool CCommandMgr::ProcessKeyPressEvent(const QObject* Receiver, QKeyEvent* Key, const QModelIndex& Index)
+{
+    bool Handled = false;
+    if (bridge_) bridge_->RunFrom(Receiver, [&](CommandWindow*) { Handled = ProcessKeyPressEvent(Key, Index); });
+    return Handled;
+}
+
+bool CCommandMgr::ProcessScopedKeyPress(const QObject* Receiver, QKeyEvent* Key, hc::ui::InputScope Scope, const QModelIndex& Index)
+{
+    bool Handled = false;
+    if (bridge_) bridge_->RunFrom(Receiver, [&](CommandWindow*) { Handled = ProcessScopedKeyPress(Key, Scope, Index); });
+    return Handled;
+}
+
+bool CCommandMgr::InvokeCommand(const QObject* Receiver, const QString& Id, const QModelIndex& Index)
+{
+    bool Handled = false;
+    if (bridge_) bridge_->RunFrom(Receiver, [&](CommandWindow*) { Handled = InvokeCommand(Id, Index); });
+    return Handled;
 }
 
 bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& CursorIndex )
@@ -181,7 +229,7 @@ bool CCommandMgr::ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& 
         if (Id.startsWith("hc.tag.")) {
             // Keep EPUB, document and command line shortcuts in their own windows.
             auto* Focus=QApplication::focusWidget();
-            if (!Focus || Focus->window()!=GetMainUIPtr()) return false;
+            if (!Focus || Focus->window()!=GetMainUI()) return false;
             while (Focus && !qobject_cast<CGridView*>(Focus)) Focus=Focus->parentWidget();
             if (!Focus) return false;
         }
@@ -265,58 +313,85 @@ void CCommandMgr::ProcessFavoriteDir( const QString& Command, const QString& Pat
 ////////////////////////////////////////////////////////////////////////////
 /// 명령 핸들러
 
+namespace
+{
+    // 호출을 기다리는 동안 닫힌 탭의 색인을 새 탭에서 해석하지 않는다.
+    void PostCommand(CCommandMgr* Commands, const char* Name, const QModelIndex& Index, std::optional<QVariant> Parameter = {})
+    {
+        const auto Dropped = [Name](const char* Reason) { qWarning("PostCommand %s dropped (%s)", Name, Reason); };
+        const QPointer<QWidget> Main = Commands->GetMainUI();
+        if (!Main) return Dropped("no window");
+        if (!Commands->Bridge()) return Dropped("no bridge");
+        const auto Origin = Commands->Bridge()->CaptureOrigin();
+        QTimer::singleShot(0, Commands, [Commands, Main, Name, Origin, Saved = QPersistentModelIndex(Index), Valid = Index.isValid(), Parameter, Dropped] {
+            if (!Main) return Dropped("window closed");
+            if (Valid && !Saved.isValid()) return Dropped("index invalidated");
+            auto* Bridge = Commands->Bridge();
+            if (!Bridge) return Dropped("bridge closed");
+            if (!Bridge->RunFrom(Main, [&](CommandWindow*) {
+                if (!Bridge->CurrentTab(Origin)) return Dropped("panel or tab changed");
+                const QModelIndex At = Saved;
+                const bool Invoked = Parameter
+                    ? QMetaObject::invokeMethod(Main.data(), Name, Qt::DirectConnection, Q_ARG(const QModelIndex&, At), Q_ARG(const QVariant&, *Parameter))
+                    : QMetaObject::invokeMethod(Main.data(), Name, Qt::DirectConnection, Q_ARG(const QModelIndex&, At));
+                if (!Invoked) Dropped("method unavailable");
+            })) Dropped("window detached");
+        });
+    }
+}
+
 DEFINE_HC_COMMAND( CCommandMgr, TabNew )
 {
     if (bridge_) { bridge_->Dispatch("hc.tab.new", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, TabPrevious )
 {
     if (bridge_) { bridge_->Dispatch("hc.tab.previous", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, TabNext )
 {
     if (bridge_) { bridge_->Dispatch("hc.tab.next", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, TabClose )
 {
     if (bridge_) { bridge_->Dispatch("hc.tab.close", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, ViewerQuick )
 {
     if (bridge_) { bridge_->Dispatch("hc.viewer.quick", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, FileCopy )
 {
     if (bridge_) { bridge_->PromptFileOperation("hc.file.copy", "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, FileRename )
 {
     if (bridge_) { bridge_->PromptFileOperation("hc.file.rename", "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, ViewerOpen )
 {
     if (bridge_) { bridge_->Dispatch("hc.viewer.open", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, NavigateOpen )
 {
     if (bridge_ && bridge_->DispatchFolder(CursorIndex)) return;
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND(CCommandMgr, MediaConvert) { if (bridge_) bridge_->PromptMedia(CursorIndex); }
@@ -335,7 +410,7 @@ DEFINE_HC_COMMAND( CCommandMgr, FileDelete )
 
 DEFINE_HC_COMMAND( CCommandMgr, FileNormalize )
 {
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, AllowInternetBlock )
@@ -346,12 +421,12 @@ DEFINE_HC_COMMAND( CCommandMgr, AllowInternetBlock )
 DEFINE_HC_COMMAND( CCommandMgr, FileAttributes )
 {
     if (bridge_) { bridge_->PromptFileAttributes(CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 DEFINE_HC_COMMAND( CCommandMgr, SelectionInvert )
 {
     // Complete the cursor move before a queued selection repeat resolves its index.
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::AutoConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    QMetaObject::invokeMethod( GetMainUI(), __FUNCNAME__, Qt::AutoConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, FileNew )
@@ -362,23 +437,23 @@ DEFINE_HC_COMMAND( CCommandMgr, FileNew )
 DEFINE_HC_COMMAND( CCommandMgr, FileBatchRename )
 {
     if (bridge_) { bridge_->PromptFileTools(true, CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, ViewHidden )
 {
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, NavigateRefresh )
 {
     if (bridge_) { bridge_->Dispatch("hc.navigate.refresh", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, NavigateFavorites )
 {
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND_EX( CCommandMgr, NavigateDrive )
@@ -387,11 +462,12 @@ DEFINE_HC_COMMAND_EX( CCommandMgr, NavigateDrive )
     {
         auto Path = Parameter.toString();
         if (Path.size() == 1 && Path[0].isLetter()) Path += ":\\";
-        if (GetMainUIPtr()->NavigateFromSystemTool(Path)) return;
+        auto* Main = qobject_cast<QMainUI*>(GetMainUI());
+        if (!Main || Main->NavigateFromSystemTool(Path)) return;
         bridge_->Dispatch("hc.navigate.path", {{"path", Path}}, "shortcut", CursorIndex);
         return;
     }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ), Q_ARG( const QVariant&, Parameter ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex, Parameter);
 }
 
 DEFINE_HC_COMMAND_EX( CCommandMgr, NavigatePath )
@@ -400,22 +476,23 @@ DEFINE_HC_COMMAND_EX( CCommandMgr, NavigatePath )
     {
         const auto Paths = Parameter.toStringList();
         const auto Path = Paths.isEmpty() ? Parameter.toString() : Paths.front();
-        if (GetMainUIPtr()->NavigateFromSystemTool(Path)) return;
+        auto* Main = qobject_cast<QMainUI*>(GetMainUI());
+        if (!Main || Main->NavigateFromSystemTool(Path)) return;
         bridge_->Dispatch("hc.navigate.path", {{"path", Path}}, "legacy", CursorIndex);
         return;
     }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ), Q_ARG( const QVariant&, Parameter ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex, Parameter);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, PanelSwitch )
 {
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 DEFINE_HC_COMMAND( CCommandMgr, FileEdit )
 {
     if (bridge_) { bridge_->Dispatch("hc.file.edit", {}, "shortcut", CursorIndex); return; }
-    QMetaObject::invokeMethod( GetMainUIPtr(), __FUNCNAME__, Qt::QueuedConnection, Q_ARG( const QModelIndex&, CursorIndex ) );
+    PostCommand(this, __FUNCNAME__, CursorIndex);
 }
 
 CCommandMgr::TySpMapKeyToCMDStr CCommandMgr::retrieve() const
@@ -523,6 +600,14 @@ bool CCommandMgr::nativeEventFilter(const QByteArray&, void* Message, qintptr* R
     if (LOWORD(Event->lParam) != Binding.modifiers_ || HIWORD(Event->lParam) != Binding.virtualKey_) return false;
     // Thread hotkeys arrive as windows_dispatcher_MSG without result storage.
     if (Result) *Result = 0;
+    // 다른 창이 모달 루프에서 실행 중이어도 전역 키는 현재 활성 창이 받는다.
+    const auto Trigger = [&] {
+        if (!bridge_) return;
+        auto* Window = bridge_->For(QApplication::activeWindow());
+        if (!Window) Window = bridge_->For(QApplication::focusWidget());
+        if (!Window) Window = bridge_->Current();
+        if (Window) bridge_->ExecuteFrom(Window, Binding.command_);
+    };
     // 등록된 키도 설정의 키 캡처와 모달 대화상자에서는 정상 입력으로 전달한다.
     if (QApplication::activeModalWidget()) {
         // 창 활성화는 다른 앱에서 돌아올 때 열린 대화상자에도 포커스를 준다.
@@ -530,7 +615,7 @@ bool CCommandMgr::nativeEventFilter(const QByteArray&, void* Message, qintptr* R
             DWORD ForegroundProcess = 0;
             GetWindowThreadProcessId(GetForegroundWindow(), &ForegroundProcess);
             if (ForegroundProcess != GetCurrentProcessId()) {
-                if (bridge_) bridge_->ExecuteCommand(Binding.command_, {});
+                Trigger();
                 return true;
             }
         }
@@ -540,6 +625,6 @@ bool CCommandMgr::nativeEventFilter(const QByteArray&, void* Message, qintptr* R
         }
         return true;
     }
-    if (bridge_) bridge_->ExecuteCommand(Binding.command_, {});
+    Trigger();
     return true;
 }

@@ -4,6 +4,8 @@
 /// 모듈
 
 /// UIs
+#include "workspaceBar.hpp"
+#include "workspaceDrag.hpp"
 #include "workspaceMarks.hpp"
 #include "workspacePicture.hpp"
 #include "workspaceWidgets.hpp"
@@ -72,6 +74,7 @@ struct Row {
     int     number_ = 0;
     Badge   badge_ = Badge::None;
     QString badgeText_;
+    bool current_ = false, otherWindow_ = false;
 };
 constexpr int RowRole = Qt::UserRole + 1;
 
@@ -113,6 +116,29 @@ void DrawFound(QPainter* Painter, const QRectF& Area, const QString& Text, const
     Layout.draw(Painter, QPointF(Area.x(), Area.y() + (Area.height() - Line.height()) / 2));
 }
 
+QRectF RowBadge(const Row& Value, const QRect& Area, const QFont& Font)
+{
+    if (Value.badge_ == Badge::None) return {};
+    qreal Right = Area.right() + 1 - Edge;
+    if (Value.number_ > 0) Right -= KeySize(QString::number(Value.number_), Font).width() + 8;
+    const qreal Width = qMin(BadgeWidth(Value.badgeText_, Font), (Right - Area.x() - Edge - 24) / 2);
+    return {Right - Width, Area.center().y() - 10., Width, 20.};
+}
+
+class SwitchList final : public QListView {
+public:
+    using QListView::QListView;
+    bool badgeClick_ = false;
+
+    void mouseReleaseEvent(QMouseEvent* Event) override
+    {
+        const auto Index = indexAt(Event->position().toPoint());
+        const auto Hit = RowBadge(Index.data(RowRole).value<Row>(), visualRect(Index), font());
+        badgeClick_ = Hit.width() >= 12 && Hit.contains(Event->position());
+        QListView::mouseReleaseEvent(Event);
+    }
+};
+
 class RowDelegate final : public QStyledItemDelegate {
 public:
     RowDelegate(const QRegularExpression* Query, QObject* Parent) : QStyledItemDelegate(Parent), query_(Query) {}
@@ -153,18 +179,30 @@ public:
         }
         const qreal Left = Area.x() + Edge + 24;
         if (Value.badge_ != Badge::None) {
-            const qreal Width = qMin(BadgeWidth(Value.badgeText_, Option.font), (Right - Left) / 2);
-            Right -= Width;
+            const auto Hit = RowBadge(Value, Area, Option.font);
+            const qreal Width = Hit.width();
+            Right = Hit.left();
             PaintBadge(Painter, QPointF(Right, Area.y()), Area.height(), Value.badge_, Value.badgeText_, Width, Option.widget);
             Right -= 8;
         }
         Value.icon_.paint(Painter, QRect(Area.x() + Edge, Area.y() + (Area.height() - 16) / 2, 16, 16));
         const auto Main = fm::style::pixelFont(Option.font, 15);
         const qreal Tall = QFontMetricsF(Main).height(), Low = QFontMetricsF(Small).height(), Room = Right - Left;
-        if (Value.detail_.isEmpty()) DrawFound(Painter, QRectF(Left, Area.y(), Room, Area.height()), Value.title_, Main, Colors[Token::Fg], Colors[Token::AccentFg], *query_, 0);
+        qreal Available = Room;
+        if (Value.current_ || Value.otherWindow_) {
+            const auto Size = Value.current_ ? NowSize(NowText(), Option.font) : OtherSize(Option.font);
+            Available -= Size.width() + 8;
+            const QFontMetricsF Metrics(Main);
+            const auto Name = Metrics.elidedText(Value.title_, Qt::ElideRight, Available);
+            const auto Center = Area.y() + (Area.height() - (Value.detail_.isEmpty() ? 0 : Low)) / 2;
+            const QRectF Badge(QPointF(Left + Metrics.horizontalAdvance(Name) + 8, Center - Size.height() / 2), Size);
+            if (Value.current_) PaintNow(Painter, Badge, NowText(), Chosen, Option.widget);
+            else PaintOther(Painter, Badge, Chosen, Option.widget);
+        }
+        if (Value.detail_.isEmpty()) DrawFound(Painter, QRectF(Left, Area.y(), Available, Area.height()), Value.title_, Main, Colors[Token::Fg], Colors[Token::AccentFg], *query_, 0);
         else {
             const qreal Top = Area.y() + (Area.height() - 1 - Tall - Low) / 2;
-            DrawFound(Painter, QRectF(Left, Top, Room, Tall), Value.title_, Main, Colors[Token::Fg], Colors[Token::AccentFg], *query_, 0);
+            DrawFound(Painter, QRectF(Left, Top, Available, Tall), Value.title_, Main, Colors[Token::Fg], Colors[Token::AccentFg], *query_, 0);
             DrawFound(Painter, QRectF(Left, Top + Tall, Room, Low), Value.detail_, Small, Colors[Token::Fg2], Colors[Token::AccentFg], *query_, Value.searched_);
         }
         if (Chosen) {
@@ -257,12 +295,13 @@ public:
         setObjectName(QStringLiteral("hc.workspace.card.") + Value.id_);
         auto Text = Value.name_;
         if (Value.current_) Text += QStringLiteral(", ") + NowText();
+        else if (Value.otherWindow_) Text += QStringLiteral(", ") + OtherText();
         Text += QStringLiteral(", ") + Summary(Value);
         if (Value.number_) Text += QStringLiteral(", ") + CWorkspaceSwitcher::tr("번호 %1").arg(Value.number_);
         if (const auto Badge = BadgeText(Value); !Badge.isEmpty()) Text += QStringLiteral(", ") + Badge;
         setAccessibleName(Text);
         // 줄여 그린 이름은 도구 설명으로 전체를 보인다.
-        setToolTip(QFontMetricsF(nameFont()).horizontalAdvance(Value.name_) > nameRoom() ? Value.name_ : QString());
+        updateTip();
         update();
     }
     void SetAdd()
@@ -270,9 +309,12 @@ public:
         add_ = true;
         entry_ = {};
         setObjectName("hc.workspace.card.new");
+        setToolTip({});
         setAccessibleName(CWorkspaceSwitcher::tr("새 워크스페이스") + QStringLiteral(", Ctrl+N"));
         update();
     }
+    bool badgeClick_ = false;
+    const Entry& Value() const { return entry_; }
     void SetPictureHeight(int Height) { picture_ = Height; }
     // 그림 높이를 뺀 나머지: 여백과 테두리 18, 간격 16, 이름 줄, 상태 줄.
     static int Rest(const QFont& Font)
@@ -281,6 +323,11 @@ public:
     }
 
 protected:
+    void mouseReleaseEvent(QMouseEvent* Event) override
+    {
+        badgeClick_ = !add_ && entry_.badge_ != Badge::None && badgeArea_.contains(Event->position());
+        QAbstractButton::mouseReleaseEvent(Event);
+    }
     void nextCheckState() override {}          // 고르기는 판이 정한다
     void paintEvent(QPaintEvent*) override
     {
@@ -311,13 +358,14 @@ protected:
         const QFontMetricsF Metrics(Name);
         const qreal Line = qMax<qreal>(20, Metrics.height());
         WorkspaceIcon(entry_.icon_, this).paint(&Painter, QRect(qRound(Left), qRound(Top + (Line - 16) / 2), 16, 16));
-        const auto Now = entry_.current_ ? NowSize(NowText(), font()) : QSizeF();
+        const auto Now = entry_.current_ ? NowSize(NowText(), font()) : OtherSize(font());
         const auto Shown = Metrics.elidedText(entry_.name_, Qt::ElideRight, nameRoom());
         Painter.setFont(Name);
         Painter.setPen(Colors[Token::Fg]);
         Painter.drawText(QRectF(Left + 24, Top, nameRoom() + 1, Line), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, Shown);
-        if (entry_.current_)
-            PaintNow(&Painter, QRectF(QPointF(Left + 24 + Metrics.horizontalAdvance(Shown) + 8, Top + (Line - Now.height()) / 2), Now), NowText(), Chosen, this);
+        const QRectF BadgeAt(QPointF(Left + 24 + Metrics.horizontalAdvance(Shown) + 8, Top + (Line - Now.height()) / 2), Now);
+        if (entry_.current_) PaintNow(&Painter, BadgeAt, NowText(), Chosen, this);
+        else if (entry_.otherWindow_) PaintOther(&Painter, BadgeAt, Chosen, this);
         if (entry_.number_) {
             const auto Keys = QString::number(entry_.number_);
             const auto Size = KeySize(Keys, font());
@@ -333,15 +381,31 @@ protected:
         Painter.setPen(Colors[Token::Fg2]);
         const qreal Free = Width - (Room > 0 ? Room + 8 : 0);
         Painter.drawText(QRectF(Left, Top, Free, Low), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, QFontMetricsF(Small).elidedText(Summary(entry_), Qt::ElideRight, Free));
+        badgeArea_ = Room >= 12 ? QRectF(Left + Width - Room, Top, Room, Low) : QRectF{};
         PaintBadge(&Painter, QPointF(Left + Width - Room, Top), Low, entry_.badge_, Text, Room, this);
     }
 
 private:
+    void resizeEvent(QResizeEvent* Event) override
+    {
+        QAbstractButton::resizeEvent(Event);
+        updateTip();
+    }
+    void changeEvent(QEvent* Event) override
+    {
+        QAbstractButton::changeEvent(Event);
+        if (Event->type() == QEvent::FontChange) updateTip();
+    }
+    void updateTip()
+    {
+        setToolTip(!add_ && QFontMetricsF(nameFont()).horizontalAdvance(entry_.name_) > nameRoom() ? entry_.name_ : QString());
+    }
+    QRectF badgeArea_;
     QFont nameFont() const { return fm::style::pixelFont(font(), 15, QFont::DemiBold); }
     qreal nameRoom() const
     {
         const qreal Width = this->width() - 20;
-        return Width - 24 - (entry_.current_ ? NowSize(NowText(), font()).width() + 8 : 0) - (entry_.number_ ? KeySize(QStringLiteral("9"), font()).width() + 8 : 0);
+        return Width - 24 - (entry_.current_ ? NowSize(NowText(), font()).width() + 8 : entry_.otherWindow_ ? OtherSize(font()).width() + 8 : 0) - (entry_.number_ ? KeySize(QStringLiteral("9"), font()).width() + 8 : 0);
     }
     void paintPicture(QPainter* Painter, const QRectF& Area, const fm::style::ThemeColors& Colors)
     {
@@ -395,7 +459,8 @@ class CardBoard final : public QWidget {
 public:
     explicit CardBoard(QWidget* Parent) : QWidget(Parent) {}
 
-    std::function<void(int)>                 clicked_;
+    std::function<void(WorkspaceCard*)>      created_;
+    std::function<void(int, bool)>           clicked_;
     std::function<void(int, const QPoint&)>  menu_;
 
     void SetEntries(const QList<Entry>& Entries)
@@ -403,17 +468,18 @@ public:
         while (cards_.size() > Entries.size() + 1) delete cards_.takeLast();
         while (cards_.size() < Entries.size() + 1) {
             auto* Card = new WorkspaceCard(this);
-            connect(Card, &QAbstractButton::clicked, this, [this, Card] { if (clicked_) clicked_(int(cards_.indexOf(Card))); });
+            connect(Card, &QAbstractButton::clicked, this, [this, Card] { if (clicked_) clicked_(int(cards_.indexOf(Card)), Card->badgeClick_); });
             Card->setContextMenuPolicy(Qt::CustomContextMenu);
             connect(Card, &QWidget::customContextMenuRequested, this, [this, Card](const QPoint& At) { if (menu_) menu_(int(cards_.indexOf(Card)), Card->mapToGlobal(At)); });
             Card->show();
             cards_.append(Card);
+            if (created_) created_(Card);
         }
         for (int At = 0; At < Entries.size(); ++At) cards_[At]->SetEntry(Entries[At]);
         cards_.last()->SetAdd();
     }
     // 너비에 맞춰 놓고 전체 높이를 돌려준다. Picture 가 0이면 카드 너비에 맞춘 창 비율로 정한다.
-    int Arrange(int Width, int Columns, int Picture)
+    int Arrange(int Width, int Columns, int Picture, bool Dragging)
     {
         columns_ = Columns;
         const qreal Card = (Width - 2.0 * Edge - (Columns - 1) * Gap) / Columns;
@@ -424,7 +490,9 @@ public:
             cards_[At]->SetPictureHeight(Shot);
             cards_[At]->setGeometry(QRect(Left, Edge + (At / Columns) * (Tall + Gap), Right - Left, Tall).adjusted(-1, -1, 1, 1));
         }
-        const int Lines = (int(cards_.size()) + Columns - 1) / Columns;
+        // 끄는 동안 새 카드에 놓는 일은 없다. 마지막 한 장 때문에 스크롤 막대가 남지 않게 한다.
+        cards_.last()->setVisible(!Dragging);
+        const int Lines = (int(cards_.size()) - int(Dragging) + Columns - 1) / Columns;
         return 2 * Edge + Lines * Tall + (Lines - 1) * Gap;
     }
     void Choose(int Index)
@@ -526,7 +594,7 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
     head_ = new QWidget(this);
     auto* Line = new QHBoxLayout(head_);
     Line->setContentsMargins(Edge, 0, Edge, 0);
-    Line->setSpacing(14);
+    Line->setSpacing(16);
     edit_ = new FindEdit(head_);
     edit_->setObjectName("hc.workspace.switcher.find");
     edit_->setFrame(false);
@@ -541,12 +609,17 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
         rebuild();
     };
     edit_->key_ = [this](QKeyEvent* Event) { return key(Event); };
+    merge_ = new SmallButton(tr("모든 창 합치기(&M)"), head_);
+    merge_->setObjectName("hc.workspace.switcher.mergeAll");
+    merge_->setFocusPolicy(Qt::TabFocus);
+    connect(merge_, &QPushButton::clicked, this, [this] { finish(&CWorkspaceSwitcher::mergeAllRequested); });
     manage_ = new SmallButton(tr("워크스페이스 관리(&S)…"), head_);
     manage_->setObjectName("hc.workspace.switcher.manage");
     manage_->setFocusPolicy(Qt::TabFocus);
     connect(manage_, &QPushButton::clicked, this, [this] { finish(&CWorkspaceSwitcher::manageRequested); });
     Line->addWidget(new MarkLabel(Mark::Search, Ink::Text, head_));
     Line->addWidget(edit_, 1);
+    Line->addWidget(merge_);
     Line->addWidget(manage_);
 
     scroll_ = new QScrollArea(this);
@@ -556,7 +629,36 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
     scroll_->viewport()->setAutoFillBackground(false);
     board_ = new CardBoard(scroll_);
     board_->setAutoFillBackground(false);
-    board_->clicked_ = [this](int Index) { choose(Index); accept(); };
+    board_->created_ = [this](WorkspaceCard* Card) {
+        auto* Drag = new WorkspaceDrag(Card, owner_, [Card] { return Card->Value(); });
+        connect(Drag, &WorkspaceDrag::dragging, this, [this](bool On) {
+            dragging_ = On;
+            for (auto* Button : {merge_, manage_}) {
+                auto Policy = Button->sizePolicy();
+                Policy.setRetainSizeWhenHidden(On && Button->isVisible());
+                Button->setSizePolicy(Policy);
+            }
+            arrange();
+            choose(chosen_);
+        });
+        connect(Drag, &WorkspaceDrag::detach, this, [this](const QString& Id, const QPoint& At) {
+            finish(&CWorkspaceSwitcher::detachAtRequested, Id, At);
+        });
+        connect(Drag, &WorkspaceDrag::merge, this, [this](const QString& Id, CWorkspaceButton* Target) {
+            finish(&CWorkspaceSwitcher::mergeAtRequested, Id, Target);
+        });
+        connect(Drag, &WorkspaceDrag::inside, this, [this](const QString& Id, const QPoint& At) {
+            if (!scroll_->viewport()->rect().contains(scroll_->viewport()->mapFromGlobal(At))) return;
+            for (int Index = 0; Index < board_->Count(); ++Index) {
+                auto* Target = board_->Card(Index);
+                if (!Target->rect().contains(Target->mapFromGlobal(At))) continue;
+                const int To = qMin(Index, int(entries_.size()) - 1);
+                if (To >= 0 && To != indexOf(Id)) emit reorderRequested(Id, To);
+                return;
+            }
+        });
+    };
+    board_->clicked_ = [this](int Index, bool Hit) { choose(Index); accept(false, Hit); };
     board_->menu_ = [this](int Index, const QPoint& At) {
         if (Index >= entries_.size()) return;
         choose(Index);
@@ -565,7 +667,8 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
     scroll_->setWidget(board_);
 
     rows_ = new QStandardItemModel(this);
-    list_ = new QListView(this);
+    auto* List = new SwitchList(this);
+    list_ = List;
     list_->setObjectName("hc.workspace.switcher.list");
     list_->setAccessibleName(tr("찾은 것"));
     list_->setModel(rows_);
@@ -580,7 +683,7 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
     list_->viewport()->setAutoFillBackground(false);
     list_->setStyleSheet(QStringLiteral("QListView { background: transparent; border: none; }"));
     list_->setContextMenuPolicy(Qt::CustomContextMenu);
-    connect(list_, &QListView::clicked, this, [this](const QModelIndex& Index) { acceptRow(Index.row()); });
+    connect(list_, &QListView::clicked, this, [this, List](const QModelIndex& Index) { acceptRow(Index.row(), List->badgeClick_); });
     connect(list_->selectionModel(), &QItemSelectionModel::currentChanged, this, &CWorkspaceSwitcher::showRow);
     connect(list_, &QWidget::customContextMenuRequested, this, [this](const QPoint& At) {
         const auto Index = list_->indexAt(At);
@@ -593,6 +696,7 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
     nothing_ = new TextLabel(tr("찾은 것이 없습니다."), 15, Ink::Muted, this);
     nothing_->setAlignment(Qt::AlignCenter);
     hints_ = new HintLine(this);
+    hints_->setObjectName("hc.workspace.switcher.hints");
 
     connect(&fm::style::ThemeManager::instance(), &fm::style::ThemeManager::changed, this, qOverload<>(&QWidget::update));
     // 같은 프로그램의 다른 창(작업 창, 알림)으로 옮겨 가면 닫는다. 팝업이 떠 있는 동안 activeWindow() 는 바뀌지 않아 포커스를 가진 창으로 본다.
@@ -614,6 +718,12 @@ CWorkspaceSwitcher::CWorkspaceSwitcher(QWidget* Owner)
 }
 
 CWorkspaceSwitcher::~CWorkspaceSwitcher() = default;
+
+void CWorkspaceSwitcher::SetWindowOptions(WindowOptions Options)
+{
+    options_ = Options;
+    if (opened_) updateHints();
+}
 
 void CWorkspaceSwitcher::SetEntries(const QList<Entry>& Entries)
 {
@@ -684,6 +794,8 @@ void CWorkspaceSwitcher::fillList()
         auto* Item = new QStandardItem(Value.title_);
         const bool Group = Value.kind_ == Kind::Group;
         auto Spoken = Value.title_;
+        if (Value.current_) Spoken += QStringLiteral(", ") + NowText();
+        if (Value.otherWindow_) Spoken += QStringLiteral(", ") + OtherText();
         for (const auto& Part : {Value.detail_, Value.badgeText_, Value.number_ ? tr("번호 %1").arg(Value.number_) : QString()})
             if (!Part.isEmpty()) Spoken += QStringLiteral(", ") + Part;
         Item->setData(Spoken, Qt::AccessibleTextRole);
@@ -703,6 +815,8 @@ void CWorkspaceSwitcher::fillList()
         Item.icon_ = WorkspaceIcon(Value.icon_, list_);
         Item.title_ = Value.name_;
         Item.number_ = Value.number_;
+        Item.current_ = Value.current_;
+        Item.otherWindow_ = Value.otherWindow_;
         return Item;
     };
     const QSignalBlocker Blocker(list_->selectionModel());
@@ -771,7 +885,9 @@ void CWorkspaceSwitcher::arrange()
     const int  Foot = (Now == View::Cards && !Alone) || Wide ? FootHeight : 0;
     const int  Width = qMin(Now == View::Cards ? (Alone ? SmallFrame : WideFrame) : Wide ? WideFrame : NameFrame, Frame.width() - 2 * Keep), Inner = Width - 2;
     const int  Most = qMax(80, Frame.height() - 2 * Keep - 2 - Head - Foot);
-    manage_->setVisible(!Alone && Now != View::Names && (Wide || pictures_) && Inner >= 480);
+    merge_->setVisible(!dragging_ && std::any_of(entries_.cbegin(), entries_.cend(), [](const Entry& Item) { return Item.detached_; })
+        && std::any_of(entries_.cbegin(), entries_.cend(), [](const Entry& Item) { return Item.otherWindow_; }));
+    manage_->setVisible(!dragging_ && !Alone && Now != View::Names && (Wide || pictures_) && Inner >= 480);
 
     int Body = 0;
     if (Now == View::Cards) {
@@ -779,10 +895,17 @@ void CWorkspaceSwitcher::arrange()
         while (Columns > 1 && (Inner - 2 * Edge - (Columns - 1) * Gap) / Columns < 200) --Columns;
         const int Picture = Alone && Columns == 2 ? 154 : 0;       // 시안의 카드 하나짜리 판
         const int Limit = Columns == 4 ? qMin(Most, FourBody) : Most;
-        int Tall = board_->Arrange(Inner, Columns, Picture), Room = Inner;
+        // 한 줄이 몇 픽셀 때문에 넘치면 그림만 조금 줄인다.
+        int Shot = Picture;
+        if (dragging_ && entries_.size() <= Columns) {
+            const int Fit = Limit - 2 * Edge - WorkspaceCard::Rest(font());
+            const int Normal = qRound(((Inner - 2.0 * Edge - (Columns - 1) * Gap) / Columns - 17) * PictureRatio);
+            if (Fit > 0 && Fit < Normal && Fit >= Normal - 8) Shot = Fit;
+        }
+        int Tall = board_->Arrange(Inner, Columns, Shot, dragging_), Room = Inner;
         if (Tall > Limit) {
             Room -= scroll_->verticalScrollBar()->sizeHint().width();
-            Tall = board_->Arrange(Room, Columns, Picture);
+            Tall = board_->Arrange(Room, Columns, Shot, dragging_);
         }
         board_->resize(Room, Tall);
         Body = qMin(Tall, Limit);
@@ -793,7 +916,9 @@ void CWorkspaceSwitcher::arrange()
     }
     frame_ = QSize(Width, 2 + Head + Body + Foot);
     const QPoint At(Frame.x() + (Frame.width() - frame_.width()) / 2, Frame.y() + qBound(0, (Frame.height() - frame_.height()) / 2, DropTop));
-    setGeometry(QRect(At, frame_).marginsAdded(SoftShadow));
+    const auto Place = QRect(At, frame_).marginsAdded(SoftShadow);
+    if (dragging_) resize(Place.size());
+    else setGeometry(Place);
 
     const QPoint Zero(SoftShadow.left() + 1, SoftShadow.top() + 1);
     head_->setGeometry(QRect(Zero, QSize(Inner, Head)));
@@ -809,10 +934,69 @@ void CWorkspaceSwitcher::arrange()
     nothing_->setGeometry(Middle);
     hints_->setVisible(Foot > 0);
     hints_->setGeometry(QRect(Zero.x(), Middle.bottom() + 1, Inner, FootHeight));
-    if (Now == View::Cards)
-        hints_->SetHints({{overview_.toString(QKeySequence::NativeText), tr("다음")}, {QStringLiteral("←→↑↓"), tr("고르기")}, {QStringLiteral("Enter"), tr("전환")}, {QStringLiteral("Esc"), tr("닫기")}},
-            {QStringLiteral("Ctrl+Shift+1~9"), tr("이 화면 없이 바로 전환")});
     update();
+}
+
+namespace {
+// QMenu의 탭 뒤 글은 표시용이다. 판의 단축키는 메뉴가 키를 받을 때에도 같은 항목을 고른다.
+class CardMenu final : public fm::ui::Menu {
+public:
+    using fm::ui::Menu::Menu;
+    QAction* alternate_ = nullptr;
+    QAction* rename_ = nullptr;
+    QAction* remove_ = nullptr;
+
+protected:
+    void keyPressEvent(QKeyEvent* Event) override
+    {
+        const auto Modifiers = Event->modifiers() & ~Qt::KeypadModifier;
+        QAction* Action = nullptr;
+        if (Modifiers == Qt::ControlModifier && (Event->key() == Qt::Key_Enter || Event->key() == Qt::Key_Return)) Action = alternate_;
+        if (Modifiers == Qt::NoModifier && Event->key() == Qt::Key_F2) Action = rename_;
+        if (Modifiers == Qt::NoModifier && Event->key() == Qt::Key_Delete) Action = remove_;
+        if (!Action) { fm::ui::Menu::keyPressEvent(Event); return; }
+        Event->accept();
+        if (!Action->isEnabled()) return;
+        hide();
+        Action->trigger();
+    }
+};
+
+struct Choice {
+    QString text_, menu_;
+    Mark mark_;
+    bool allowed_;
+};
+Choice ActionOf(const Entry& Value, WindowOptions Options, bool Alternate)
+{
+    if (Value.otherWindow_) {
+        if (Options.bringHere_ != Alternate)
+            return {CWorkspaceSwitcher::tr("이 창으로 가져오기"), CWorkspaceSwitcher::tr("이 창으로 가져오기(&W)"), Mark::Merge, Value.canBring_};
+        return {CWorkspaceSwitcher::tr("그 창으로 가기"), CWorkspaceSwitcher::tr("그 창으로 가기(&O)"), Mark::Right, true};
+    }
+    if ((Options.newWindow_ && !Value.current_) != Alternate)
+        return {CWorkspaceSwitcher::tr("새 창으로 열기"), CWorkspaceSwitcher::tr("새 창으로 열기(&W)"), Mark::Detach, Value.canDetach_};
+    return {CWorkspaceSwitcher::tr("이 창에서 바꾸기"), CWorkspaceSwitcher::tr("이 창에서 열기(&O)"), Mark::Right, true};
+}
+}
+
+void CWorkspaceSwitcher::updateHints()
+{
+    if (dragging_) {
+        hints_->SetHints({{QStringLiteral("Esc"), tr("끌기 취소")}}, {});
+        return;
+    }
+    QList<KeyHint> Left;
+    const int Index = indexOf(Selected());
+    if (Index >= 0) {
+        for (bool Alternate : {false, true}) {
+            const auto Action = ActionOf(entries_[Index], options_, Alternate);
+            if (Action.allowed_) Left.append({Alternate ? QStringLiteral("Ctrl+Enter") : QStringLiteral("Enter"), Action.text_});
+        }
+    } else if (view() == View::Cards) Left.append({QStringLiteral("Enter"), tr("새 워크스페이스")});
+    else return;
+    Left.append({QStringLiteral("Esc"), tr("닫기")});
+    hints_->SetHints(Left, {QStringLiteral("Ctrl+Shift+1~9"), tr("이 화면 없이 바로")});
 }
 
 void CWorkspaceSwitcher::choose(int Index)
@@ -823,8 +1007,9 @@ void CWorkspaceSwitcher::choose(int Index)
         list_->setCurrentIndex(rows_->index(chosen_, 0));
         return;
     }
-    board_->Choose(chosen_);
-    if (auto* Card = board_->Card(chosen_); Card && view() == View::Cards) scroll_->ensureWidgetVisible(Card, 0, Edge);
+    board_->Choose(dragging_ ? -1 : chosen_);
+    updateHints();
+    if (auto* Card = board_->Card(chosen_); Card && !dragging_ && view() == View::Cards) scroll_->ensureWidgetVisible(Card, 0, Edge);
 }
 
 void CWorkspaceSwitcher::Next()
@@ -892,6 +1077,7 @@ void CWorkspaceSwitcher::showRow()
         if (Of) for (const auto& Item : Of->panels_) if (Item.current_) Panel = Item.id_;
     }
     pane_->Show(Of, Panel, Value.title_, Text, Values);
+    if (Value.kind_ == Kind::Workspace) { updateHints(); return; }
     hints_->SetHints({{QStringLiteral("↑↓"), tr("고르기")},
                          {QStringLiteral("Enter"), Value.kind_ == Kind::Workspace ? tr("그 워크스페이스로 전환") : Value.kind_ == Kind::Tab ? tr("그 워크스페이스로 가서 탭 열기") : tr("지금 패널에 열기")}},
         {{}, tr("최근 폴더는 지금 패널에 엽니다")});
@@ -905,18 +1091,27 @@ template<typename Signal, typename... Values> void CWorkspaceSwitcher::finish(Si
     emit (this->*What)(Data...);
 }
 
-void CWorkspaceSwitcher::accept()
+void CWorkspaceSwitcher::accept(bool Alternate, bool BadgeClick)
 {
+    const int Index = indexOf(Selected());
+    if (Index >= 0) {
+        if (ActionOf(entries_[Index], options_, Alternate).allowed_)
+            finish(BadgeClick ? &CWorkspaceSwitcher::badgeRequested : Alternate ? &CWorkspaceSwitcher::alternateRequested : &CWorkspaceSwitcher::switchRequested, entries_[Index].id_);
+        return;
+    }
+    if (Alternate) return;
     if (view() == View::Found) { acceptRow(list_->currentIndex().row()); return; }
     if (chosen_ >= entries_.size()) finish(&CWorkspaceSwitcher::createRequested);
-    else finish(&CWorkspaceSwitcher::switchRequested, entries_[chosen_].id_);
 }
 
-void CWorkspaceSwitcher::acceptRow(int Line)
+void CWorkspaceSwitcher::acceptRow(int Line, bool BadgeClick)
 {
     const auto Value = rows_->index(Line, 0).data(RowRole).value<Row>();
     switch (Value.kind_) {
-    case Kind::Workspace: finish(&CWorkspaceSwitcher::switchRequested, Value.id_); break;
+    case Kind::Workspace:
+        if (const int Index = indexOf(Value.id_); Index >= 0 && ActionOf(entries_[Index], options_, false).allowed_)
+            finish(BadgeClick ? &CWorkspaceSwitcher::badgeRequested : &CWorkspaceSwitcher::switchRequested, Value.id_);
+        break;
     case Kind::Tab: finish(&CWorkspaceSwitcher::tabRequested, Value.id_, Value.panel_, Value.tab_); break;
     case Kind::Folder: finish(&CWorkspaceSwitcher::folderRequested, Value.place_); break;
     case Kind::Group: break;
@@ -925,27 +1120,39 @@ void CWorkspaceSwitcher::acceptRow(int Line)
 
 void CWorkspaceSwitcher::showMenu(const QString& Id, const QPoint& Global)
 {
-    auto* Menu = new fm::ui::Menu(this);
+    const int Index = indexOf(Id);
+    if (Index < 0) return;
+    auto* Menu = new CardMenu(this);
     Menu->setObjectName("hc.workspace.card.menu");
+    Menu->setItemHeight(32);
     Menu->setAttribute(Qt::WA_DeleteOnClose);
-    Menu->setMinimumWidth(240);
+    Menu->setMinimumWidth(304 + Menu->shadowMargins().left() + Menu->shadowMargins().right());
     const auto Add = [&](Mark Which, const QString& Text, auto What) {
         auto* Item = Menu->addAction(MarkIcon(Which, Menu), Text);
         connect(Item, &QAction::triggered, this, [this, What, Id] { finish(What, Id); });
         return Item;
     };
     Menu->setDefaultAction(nullptr);
-    Add(Mark::Workspace, tr("전환(&O)") + QStringLiteral("\tEnter"), &CWorkspaceSwitcher::switchRequested);
+    const auto& Value = entries_.at(Index);
+    for (bool Alternate : {false, true}) {
+        const auto Action = ActionOf(Value, options_, Alternate);
+        if (Value.current_ && Alternate && !Action.allowed_) continue;
+        auto* Item = Add(Action.mark_, Action.menu_ + (Alternate ? QStringLiteral("\tCtrl+Enter") : QStringLiteral("\tEnter")),
+            Alternate ? &CWorkspaceSwitcher::alternateRequested : &CWorkspaceSwitcher::switchRequested);
+        Item->setEnabled(Action.allowed_);
+        if (Alternate) Menu->alternate_ = Item;
+    }
     Menu->addSeparator();
-    Add(Mark::Pen, tr("이름과 아이콘 바꾸기(&R)…"), &CWorkspaceSwitcher::renameRequested);
-    Add(Mark::Copies, tr("복제(&D)"), &CWorkspaceSwitcher::duplicateRequested);
-    auto* Remove = Add(Mark::Close, tr("삭제(&X)"), &CWorkspaceSwitcher::deleteRequested);
+    Menu->rename_ = Add(Mark::Pen, tr("이름과 아이콘 바꾸기(&R)…") + QStringLiteral("\tF2"), &CWorkspaceSwitcher::renameRequested);
+    Add(Mark::Copies, tr("복제(&C)"), &CWorkspaceSwitcher::duplicateRequested);
+    Menu->remove_ = Add(Mark::Close, tr("삭제(&D)…") + QStringLiteral("\tDel"), &CWorkspaceSwitcher::deleteRequested);
     if (entries_.size() < 2) {
-        Remove->setEnabled(false);
-        Remove->setToolTip(tr("마지막 하나는 삭제할 수 없습니다."));
+        Menu->remove_->setEnabled(false);
+        Menu->remove_->setToolTip(tr("마지막 하나는 삭제할 수 없습니다."));
         Menu->setToolTipsVisible(true);
     }
     Menu->popup(Global);
+    for (auto* Item : Menu->actions()) if (Item->isEnabled()) { Menu->setActiveAction(Item); break; }
 }
 
 bool CWorkspaceSwitcher::key(QKeyEvent* Event)
@@ -968,6 +1175,8 @@ bool CWorkspaceSwitcher::key(QKeyEvent* Event)
         }
     }
     if (!overview_.isEmpty() && overview_ == QKeySequence(Event->keyCombination())) { Next(); return true; }
+    if (Plain == Qt::ControlModifier && (Key == Qt::Key_Return || Key == Qt::Key_Enter)) { accept(true); return true; }
+    if (Plain == Qt::AltModifier && Key == Qt::Key_M && merge_->isVisible()) { merge_->click(); return true; }
     if (Plain == Qt::ControlModifier && Key == Qt::Key_N) { finish(&CWorkspaceSwitcher::createRequested); return true; }
     if (Plain == Qt::AltModifier && Key == Qt::Key_S && manage_->isVisible()) { finish(&CWorkspaceSwitcher::manageRequested); return true; }
     if (Key == Qt::Key_Menu || (Plain == Qt::ShiftModifier && Key == Qt::Key_F10)) {
@@ -981,6 +1190,12 @@ bool CWorkspaceSwitcher::key(QKeyEvent* Event)
     if (Plain != Qt::NoModifier) return false;
     const auto Now = view();
     switch (Key) {
+    case Qt::Key_F2:
+    case Qt::Key_Delete:
+        if (Now == View::Found || Selected().isEmpty()) return false;
+        if (Key == Qt::Key_F2) finish(&CWorkspaceSwitcher::renameRequested, Selected());
+        else if (entries_.size() > 1) finish(&CWorkspaceSwitcher::deleteRequested, Selected());
+        return true;
     case Qt::Key_Escape: close(); return true;
     case Qt::Key_Return:
     case Qt::Key_Enter: accept(); return true;
@@ -1024,6 +1239,7 @@ bool CWorkspaceSwitcher::key(QKeyEvent* Event)
 void CWorkspaceSwitcher::keyPressEvent(QKeyEvent* Event)
 {
     // 관리 단추에 포커스가 있을 때. 닫기와 전환 키는 그대로 듣고 Enter 는 그 단추를 누른다.
+    if (merge_->hasFocus() && (Event->key() == Qt::Key_Return || Event->key() == Qt::Key_Enter)) { merge_->click(); return; }
     if (manage_->hasFocus() && (Event->key() == Qt::Key_Return || Event->key() == Qt::Key_Enter)) { manage_->click(); return; }
     if (!key(Event)) QWidget::keyPressEvent(Event);
 }

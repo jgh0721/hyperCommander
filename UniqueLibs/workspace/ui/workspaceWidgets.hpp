@@ -152,5 +152,5 @@ private:
 void PaintButtonFrame(QPainter* Painter, const QPushButton* Button, bool On);
 
 // 메뉴 항목의 이름 뒤에 배지를 붙인다. fm::ui::Menu 의 fm.afterLabelIcon 자리를 쓴다.
-void MarkNow(QAction* Item, const QWidget* Menu);
+void MarkNow(QAction* Item, const QWidget* Menu, bool Other = false);
 }

@@ -654,13 +654,15 @@ void CmpPanel::bindTagView(const TySpTabState& State)
     connect(View,&hc::tag::TagView::renameRequested,this,[View,Locate](const QString& Path,const QString& Name) {
         auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
         const auto At=Locate(Path);
-        if (Bridge && At.isValid()) Bridge->RenameTagFile(View,At,Name);
-        else View->FinishRename(hc::ui::InlineRenameResult::Failed);
+        if (!Bridge || !At.isValid() || !Bridge->RunFrom(View, [&](CommandWindow*) { Bridge->RenameTagFile(View,At,Name); }))
+            View->FinishRename(hc::ui::InlineRenameResult::Failed);
     });
     connect(View,&hc::tag::TagView::fileRequested,this,[this,View,Grid,Locate,Native](const QString& Action,const QStringList& Files,const QPoint& Point) {
         if (Files.isEmpty() || TagEditor()!=View) return;
         auto* Bridge=TyStCommandMgr::GetInstance()->Bridge();
-        if (!Bridge) return;
+        auto* Window = Bridge ? Bridge->For(View) : nullptr;
+        if (!Window) return;
+        CommandScope Scope(*Bridge, {Window});
         if (Action=="shell") Grid->OpenShellMenuAt(Files,Point);
         else if (Action=="properties") Bridge->ShowProperties(Files);
         else if (Action=="hc.file.batchRename") Bridge->PromptFileTools(true,Native->index(0,0),{},View);
@@ -2033,12 +2035,12 @@ void CmpPanel::ReturnOnCurrentTab( const QModelIndex& SrcIndex )
     if (EntryInfo->Name_ != ".." && !(EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) {
         const auto Bin = hc::recycle::ViewOf(static_cast<CFSModel*>(State->Model));
         if (Bin && Bin.kind_ != hc::recycle::PanelView::Kind::Raw) {
-            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand("hc.viewer.open", SrcIndex);
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteFrom(this, "hc.viewer.open", SrcIndex);
             return;
         }
     }
     if (!(EntryInfo->Attributes_ & FILE_ATTRIBUTE_DIRECTORY) && QFileInfo(EntryInfo->Name_).suffix().compare("reg", Qt::CaseInsensitive) == 0) {
-        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->OpenRegistryImport(static_cast<CFSModel*>(State->Model), ModelIndex);
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->RunFrom(this, [&](CommandWindow*) { Bridge->OpenRegistryImport(static_cast<CFSModel*>(State->Model), ModelIndex); });
         return; // Even a failed preview must never fall through to regedit/ShellExecute.
     }
 
@@ -2599,7 +2601,7 @@ bool CmpPanel::eventFilter(QObject* Object, QEvent* Event)
         if (Id.startsWith("hc.tab.") || Id.startsWith("hc.panel.") || Id == "hc.navigate.parent"
             || (Id.startsWith("hc.navigate.") && hc::ui::IsSystemViewGlobalCommand(Id))) {
             Key->accept();
-            if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(Key, {});
+            if (Event->type() == QEvent::KeyPress) Commands->ProcessKeyPressEvent(this, Key, {});
             return true;
         }
         if (Event->type() == QEvent::ShortcutOverride) return QWidget::eventFilter(Object, Event);
@@ -3358,7 +3360,9 @@ void CmpPanel::populateFlatMenu(QMenu* Menu)
         const auto Focus = retrieveFocusState(); auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
         if (!Focus || !Bridge) return;
         auto* Grid = static_cast<CGridView*>(Focus->View);
-        Bridge->ShowColumnSettings(Grid, Grid->ActiveFlatProfile() ? Grid->ActiveFlatProfile()->id_ : hc::columns::FlatBuiltInProfileId);
+        Bridge->RunFrom(Grid, [&](CommandWindow*) {
+            Bridge->ShowColumnSettings(Grid, Grid->ActiveFlatProfile() ? Grid->ActiveFlatProfile()->id_ : hc::columns::FlatBuiltInProfileId);
+        });
     });
     const auto Skipped = Flat ? Model->FlatStatus().skipped_.size() : 0;
     auto* Skip = Menu->addAction(Skipped ? tr("건너뛴 폴더 %1개 보기…").arg(Skipped) : tr("건너뛴 폴더 보기…"), this, [this] { ShowFlatSkipped(); });

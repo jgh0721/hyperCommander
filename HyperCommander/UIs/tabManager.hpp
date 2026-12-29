@@ -18,6 +18,7 @@
 
 /// 선언 헤더파일들
 class CSoloMode;
+class CWorkspacePage;
 class CPanelCommands;
 namespace hc::ui::workspace { class TabDropOverlay; }
 class QDropEvent;
@@ -55,11 +56,15 @@ public:
     void        Release( CmpPanel* Panel );
     // 패널 등록과 단독 보기 줄이 준비된 뒤에 만든다. 작업공간별 연결은 SetHooks로 받는다.
     CPanelCommands* Commands() const;
+    bool        CanDropOnWorkspace( const QString& Id, const QString& Tab, bool Copy ) const;
+    void        DropOnWorkspace( const QString& Id, bool Copy );
 
     // 다루는 워크스페이스를 바꾼다. 닫은 탭 기록은 워크스페이스마다 따로다.
     void        Use( CSoloMode* Solo, CPanelSet* Set );
     // 보고 있던 워크스페이스를 떠난다. 떠 있는 목록과 메뉴, 끌던 것을 거둔다.
     void        Leave();
+    QList<ClosedTab> Detach( CWorkspacePage* Page );
+    void        Attach( CWorkspacePage* Page, QList<ClosedTab> History );
 
     // 없앤 워크스페이스의 탭을 닫은 탭에 넣는다. 다시 열면 그때 보고 있는 패널에 연다.
     void        Remember( const QList<hc::workspace::TabState>& Tabs );
@@ -141,13 +146,14 @@ private:
     hc::ui::TabSwitcher*       switcher_ = nullptr;
     QPointer<hc::ui::TabListPopup> list_;
     // 끌고 있는 탭과 놓은 자리. 옮기기는 끌기가 끝난 뒤에 한다.
-    QPointer<CmpPanel>         dragPanel_, dropPanel_;
-    QString                    dragTab_;
+    QPointer<CmpPanel>         pressedPanel_, dragPanel_, dropPanel_;
+    QPointer<CTabManager>      dropOwner_;
+    QString                    pressedTab_, dragTab_;
     // 열려 있는 탭 메뉴와 그 메뉴가 다루는 패널.
     QPointer<QMenu>            menu_;
     QPointer<CmpPanel>         menuPanel_;
     int                        dropAt_ = -1;
-    bool                       dropCopy_ = false;
+    bool                       dropCopy_ = false, onWorkspace_ = false;
     std::optional<hc::workspace::Edge> dropSide_;
     QString                    dropWorkspace_;
     QPointer<hc::ui::workspace::TabDropOverlay> overlay_;

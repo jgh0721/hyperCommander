@@ -187,7 +187,7 @@ private slots:
         QVERIFY(QDir().mkpath(Config));
         const auto Scope = OpenScope(Root.path(), Config);
         SingleInstance Legacy;
-        if (single) QCOMPARE(Legacy.Start(Config, {}, [](auto) { return false; }), SingleInstance::Result::Primary);
+        if (single) QCOMPARE(Legacy.Start(Config, {}, [](const QJsonArray&) { return false; }), SingleInstance::Result::Primary);
         QList<OpenRequest> Seen;
         OpenReceiver Receiver(nullptr, [] { return 1; }, [&](const auto& R) { Seen.append(R); });
         QVERIFY(Receiver.Listen(Scope));
@@ -314,7 +314,7 @@ int main(int argc, char** argv)
         const auto Root = Args.value(2), Mode = Args.value(3);
         if (!QFileInfo(Root).isDir() || (Mode != "single" && Mode != "multi")) return 2;
         SingleInstance Legacy;
-        if (Mode == "single" && Legacy.Start(Root, {}, [](auto) { return false; }) != SingleInstance::Result::Primary) return 3;
+        if (Mode == "single" && Legacy.Start(Root, {}, [](const QJsonArray&) { return false; }) != SingleInstance::Result::Primary) return 3;
         OpenReceiver Receiver(nullptr, [] { return 0; }, [&](const auto& Request) {
             QFile ResultFile(QDir(Root).filePath(QString::number(App.applicationPid())));
             if (!ResultFile.open(QFile::WriteOnly | QFile::NewOnly)) { App.exit(4); return; }

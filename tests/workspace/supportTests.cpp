@@ -1,16 +1,55 @@
 ﻿#include "UniqueLibs/workspace/draftKeeper.hpp"
+#include "UniqueLibs/workspace/closedWorkspaces.hpp"
 #include "UniqueLibs/workspace/sessionWriter.hpp"
+#include "UniqueLibs/workspace/taskbarMenu.hpp"
+#include "UniqueLibs/settings/instanceRequest.hpp"
 #include "UniqueLibs/terminal/terminalState.hpp"
 #include <QtTest>
 #include <QLockFile>
 #include <QtEndian>
+#include <cstdio>
+#include <atomic>
+#include <QScopeGuard>
+#include <qt_windows.h>
+#include <ShlObj.h>
+#include <shellapi.h>
+#include <wrl/client.h>
 
 using namespace hc::workspace;
 namespace {
+using Instance = hc::settings::InstanceRequest;
+
+QImage testIcon(const QString& Name, int Size) {
+    QImage Image(Size, Size, QImage::Format_ARGB32);
+    Image.fill(Qt::transparent);
+    const auto At = Name == "document" ? Size / 2 : Size / 4;
+    for (int Y = 2; Y < Size - 2; ++Y) Image.setPixelColor(At, Y, Qt::black);
+    return Image;
+}
+
+QStringList splitLink(const TaskbarMenu::Link& Link) {
+    int Count = 0;
+    const auto Command = QStringLiteral("hc.exe ") + Link.arguments_;
+    const auto Args = CommandLineToArgvW(qUtf16Printable(Command), &Count);
+    if (!Args) return {};
+    QStringList Result;
+    for (int I = 0; I < Count; ++I) Result.append(QString::fromWCharArray(Args[I]));
+    LocalFree(Args);
+    return Result;
+}
+
 const DraftKey Reg{"one", "tab", "registry"}, Tag{"two", "tag-tab", "tag"};
 Draft sample(const DraftKey& Key = Reg) {
     return {Key, "name", {{"value", "private-value"}}, {}};
 }
+Session twoWindows() {
+    auto S = DefaultSession();
+    S.workspaces_.append(DefaultSession().workspaces_.first());
+    S.windows_ = {{"second", S.workspaces_.last().id_, {}, "old", false, "main"},
+                  {"main", S.current_, {}, "initial", true}};
+    return S;
+}
+
 Session largeSession() {
     auto S = DefaultSession();
     while (S.workspaces_.size() < 5) S.workspaces_.append(DefaultSession().workspaces_.first());
@@ -34,6 +73,197 @@ Session largeSession() {
 class SupportTests : public QObject {
     Q_OBJECT
 private slots:
+    void instanceActions() {
+        using Action = Instance::Action;
+        const auto Args = QStringList{"hc", "--portable", "--config-dir", "C:/a b", "--left", "C:/left",
+                                      "--right=git://test", "C:/next"};
+        const auto Plain = Instance::Parse(Args);
+        QVERIFY(Plain && Plain->ShouldRun());
+        const QJsonArray Paths{QJsonObject{{"side", "left"}, {"path", "C:/left"}},
+                               QJsonObject{{"side", "right"}, {"path", "git://test"}},
+                               QJsonObject{{"side", "active"}, {"path", "C:/next"}}};
+        QCOMPARE(Plain->paths_, Paths);
+        const QJsonObject Old{{"version", 1}, {"paths", Paths}, {"show", true}};
+        QCOMPARE(Instance::Encode(*Plain), Old);
+        int Calls = 0;
+        QVERIFY(Instance::Receive(Old, [&](const QJsonArray& Value) { ++Calls; return Value == Paths; }));
+        const auto With = Instance::Parse(Args + QStringList{"--workspace=server"});
+        QVERIFY(With);
+        QCOMPARE(With->paths_, Paths);
+        QCOMPARE(With->action_, Action::Workspace);
+        QCOMPARE(With->InitialWorkspace({"main", "server"}, "main"), "server");
+        QCOMPARE(With->InitialWorkspace({"main"}, "main"), "main");
+        QVERIFY(!Instance::Receive(Instance::Encode(*With), [&](const QJsonArray&) { ++Calls; return true; }));
+        const auto New = Instance::Parse({"hc", "--new-window"});
+        const auto Quit = Instance::Parse({"hc", "--quit"});
+        QVERIFY(New && New->action_ == Action::NewWindow && New->ShouldRun());
+        QVERIFY(Quit && Quit->action_ == Action::Quit && !Quit->ShouldRun() && !Quit->show_);
+        for (const auto& Request : {*Plain, *With, *New, *Quit}) {
+            const auto Encoded = Instance::Encode(Request);
+            QVERIFY(Instance::Receive(Encoded, [&](const Instance::Request& Received) { ++Calls; return Received == Request; }));
+        }
+        QCOMPARE(Calls, 5);
+        const auto Hidden = Instance::Parse({"hc", "--background"}, false);
+        QVERIFY(Hidden);
+        QVERIFY(Instance::Receive(Instance::Encode(*Hidden), [&](const Instance::Request&) { ++Calls; return true; }));
+        QCOMPARE(Calls, 5);
+        auto Bad = Old;
+        Bad["action"] = "unknown";
+        QVERIFY(!Instance::Decode(Bad));
+        Bad["action"] = "quit";
+        QVERIFY(!Instance::Decode(Bad));
+        Bad["action"] = "workspace";
+        QVERIFY(!Instance::Decode(Bad));
+        Bad["workspace"] = QString(129, 'x');
+        QVERIFY(!Instance::Decode(Bad));
+        Bad["action"] = "new-window";
+        QVERIFY(!Instance::Decode(Bad));
+        QVERIFY(!Instance::Parse({"hc", "--quit", "--new-window"}));
+        QVERIFY(!Instance::Parse({"hc", "--quit", "C:/folder"}));
+        QVERIFY(!Instance::Parse({"hc", "--workspace="}));
+        QVERIFY(!Instance::Parse({"hc", "--workspace=  "}));
+        const auto Literal = Instance::Parse({"hc", "--left", "--quit", "--right", "--new-window"});
+        QVERIFY(Literal && Literal->action_ == Action::Open && Literal->paths_.size() == 2);
+        QVERIFY(Literal->paths_.first().toObject()["path"].toString().endsWith("/--quit"));
+        QVERIFY(Instance::ShiftNewWindow({"hc"}, true, true));
+        QVERIFY(!Instance::ShiftNewWindow({"hc"}, true, false));
+        QVERIFY(!Instance::ShiftNewWindow({"hc"}, false, true));
+        QVERIFY(!Instance::ShiftNewWindow({"hc", "--portable"}, true, true));
+        QVERIFY(!Instance::ShiftNewWindow(Args, true, true));
+        const auto Bare = Instance::Parse({"hc"});
+        QVERIFY(Bare && Bare->action_ == Action::Open);
+        QCOMPARE(Bare->Forwarded(true).action_, Action::NewWindow);
+        QCOMPARE(Plain->Forwarded(true), *Plain);
+        QCOMPARE(Hidden->Forwarded(true), *Hidden);
+        QCOMPARE(Quit->Forwarded(true), *Quit);
+    }
+    void taskbarOrder() {
+        const QVector<TaskbarMenu::Item> Items{{"a", "A", "folder"}, {"a", "dup", "git"}, {"", "Bad", "git"},
+                                               {"b", "B", "terminal", true}, {"c", "C", "document"}, {"d", "D", "list"}};
+        QCOMPARE(TaskbarMenu::Select(Items, 2, {"a"}), (QVector<TaskbarMenu::Item>{Items[3], Items[4]}));
+        QCOMPARE(TaskbarMenu::Select(Items, 2, {"b", "gone"}), (QVector<TaskbarMenu::Item>{Items[0], Items[4]}));
+        QVERIFY(TaskbarMenu::Select(Items, 0, {}).isEmpty());
+    }
+    void taskbarCache() {
+        QTemporaryDir Dir(QDir::temp().filePath("HC menu XXXXXX"));
+        QVERIFY(Dir.isValid());
+        const auto Profile = Dir.path();
+        QList<TaskbarMenu::List> Lists;
+        std::atomic_int Writes = 0;
+        bool Worker = false;
+        int Rendered = 0;
+        bool Accept = true;
+        const auto Gui = QThread::currentThread();
+        TaskbarMenu Menu(Profile, true, [&](const QString& Icon, int Size) {
+            ++Rendered;
+            return testIcon(Icon, Size);
+        }, nullptr, [&](const TaskbarMenu::List& List) {
+            Worker = QThread::currentThread() != Gui;
+            Lists.append(List);
+            ++Writes;
+            return Accept;
+        });
+        const QString Id = "a b\"x\\";
+        const QVector<TaskbarMenu::Item> Entries{{Id, "문서", "document", true}, {"b", "서버", "terminal"}};
+        Menu.Update({});
+        Menu.Update(Entries);
+        Menu.Update(Entries);
+        QTRY_COMPARE(Writes.load(), 1);
+        QVERIFY(Menu.Flush());
+        QVERIFY(Worker);
+        QCOMPARE(Rendered, 8);
+        const auto Saved = Lists.first();
+        QCOMPARE(Saved.category_, "워크스페이스");
+        QCOMPARE(Saved.destinations_.size(), 2);
+        QCOMPARE(Saved.destinations_[0].title_, "문서 (떠 있음)");
+        QCOMPARE(Saved.destinations_[1].title_, "서버");
+        QCOMPARE(Saved.tasks_.size(), 2);
+        QCOMPARE(Saved.tasks_[0].title_, "새 창");
+        QCOMPARE(Saved.tasks_[1].title_, "모든 창 닫고 끝내기");
+        const auto Arguments = splitLink(Saved.destinations_[0]);
+        const auto Request = Instance::Parse(Arguments);
+        QVERIFY(Request && Request->workspace_ == Id && Request->paths_.isEmpty());
+        QCOMPARE(Arguments.last(), "--config-dir=" + Profile);
+        QCOMPARE(splitLink(Saved.tasks_[0]).at(1), "--new-window");
+        QCOMPARE(splitLink(Saved.tasks_[1]).at(1), "--quit");
+        const auto First = Saved.destinations_[0].iconPath_;
+        const auto Second = Saved.destinations_[1].iconPath_;
+        QVERIFY(First != Second);
+        QFile File(First);
+        QVERIFY(File.open(QIODevice::ReadWrite));
+        const auto Bytes = File.readAll();
+        QVERIFY(Bytes.size() > 70);
+        QCOMPARE(Bytes.left(6).toHex(), "000001000400");
+        const int Sizes[] = {16, 20, 24, 32};
+        for (int I = 0; I < 4; ++I) {
+            const auto At = Bytes.constData() + 6 + I * 16;
+            const auto Length = qFromLittleEndian<quint32>(At + 8);
+            const auto Offset = qFromLittleEndian<quint32>(At + 12);
+            QCOMPARE(int(At[0]), Sizes[I]);
+            QCOMPARE(int(At[1]), Sizes[I]);
+            const auto Image = QImage::fromData(Bytes.mid(Offset, Length), "PNG");
+            QCOMPARE(Image.size(), QSize(Sizes[I], Sizes[I]));
+            QVERIFY(Image.hasAlphaChannel());
+            QCOMPARE(Image.pixelColor(1, 1).alpha(), 0);
+            QCOMPARE(Image.pixelColor(Sizes[I] / 2, Sizes[I] / 2), QColor(Qt::black));
+            QCOMPARE(Image.pixelColor(Sizes[I] / 2 + 1, Sizes[I] / 2), QColor(Qt::white));
+        }
+        QVERIFY(File.setFileTime(QDateTime::currentDateTimeUtc().addDays(-3), QFileDevice::FileModificationTime));
+        File.close();
+        const auto Time = QFileInfo(First).lastModified();
+        QFile Unrelated(QFileInfo(First).absoluteDir().filePath("mine.ico"));
+        QVERIFY(Unrelated.open(QIODevice::WriteOnly));
+        Unrelated.close();
+        Menu.Update(Entries);
+        Menu.Update({});
+        Menu.Update(Entries);
+        QVERIFY(Menu.Flush());
+        QCOMPARE(Writes.load(), 1);
+        auto Changed = Entries;
+        Changed.removeLast();
+        Changed.first().visible_ = false;
+        Accept = false;
+        Menu.Update(Changed);
+        QVERIFY(!Menu.Flush());
+        QVERIFY(QFileInfo::exists(Second));
+        Accept = true;
+        Changed.first().name_ = "이름 변경";
+        Menu.Update(Changed);
+        QVERIFY(Menu.Flush());
+        QCOMPARE(Writes.load(), 3);
+        QCOMPARE(Lists.last().destinations_.first().title_, "이름 변경");
+        QCOMPARE(QFileInfo(First).lastModified(), Time);
+        QVERIFY(!QFileInfo::exists(Second) && Unrelated.exists());
+        QCOMPARE(Rendered, 8);
+        {
+            TaskbarMenu Separate(Profile, false, testIcon, nullptr, [&](const TaskbarMenu::List& List) {
+                Lists.append(List);
+                return true;
+            });
+            Separate.Update(Entries);
+        }
+        QCOMPARE(Lists.last().tasks_.size(), 1);
+        QCOMPARE(splitLink(Lists.last().tasks_[0]).at(1), "--new-window");
+    }
+    void taskbarVm() {
+        if (qEnvironmentVariable("HC_TEST_TASKBAR_VM") != "1") QSKIP("VM only, isolated AppUserModelID");
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        const auto Id = "HyperCommander.WorkspaceTest." + QUuid::createUuid().toString(QUuid::Id128);
+        QVERIFY(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)));
+        const auto Leave = qScopeGuard([] { CoUninitialize(); });
+        QVERIFY(SUCCEEDED(SetCurrentProcessExplicitAppUserModelID(qUtf16Printable(Id))));
+        Microsoft::WRL::ComPtr<ICustomDestinationList> List;
+        QVERIFY(SUCCEEDED(CoCreateInstance(CLSID_DestinationList, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&List))));
+        bool Ok = false;
+        {
+            TaskbarMenu Menu(Dir.path(), true, testIcon);
+            Menu.Update({{"sample", "문서", "document", true}, {"other", "서버", "terminal"}});
+            Ok = Menu.Flush();
+        }
+        QVERIFY(SUCCEEDED(List->DeleteList(qUtf16Printable(Id))));
+        QVERIFY(Ok);
+    }
     void terminal() {
         const auto Id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         const QJsonObject Profile{{"password", "SECRET"}, {"terminal", QJsonObject{{"startCommand", "SECRET"}}}};
@@ -58,6 +288,50 @@ private slots:
             Info->connection_ = "other";
             QVERIFY(!hc::terminal::RestoreFolder(*Info, Profile));
         }
+    }
+    void sharedWriter() {
+        QTemporaryDir Dir;
+        hc::settings::JsonStore Store(Dir.filePath("test.json"));
+        auto S = twoWindows();
+        int Reads = 0;
+        SessionWriter Writer(Store.FileName(), LoadSession(Store), [&] { ++Reads; return S; });
+        QSignalSpy Writes(&Writer, &SessionWriter::saved);
+        S.windows_[0].geometry_ = "left";
+        Writer.Changed(SessionWriter::Change::View);
+        S.windows_[1].geometry_ = "right";
+        Writer.Changed();
+        QTRY_COMPARE_WITH_TIMEOUT(Writes.size(), 1, 3000);
+        QCOMPARE(Reads, 1);
+        QVERIFY(Store.Reload());
+        QCOMPARE(LoadSession(Store).state_.windows_, S.windows_);
+        // 쓰기 시작 뒤 아직 완료 신호를 받기 전에 다른 창의 변경이 들어왔다.
+        S.windows_[0].geometry_ = "moved";
+        Writer.Changed();
+        QVERIFY(!Writer.FlushNow(QDeadlineTimer(0)) || Writes.size() == 2);
+        S.windows_[1].geometry_ = "resized";
+        Writer.Changed(SessionWriter::Change::View);
+        QVERIFY(Writer.FlushNow());
+        QCOMPARE(Writes.size(), 3);
+        QVERIFY(Store.Reload());
+        QCOMPARE(LoadSession(Store).state_.windows_, S.windows_);
+    }
+    void killedAfterSave() {
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        QProcess Child;
+        Child.setWorkingDirectory(Dir.path());
+        Child.start(QCoreApplication::applicationFilePath(), {"--two-windows"});
+        QVERIFY(Child.waitForReadyRead(30000));
+        QCOMPARE(Child.readLine().trimmed(), QByteArray("saved"));
+        Child.kill();
+        QVERIFY(Child.waitForFinished(10000));
+        hc::settings::JsonStore Store(Dir.filePath("two.json"));
+        const auto Read = LoadSession(Store);
+        QVERIFY(Read.error_.isEmpty() && Read.dropped_.isEmpty());
+        QCOMPARE(Read.state_.windows_.size(), 2);
+        QCOMPARE(Read.state_.windows_[0].geometry_, QByteArray("left"));
+        QCOMPARE(Read.state_.windows_[1].geometry_, QByteArray("right"));
+        QCOMPARE(Read.state_.current_, Read.state_.windows_[1].current_);
     }
     void writeSession() {
         QTemporaryDir Dir;
@@ -434,6 +708,31 @@ private slots:
         QVERIFY(Keeper.FlushNow());
         QVERIFY(!Keeper.Get(Reg));
     }
+    void closedDraftRetention() {
+        QTemporaryDir Dir;
+        const auto Path = Dir.filePath("closed.dat");
+        const auto Now = QDateTime::currentDateTimeUtc();
+        auto S = DefaultSession();
+        auto W = DefaultSession().workspaces_.first();
+        auto& Tab = W.panels_[0].tabs_[0];
+        const DraftKey Key{W.id_, Tab.id_, "registry"};
+        SetDetail(Tab, {{"type", Key.kind_}, {"edited", true}});
+        DraftStore Store(Path, 7);
+        auto Old = sample(Key);
+        Old.touched_ = Now.addDays(-10);
+        QVERIFY(Store.Put(Old) && Store.Flush());
+        RememberClosed(S, {Now, W}, 10);
+        S = DecodeSession(EncodeSession(S)).state_;
+        DraftKeeper Keeper(Path, 7, nullptr, [&] { return Now; });
+        Keeper.Start(ClosedIds(S).tabs_.values());
+        QVERIFY(Keeper.FlushNow());
+        QVERIFY(Keeper.Get(Key));
+        const auto Removed = ClearClosed(S);
+        for (const auto& Id : Removed.tabs_) Keeper.RemoveTab(Id);
+        QVERIFY(Keeper.FlushNow());
+        QVERIFY(!Keeper.Get(Key));
+        QVERIFY(!QFile::exists(Path));
+    }
     void retention() {
         QTemporaryDir Dir;
         const auto Path = Dir.filePath("test.dat");
@@ -552,6 +851,23 @@ private slots:
 
 int main(int Count, char** Arguments) {
     QCoreApplication App(Count, Arguments);
+    if (App.arguments().value(1) == "--two-windows") {
+        const auto Path = QDir::current().filePath("two.json");
+        if (QFile::exists(Path)) return 2;
+        hc::settings::JsonStore Store(Path);
+        auto S = twoWindows();
+        SessionWriter Writer(Path, LoadSession(Store), [&] { return S; });
+        QObject::connect(&Writer, &SessionWriter::saved, &App, [] {
+            std::puts("saved");
+            std::fflush(stdout);
+        });
+        S.windows_[0].geometry_ = "left";
+        Writer.Changed();
+        S.windows_[1].geometry_ = "right";
+        Writer.Changed();
+        QTimer::singleShot(30000, &App, &QCoreApplication::quit);
+        return App.exec();
+    }
     if (App.arguments().value(1) == "--other-window") {
         const auto Path = QDir::current().filePath("other-process.dat");
         if (QFile::exists(Path)) return 2;

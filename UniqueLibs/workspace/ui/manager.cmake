@@ -8,6 +8,9 @@ target_sources(hc_workspace_ui PRIVATE
     ui/workspaceBar.hpp ui/workspaceBar.cpp
     ui/workspaceCreateDialog.hpp ui/workspaceCreateDialog.cpp
     ui/workspaceConfirm.hpp ui/workspaceConfirm.cpp
+    ui/windowClose.hpp ui/windowClose.cpp
+    ui/workspaceDrag.hpp ui/workspaceDrag.cpp
+    ui/multiWindowCard.hpp ui/multiWindowCard.cpp
     ui/workspaceSettingsPage.hpp ui/workspaceSettingsPage.cpp)
 # commonLibs 의 cmnIncludeLibrary.hpp 가 찾는 cmnConfig.hpp
 target_include_directories(hc_workspace_ui PRIVATE "${PROJECT_SOURCE_DIR}/HyperCommander")

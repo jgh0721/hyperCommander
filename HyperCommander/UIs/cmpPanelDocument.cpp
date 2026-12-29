@@ -52,14 +52,14 @@ bool ShowDocument( QMainUI* Main, const Locator& At );
 class CDocumentShutdown final : public QObject
 {
   public:
-    CDocumentShutdown( QMainUI* Main, DocumentTabs* Tabs ) : QObject( Tabs ), main_( Main ), tabs_( Tabs )
+    CDocumentShutdown( QMainUI* Main, DocumentTabs* Tabs ) : QObject( Tabs ), windows_( Main->Windows() ), tabs_( Tabs )
     {
-        host_ = dynamic_cast<QtViewerHost*>( Main->findChild<QObject*>( "hc.viewer.host", Qt::FindDirectChildrenOnly ) );
+        host_ = windows_.Commands().Viewers();
         if( !host_ ) return;
         host_->keeper_.losing_ = [this] {
             QList<QtViewerHost::LostDocument> Result;
             // 뷰어가 끝났거나 이미 보관한 문서는 스스로 묻지 못한다.
-            for( auto* Tab : lost() ) Result.append( { Tab, Tab->Title(), Tab->Running() && main_->KeepsSession(), Tab->Content() } );
+            for( auto* Tab : lost() ) Result.append( { Tab, Tab->Title(), Tab->Running() && windows_.Recent() && windows_.Recent()->KeepsSession(), Tab->Content() } );
             return Result;
         };
         host_->keeper_.drop_ = [this]( const QList<QtViewerHost::LostDocument>& Items ) {
@@ -72,11 +72,11 @@ class CDocumentShutdown final : public QObject
             if( tabs_->Parking() ) return false;
             if( tabs_->ClosingDocuments() )
             {
-                main_->statusBar()->showMessage( tr( "닫는 문서의 변경 여부를 확인하고 있습니다. 잠시 후 다시 끝내세요." ), 8000 );
+                if( auto* Window = windows_.Recent() ) Window->statusBar()->showMessage( tr( "닫는 문서의 변경 여부를 확인하고 있습니다. 잠시 후 다시 끝내세요." ), 8000 );
                 QTimer::singleShot( 0, this, [this] { finish( false ); } );
                 return false;
             }
-            const auto Pages = main_->findChildren<CDocumentPage*>();
+            const auto Pages = pages();
             if( std::none_of( Pages.begin(), Pages.end(), []( auto* Page ) {
                 return Page->Document()->Running() || Page->Dirty();
             } ) ) return true;
@@ -86,7 +86,7 @@ class CDocumentShutdown final : public QObject
         connect( tabs_, &DocumentTabs::waitRequired, this, [this]( DocumentTab* Tab ) {
             hc::ui::MessageDialog Box( QMessageBox::Question, tr( "문서 보관" ),
                 tr( "‘%1’ 문서를 보관하고 있습니다. 더 기다리시겠습니까?\n지금 끝내면 마지막에 고친 내용이 빠질 수 있습니다." ).arg( Tab->Title() ),
-                QMessageBox::NoButton, main_ );
+                QMessageBox::NoButton, windows_.Recent() );
             auto* Wait = Box.addButton( tr( "더 기다리기(&W)" ), QMessageBox::AcceptRole );
             auto* Leave = Box.addButton( tr( "지금 끝내기(&Q)" ), QMessageBox::DestructiveRole );
             Box.setDefaultButton( Wait );
@@ -124,8 +124,8 @@ class CDocumentShutdown final : public QObject
     {
         auto Result = tabs_->Unparkable();
         Result.removeIf( []( const auto* Tab ) { return !Tab->HasChanges(); } );
-        if( main_->KeepsSession() ) return Result;
-        for( const auto* Page : main_->findChildren<CDocumentPage*>() )
+        if( windows_.Recent() && windows_.Recent()->KeepsSession() ) return Result;
+        for( const auto* Page : pages() )
             // 버리기로 한 문서는 이미 페이지를 떠났다.
             if( auto* Tab = Page->Document(); Tab && Page->isAncestorOf( Tab ) && Tab->HasChanges() && !Result.contains( Tab ) ) Result.append( Tab );
         return Result;
@@ -162,11 +162,11 @@ class CDocumentShutdown final : public QObject
         if( Lost.isEmpty() ) { finish( true ); return; }
         auto* Tab = Lost.first();
         // 지연 안내의 결정은 그 문서에만 적용한다. 다른 문서를 버리기 전에 전체 목록을 따로 확인한다.
-        if( !hurried_.isEmpty() || Lost.size() > 1 || !Tab->Running() || !ShowDocument( main_, Tab->Location() ) )
+        if( !hurried_.isEmpty() || Lost.size() > 1 || !Tab->Running() || !ShowDocument( windows_.Recent(), Tab->Location() ) )
         {
             QStringList Names;
             for( auto* Item : Lost ) Names.append( Item->Title() );
-            const auto Choice = hc::ui::MessageDialog::question( main_, tr( "문서 보관 실패" ),
+            const auto Choice = hc::ui::MessageDialog::question( windows_.Recent(), tr( "문서 보관 실패" ),
                 tr( "다음 문서를 보관하지 못했습니다. 저장하지 않은 내용을 버리고 끝내시겠습니까?\n\n%1" ).arg( Names.join( '\n' ) ),
                 QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel );
             finish( Choice == QMessageBox::Discard );
@@ -179,7 +179,13 @@ class CDocumentShutdown final : public QObject
         if( !sequence_ ) { finish( false ); return; }
         check_.start();
     }
-    QMainUI* main_;
+    QList<CDocumentPage*> pages() const
+    {
+        QList<CDocumentPage*> Result;
+        for( auto* Window : windows_.All() ) Result.append( Window->findChildren<CDocumentPage*>() );
+        return Result;
+    }
+    CAppWindows& windows_;
     DocumentTabs* tabs_;
     QPointer<QtViewerHost> host_;
     QList<std::pair<QPointer<DocumentTab>, hc::ui::UnsavedItem>> dropped_;
@@ -194,7 +200,7 @@ class CDocumentShutdown final : public QObject
 DocumentTabs* Documents( QMainUI* Main )
 {
     if( !Main ) return nullptr;
-    if( auto* Old = Main->findChild<DocumentTabs*>( Qt::FindDirectChildrenOnly ) ) return Old;
+    if( auto* Old = Main->Windows().DocumentsIfCreated() ) return Old;
     const auto Catalog = hc::document::SharedHandlerCatalog( hc::settings::AppSettings() );
     const auto Target = Catalog->targets_.find( "builtin.hyperviewer" );
     if( Target == Catalog->targets_.end() || !Target->second.descriptor_.available_ ) return nullptr;
@@ -206,13 +212,15 @@ DocumentTabs* Documents( QMainUI* Main )
         Limits.maxActiveFiles_ = std::numeric_limits<std::size_t>::max();
         return MakeNativeMaterializer( Base.toStdString(), Limits );
     } );
-    auto* Tabs = new DocumentTabs( Controller, Target->second.plugin_, Main );
+    auto* Tabs = new DocumentTabs( Controller, Target->second.plugin_, &Main->Windows() );
+    Controller->setParent( Tabs );
     new CDocumentShutdown( Main, Tabs );
     return Tabs;
 }
 
 bool ShowDocument( QMainUI* Main, const Locator& At )
 {
+    if( !Main ) return false;
     auto* Manager = Main->Workspaces();
     if( !Manager ) return false;
     for( auto* Page : Manager->Pages() )
@@ -226,7 +234,7 @@ bool ShowDocument( QMainUI* Main, const Locator& At )
                 for( const auto& Tab : Panel.tabs_ )
                     if( Tab.provider_ == "hc.document" && hc::workspace::SamePlace( Tab.location_, At ) ) Found = true;
             if( !Found ) continue;
-            if( Manager->Current() != Page && !Manager->Switch( Page->Id() ) ) return false;
+            if( Main->Workspaces()->Current() != Page && !( Main = Main->Windows().Select( Page->Id(), Main ) ) ) return false;
         }
         auto* Set = Page->Panels();
         if( !Set ) continue;
@@ -237,7 +245,7 @@ bool ShowDocument( QMainUI* Main, const Locator& At )
                 if( !Panel->IsToolTab( Index ) ) continue;
                 const auto Tab = Panel->CaptureWorkspace( Index ).tabs_.value( 0 );
                 if( Tab.provider_ != "hc.document" || !hc::workspace::SamePlace( Tab.location_, At ) ) continue;
-                if( Manager->Current() != Page && !Manager->Switch( Page->Id() ) ) return false;
+                if( Main->Workspaces()->Current() != Page && !( Main = Main->Windows().Select( Page->Id(), Main ) ) ) return false;
                 if( Page->Solo() && Page->Solo()->IsHidden( Panel ) ) Page->Solo()->ShowBoth();
                 Set->SetActive( Panel );
                 Panel->ActivateTab( Index );
@@ -601,14 +609,16 @@ QString CmpPanel::SettleQuick( CQuickView* View, const hc::ui::UnsavedItems& App
 
 void CmpPanel::retireViewer( QMainUI* Main, const Place& From, DocumentTab* Tab, const std::optional<hc::ui::UnsavedItem>& Answer )
 {
-    if( !Main || !Tab ) return;
+    if( !Main || !Tab || Main->Windows().ProtectsViewer( Tab->SessionId() ) ) return;
     // 패널이 먼저 사라져도 뷰어의 마지막 확인이 끝날 때까지 편집 화면을 유지한다.
     Tab->Retire();
     Tab->hide();
     Tab->setParent( Main );
     auto* Timer = new QTimer( Tab );
     Timer->setInterval( 100 );
-    QObject::connect( Timer, &QTimer::timeout, Tab, [Main, From, Tab, Timer, Answer, Sent = false, Tries = 0]() mutable {
+    QObject::connect( Timer, &QTimer::timeout, Tab, [From, Tab, Timer, Answer, Sent = false, Tries = 0]() mutable {
+        auto* Main = qobject_cast<QMainUI*>( Tab->window() );
+        if( !Main ) return;
         if( Tab->CurrentState() == DocumentTab::State::Closed ) { Timer->stop(); Tab->deleteLater(); return; }
         if( !Sent && !Tab->Busy() ) Sent = Answer ? Tab->Discard( Answer ) : Tab->CloseIfClean();
         if( Tab->CurrentState() == DocumentTab::State::Closed ) { Timer->stop(); Tab->deleteLater(); return; }
@@ -640,7 +650,7 @@ void CmpPanel::retireSaved( QMainUI* Main, const Place& From, const hc::workspac
         Id = View["session"].toString();
         At = hc::workspace::DecodeLocation( View["location"].toObject() );
     }
-    if( Id.isEmpty() || !At ) return;
+    if( Id.isEmpty() || !At || ( Main && Main->Windows().ProtectsViewer( Id ) ) ) return;
     auto* Tabs = Documents( Main );
     if( !Tabs || Tabs->Find( *At, Id ) ) return;
     auto* Tab = Tabs->Open( *At, Id, Main );

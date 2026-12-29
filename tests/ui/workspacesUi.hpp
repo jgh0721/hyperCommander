@@ -1857,7 +1857,7 @@ inline void WorkspaceStoreUi( QMainUI* Main, const std::function<bool( const QSt
     WorkspaceHarness H( Main );
     QVERIFY( H.Prepare() );
     auto* Manager = H.Manager();
-    auto* Writer = Main->findChild<workspace::SessionWriter*>( "hc.sessionWriter" );
+    auto* Writer = Main->Windows().Writer();
     QVERIFY( Writer );
     QSignalSpy Saved( Writer, &workspace::SessionWriter::saved );
     const auto Read = [] {
@@ -1999,7 +1999,7 @@ inline void WorkspaceStoreUi( QMainUI* Main, const std::function<bool( const QSt
         qintptr Result = 0;
         QElapsedTimer Time;
         Time.start();
-        (void)static_cast<QAbstractNativeEventFilter*>( Main )->nativeEventFilter( "windows_generic_MSG", &Native, &Result );
+        (void)Main->Windows().nativeEventFilter( "windows_generic_MSG", &Native, &Result );
         return Time.elapsed();
     };
     H.At( 0 )->RenameTab( 0, "끝나기 직전", 1 );

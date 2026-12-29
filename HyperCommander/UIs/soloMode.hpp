@@ -56,6 +56,7 @@ class CSoloMode : public QObject
     };
 
     CSoloMode( QMainWindow* Window, CPanelSet* Set );
+    void SetWindow( QMainWindow* Window );
     // 패널을 받아들이고 놓는다. 메인 창이 패널을 더하거나 뺄 때 한 번씩 부른다.
     void        Bind( CmpPanel* Panel );
     void        Release( CmpPanel* Panel );

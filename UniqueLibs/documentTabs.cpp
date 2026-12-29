@@ -158,6 +158,11 @@ namespace hc::document
         return Ok && Work.isEmpty();
     }
 
+    void DocumentTabs::ReleaseWindow(QWidget* Window, QWidget* Next)
+    {
+        if (controller_) controller_->ReleaseWindow(Window, Next);
+    }
+
     bool DocumentTabs::ClosingDocuments() const
     {
         return std::any_of(tabs_.begin(), tabs_.end(), [](const auto& Tab) {

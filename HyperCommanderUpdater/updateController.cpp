@@ -187,11 +187,16 @@ UpdateController* UpdateController::Attach(QWidget* Window,std::function<bool()>
     // Keep the same transfer, health check and periodic timer when the shell closes.
     static QPointer<UpdateController> Current;
     if (!Current) Current=new UpdateController(Window,CanRestart);
-    Current->setParent(Window ? static_cast<QObject*>(Window) : qApp);
+    Current->setParent(qApp);
     Current->window_=Window;
     Current->canRestart_=std::move(CanRestart);
-    if (Current->progress_ && !Current->progress_->isVisible())
-        Current->progress_->setParent(Window,Current->progress_->windowFlags());
+    if (auto* Dialog = Current->progress_.data(); Dialog && Dialog->parentWidget() != Window) {
+        const auto Geometry = Dialog->saveGeometry();
+        const bool Visible = Dialog->isVisible();
+        Dialog->setParent(Window,Dialog->windowFlags());
+        Dialog->restoreGeometry(Geometry);
+        if (Visible) Dialog->show();
+    }
     return Current;
 }
 
@@ -542,15 +547,16 @@ void UpdateController::offer() {
                 return;
             }
         } catch (const std::exception& Error) { RestartService(); fail(Error.what()); return; }
+        restoreIndexService_ = ServiceStopped;
         restartRequested_ = true;
         // The viewer host retries close after its background work drains. That
         // retry must still reach LaunchPending instead of becoming a normal exit.
         if (!window_) {
             if (LaunchPending()) QCoreApplication::quit();
-            else RestartService();
-        } else if (!window_->close() && !window_->property("hc.viewer.closePending").toBool()) {
-            restartRequested_ = false;
-            RestartService();
+            else CancelRestart();
+        } else if (!window_->close() && window_ && !window_->property("hc.viewer.closePending").toBool()
+            && !window_->property("hc.jobs.closePending").toBool()) {
+            if (restartRequested_ || restoreIndexService_) CancelRestart();
         }
     } else if (Skip && Box.clickedButton() == Skip) { if (!SaveOption("skippedVersion", Text(release_.version_))) fail(tr("건너뛰기 설정을 저장하지 못했습니다.")); }
 }
@@ -618,6 +624,14 @@ void UpdateController::restore() {
         automatic_ = false; offer();
     });
 }
+void UpdateController::CancelRestart() {
+    restartRequested_ = false;
+    search_.Restore();
+    if (suspendAutomation_) suspendAutomation_(false);
+    if (std::exchange(restoreIndexService_, false))
+        RunResponsive([Root = Native(root_)] { RestartIndexServiceAfterUpdate(Root); return PromotionResult{}; });
+}
+
 bool UpdateController::LaunchPending() {
     // 지연된 창 닫기에서도 취소·거절·인계 실패 시 기존 HC가 복구한다.
     const auto RestoreSearch = qScopeGuard([this] { if (!restartRequested_) search_.Restore(); });

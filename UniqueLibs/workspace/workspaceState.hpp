@@ -2,12 +2,15 @@
 
 /// 고유 라이브러리
 #include "layoutTree.hpp"
+#include "windowPlace.hpp"
 #include "UniqueLibs/qtWorkspaceState.hpp"
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QDateTime>
 #include <QJsonArray>
 
 namespace hc::workspace {
+inline constexpr int WorkspaceLimit = 32;
 enum class Startup { Last, Fixed };
 struct Panel {
     QString id_, name_, columnKey_;
@@ -22,6 +25,23 @@ struct Workspace {
     QJsonObject solo_;
     Startup startup_ = Startup::Last;
     QVector<Panel> fixed_;
+    QByteArray window_;
+    WindowPosition position_;
+};
+struct WindowState {
+    QString id_, current_, previous_;
+    QByteArray geometry_;
+    bool first_ = false;
+    QString source_;
+    WindowPosition position_;
+    bool minimized_ = false;
+    bool operator==(const WindowState&) const = default;
+};
+struct ClosedWorkspace {
+    QDateTime closedAt_;
+    Workspace workspace_;
+    QByteArray geometry_;
+    WindowPosition position_;
 };
 struct Session {
     QString current_, previous_;
@@ -29,6 +49,11 @@ struct Session {
     QByteArray geometry_;
     QJsonObject defaults_;
     QStringList commandHistory_;
+    // 최근에 쓴 창부터. 목록을 만들기 전에는 위 세 필드로 처음 창을 나타낸다.
+    QVector<WindowState> windows_;
+    QVector<ClosedWorkspace> closed_;
+    // 형식 3의 예전 호출부는 읽어 온 Session의 최상위 세 값만 갱신한다.
+    std::optional<WindowState> implicitWindow_;
 };
 struct LoadedSession {
     Session state_;

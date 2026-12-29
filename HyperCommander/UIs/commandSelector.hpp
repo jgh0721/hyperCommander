@@ -15,7 +15,9 @@ public:
             if (Command.Name.startsWith(QLatin1String("hc.video."))) continue;
             Commands[CommandId(Command.Name)] = Command.Desc;
         }
-        if (auto* Main = TyStCommandMgr::GetInstance()->GetMainUI()) for (auto* Action : Main->findChildren<QAction*>()) {
+        auto* Manager = TyStCommandMgr::GetInstance();
+        auto* Owner = Manager->Bridge() ? Manager->Bridge()->For(Parent) : nullptr;
+        if (auto* Main = Owner ? Owner->Main() : Manager->GetMainUI()) for (auto* Action : Main->findChildren<QAction*>()) {
             const auto Id = Action->property("hc.commandId").toString();
             if (!Id.isEmpty() && !Id.startsWith("hc.video.")) Commands[Id] = Action->property("hc.baseLabel").toString().isEmpty() ? Action->text().section('\t', 0, 0) : Action->property("hc.baseLabel").toString();
         }

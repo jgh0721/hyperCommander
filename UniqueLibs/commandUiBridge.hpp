@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include "commandWindow.hpp"
+#include <utility>
 #include <QObject>
 #include <QPointer>
 #include <QPersistentModelIndex>
@@ -40,7 +42,7 @@ namespace hc::registry { class RegistryCommands; }
 namespace hc::environment { class EnvironmentCommands; }
 namespace hc::ui { struct CommandState; enum class InlineRenameResult; }
 namespace hc::filecontext { struct ContextTarget; }
-namespace hc::comic { class ComicUi; }
+namespace hc::comic { class ComicUi; class OnlineLookup; }
 namespace hc::remote::panel { struct PeerWork; }
 namespace hc::operations { struct ArchiveMoveEndpoint; }
 namespace hc::recycle { class RecycleUi; }
@@ -49,12 +51,35 @@ std::shared_ptr<hc::commands::IExecutor> MakeQtExecutor(QObject* Owner);
 
 class CommandUiBridge : public QObject
 {
-    friend class GitPanel;
+    friend struct CommandWindowTests;
+    friend class CommandScope;
+    friend class CCommandMgr;
+    QHash<const QObject*, QPointer<CommandWindow>> roots_;
+    QHash<QString, QPointer<CFSModel>> models_;
+    QList<QPointer<CommandWindow>> windows_;
+    QList<CommandOrigin> scopes_;
 public:
     explicit CommandUiBridge(QWidget* Main);
     ~CommandUiBridge() override;
+    CommandWindow* Attach(QWidget* Main);
+    void Detach(QWidget* Main);
+    CommandWindow* Current() const;
+    CommandWindow* For(const QObject* Receiver) const;
+    template<class F> bool RunFrom(const QObject* Receiver, F&& Invoke)
+    {
+        auto* Window = For(Receiver);
+        if (!Window) return false;
+        CommandScope Scope(*this, CommandOrigin{Window});
+        std::forward<F>(Invoke)(Window);
+        return true;
+    }
     // 패널 하나의 신호를 받는다. 처음 패널은 만들어질 때 받고, 나중에 생긴 패널은 메인 창이 알린다. 없어지기 직전에는 놓는다.
     void BindPanel(CmpPanel* Panel);
+    CommandOrigin CaptureOrigin() const;
+    bool CurrentTab(const CommandOrigin& Origin) const;
+    std::function<void()> DragSelection(CGridView* Source, const QStringList& Paths) const;
+    CommandWindow* NotifyAt(const CommandOrigin& Origin) const;
+    bool ExecuteFrom(const QObject* Receiver, const QString& Id, const QModelIndex& Index = {});
     void ReleasePanel(CmpPanel* Panel);
     void OpenMediaDialogForFile(const QString& Path) { showMediaDialog({}, {Path}); }
     hc::storage::Task<hc::commands::CommandOutcome> Dispatch(const QString& Id, const QVariantMap& Parameters,
@@ -82,7 +107,7 @@ public:
     // 워크스페이스를 떠나기 직전과 다른 워크스페이스가 앞에 온 뒤.
     void LeaveWorkspace();
     void EnterWorkspace();
-    CWorkspaceUi* Workspaces() const { return workspaces_; }
+    CWorkspaceUi* Workspaces() const { return Current() ? Current()->workspaces_ : nullptr; }
     bool ExecuteCommand(const QString& Id, const QModelIndex& Index = {});
     void OpenRegistryImport(CFSModel* Model, const QModelIndex& Index);
     void OpenRegistrySourceEditor(const QString& Path);
@@ -109,11 +134,11 @@ public:
     // Internal remote drags carry source snapshots. Native drops are imported asynchronously.
     // A folder inside an archive is given as its serialized location.
     void DropFiles(const QStringList& Paths, const QString& Destination, Qt::DropAction Action,
-                   std::vector<hc::operations::OperationSource> RemoteSources = {});
+                   std::vector<hc::operations::OperationSource> RemoteSources = {}, std::function<void()> RemoveSelection = {});
     bool HasFileClipboard() const { return clipboard_.has_value() || clipboardImporting_ || !clipboardRemote_.isEmpty(); }
     // 휴지통을 보고 있는 목록에 놓은 파일. 확인을 받고 항목이 있던 드라이브의 휴지통으로 보낸다.
     void DropToBin(const QStringList& Paths, CFSModel* Bin);
-    hc::recycle::RecycleUi* Recycle() const { return recycle_; }
+    hc::recycle::RecycleUi* Recycle() const { return Current() ? Current()->recycle_ : nullptr; }
     FileJobUi* FileJobs() const { return fileJobs_; }
     hc::audio::AudioSession* Audio() const { return audio_; }
     // 패널 화면 순서로 같은 폴더의 오디오를 모아 Index 항목부터 재생한다. 엔진을 쓸 수 없거나
@@ -130,16 +155,20 @@ public:
     bool ExecuteSystemCommand(const QString& Id, const QVariant& Argument = {}, QObject* Source = nullptr);
     // 레지스트리 · 환경 변수 · 프로세스 · 서비스 화면의 상세를 Into 에 연다. 되살릴 때 쓰며 키 입력은 옮기지 않는다.
     bool OpenToolDetail(QWidget* Tool, CmpPanel* Into);
-    hc::sys::SystemCommands* System() const { return system_; }
+    hc::sys::SystemCommands* System() const { return Current() ? Current()->system_ : nullptr; }
+    hc::document::DocumentOpenController* DocumentOpener() const { return documents_; }
     QtViewerHost* Viewers() const { return viewers_; }
     // Source 의 목록 옆에 보관해 둔 문서를 연다. 지금 보이는 워크스페이스에만 연다.
     bool ResumeDocument(CmpPanel* Source, CmpPanel* Into, const hc::storage::Locator& At, const QString& Session);
-    hc::environment::EnvironmentCommands* Environment() const { return environmentCommands_; }
-    hc::comic::ComicUi* Comics() const { return comics_; }
+    hc::environment::EnvironmentCommands* Environment() const { return Current() ? Current()->environmentCommands_ : nullptr; }
+    hc::comic::ComicUi* Comics() const { return Current() ? Current()->comics_ : nullptr; }
     std::shared_ptr<hc::commands::EventHub> Events() const { return events_; }
     hc::automation::Host AutomationHost();
     std::shared_ptr<hc::script::IScriptHostApi> ScriptApi(std::set<std::string> Permissions);
 private:
+    std::map<std::string, CommandOrigin> origins_;
+    std::map<std::string, CommandOrigin> jobOrigins_;
+    QHash<QString, CommandOrigin> documentOrigins_;
     std::optional<bool> verifyPackagesOnOpen_;
     hc::storage::Result<hc::commands::CommandOutcome> executeClipboard(const hc::commands::CommandInvocation& Invocation, CFSModel* Model);
     void refreshClipboardVisuals();
@@ -180,7 +209,20 @@ private:
     void computeHashes(const QModelIndex& Index);
     void statusMessage(const QString& Text, int Timeout = 6000);
     void bindModels();
+    void initializeWindow(CommandWindow* Window);
     void createActions();
+    template<class... Args, class F> auto onWindow(F Invoke)
+    {
+        return [Bridge = QPointer<CommandUiBridge>(this), Window = QPointer<CommandWindow>(Current()),
+                Invoke = std::move(Invoke)](Args... Values) {
+            if (!Bridge || !Window || !Window->Main()) return;
+            CommandScope Scope(*Bridge, CommandOrigin{Window});
+            Invoke(Values...);
+        };
+    }
+    CommandWindow& ui() const { auto* Window = Current(); Q_ASSERT(Window); return *Window; }
+    QPointer<QWidget> mainWidget() const { auto* Window = Current(); return Window ? Window->main_ : QPointer<QWidget>{}; }
+    QPointer<CmpPanel> activePanel() const { auto* Window = Current(); return Window ? Window->activePanel_ : QPointer<CmpPanel>{}; }
     void createCommandUi();
     CSoloMode* solo() const;
     CTabManager* tabs() const;
@@ -210,7 +252,9 @@ private:
     CmpPanel* bookTarget() const;
     CPanelSet* panels() const;
     // 보이는 워크스페이스의 열린 빠른 보기.
+    CPanelSet::QuickState* quickIfOpen() const;
     CPanelSet::QuickState& quick() const;
+    mutable CPanelSet::QuickState emptyQuick_;
     // Model 의 패널에서 파일을 보낼 폴더의 목록(대상 패널). 쓸 폴더가 없으면 nullptr.
     CFSModel* targetFolder(CFSModel* Model) const;
     void FillCopyTargets(hc::ui::FileOperationDialogRequest& Request, const CmpPanel* From) const;
@@ -240,53 +284,40 @@ private:
     void rememberJobSelection(const std::string& Id, const hc::storage::CommandContext& Context);
     friend class QuickVideo;
     QuickVideo* video_ = nullptr;
-    CWorkspaceUi* workspaces_ = nullptr;
     bool openQuick(CmpPanel* SourcePanel, CmpPanel* Into = nullptr);
     void closeQuick();
     void returnQuickFocus();
-    QPointer<QWidget> main_;
-    QPointer<CmpPanel> activePanel_;
     std::shared_ptr<hc::commands::IExecutor> executor_;
     std::shared_ptr<hc::commands::CommandRegistry> registry_;
     std::shared_ptr<hc::commands::EventHub> events_;
     std::unique_ptr<hc::commands::CommandDispatcher> dispatcher_;
     hc::commands::EventSubscription errorSubscription_;
+    hc::commands::EventSubscription acceptedSubscription_;
+    hc::commands::EventSubscription completedSubscription_;
+    QList<CFSModel*> openModels() const;
+    bool sameTab(const CommandOrigin& Origin) const;
+    bool matchesOrigin(const CommandOrigin& Origin) const;
+    bool sameSelection(const CommandOrigin& Origin, const hc::storage::CommandContext& Before);
     FileJobUi* fileJobs_ = nullptr;
+    std::unique_ptr<hc::comic::OnlineLookup> comicLookup_;
     class ComicBridge;
-    std::unique_ptr<ComicBridge> comicBridge_;
-    hc::comic::ComicUi* comics_ = nullptr;
     class RecycleBridge;
-    hc::recycle::RecycleUi* recycle_ = nullptr;
     // 제출할 때 정한 상관 번호로 기다리는 완료 처리. 작업 번호가 생기면 jobCompletions_ 로 옮긴다.
     std::map<std::string, std::function<void(const hc::operations::JobResult&)>> pendingCompletions_;
     // Called once after the lists were told to read again.
     std::map<std::string, std::function<void(const hc::operations::JobResult&)>> jobCompletions_;
     QtViewerHost* viewers_ = nullptr;
     hc::audio::AudioSession* audio_ = nullptr;
-    QPointer<hc::ui::AudioPopover> audioPopover_;
     void createAudioUi(QWidget* Window);
     void refreshAudioActions();
     void refreshNowPlayingAnimation();
     hc::document::DocumentOpenController* documents_ = nullptr;
-    hc::ui::QuickFindController* quickFind_ = nullptr;
-    QHash<QString, QPointer<QAction>> actions_;
-    hc::ui::UserMenu* userMenu_ = nullptr;
-    hc::sys::SystemCommands* system_ = nullptr;
-    hc::registry::RegistryCommands* registryCommands_ = nullptr;
-    hc::environment::EnvironmentCommands* environmentCommands_ = nullptr;
     // 휴지통이 바꾸는 기능 키 이름: 0 없음, 1 휴지통 안( 삭제 = 영구 삭제 ), 2 반대 패널이 휴지통( 이동 = 휴지통으로 )
     int recycleCaptions() const;
-    int functionBarRecycle_ = 0;
-    int functionBarKind_ = -2;              // 기능 키 막대가 보이는 보기 종류(-1 파일, 0 프로세스, 1 서비스, 2 레지스트리, 3 환경 변수, 4 터미널, 5 미리 보기 문서)
     bool terminalActive() const;
     void showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible);
-    QList<hc::ui::DocumentKey> functionBarKeys_;
     QList<hc::ui::DocumentKey> documentKeys() const;
     void showDocumentKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, const QList<hc::ui::DocumentKey>& Keys, bool Visible);
-    QSet<QString> systemDisabled_;          // 시스템 보기 때문에 끈 명령. 파일 보기로 돌아오면 다시 켠다
-    // Modal commands process watcher refreshes; resets must invalidate the
-    // saved proxy index before action-state updates map it back to the source.
-    QPersistentModelIndex commandIndex_;
     std::map<std::string, std::vector<hc::storage::Locator>> affectedLocations_;
     std::map<std::string, std::function<void()>> jobSelections_;
     std::map<std::string, QPointer<hc::tag::TagView>> tagRenames_;

@@ -66,10 +66,15 @@ void PaintBlur(QPainter* Painter, const QRectF& Area, qreal Blur, const QColor& 
 
 class NowEngine final : public QIconEngine {
 public:
-    explicit NowEngine(const QWidget* On) : on_(On) {}
+    NowEngine(const QWidget* On, bool Other) : on_(On), other_(Other) {}
     void paint(QPainter* Painter, const QRect& Area, QIcon::Mode, QIcon::State) override
     {
         if (!on_) return;
+        if (other_) {
+            const auto Size = OtherSize(on_->font());
+            PaintOther(Painter, QRectF(Area.x() + 4, Area.center().y() + .5 - Size.height() / 2, Size.width(), Size.height()), false, on_);
+            return;
+        }
         const auto Text = QCoreApplication::translate("hc::ui::workspace", "지금");
         const auto Size = NowSize(Text, on_->font());
         PaintNow(Painter, QRectF(Area.x() + 4, Area.center().y() + .5 - Size.height() / 2, Size.width(), Size.height()), Text, false, on_);
@@ -79,6 +84,7 @@ public:
 
 private:
     QPointer<const QWidget> on_;
+    bool other_;
 };
 }
 
@@ -274,6 +280,10 @@ void HintLine::SetHints(const QList<KeyHint>& Left, const KeyHint& Right)
 {
     left_ = Left;
     right_ = Right;
+    QStringList Spoken;
+    for (const auto& Hint : Left) Spoken.append(Hint.keys_ + ' ' + Hint.text_);
+    if (!Right.text_.isEmpty()) Spoken.append(Right.keys_ + ' ' + Right.text_);
+    setAccessibleName(Spoken.join(QStringLiteral(", ")));
     update();
 }
 
@@ -297,6 +307,27 @@ void HintLine::paintEvent(QPaintEvent*)
         Painter.drawText(QRectF(At, 0, Metrics.horizontalAdvance(Item.text_) + 1, height()), Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, Item.text_);
     };
     qreal At = Edge;
+    if (!left_.isEmpty() && left_.last().keys_ == "Esc") {
+        qreal Need = Edge * 2 - Gap;
+        for (const auto& Item : left_) Need += Width(Item) + Gap;
+        if (Need > width()) {
+            // 설명을 줄이기 전에 실행 키와 취소 안내의 자리를 먼저 잡는다.
+            const auto& Escape = left_.last();
+            const auto End = width() - Edge - Width(Escape);
+            Draw(Escape, End);
+            qreal Room = End - Edge;
+            for (int I = 0; I + 1 < left_.size(); ++I) Room -= KeySize(left_[I].keys_, font()).width() + Near + Gap;
+            for (int I = 0; I + 1 < left_.size(); ++I) {
+                auto Item = left_[I];
+                Item.text_ = Metrics.elidedText(Item.text_, Qt::ElideRight, qMax<qreal>(0, Room / (left_.size() - I - 1)));
+                if (At + Width(Item) + Gap > End) break;
+                Draw(Item, At);
+                Room -= Metrics.horizontalAdvance(Item.text_);
+                At += Width(Item) + Gap;
+            }
+            return;
+        }
+    }
     int Shown = 0;
     for (const auto& Item : left_) {
         const qreal Need = Width(Item);
@@ -384,5 +415,5 @@ void CIconButton::paintEvent(QPaintEvent*)
     PaintMark(&Painter, Mark::Down, QRectF(Left + 24, Top, 16, 16), InkColor(isEnabled() ? Ink::Text : Ink::Faint, this), this);
 }
 
-void MarkNow(QAction* Item, const QWidget* Menu) { Item->setProperty("fm.afterLabelIcon", QVariant::fromValue(QIcon(new NowEngine(Menu)))); }
+void MarkNow(QAction* Item, const QWidget* Menu, bool Other) { Item->setProperty("fm.afterLabelIcon", QVariant::fromValue(QIcon(new NowEngine(Menu, Other)))); }
 }

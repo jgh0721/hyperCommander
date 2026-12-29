@@ -1,6 +1,7 @@
 ﻿#include "UniqueLibs/workspace/layoutTree.hpp"
 #include "UniqueLibs/workspace/ui/workspaceBooks.hpp"
 #include "UniqueLibs/workspace/workspaceState.hpp"
+#include "UniqueLibs/workspace/closedWorkspaces.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/workspace/workspaceMenu.hpp"
 #include "UniqueLibs/commandUiConfig.hpp"
@@ -17,6 +18,171 @@ using Preset = PanelLayout::Preset;
 class CoreTests : public QObject {
     Q_OBJECT
 private slots:
+    void windowsAndClosed() {
+        auto S = DefaultSession();
+        while (S.workspaces_.size() < 3) S.workspaces_.append(DefaultSession().workspaces_.first());
+        const auto A = S.workspaces_[0].id_, B = S.workspaces_[1].id_, C = S.workspaces_[2].id_;
+        const WindowPosition Place{{-1800, 150, 1000, 700}, {"ext", {-1920, 0, 1920, 1040}}};
+        S.workspaces_[1].position_ = Place;
+        S.workspaces_[1].window_ = "old";
+        S.windows_ = {{"b", B, C, "detached", false, "a", Place}, {"a", A, B, "main", true}};
+        auto Closed = DefaultSession().workspaces_.first();
+        Closed.fixed_ = Closed.panels_;
+        Closed.startup_ = Startup::Fixed;
+        SetViewerSession(Closed.panels_[1].tabs_[0], "held");
+        const auto Time = QDateTime::currentDateTimeUtc();
+        RememberClosed(S, {Time, Closed, "closed", Place}, 10);
+        auto Bytes = EncodeSession(S);
+        const auto Loaded = DecodeSession(Bytes);
+        QVERIFY(Loaded.writable_ && Loaded.error_.isEmpty() && Loaded.dropped_.isEmpty());
+        QCOMPARE(Loaded.state_.windows_, S.windows_);
+        QCOMPARE(Loaded.state_.geometry_, "main");
+        QCOMPARE(Loaded.state_.workspaces_[1].position_, Place);
+        QCOMPARE(Loaded.state_.closed_.size(), 1);
+        QCOMPARE(Loaded.state_.closed_.first().closedAt_, Time);
+        QCOMPARE(Loaded.state_.closed_.first().position_, Place);
+        QCOMPARE(Loaded.state_.closed_.first().workspace_.fixed_.size(), 2);
+        QVERIFY(ClosedIds(Loaded.state_).viewers_.contains("held"));
+        QCOMPARE(EncodeSession(Loaded.state_), Bytes);
+        S.windows_.removeLast();
+        QCOMPARE(DecodeSession(EncodeSession(S)).state_.current_, B);
+        QCOMPARE(DecodeSession(EncodeSession(S)).state_.previous_, C);
+        QCOMPARE(DecodeSession(EncodeSession(S)).state_.geometry_, "detached");
+
+        auto Root = hc::settings::JsonObject(Bytes);
+        auto Windows = Root["windows"].toArray();
+        auto First = Windows.first().toObject();
+        First["first"] = true;
+        auto Repeated = First;
+        Repeated["id"] = "duplicate";
+        auto Gone = Repeated;
+        Gone["current"] = "unknown";
+        auto SameId = First;
+        SameId["current"] = C;
+        Root["windows"] = QJsonArray{Gone, First, Repeated, SameId, Windows.last(), 3};
+        auto List = Root["closed"].toArray();
+        auto Invalid = List.first().toObject();
+        Invalid["closedAt"] = "invalid";
+        auto Broken = List.first().toObject();
+        Broken["workspace"] = QJsonObject{};
+        Root["closed"] = QJsonArray{Invalid, List.first(), Broken};
+        auto Pages = Root["workspaces"].toArray();
+        auto Page = Pages.at(1).toObject();
+        Page["window"] = QJsonObject{{"geometry", "%%"}};
+        Pages[1] = Page;
+        Root["workspaces"] = Pages;
+        const auto Read = [&] { return DecodeSession(QJsonDocument(Root).toJson()); };
+        const auto Partial = Read();
+        QCOMPARE(Partial.state_.workspaces_.size(), 3);
+        QVERIFY(Partial.state_.workspaces_[1].window_.isEmpty());
+        QCOMPARE(Partial.state_.windows_.size(), 2);
+        QCOMPARE(Partial.state_.windows_[0].id_, "b");
+        QVERIFY(Partial.state_.windows_[0].first_ && !Partial.state_.windows_[1].first_);
+        QCOMPARE(Partial.state_.closed_.size(), 1);
+        QCOMPARE(Partial.dropped_, (QStringList{"workspaces[].window", "windows", "closed"}));
+        Root["closed"] = 123;
+        for (const auto& Bad : QJsonArray{false, QJsonArray{}, QJsonArray{Gone}}) {
+            Root["windows"] = Bad;
+            const auto Fallback = Read();
+            QCOMPARE(Fallback.state_.windows_.size(), 1);
+            QCOMPARE(Fallback.state_.windows_.first().current_, A);
+            QCOMPARE(Fallback.state_.windows_.first().geometry_, "main");
+            QVERIFY(Fallback.state_.closed_.isEmpty());
+            QCOMPARE(Fallback.state_.workspaces_.size(), 3);
+            QCOMPARE(Fallback.dropped_, Partial.dropped_);
+        }
+    }
+    void closedRetention() {
+        auto S = DefaultSession();
+        auto Page = DefaultSession().workspaces_.first();
+        const auto Tab = Page.panels_[0].tabs_[0].id_;
+        SetViewerSession(Page.panels_[0].tabs_[0], "old");
+        const auto Removed = RememberClosed(S, {{}, Page}, 0);
+        QVERIFY(Removed.tabs_.contains(Tab) && Removed.viewers_.contains("old") && S.closed_.isEmpty());
+        for (int I = 0; I < 21; ++I) {
+            auto W = I ? DefaultSession().workspaces_.first() : Page;
+            W.name_ = QString::number(I);
+            const auto Gone = RememberClosed(S, {{}, W}, 20);
+            QCOMPARE(Gone.tabs_.contains(Tab), I == 20);
+            QCOMPARE(Gone.viewers_.contains("old"), I == 20);
+        }
+        QCOMPARE(S.closed_.size(), 20);
+        QCOMPARE(S.closed_.first().workspace_.name_, "20");
+        QCOMPARE(S.closed_.last().workspace_.name_, "1");
+        QCOMPARE(TrimClosed(S, 10).tabs_.size(), 20);
+        QCOMPARE(TrimClosed(S, 5).tabs_.size(), 10);
+        QCOMPARE(ClosedIds(S).tabs_.size(), 10);
+        const auto Shared = S.closed_.last().workspace_.panels_[0].tabs_[0].id_;
+        SetViewerSession(S.workspaces_[0].panels_[0].tabs_[0], "shared");
+        SetViewerSession(S.closed_.last().workspace_.panels_[1].tabs_[0], "shared");
+        RememberClosed(S, S.closed_.last(), 10);
+        const auto Gone = TrimClosed(S, 5);
+        QVERIFY(!Gone.tabs_.contains(Shared));
+        const auto All = ClearClosed(S);
+        QVERIFY(All.tabs_.contains(Shared) && !All.viewers_.contains("shared"));
+        QVERIFY(S.closed_.isEmpty());
+    }
+    void reopenClosed() {
+        auto S = DefaultSession();
+        auto W = S.workspaces_.first();
+        const Terminal Info{"server", "home", "pwsh"};
+        auto& Shell = W.panels_[0].tabs_[0];
+        Shell.view_["output"] = "secret";
+        SetTerminal(Shell, Info);
+        auto& Doc = W.panels_[1].tabs_[0];
+        SetViewerSession(Doc, "keep");
+        SetDetail(Doc, {{"panel", W.panels_[0].id_}, {"at", Shell.id_}});
+        W.target_ = W.panels_[1].id_;
+        W.fixed_ = W.panels_;
+        RememberClosed(S, {{}, W, "closed"}, 10);
+        QVERIFY(!ReopenClosed(S, -1) && !ReopenClosed(S, 1));
+        const auto Opened = ReopenClosed(S, 0);
+        QVERIFY(Opened && S.closed_.isEmpty());
+        QCOMPARE(Opened->geometry_, "closed");
+        QCOMPARE(S.workspaces_.size(), 2);
+        const auto& Back = S.workspaces_.last();
+        QVERIFY(Back.id_ != W.id_);
+        QCOMPARE(Back.activePanel_, Back.panels_[0].id_);
+        QCOMPARE(Back.target_, Back.panels_[1].id_);
+        QVERIFY(Back.layout_.Contains(Back.activePanel_) && Back.layout_.Contains(Back.target_));
+        const auto& NewShell = Back.panels_[0].tabs_[0];
+        QCOMPARE(Back.fixed_[0].tabs_[0].id_, NewShell.id_);
+        QVERIFY(NewShell.id_ != Shell.id_ && TerminalOf(NewShell) == Info);
+        QVERIFY(!NewShell.view_.contains("output"));
+        const auto& NewDoc = Back.panels_[1].tabs_[0];
+        QCOMPARE(ViewerSessionOf(NewDoc), "keep");
+        QCOMPARE(DetailOf(NewDoc)["panel"].toString(), Back.activePanel_);
+        QCOMPARE(DetailOf(NewDoc)["at"].toString(), NewShell.id_);
+        QCOMPARE(DecodeSession(EncodeSession(S)).state_.workspaces_.size(), 2);
+        RememberClosed(S, {{}, W}, 5);
+        while (S.workspaces_.size() < 32) S.workspaces_.append(DefaultSession().workspaces_.first());
+        QVERIFY(!ReopenClosed(S, 0));
+        QCOMPARE(S.closed_.size(), 1);
+    }
+    void windowPlacement() {
+        const WorkArea Main{"main", {0, 0, 1600, 860}};
+        // 왼쪽 모니터는 1920 물리 픽셀, 150 % 배율. 논리 화면 사이에 틈이 있다.
+        const WorkArea Left{"left", {-1920, 0, 1280, 680}};
+        const QRect Source(100, 120, 800, 500);
+        const QVector<WorkArea> Areas{Main, Left};
+        const auto First = PlaceWindow(Source, Areas);
+        QCOMPARE(First.visible_.frame_, Source.translated(32, 32));
+        const WindowPosition Saved{{-1890, 80, 810, 550}, Left};
+        QCOMPARE(PlaceWindow(Source, Areas, Saved).visible_, Saved);
+        const auto Drop = PlaceWindow(Source, Areas, Saved, QPoint(75, 65));
+        QCOMPARE(Drop.visible_.frame_, QRect(75, 65, 810, 550));
+        QVERIFY(!Drop.missing_);
+        const auto Gap = PlaceWindow(Source, Areas, {}, QPoint(-500, 200));
+        QVERIFY(Left.area_.contains(Gap.visible_.frame_));
+        const WindowPosition Large{{100, 40, 1500, 800}, Main};
+        const auto Unplug = PlaceWindow(Source, {Left}, Large);
+        QCOMPARE(Unplug.visible_.frame_, Left.area_);
+        QVERIFY(Unplug.missing_ && *Unplug.missing_ == Large);
+        QCOMPARE(PlaceWindow(Source, Areas, *Unplug.missing_).visible_, Large);
+        const WorkArea Moved{"left", {1920, 0, 1280, 680}};
+        QCOMPARE(PlaceWindow(Source, {Moved}, Saved).visible_.frame_, QRect(1950, 80, 810, 550));
+        QVERIFY(!PlaceWindow(Source, {}).visible_.frame_.isValid());
+    }
     void bookWorkspaceRoundTrip()
     {
         using namespace hc::ui::workspace;
@@ -166,6 +332,9 @@ private slots:
         Settings Custom;
         Custom.startup_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
         Custom.draftDays_ = 90;
+        Custom.newWindow_ = Custom.bringHere_ = true;
+        Custom.restoreWindows_ = Custom.rememberPosition_ = false;
+        Custom.closedLimit_ = 20;
         Custom.sleepMinutes_ = 120;
         WriteSettings(Values, Custom);
         QVERIFY(Store.Put(General, Values));
@@ -212,6 +381,16 @@ private slots:
             const QJsonObject General{{"shortcutPreset", Preset}};
             const auto Values = EffectiveShortcuts(General, {});
             const auto Host = WorkspaceHostKeys(Values);
+            const QKeyCombination Detach(AllMods, Qt::Key_W);
+            int Matches = 0;
+            for (const auto& Cmd : hc::defaults::Commands()) Matches += Cmd.Default == Detach;
+            QCOMPARE(Matches, 1);
+            QCOMPARE(CommandId(Values.value(Detach)), "hc.workspace.detach");
+            QVERIFY(Host.contains(QKeySequence(Detach)));
+            for (const auto* Id : {"hc.workspace.newWindow", "hc.workspace.gather", "hc.workspace.reopenClosed"}) {
+                QCOMPARE(FindCommand(Id).Cate, "워크스페이스");
+                QVERIFY(CommandKeys(Values, Id).isEmpty());
+            }
             const QString Symbols = "~!@#$%^&*(";
             for (int I = 0; I < Symbols.size(); ++I) {
                 const auto Id = I ? QString("hc.workspace.go.%1").arg(I) : QString("hc.workspace.switcher");
@@ -253,6 +432,37 @@ private slots:
             QVERIFY(Host.contains(QKeySequence(Slash.keyCombination())));
             QCOMPARE(ShortcutCommand(Slash, EffectiveShortcuts(General, {{"Ctrl+Alt+Shift+/", "hc.file.copy"}})), "hc.file.copy");
         }
+    }
+    void existingWorkspaceMenu() {
+        QTemporaryDir Dir;
+        hc::settings::Repository Store(Dir.path());
+        const auto General = hc::settings::Section::General;
+        auto Values = Store.Read(General).toObject();
+        Values["menuMigrations"] = QJsonArray{"workspace-1"};
+        QVERIFY(Store.Put(General, Values));
+        const auto BuiltIn = hc::defaults::MenuBarDefaults();
+        const auto Path = Dir.filePath("menu-bar.json");
+        const QJsonObject Mine{{"id", "extra"}, {"label", "내 창(&W)"}, {"command", "hc.workspace.gather"}};
+        const QJsonObject Group{{"id", "workspaces"}, {"label", "내 메뉴"}, {"items", QJsonArray{Mine}}};
+        const QJsonObject Root{{"menus", QJsonArray{Group}}};
+        const auto Before = QJsonDocument(Root).toJson();
+        QVERIFY(hc::settings::WriteAtomically(Path, Before));
+        MigrateMenu(Path, BuiltIn, Store);
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        const auto Menu = QJsonDocument::fromJson(File.readAll()).object()["menus"].toArray().first().toObject();
+        File.close();
+        QCOMPARE(Menu["label"].toString(), "내 메뉴");
+        const auto Items = Menu["items"].toArray();
+        QCOMPARE(Items.size(), 4);
+        QCOMPARE(Items.first().toObject(), Mine);
+        QCOMPARE(Items[1].toObject()["label"].toString(), "새 창");
+        QCOMPARE(Items[2].toObject()["command"].toString(), "hc.workspace.detach");
+        QCOMPARE(Items[3].toObject()["command"].toString(), "hc.workspace.reopenClosed");
+        QVERIFY(hc::settings::WriteAtomically(Path, Before));
+        MigrateMenu(Path, BuiltIn, Store);
+        QVERIFY(File.open(QIODevice::ReadOnly));
+        QCOMPARE(File.readAll(), Before);
     }
     void menuMigration() {
         QTemporaryDir Dir;
@@ -376,6 +586,24 @@ private slots:
         QVERIFY(Invalid.Put(D));
         QVERIFY(!Invalid.Flush());
         QCOMPARE(Invalid.Status(), DraftStore::State::WriteFailed);
+    }
+    void windowSettings() {
+        const Settings Base;
+        QVERIFY(!Base.newWindow_ && !Base.bringHere_ && Base.restoreWindows_ && Base.rememberPosition_);
+        QCOMPARE(Base.closedLimit_, 10);
+        QJsonObject General{{"workspaces", QJsonObject{{"future", 42}, {"newWindow", 1}, {"bringHere", "true"},
+            {"restoreWindows", 0}, {"rememberPosition", "false"}, {"closedLimit", 3}}}};
+        QCOMPARE(ReadSettings(General), Base);
+        for (int Count : {0, 5, 10, 20, 7}) {
+            auto Custom = Base;
+            Custom.newWindow_ = Custom.bringHere_ = true;
+            Custom.restoreWindows_ = Custom.rememberPosition_ = false;
+            Custom.closedLimit_ = Count;
+            WriteSettings(General, Custom);
+            if (Count == 7) Custom.closedLimit_ = 10;
+            QCOMPARE(ReadSettings(General), Custom);
+            QCOMPARE(General["workspaces"].toObject()["future"].toInt(), 42);
+        }
     }
     void settings() {
         QJsonObject General;

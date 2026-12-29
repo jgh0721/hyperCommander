@@ -32,6 +32,7 @@ class CPreviewFullscreen : public QObject
     Q_OBJECT
   public:
     CPreviewFullscreen( QMainWindow* Window, CPanelSet* Set );
+    void SetWindow( QMainWindow* Window ) { window_ = Window; }
 
     bool        Active() const { return active_; }
     // 지금 열린 미리 보기를 전체 화면으로 볼 수 있는가. 들어가 있으면 언제나 true.

@@ -365,7 +365,7 @@
             const QPoint Over = Wide ? Segment->mapTo(Button, Segment->rect().center()) : Button->rect().center();
             qInfo() << "workspace drag" << Wide << Screen << Bar->mapToGlobal(Middle(1)) << Button->mapToGlobal(Over);
             QVERIFY(Screen.contains(Button->mapToGlobal(Over)) && Screen.contains(Bar->mapToGlobal(Middle(1))));
-            QSignalSpy Switches(Button, &hc::ui::workspace::CWorkspaceButton::switchRequested);
+            QSignalSpy Switches(Button, &hc::ui::workspace::CWorkspaceButton::hoverRequested);
             bool Listed = false, Switched = false;
             std::function<std::pair<QWidget*, QPoint>()> Via;
             if (!Wide) {
@@ -390,6 +390,7 @@
                                          hc::ui::workspace::CWorkspaceButton::DragDelay + 800, Via));
             QVERIFY(Wide || Listed);
             QVERIFY(Switched);
+            QCOMPARE(Switches.size(), 1);
             QCOMPARE(Manager->Current(), Page);
             QTRY_VERIFY(Target->FindTab(Dragged) >= 0);
             QCOMPARE(L->FindTab(Dragged), -1);

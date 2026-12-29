@@ -15,6 +15,7 @@ class QStandardItemModel;
 namespace fm::ui { class Button; }
 
 namespace hc::ui::workspace {
+class CWorkspaceButton;
 class CardBoard;
 class FindEdit;
 class HintLine;
@@ -40,6 +41,7 @@ public:
     void    SetPictures(bool On);
     // 여는 단축키의 표시. 떠 있는 동안 이 키를 다시 누르면 다음 카드로 간다.
     void    SetOverviewKey(const QKeySequence& Key);
+    void    SetWindowOptions(WindowOptions Options);
     void    Open();
     // 다음 워크스페이스를 고른다. 끝이면 처음으로 돌아간다.
     void    Next();
@@ -47,7 +49,13 @@ public:
     QRect   PanelRect() const;         // 그림자를 뺀 판의 자리
 
 signals:
+    void    badgeRequested(const QString& Id);
     void    switchRequested(const QString& Id);
+    void    alternateRequested(const QString& Id);
+    void    mergeAllRequested();
+    void    reorderRequested(const QString& Id, int Index);
+    void    detachAtRequested(const QString& Id, const QPoint& Global);
+    void    mergeAtRequested(const QString& Id, CWorkspaceButton* Target);
     void    tabRequested(const QString& WorkspaceId, const QString& PanelId, const QString& TabId);
     void    folderRequested(const QString& Place);
     void    createRequested();
@@ -70,8 +78,9 @@ private:
     void    arrange();                 // 판의 크기와 자리
     void    choose(int Index);         // 카드. 워크스페이스 수와 같으면 '새 워크스페이스'
     void    moveRow(int Step);
-    void    accept();
-    void    acceptRow(int Row);
+    void    accept(bool Alternate = false, bool BadgeClick = false);
+    void    updateHints();
+    void    acceptRow(int Row, bool BadgeClick = false);
     void    showRow();
     void    showMenu(const QString& Id, const QPoint& Global);
     int     indexOf(const QString& Id) const;
@@ -83,12 +92,15 @@ private:
     QString             previous_, find_;
     QRegularExpression  query_;
     QKeySequence        overview_;
+    WindowOptions       options_;
     bool                pictures_ = true, opened_ = false, done_ = false;
+    bool                dragging_ = false;
     int                 chosen_ = 0;
     QSize               frame_;        // 그림자를 뺀 판 크기
 
     QWidget*            head_ = nullptr;
     FindEdit*           edit_ = nullptr;
+    fm::ui::Button*     merge_ = nullptr;
     fm::ui::Button*     manage_ = nullptr;
     QScrollArea*        scroll_ = nullptr;
     CardBoard*          board_ = nullptr;

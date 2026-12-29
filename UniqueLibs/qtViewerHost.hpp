@@ -12,6 +12,12 @@ public:
         hc::plugins::PluginViewerService::MaterializerFactory Factory = {}, QtViewerSurface::ViewerChoices Choices = {},
         QtViewerSurface::ViewerSelection Selection = {});
     ~QtViewerHost() override;
+    void SetMain(QWidget* Window);
+    bool Drain(QWidget* Window);
+    void ReleaseWindow(QWidget* Window, QWidget* Next);
+    std::function<QWidget*()> owner_;
+    std::function<QList<QWidget*>()> windows_;
+    QWidget* Owner() const { auto* Value = owner_ ? owner_() : nullptr; return Value ? Value : main_.data(); }
     QtViewerSurface* CreateSurface(QWidget* Parent);
     QDialog* OpenFull(std::shared_ptr<hc::storage::IContentSource> Source);
     QDialog* OpenPlugin(hc::plugins::PluginViewerOptions Options,

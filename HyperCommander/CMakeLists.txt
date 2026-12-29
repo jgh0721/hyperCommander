@@ -205,6 +205,12 @@ set(PROJECT_UI_SRC
         UIs/tabTransfer.hpp
         UIs/workspaceDrafts.cpp
         UIs/workspaceDrafts.hpp
+        UIs/appWindows.cpp
+        UIs/appWindowsClose.cpp
+        UIs/appWindowsRestore.cpp
+        UIs/appWindows.hpp
+        UIs/workspaceList.cpp
+        UIs/workspaceList.hpp
         UIs/workspaceManager.cpp
         UIs/workspaceManager.hpp
         UIs/workspacePage.cpp
@@ -343,6 +349,8 @@ set(UNIQUELIBS_SRC
         ../commonLibs/commands/commandBus.hpp
         ../UniqueLibs/quickVideo.cpp
         ../UniqueLibs/quickVideo.hpp
+        ../UniqueLibs/commandWindow.cpp
+        ../UniqueLibs/commandWindow.hpp
         ../UniqueLibs/commandUiBridge.cpp
         ../UniqueLibs/commandUiBridge.hpp
         ../UniqueLibs/fileContextMenu.cpp

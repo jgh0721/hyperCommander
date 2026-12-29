@@ -36,6 +36,11 @@ namespace {
 const char* Body(Mark Which)
 {
     switch (Which) {
+    case Mark::Window: return R"(<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M1.5 5.5h13"/>)";
+    case Mark::Detach: return R"(<path d="M6.5 3.5h-4v9h9v-4M9 2.5h4.5V7M13.5 2.5L7.5 8.5"/>)";
+    case Mark::Merge: return R"(<path d="M6.5 3.5h-4v9h9v-4M7.5 4v4.5H12M7.5 8.5l6-6"/>)";
+    case Mark::Gather: return R"(<rect x="1.5" y="6.5" width="8" height="7"/><path d="M5 4.5v-2h9.5v8H12"/>)";
+    case Mark::Right: return R"(<path d="M6 4l4 4-4 4"/>)";
     case Mark::Workspace: return R"(<rect x="1.5" y="2.5" width="13" height="11"/><path d="M1.5 5.5h13M8 5.5v8"/>)";
     case Mark::SplitRight: return R"(<rect x="1.5" y="2.5" width="13" height="11"/><rect x="8.5" y="2.5" width="6" height="11" fill="%1"/>)";
     case Mark::SplitDown: return R"(<rect x="1.5" y="2.5" width="13" height="11"/><rect x="1.5" y="8.5" width="13" height="5" fill="%1"/>)";
@@ -182,6 +187,28 @@ void PaintNow(QPainter* Painter, const QRectF& Area, const QString& Text, bool O
     Painter->setFont(fm::style::pixelFont(On->font(), 12));
     Painter->setPen(Colors[Token::Fg]);
     Painter->drawText(Area, Qt::AlignCenter | Qt::TextSingleLine, Text);
+    Painter->restore();
+}
+
+QString OtherText() { return QCoreApplication::translate("hc::ui::workspace", "다른 창"); }
+
+QSizeF OtherSize(const QFont& Base, bool Icon)
+{
+    return NowSize(OtherText(), Base) + QSizeF(Icon ? 16 : 0, 0);
+}
+
+void PaintOther(QPainter* Painter, const QRectF& Area, bool OnSelection, const QWidget* On, bool Icon)
+{
+    const auto& Colors = fm::style::themeColorsFor(On);
+    Painter->save();
+    Painter->setRenderHint(QPainter::Antialiasing);
+    Painter->setPen(Qt::NoPen);
+    Painter->setBrush(Colors[OnSelection ? Token::Surface : Token::Alt]);
+    Painter->drawRoundedRect(Area, Area.height() / 2, Area.height() / 2);
+    if (Icon) PaintMark(Painter, Mark::Window, QRectF(Area.left() + 8, Area.center().y() - 6, 12, 12), Colors[Token::Fg2], On);
+    Painter->setFont(fm::style::pixelFont(On->font(), 12));
+    Painter->setPen(Colors[Token::Fg2]);
+    Painter->drawText(Area.adjusted(Icon ? 16 : 0, 0, 0, 0), Qt::AlignCenter | Qt::TextSingleLine, OtherText());
     Painter->restore();
 }
 

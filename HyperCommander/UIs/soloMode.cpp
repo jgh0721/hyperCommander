@@ -118,8 +118,16 @@ CSoloMode::CSoloMode( QMainWindow* Window, CPanelSet* Set )
     connect( TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CSoloMode::syncTabBars );
 }
 
+void CSoloMode::SetWindow( QMainWindow* Window )
+{
+    window_ = Window;
+    fullscreen_->SetWindow( Window );
+    fullscreen_->setParent( this );
+}
+
 void CSoloMode::Bind( CmpPanel* Panel )
 {
+    if( bound_.contains( Panel ) ) return;
     auto& Item = bound_[Panel];
     connect( Panel, &CmpPanel::sigContentChanged, this, [this, Panel] { ContentChanged( Panel ); } );
     auto* Strip = Panel->findChild<fm::ui::PanelTabStrip*>( "hc.panelTabs" );

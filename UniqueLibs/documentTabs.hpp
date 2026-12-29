@@ -33,6 +33,8 @@ namespace hc::document
         void Resume();
         bool Parking() const { return parking_; }
         bool ClosingDocuments() const;
+        // Window가 사라지기 전에 부른다. 닫고 있는 문서 화면을 남은 창 Next로 넘긴다.
+        void ReleaseWindow(QWidget* Window, QWidget* Next);
 
     signals:
         void waitRequired(DocumentTab* Tab);

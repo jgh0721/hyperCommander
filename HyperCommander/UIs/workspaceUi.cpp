@@ -13,6 +13,7 @@
 #include "tabManager.hpp"
 #include "workspaceDrafts.hpp"
 #include "workspaceManager.hpp"
+#include "workspaceList.hpp"
 #include "workspacePage.hpp"
 
 /// 기타 헤더파일
@@ -43,8 +44,8 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <fmstyle/ThemeManager.h>
 #include <QDialog>
-#include <QMimeData>
 #include <QShortcut>
 #include <QStatusBar>
 
@@ -58,6 +59,14 @@ namespace RemotePanel = hc::remote::panel;
 
 namespace
 {
+constexpr auto AudioOrigin = "hc.workspace.audioOrigin";
+
+QString PlayingPanel( const hc::audio::AudioSession* Audio, const CWorkspacePage* Page )
+{
+    const auto Origin = Audio->property( AudioOrigin ).toStringList();
+    return Origin.size() == 2 && Origin.first() == Page->Id() ? Origin.last() : QString{};
+}
+
 constexpr int RefreshDelay = 150, ProgressTick = 1000, FolderLimit = 200, RecentLimit = 12;
 // 메인 창이 활성이 되기를 기다리는 간격(ms)과 횟수.
 constexpr int ActivePoll = 10, ActiveTries = 30;
@@ -91,7 +100,7 @@ bool IsCopy( hc::operations::JobKind Kind ) { return Kind == hc::operations::Job
 }
 
 CWorkspaceUi::CWorkspaceUi( QMainUI* Main, CommandUiBridge* Bridge )
-    : QObject( Bridge ), main_( Main ), bridge_( Bridge ), manager_( Main->Workspaces() )
+    : QObject( Bridge->For( Main ) ), main_( Main ), bridge_( Bridge ), manager_( Main->Workspaces() )
 {
     setObjectName( "hc.workspaceUi" );
     input_ = new CInputStateLabel;
@@ -101,18 +110,48 @@ CWorkspaceUi::CWorkspaceUi( QMainUI* Main, CommandUiBridge* Bridge )
     main_->statusBar()->addWidget( undo_, 1 );
     undo_->hide();
 
+    connect( button_, &CWorkspaceButton::pictureRequested, this, [this]( const QString& Id, QPixmap* Picture ) {
+        if( auto* Page = manager_->Find( Id ); Page && CurrentSettings().pictures_ )
+        {
+            if( main_->Windows().Showing( Id ) ) Page->TakePicture();
+            *Picture = Page->Picture();
+        }
+        else *Picture = {};
+    } );
     connect( button_, &CWorkspaceButton::switchRequested, this, &CWorkspaceUi::go );
     connect( button_, &CWorkspaceButton::overviewRequested, this, &CWorkspaceUi::OpenSwitcher );
+    connect( button_, &CWorkspaceButton::detachRequested, this, [this] { Invoke( "hc.workspace.detach" ); } );
+    connect( button_, &CWorkspaceButton::mergeAllRequested, this, [this] { Invoke( "hc.workspace.gather" ); } );
+    connect( button_, &CWorkspaceButton::reopenRequested, this, [this]( const QString& Id ) { main_->Windows().Reopen( Id, main_ ); } );
+    connect( button_, &CWorkspaceButton::clearClosedRequested, this, [this] { main_->Windows().ClearClosed(); } );
+    connect( button_, &CWorkspaceButton::reorderRequested, this, &CWorkspaceUi::reorder );
+    connect( button_, &CWorkspaceButton::detachAtRequested, this, &CWorkspaceUi::detachAt );
+    connect( button_, &CWorkspaceButton::mergeAtRequested, this, &CWorkspaceUi::mergeAt );
     connect( button_, &CWorkspaceButton::createRequested, this, &CWorkspaceUi::Create );
     connect( button_, &CWorkspaceButton::renameRequested, this, &CWorkspaceUi::Rename );
     connect( button_, &CWorkspaceButton::manageRequested, this, &CWorkspaceUi::Manage );
-    connect( button_, &CWorkspaceButton::tabDropped, this, [this]( const QString& Id, const QMimeData* Data, bool Copy ) {
-        emit tabDropped( Id, QString::fromUtf8( Data->data( TabMime ) ), Copy );
+    connect( button_, &CWorkspaceButton::dropAsked, this, [this]( const QString& Id, QObject* Source, const QString& Tab, bool Copy, bool* Allowed ) {
+        auto* Sender = qobject_cast<CTabManager*>( Source );
+        *Allowed = Sender && !main_->Windows().Closing() && Sender->CanDropOnWorkspace( Id, Tab, Copy );
     } );
-    connect( undo_, &CUndoLine::undoRequested, this, [this]( const QString& Id ) {
-        if( manager_->Restore( Id ) ) manager_->Switch( Id );
+    connect( button_, &CWorkspaceButton::tabDropped, this, []( const QString& Id, QObject* Source, bool Copy ) {
+        if( auto* Sender = qobject_cast<CTabManager*>( Source ) ) Sender->DropOnWorkspace( Id, Copy );
     } );
-    connect( undo_, &CUndoLine::expired, this, [this]( const QString& Id ) { discard( Id ); } );
+    connect( button_, &CWorkspaceButton::hoverRequested, this, [this]( const QString& Id ) {
+        // 머무름은 열려 있는 창을 보여 주거나 여기서 전환만 한다. 직접 선택할 때의 합치기와 분리 설정은 쓰지 않는다.
+        auto& App = main_->Windows();
+        if( App.Closing() ) return;
+        if( auto* Owner = App.Showing( Id ) ) App.ShowMain( {}, Owner );
+        else if( manager_->Switch( Id ) ) App.ShowMain( {}, main_ );
+    } );
+    connect( undo_, &CUndoLine::undoRequested, this, [this]( const QString& Token ) {
+        main_->Windows().Reopen( Token, main_ );
+        updateUndoHeight();
+    } );
+    connect( undo_, &CUndoLine::expired, this, [this]( const QString& Token ) {
+        updateUndoHeight();
+        main_->Windows().expireClose( Token );
+    } );
 
     refresh_.setSingleShot( true );
     refresh_.setInterval( RefreshDelay );
@@ -125,11 +164,13 @@ CWorkspaceUi::CWorkspaceUi( QMainUI* Main, CommandUiBridge* Bridge )
     // 재생 목록은 고른 패널의 목록에서 다음 곡을 찾는다.
     manager_->busyPanel_ = [this]( const CWorkspacePage* Page ) {
         const auto* Audio = bridge_->Audio();
-        return Audio && Audio->IsActive() && audio_.workspace_ == Page->Id() ? audio_.panel_ : QString{};
+        return Audio && Audio->IsActive() ? PlayingPanel( Audio, Page ) : QString{};
     };
     remember();
     connect( manager_, &CWorkspaceManager::switched, this, [this] { remember(); rebuild(); } );
     connect( manager_, &CWorkspaceManager::changed, this, &CWorkspaceUi::Refresh );
+    connect( &main_->Windows(), &CAppWindows::windowsChanged, this, &CWorkspaceUi::Refresh );
+    connect( TyStCommandMgr::GetInstance(), &CCommandMgr::ShortcutsChanged, this, &CWorkspaceUi::Refresh );
     connect( main_, &QMainUI::sigActivePanelChanged, this, [this] { remember(); } );
     ApplySettings();
 }
@@ -155,10 +196,18 @@ const CWorkspaceUi::Visit* CWorkspaceUi::visit( std::chrono::steady_clock::time_
     return After == visits_.begin() ? &visits_.first() : &*std::prev( After );
 }
 
-void CWorkspaceUi::AudioStarted()
+void CWorkspaceUi::AudioStarted( const CmpPanel* Panel )
 {
-    remember();
-    audio_ = visits_.last();
+    const auto* Page = manager_->Owner( Panel );
+    if( auto* Audio = bridge_->Audio() )
+    {
+        // 세션은 창보다 오래 산다. 처음 한 번만 연결하고 재생 대기열을 비울 때 위치도 함께 지운다.
+        if( !Audio->property( AudioOrigin ).isValid() )
+            connect( Audio, &hc::audio::AudioSession::sigStateChanged, Audio, [Audio] {
+                if( !Audio->IsActive() ) Audio->setProperty( AudioOrigin, QStringList{} );
+            } );
+        Audio->setProperty( AudioOrigin, Page ? QStringList{ Page->Id(), Panel->Id() } : QStringList{} );
+    }
 }
 
 CWorkspaceUi::Mark CWorkspaceUi::mark( const CWorkspacePage* Page ) const
@@ -170,7 +219,7 @@ CWorkspaceUi::Mark CWorkspaceUi::mark( const CWorkspacePage* Page ) const
         for( const auto& Job : Jobs->Scheduler().Snapshots() )
         {
             if( hc::operations::IsTerminal( Job.state_ ) ) continue;
-            const auto* From = visit( Job.submitted_ );
+            const auto* From = Jobs->JobPlace( Job.id_ );
             if( !From || From->workspace_ != Page->Id() ) continue;
             if( Job.state_ == hc::operations::JobState::WaitingForUser )
             {
@@ -197,10 +246,11 @@ CWorkspaceUi::Mark CWorkspaceUi::mark( const CWorkspacePage* Page ) const
     if( Lost.kind_ != Badge::None ) return Lost;
     if( Changed ) { Unsaved.text_ = tr( "저장 안 함 %1" ).arg( Changed ); return Unsaved; }
     if( Copy.kind_ != Badge::None ) return Copy;
-    if( const auto* Audio = bridge_->Audio(); Audio && audio_.workspace_ == Page->Id()
+    if( const auto* Audio = bridge_->Audio(); Audio
         && ( Audio->State() == hc::audio::SessionState::Playing || Audio->State() == hc::audio::SessionState::Resolving
             || Audio->State() == hc::audio::SessionState::Loading ) )
-        return { Badge::Playing, tr( "재생 중" ), audio_.panel_, {}, {} };
+        if( const auto Panel = PlayingPanel( Audio, Page ); !Panel.isEmpty() )
+            return { Badge::Playing, tr( "재생 중" ), Panel, {}, {} };
     if( Running ) return { Badge::Terminal, tr( "터미널 %1개" ).arg( Running ), {}, {}, {} };
     return {};
 }
@@ -213,6 +263,12 @@ Entry CWorkspaceUi::describe( const CWorkspacePage* Page, int Number ) const
     Result.icon_ = Page->Icon();
     Result.number_ = Number <= 9 ? Number : 0;
     Result.current_ = Page == manager_->Current();
+    auto& App = main_->Windows();
+    auto* Visible = Result.current_ ? main_ : App.Showing( Result.id_ );
+    Result.otherWindow_ = Visible && Visible != main_;
+    Result.detached_ = Visible && !App.IsFirst( Visible );
+    Result.canDetach_ = !Result.otherWindow_ && App.CanDetach( Result.id_, main_ );
+    Result.canBring_ = Result.otherWindow_ && ( Result.detached_ || App.CanDetach( Result.id_, Visible ) );
     Result.opened_ = Page->IsOpened();
     Result.picture_ = Page->Picture();
     BookSummary Books;
@@ -291,13 +347,14 @@ QList<Entry> CWorkspaceUi::Entries() const
 
 void CWorkspaceUi::Refresh()
 {
-    if( !refresh_.isActive() ) refresh_.start();
+    if( manager_->Current() && !refresh_.isActive() ) refresh_.start();
 }
 
 void CWorkspaceUi::rebuild()
 {
     refresh_.stop();
-    const auto* Previous = manager_->Previous();
+    if( !manager_->Current() ) return;
+    const auto* Previous = main_->Windows().Previous( main_ );
     // 하나뿐이면 단추가 숨어 있어 이름만 있으면 된다. 패널을 모두 훑지 않는다.
     if( manager_->Count() > 1 || switcher_ )
     {
@@ -316,13 +373,39 @@ void CWorkspaceUi::rebuild()
         button_->SetEntries( { Only } );
     }
     button_->SetPrevious( Previous ? Previous->Id() : QString{} );
-    if( const auto* Command = bridge_->Action( "hc.workspace.switcher" ) )
-        button_->SetOverviewKey( QKeySequence( Command->property( "hc.keyLabel" ).toString() ) );
+    button_->SetClosed( main_->Windows().ClosedEntries() );
+    if( const auto* Owner = bridge_->For( main_ ) )
+    {
+        const auto Key = [Owner]( const QString& Id ) {
+            const auto* Command = Owner->Action( Id );
+            return Command ? QKeySequence( Command->property( "hc.keyLabel" ).toString(), QKeySequence::NativeText ) : QKeySequence{};
+        };
+        button_->SetOverviewKey( Key( "hc.workspace.switcher" ) );
+        button_->SetDetachKey( Key( "hc.workspace.detach" ) );
+        button_->SetWindowKeys( Key( "hc.workspace.gather" ), Key( "hc.workspace.reopenClosed" ) );
+        for( const auto* Id : { "hc.workspace.detach", "hc.workspace.gather", "hc.workspace.reopenClosed", "hc.workspace.newWindow" } )
+            if( auto* Action = Owner->Action( Id ) ) Action->setEnabled( CanInvoke( Id ) );
+    }
 }
 
 void CWorkspaceUi::ApplySettings()
 {
+    if( !manager_->Current() ) return;
+    main_->Windows().TrimClosed();
     const auto Current = CurrentSettings();
+    applyWindowSettings( Current );
+    for( auto* Window : main_->Windows().All() )
+        if( Window != main_ )
+            if( auto* Owner = bridge_->For( Window ); Owner && Owner->Workspaces() ) Owner->Workspaces()->applyWindowSettings( Current );
+}
+
+void CWorkspaceUi::applyWindowSettings( const hc::workspace::Settings& Current )
+{
+    if( switcher_ )
+    {
+        switcher_->SetWindowOptions( { Current.newWindow_, Current.bringHere_ } );
+        switcher_->SetPictures( Current.pictures_ );
+    }
     button_->SetExpanded( Current.menu_ == "expanded" );
     manager_->SetPictures( Current.pictures_ );
     manager_->SetSleep( Current.sleepMinutes_ );
@@ -340,9 +423,20 @@ void CWorkspaceUi::ClearDrafts()
 
 bool CWorkspaceUi::CanInvoke( const QString& Id ) const
 {
-    if( Id.startsWith( "hc.workspace.go." ) ) return Id.section( '.', -1 ).toInt() <= manager_->Count();
-    if( Id == "hc.workspace.previous" ) return manager_->Previous();
-    if( Id == "hc.workspace.next" || Id == "hc.workspace.prev" || Id == "hc.workspace.delete" ) return manager_->Count() > 1;
+    if( !manager_->Current() ) return false;
+    auto& App = main_->Windows();
+    if( Id == "hc.workspace.detach" ) return App.IsFirst( main_ ) ? App.CanDetach( manager_->Current()->Id(), main_ ) : App.Recent( main_ ) != nullptr;
+    if( Id == "hc.workspace.gather" ) return App.Recent( main_ ) != nullptr;
+    if( Id == "hc.workspace.reopenClosed" ) return !App.ClosedEntries().isEmpty();
+    if( Id == "hc.workspace.newWindow" ) return manager_->Room() > 0;
+    if( Id.startsWith( "hc.workspace.go." ) )
+    {
+        const int Number = Id.section( '.', -1 ).toInt();
+        return Number > 0 && Number <= qMin( 9, manager_->Count() );
+    }
+    if( Id == "hc.workspace.previous" ) return main_->Windows().Previous( main_ );
+    if( Id == "hc.workspace.delete" ) return manager_->Count() > 1 && !App.Closing() && !CmpPanel::Settling();
+    if( Id == "hc.workspace.next" || Id == "hc.workspace.prev" ) return manager_->Count() > 1;
     if( Id == "hc.workspace.new" ) return manager_->Count() < CWorkspaceManager::MaxWorkspaces;
     return true;
 }
@@ -352,15 +446,31 @@ void CWorkspaceUi::Invoke( const QString& Id )
     if( QApplication::activeModalWidget() ) return;
     if( !CanInvoke( Id ) )
     {
-        if( Id == "hc.workspace.delete" ) notice( tr( "마지막 워크스페이스는 삭제할 수 없습니다." ) );
+        if( Id == "hc.workspace.delete" )
+            notice( manager_->Count() < 2 ? tr( "마지막 워크스페이스는 삭제할 수 없습니다." )
+                    : tr( "%1: 삭제하지 못했습니다." ).arg( manager_->Current()->Name() ) );
         return;
     }
     const int At = manager_->IndexOf( manager_->Current()->Id() ), Count = manager_->Count();
     if( Id.startsWith( "hc.workspace.go." ) ) go( manager_->Pages()[Id.section( '.', -1 ).toInt() - 1]->Id() );
-    else if( Id == "hc.workspace.previous" ) go( manager_->Previous()->Id() );
+    else if( Id == "hc.workspace.previous" ) go( main_->Windows().Previous( main_ )->Id() );
     else if( Id == "hc.workspace.next" ) go( manager_->Pages()[( At + 1 ) % Count]->Id() );
     else if( Id == "hc.workspace.prev" ) go( manager_->Pages()[( At + Count - 1 ) % Count]->Id() );
     else if( Id == "hc.workspace.switcher" ) OpenSwitcher();
+    else if( Id == "hc.workspace.detach" )
+    {
+        auto& App = main_->Windows();
+        const auto Current = manager_->Current()->Id();
+        if( App.IsFirst( main_ ) ) App.Detach( Current, main_ );
+        else App.Merge( Current );
+    }
+    else if( Id == "hc.workspace.gather" ) main_->Windows().GatherAll( main_ );
+    else if( Id == "hc.workspace.newWindow" ) main_->Windows().OpenWindow( main_ );
+    else if( Id == "hc.workspace.reopenClosed" )
+    {
+        button_->SetClosed( main_->Windows().ClosedEntries() );
+        button_->OpenClosedMenu();
+    }
     else if( Id == "hc.workspace.new" ) Create();
     else if( Id == "hc.workspace.rename" ) Rename( manager_->Current()->Id() );
     else if( Id == "hc.workspace.delete" ) Delete( manager_->Current()->Id() );
@@ -384,7 +494,13 @@ void CWorkspaceUi::ShareKeys( QDialog* Dialog )
         const auto Update = [Key, Id] { Key->setKeys( hc::ui::CommandKeys( TyStCommandMgr::GetInstance()->Retrieve(), Id ) ); };
         Update();
         connect( Commands, &CCommandMgr::ShortcutsChanged, Key, Update );
-        connect( Key, &QShortcut::activated, this, [this, Id] { leaveDialog( Id ); } );
+        connect( Key, &QShortcut::activated, Dialog, [Dialog, Id] {
+            if( Dialog->isModal() ) return;
+            auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+            if( Bridge ) Bridge->RunFrom( Dialog, [&]( CommandWindow* Owner ) {
+                if( auto* Ui = Owner->Workspaces() ) Ui->leaveDialog( Id );
+            } );
+        } );
     }
 }
 
@@ -393,7 +509,7 @@ void CWorkspaceUi::leaveDialog( const QString& Id )
     if( leavingDialog_ || QApplication::activeModalWidget() || !main_->isVisible() || !CanInvoke( Id ) ) return;
     leavingDialog_ = true;
     // 패널을 누를 때와 같다. 진행 창은 숨고 작업은 백그라운드로 이어지며, 다른 창은 그대로 떠 있다.
-    if( auto* Jobs = bridge_->FileJobs() ) Jobs->Background( true );
+    if( auto* Jobs = bridge_->FileJobs() ) Jobs->Background( true, main_ );
     main_->activateWindow();
     invokeActive( Id, ActiveTries );
 }
@@ -407,32 +523,44 @@ void CWorkspaceUi::invokeActive( const QString& Id, int Tries )
         return;
     }
     leavingDialog_ = false;
-    Invoke( Id );
+    if( !QApplication::activeModalWidget() && main_->isVisible() )
+        bridge_->RunFrom( main_, [&]( CommandWindow* ) { Invoke( Id ); } );
 }
 
 void CWorkspaceUi::notice( const QString& Text ) const { main_->statusBar()->showMessage( Text, 5000 ); }
 
-// 카드의 표시가 가리키는 곳까지 간다. 단축키도 같은 길이다.
+// 이미 보고 있는 것을 고르면 창을 다시 활성화하지 않는다. 그사이 띄운 작업 관리자의 키보드를 빼앗는다.
 void CWorkspaceUi::go( const QString& Id )
 {
-    const auto* Page = manager_->Find( Id );
-    if( !Page || Page == manager_->Current() ) return;
+    if( manager_->Current()->Id() != Id ) select( Id, false );
+}
+
+// 번호와 카드 본문은 마지막 패널을 유지하고 배지를 누른 경우에만 작업 위치까지 간다.
+void CWorkspaceUi::select( const QString& Id, bool Alternate, bool BadgeClick )
+{
+    auto* Window = main_->Windows().Select( Id, main_, Alternate );
+    if( !Window || !BadgeClick ) return;
+    auto* Page = Window->Workspaces()->Current();
+    if( !Page || Page->Id() != Id ) return;
     const auto Sign = mark( Page );
-    if( !manager_->Switch( Id ) ) return;
     auto* Set = Page->Panels();
     if( Sign.kind_ == Badge::Answer )
     {
-        if( auto* Jobs = bridge_->FileJobs() ) Jobs->Show();
+        if( auto* Jobs = bridge_->FileJobs() ) Jobs->Show( Window );
     }
-    else if( !Sign.tab_.isEmpty() ) openTab( Id, Sign.panel_, Sign.tab_ );
+    else if( !Sign.tab_.isEmpty() ) activateTab( Set, Sign.panel_, Sign.tab_ );
     else if( Sign.kind_ == Badge::Copy || Sign.kind_ == Badge::Playing )
         for( auto* Panel : Set->Panels() ) if( Panel->Id() == Sign.panel_ && Panel != Set->Active() ) emit Set->focusRequested( Panel );
 }
 
 void CWorkspaceUi::openTab( const QString& Workspace, const QString& Panel, const QString& Tab )
 {
-    if( !manager_->Switch( Workspace ) ) return;
-    auto* Set = manager_->Current()->Panels();
+    if( auto* Window = main_->Windows().Select( Workspace, main_ ) )
+        activateTab( Window->Workspaces()->Current()->Panels(), Panel, Tab );
+}
+
+void CWorkspaceUi::activateTab( CPanelSet* Set, const QString& Panel, const QString& Tab )
+{
     for( auto* Each : Set->Shown() )
         if( Each->Id() == Panel )
         {
@@ -479,19 +607,30 @@ void CWorkspaceUi::openFolder( const QString& Place )
 
 void CWorkspaceUi::OpenSwitcher()
 {
-    if( switcher_ ) { switcher_->Next(); return; }
+    // 닫힌 팝업은 DeferredDelete 전까지 포인터가 남는다. 그 사이에 다시 열면 새 팝업이 필요하다.
+    if( switcher_ && switcher_->isVisible() ) { switcher_->Next(); return; }
     auto* Panel = new CWorkspaceSwitcher( main_ );
     switcher_ = Panel;
-    if( const auto* Command = bridge_->Action( "hc.workspace.switcher" ) )
+    if( const auto* Owner = bridge_->For( main_ ) ) if( const auto* Command = Owner->Action( "hc.workspace.switcher" ) )
         Panel->SetOverviewKey( QKeySequence( Command->property( "hc.keyLabel" ).toString() ) );
-    const bool Pictures = CurrentSettings().pictures_;
+    const auto Settings = CurrentSettings();
+    Panel->SetWindowOptions( { Settings.newWindow_, Settings.bringHere_ } );
+    const bool Pictures = Settings.pictures_;
     // 떠날 때만 찍으면 지금 보는 곳은 그림이 없거나 낡았다.
-    if( Pictures ) manager_->Current()->TakePicture();
+    if( Pictures )
+        for( auto* Window : main_->Windows().All() )
+            if( auto* Page = Window->Workspaces()->Current() ) Page->TakePicture();
     Panel->SetPictures( Pictures );
     Panel->SetEntries( Entries() );
     Panel->SetFolders( folders() );
-    if( const auto* Previous = manager_->Previous() ) Panel->SetPrevious( Previous->Id() );
+    if( const auto* Previous = main_->Windows().Previous( main_ ) ) Panel->SetPrevious( Previous->Id() );
     connect( Panel, &CWorkspaceSwitcher::switchRequested, this, &CWorkspaceUi::go );
+    connect( Panel, &CWorkspaceSwitcher::badgeRequested, this, [this]( const QString& Id ) { select( Id, false, true ); } );
+    connect( Panel, &CWorkspaceSwitcher::alternateRequested, this, [this]( const QString& Id ) { select( Id, true ); } );
+    connect( Panel, &CWorkspaceSwitcher::mergeAllRequested, this, [this] { Invoke( "hc.workspace.gather" ); } );
+    connect( Panel, &CWorkspaceSwitcher::reorderRequested, this, &CWorkspaceUi::reorder );
+    connect( Panel, &CWorkspaceSwitcher::detachAtRequested, this, &CWorkspaceUi::detachAt );
+    connect( Panel, &CWorkspaceSwitcher::mergeAtRequested, this, &CWorkspaceUi::mergeAt );
     connect( Panel, &CWorkspaceSwitcher::tabRequested, this, &CWorkspaceUi::openTab );
     connect( Panel, &CWorkspaceSwitcher::folderRequested, this, &CWorkspaceUi::openFolder );
     connect( Panel, &CWorkspaceSwitcher::createRequested, this, &CWorkspaceUi::Create );
@@ -500,6 +639,32 @@ void CWorkspaceUi::OpenSwitcher()
     connect( Panel, &CWorkspaceSwitcher::duplicateRequested, this, &CWorkspaceUi::Duplicate );
     connect( Panel, &CWorkspaceSwitcher::deleteRequested, this, &CWorkspaceUi::Delete );
     Panel->Open();
+}
+
+void CWorkspaceUi::reorder( const QString& Id, int Index )
+{
+    const int Before = manager_->IndexOf( Id );
+    if( Before < 0 || Index < 0 || Index >= manager_->Count() || Before == Index ) return;
+    QStringList Ids;
+    for( auto* Page : manager_->Pages() ) Ids.append( Page->Id() );
+    Ids.move( Before, Index );
+    manager_->Reorder( Ids );
+    rebuild();
+}
+
+void CWorkspaceUi::detachAt( const QString& Id, const QPoint& At )
+{
+    auto& App = main_->Windows();
+    if( App.CanDetach( Id, main_ ) ) App.Detach( Id, main_, &At );
+}
+
+void CWorkspaceUi::mergeAt( const QString& Id, CWorkspaceButton* Target )
+{
+    auto& App = main_->Windows();
+    auto* Into = App.Owner( Target );
+    if( !Into || Into == main_ ) return;
+    if( App.Showing( Id ) ) App.Merge( Id, Into );
+    else App.Select( Id, Into, CurrentSettings().newWindow_ );
 }
 
 CreateOptions CWorkspaceUi::Options() const
@@ -856,12 +1021,37 @@ void CWorkspaceUi::ApplySetups( const QList<WorkspaceSetup>& Items, hc::ui::Unsa
         Order.append( Page->Id() );
     }
     // 지울 것은 새것이 생긴 뒤에 뺀다.
-    for( const auto& Id : std::as_const( Gone ) ) if( manager_->Remove( Id ) ) discard( Id, Approved );
+    auto& App = main_->Windows();
+    for( const auto& Id : std::as_const( Gone ) )
+    {
+        const auto* Page = manager_->Find( Id );
+        if( !Page ) continue;
+        const auto Name = Page->Name();
+        if( auto* Window = App.Showing( Id ); Window && ( Window != main_ || !App.CanDetach( Id, main_ ) ) )
+        {
+            // 설정 창의 부모를 닫으면 적용 중인 대화상자도 함께 사라진다.
+            if( Window == main_ && QApplication::activeModalWidget() )
+            {
+                Problems.append( tr( "%1: 설정을 닫은 뒤 이 창에서 삭제하세요." ).arg( Name ) );
+                continue;
+            }
+            if( App.DeleteShowing( Id, main_, Approved ) ) continue;
+        }
+        else if( manager_->Remove( Id ) && discard( Id, Approved ) ) continue;
+        Problems.append( tr( "%1: 삭제하지 못했습니다." ).arg( Name ) );
+    }
+    // 삭제가 거부되어 자리가 모자라면 이번에 만든 항목만 뒤에서부터 되돌린다.
+    for( auto It = Made.crbegin(); manager_->Room() < 0 && It != Made.crend(); ++It )
+        if( auto* Page = manager_->Find( *It ) )
+        {
+            const auto Name = Page->Name();
+            if( manager_->Remove( *It ) && discard( *It ) ) Full( Name );
+        }
     // 지우지 않은 것은 있던 자리에 둔다.
     for( const auto* Page : manager_->Pages() ) if( !Order.contains( Page->Id() ) ) Order.insert( qMin( manager_->IndexOf( Page->Id() ), int( Order.size() ) ), Page->Id() );
     manager_->Reorder( Order );
     // 이름이나 순서가 그대로면 관리자가 알리지 않는다.
-    if( Changed ) emit manager_->changed();
+    if( Changed ) emit manager_->List()->changed();
     Refresh();
     if( !Problems.isEmpty() ) hc::ui::MessageDialog::warning( QApplication::activeModalWidget() ? QApplication::activeModalWidget() : main_, tr( "워크스페이스" ), tr( "바꾸지 못한 것이 있습니다.\n%1" ).arg( Problems.join( '\n' ) ) );
 }
@@ -892,7 +1082,7 @@ void CWorkspaceUi::Create()
     const auto Request = Dialog.Result();
     const auto Id = Make( Request );
     if( Id.isEmpty() ) { notice( tr( "워크스페이스를 만들지 못했습니다." ) ); return; }
-    manager_->Switch( Id );
+    main_->Windows().Select( Id, main_ );
 }
 
 void CWorkspaceUi::Rename( const QString& Id )
@@ -908,7 +1098,7 @@ void CWorkspaceUi::Duplicate( const QString& Id )
     CreateRequest Request;
     Request.kind_ = Template::Duplicate;
     Request.source_ = Id;
-    if( const auto Made = Make( Request ); !Made.isEmpty() ) manager_->Switch( Made );
+    if( const auto Made = Make( Request ); !Made.isEmpty() ) main_->Windows().Select( Made, main_ );
 }
 
 hc::ui::UnsavedItems CWorkspaceUi::unsaved( const CWorkspacePage* Page, const QStringList& Panels ) const
@@ -921,14 +1111,14 @@ hc::ui::UnsavedItems CWorkspaceUi::unsaved( const CWorkspacePage* Page, const QS
     return Result;
 }
 
-std::optional<hc::ui::UnsavedItems> CWorkspaceUi::AskLoss( const QString& Workspace, const QStringList& Panels, const QString& Title, QWidget* Parent ) const
+std::optional<hc::ui::UnsavedItems> CWorkspaceUi::AskLoss( const QString& Workspace, const QStringList& Panels, const QString& Title, QWidget* Parent, bool Confirm ) const
 {
     const auto* Page = manager_->Find( Workspace );
     if( !Page ) return hc::ui::UnsavedItems{};
     // 묻는 동안 고친 것은 확인을 받은 것이 아니다. 목록을 먼저 구한다.
     const auto Lost = unsaved( Page, Panels );
     const auto Work = Running( Workspace, Panels );
-    if( Work.isEmpty() ) return Lost;
+    if( Work.isEmpty() && !Confirm ) return Lost;
     auto Value = describe( Page, manager_->IndexOf( Workspace ) + 1 );
     Value.name_ = Title;
     if( !Panels.isEmpty() ) Value.panels_.removeIf( [&]( const auto& Panel ) { return !Panels.contains( Panel.id_ ); } );
@@ -941,13 +1131,15 @@ QList<RunningItem> CWorkspaceUi::Running( const QString& Workspace, const QStrin
 {
     const auto Within = [&]( const CmpPanel* Panel ) { return Panels.isEmpty() || Panels.contains( Panel->Id() ); };
     QList<RunningItem> Result;
+    auto* Jobs = Workspace.isEmpty() ? bridge_->FileJobs() : nullptr;
+    const auto Closing = Jobs ? Jobs->ClosingJobs() : QList<hc::operations::JobSnapshot>{};
     for( const auto* Page : manager_->Pages() )
     {
         if( !Workspace.isEmpty() && Page->Id() != Workspace ) continue;
-        if( auto* Jobs = bridge_->FileJobs(); Jobs && Workspace.isEmpty() )
-            for( const auto& Job : Jobs->ClosingJobs() )
+        if( Jobs )
+            for( const auto& Job : Closing )
             {
-                const auto* From = visit( Job.submitted_ );
+                const auto* From = Jobs->JobPlace( Job.id_ );
                 // 그 워크스페이스를 지웠으면 지금 것에 적는다.
                 const auto Owner = From && manager_->Find( From->workspace_ ) ? From->workspace_ : manager_->Current()->Id();
                 if( Owner != Page->Id() ) continue;
@@ -993,18 +1185,23 @@ QList<RunningItem> CWorkspaceUi::Running( const QString& Workspace, const QStrin
 
 void CWorkspaceUi::Delete( const QString& Id )
 {
+    auto& App = main_->Windows();
     const auto* Page = manager_->Find( Id );
-    if( !Page || CmpPanel::Settling() ) return;
+    if( !Page ) return;
+    if( App.Closing() || CmpPanel::Settling() ) { notice( tr( "%1: 삭제하지 못했습니다." ).arg( Page->Name() ) ); return; }
     if( manager_->Count() < 2 ) { notice( tr( "마지막 워크스페이스는 삭제할 수 없습니다." ) ); return; }
     const auto Name = Page->Name();
     // 답을 받은 뒤에만 닫는다. 취소하면 셸도 고치던 내용도 그대로다.
-    if( !Running( Id ).isEmpty() )
+    const auto* Shown = App.Showing( Id );
+    const bool CloseWindow = Shown && ( Shown != main_ || !App.CanDetach( Id, main_ ) );
+    const bool Busy = !Running( Id ).isEmpty();
+    hc::ui::UnsavedItems Approved;
+    if( Busy || CloseWindow )
     {
-        hc::ui::UnsavedItems Approved;
         // 묻거나 뷰어의 답을 기다리는 동안 더 고친 것은 사용자가 보지 못했다. 답이 지금 내용을 모두 덮을 때까지 묻는다.
         do
         {
-            const auto Answer = AskLoss( Id, {}, Name, main_ );
+            const auto Answer = AskLoss( Id, {}, Name, main_, CloseWindow );
             Page = manager_->Find( Id );
             if( !Answer || !Page ) return;
             Approved += *Answer;
@@ -1014,11 +1211,18 @@ void CWorkspaceUi::Delete( const QString& Id )
             Page = manager_->Find( Id );
             if( !Page ) return;
         } while( !hc::ui::AllAnswered( Approved, unsaved( Page ) ) );
-        if( manager_->Remove( Id ) ) discard( Id, Approved );
+    }
+    if( CloseWindow )
+    {
+        if( App.DeleteShowing( Id, main_, Approved ) ) return;
+    }
+    else if( manager_->Remove( Id ) )
+    {
+        if( Busy ) discard( Id, Approved );
+        else App.UndoDelete( Id, main_, Name );
         return;
     }
-    // 앞의 되돌리기는 Show 가 먼저 끝낸다.
-    if( manager_->Remove( Id ) ) undo_->Show( Id, tr( "‘%1’ 워크스페이스를 삭제했습니다" ).arg( Name ) );
+    notice( tr( "%1: 삭제하지 못했습니다." ).arg( Name ) );
 }
 
 bool CWorkspaceUi::discard( const QString& Id, const hc::ui::UnsavedItems& Approved )
@@ -1036,26 +1240,39 @@ bool CWorkspaceUi::discard( const QString& Id, const hc::ui::UnsavedItems& Appro
     return true;
 }
 
+void CWorkspaceUi::updateUndoHeight()
+{
+    auto* Status = main_->statusBar();
+    if( fm::style::themeColorsFor( main_ ).isPaperFluent() )
+        Status->setFixedHeight( undo_->isHidden() ? 24 : undo_->sizeHint().height() + 5 );
+}
+
 void CWorkspaceUi::FinishUndo() { if( undo_ ) undo_->Finish(); }
 
 void CWorkspaceUi::Manage() { main_->ShowSearchSettings( "workspaces" ); }
 
-bool CWorkspaceUi::ConfirmQuit()
+bool CWorkspaceUi::ConfirmQuit( bool Exiting )
 {
     if( asking_ ) return false;
     auto Work = Running();
+    if( const auto* Background = hc::rules::BackgroundController::Instance(); Exiting && Background && Background->HasAssignedJobs() )
+        Work.append( { RunningItem::Kind::Copy, manager_->Current()->Id(), "network", tr( "원격 작업" ), tr( "다른 PC에서 맡긴 작업이 중지됩니다" ) } );
     // 답과 함께 넘길 것은 묻기 전에 읽는다. 창이 떠 있는 동안 고친 것은 답한 내용이 아니다.
     const auto Papers = bridge_->Viewers()->Losing();
     const auto Values = main_->Drafts() ? main_->Drafts()->Losing() : QList<CWorkspaceDrafts::LostValue>{};
     auto Lost = Papers;
+    Lost.removeIf( [this]( const auto& Item ) { return main_->Windows().answeredClose( Item.content_ ); } );
     for( const auto& Item : Values ) Lost.append( { Item.view_, Item.name_ } );
     // 다음에 켤 때 탭을 열지 않으면, 아직 다시 열지 않은 탭에 보관해 둔 것도 열 곳이 없어진다.
     if( auto* Drafts = main_->KeepsSession() ? nullptr : main_->Drafts() )
         for( const auto* Page : manager_->Pages() )
             if( const int Held = CWorkspaceDrafts::TabsOf( Drafts->Held( Page, {}, true ) ) )
                 Work.append( { RunningItem::Kind::Document, Page->Id(), "document", Page->Name(), tr( "다시 열지 않은 탭에 저장하지 않은 내용 %1개" ).arg( Held ) } );
-    // 하나뿐이면 그 화면이 묻는다. 뷰어의 창에서는 바로 저장할 수 있다.
-    if( Work.isEmpty() && ( Lost.isEmpty() || ( Lost.size() == 1 && Lost[0].asks_ ) ) ) return true;
+    if( Work.isEmpty() && Lost.isEmpty() )
+    {
+        if( !Papers.isEmpty() ) bridge_->Viewers()->Drop( Papers );
+        return true;
+    }
     for( const auto& Item : Lost )
     {
         const auto* Page = manager_->Owner( Item.view_ );
@@ -1063,16 +1280,20 @@ bool CWorkspaceUi::ConfirmQuit()
         Work.append( { RunningItem::Kind::Document, Page->Id(), "document", Page->Name(), tr( "%1 · 고친 내용을 보관할 수 없음" ).arg( Item.name_ ) } );
     }
     const QScopedValueRollback<bool> Asking( asking_, true );
-    CQuitDialog Dialog( Work, main_ );
+    auto& App = main_->Windows();
+    for( auto& Item : Work )
+        if( auto* Owner = App.Showing( Item.workspace_ ) ) Item.otherWindow_ = Owner != main_;
+    CQuitDialog Dialog( Work, main_, int( App.All().size() ) );
     connect( &Dialog, &CQuitDialog::showRequested, this, [this]( const QString& Id ) {
         // 트레이에서 끝내기를 골랐으면 창이 숨어 있다.
         if( const auto* Background = hc::rules::BackgroundController::Instance(); Background && !main_->isVisible() && Background->open_ ) Background->open_();
-        go( Id );
-    } );
+        auto* Owner = main_->Windows().Showing( Id );
+        main_->Windows().Select( Id, Owner ? Owner : main_ );
+    }, Qt::QueuedConnection );
     main_->Unfold();
     if( Dialog.exec() != QDialog::Accepted ) return false;
     // 모두 답한 뒤에야 버린다. 그 전에 그만두면 아무것도 바뀌지 않는다.
-    if( !Lost.isEmpty() )
+    if( !Papers.isEmpty() || !Values.isEmpty() )
     {
         bridge_->Viewers()->Drop( Papers );
         if( auto* Drafts = main_->Drafts() ) Drafts->Drop( Values );

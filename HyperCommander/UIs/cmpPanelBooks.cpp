@@ -6,6 +6,8 @@
 #include "dlgOpts.hpp"
 #include "panelSet.hpp"
 #include "panelTree.hpp"
+#include "workspaceList.hpp"
+#include "workspacePage.hpp"
 #include "dlgMain.hpp"
 #include "soloMode.hpp"
 #include "previewFullscreen.hpp"
@@ -93,9 +95,8 @@ namespace
 
     CommandUiBridge* Receiver(QWidget* Panel)
     {
-        for (QObject* Child : Panel->window()->children())
-            if (auto* Bridge = dynamic_cast<CommandUiBridge*>(Child)) return Bridge;
-        return nullptr;
+        auto* Bridge = &CAppWindows::Ensure().Commands();
+        return Bridge->For(Panel) ? Bridge : nullptr;
     }
 
     bool SamePath(const QString& A, const QString& B)
@@ -180,9 +181,13 @@ namespace
     QList<CDocumentPage*> ReadersOf(const Volume& Part)
     {
         QList<CDocumentPage*> Pages;
-        for (auto* Window : QApplication::topLevelWidgets()) {
-            if (!qobject_cast<QMainUI*>(Window)) continue;
-            for (auto* Panel : CPanelSet::All(Window)) for (int I = 0; I < Panel->TabCount(); ++I) {
+        // 창을 옮기는 중이거나 닫기 취소를 기다리는 책도 파일을 쓰고 있을 수 있다.
+        auto* App = CAppWindows::Existing();
+        if (!App || !App->List()) return Pages;
+        for (auto* Space : App->List()->LivePages()) {
+            auto* Set = Space->Panels();
+            if (!Set) continue;
+            for (auto* Panel : Set->Shown()) for (int I = 0; I < Panel->TabCount(); ++I) {
                 auto* Page = Panel->Document(I);
                 if (Page && Page->book_ && (Page->book_->Part().id_ == Part.id_ ||
                     SamePath(Page->book_->Part().path_,Part.path_))) Pages.append(Page);
@@ -269,9 +274,11 @@ namespace
         const auto Path = QDir::toNativeSeparators(Part.path_);
         auto Drop = [Source,Part] {
             auto* Bridge = Receiver(Source);
-            if (!Bridge || !Bridge->Recycle()) return;
+            if (!Bridge) return;
             auto* Store = BookService::Instance().Store();
-            Bridge->Recycle()->Drop(Source,{Part.path_},[Guard=QPointer<Library>(Store),Id=Part.id_] {
+            // 확인 창과 결과 알림은 책장이 있는 창에 뜬다.
+            const CommandScope Scope(*Bridge,{Bridge->For(Source)});
+            if (Bridge->Recycle()) Bridge->Recycle()->Drop(Source,{Part.path_},[Guard=QPointer<Library>(Store),Id=Part.id_] {
                 if (Guard) Guard->Submit(Change{HideVolumes{{Id}}});
             },[Owner=QPointer<CmpPanel>(Source),Part](std::function<void()> Send) {
                 if (!Owner) return;
@@ -582,7 +589,7 @@ bool BookPanel::eventFilter(QObject* Watched,QEvent* Event)
         && Id != "hc.file.edit" && Id != "hc.file.delete" && !Open) {
         // 파일 목록이 없으니 패널 · 탭 · 워크스페이스 키를 여기서 본체로 넘긴다. Tab은 책장 안의 단추를 돈다.
         if (Event->type() != QEvent::KeyPress || Key->key() == Qt::Key_Tab || !hc::ui::IsSystemViewGlobalCommand(Id)) return false;
-        Commands->ProcessKeyPressEvent(Key,{});
+        Commands->ProcessKeyPressEvent(owner_,Key,{});
         Event->accept();
         return true;
     }
@@ -829,8 +836,8 @@ void BookPanel::configure(CDocumentPage* Page, Work Item, Volume Part, bool Prev
         QTimer::singleShot(0,Binding,[Active,Id,Page,Binding] {
             if (!Binding->AllowsCommand(Id)) return;
             if (auto* Bridge = Active()) {
-                if (auto* Action = Bridge->Action(Id); Action && !Action->isEnabled()) return;
-                Bridge->ExecuteCommand(Id);
+                if (auto* Action = Bridge->For(Page)->Action(Id); Action && !Action->isEnabled()) return;
+                Bridge->ExecuteFrom(Page,Id);
             }
         });
     };
@@ -1165,6 +1172,7 @@ void BookPanel::edit(CmpPanel* Source, const Volume& Part)
     auto& Service = BookService::Instance();
     if (Part.kind_ == hc::books::Kind::Comic || Part.kind_ == hc::books::Kind::Webtoon) {
         auto* Grid = qobject_cast<CGridView*>(Source->vecTabStates[Source->CurrentTabIndex()]->View);
+        const CommandScope Scope(*Bridge,{Bridge->For(Source)});
         Bridge->Comics()->EditBook(Grid,Part.path_,[Part] {
             auto& Service = BookService::Instance();
             for (const auto& F : Service.Current().folders_) if (F.path_ == Part.folder_)
@@ -1342,27 +1350,31 @@ bool BookPanel::Redirected(const QString& Id)
 
 void BookPanel::RestoreCommands(CommandUiBridge* Bridge, CmpPanel* Panel)
 {
-    auto Saved = Bridge->property("hc.book.commands").toMap();
+    auto* Window = Bridge->Current();
+    if (!Window) return;
+    auto Saved = Window->property("hc.book.commands").toMap();
     if (Saved.isEmpty()) return;
     const bool Books = Active(Panel);
     for (auto It = Saved.begin(); It != Saved.end();) {
         if (Books && (Redirected(It.key()) || Blocked(Panel,It.key()))) { ++It; continue; }
-        if (auto* A = Bridge->Action(It.key())) A->setEnabled(It.value().toBool());
+        if (auto* A = Window->Action(It.key())) A->setEnabled(It.value().toBool());
         It = Saved.erase(It);
     }
-    Bridge->setProperty("hc.book.commands",Saved);
+    Window->setProperty("hc.book.commands",Saved);
 }
 
 void BookPanel::UpdateCommands(CmpPanel* Panel, CommandUiBridge* Bridge)
 {
+    auto* Window = Bridge->Current();
+    if (!Window) return;
     const bool Books = Active(Panel);
     if (Books) UpdateKeys(Panel,Panel->window()->findChild<QWidget*>("hc.functionBar"));
-    if (!Books && Bridge->property("hc.booksActive").isValid() && !Bridge->property("hc.booksActive").toBool()) return;
-    Bridge->setProperty("hc.booksActive",Books);
-    auto Saved = Bridge->property("hc.book.commands").toMap();
+    if (!Books && Window->property("hc.booksActive").isValid() && !Window->property("hc.booksActive").toBool()) return;
+    Window->setProperty("hc.booksActive",Books);
+    auto Saved = Window->property("hc.book.commands").toMap();
     for (const auto& Command : GlobalBuiltInCMDs) {
         const auto Id = hc::ui::CommandId(Command.Name);
-        auto* A = Bridge->Action(Id);
+        auto* A = Window->Action(Id);
         if (!A) continue;
         if (Id.startsWith("hc.book.")) A->setEnabled(enabled(Panel,Id));
         else if (Books && (Redirected(Id) || Blocked(Panel,Id))) {
@@ -1370,5 +1382,5 @@ void BookPanel::UpdateCommands(CmpPanel* Panel, CommandUiBridge* Bridge)
             A->setEnabled(Redirected(Id) && enabled(Panel,Id));
         }
     }
-    if (!Saved.isEmpty()) Bridge->setProperty("hc.book.commands",Saved);
+    if (!Saved.isEmpty()) Window->setProperty("hc.book.commands",Saved);
 }

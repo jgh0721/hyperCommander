@@ -40,38 +40,51 @@ void CommandUiBridge::OpenRegistrySourceEditor(const QString& Path)
     const auto NativePath = QDir::toNativeSeparators(QFileInfo(Path).absoluteFilePath());
     const auto Kind = NativePath.startsWith("\\\\") ? LocatorKind::Smb : LocatorKind::Local;
     auto Reader = MakeNativeReadProvider(Kind); auto* Watcher = new QFutureWatcher<Result<EntrySnapshot>>(this);
-    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Reader, Kind, Watcher] {
+    connect(Watcher, &QFutureWatcherBase::finished, this, [this, Reader, Kind, Watcher, Origin = CaptureOrigin()] {
+        CommandScope Scope(*this, Origin);
         const auto Entry = Watcher->result(); Watcher->deleteLater();
-        if (!Entry.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("HyperEditor로 열기"), QString::fromStdString(Entry.Failure().code_)); return; }
+        if (!Origin.window_ || !Origin.window_->Main()) return;
+        if (!Entry.HasValue()) { hc::ui::MessageDialog::warning(mainWidget(), tr("HyperEditor로 열기"), QString::fromStdString(Entry.Failure().code_)); return; }
         hc::document::DocumentOpenRequest Request; Request.intent_ = hc::document::DocumentIntent::Edit;
         Request.documents_.push_back({std::make_shared<ProviderContentSource>(Reader, Entry.Value()), MakeNativeWritableStorage(Kind, Reader)});
-        Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this)] { return !Guard.isNull(); };
-        documents_->Open(documents_->Capture(std::move(Request)));
+        Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this), Origin] {
+            return Guard && Origin.window_ && Origin.window_->Main();
+        };
+        const auto Token = documents_->Capture(std::move(Request));
+        documentOrigins_.insert(Token, Origin);
+        if (!documents_->Open(Token)) documentOrigins_.remove(Token);
     });
     Watcher->setFuture(QtConcurrent::run([Reader, NativePath, Kind] { return Reader->Resolve({Kind, NativePath.toStdString()}, {}).get(); }));
 }
 void CommandUiBridge::OpenRegistryImport(CFSModel* Model, const QModelIndex& Index)
 {
-    if (!Model || !registryCommands_) return;
+    if (!Model || !ui().registryCommands_) return;
     const auto Info = Model->GetFileInfo(Index); if (!Info || (Info->Attributes_ & FILE_ATTRIBUTE_DIRECTORY)) return;
-    if (!Info->storageEntry_) { registryCommands_->OpenImport(Model->GetFileFullPath(Index)); return; }
+    if (!Info->storageEntry_) { ui().registryCommands_->OpenImport(Model->GetFileFullPath(Index)); return; }
     const auto Entry = *Info->storageEntry_;
-    if (Entry.size_ > hc::registry::RegFileParser::MaxFileBytes) { hc::ui::MessageDialog::warning(main_, tr("가져오기 미리 보기"), tr("파일 크기가 미리 보기 한도를 넘었습니다.")); return; }
+    if (Entry.size_ > hc::registry::RegFileParser::MaxFileBytes) { hc::ui::MessageDialog::warning(mainWidget(), tr("가져오기 미리 보기"), tr("파일 크기가 미리 보기 한도를 넘었습니다.")); return; }
     const auto Reader = Model->ProviderFor(Entry); if (!Reader) return;
     auto Source = std::make_shared<ProviderContentSource>(Reader, Entry);
     auto Writer = Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb ? MakeNativeWritableStorage(Entry.locator_.kind_, Reader)
         : Entry.locator_.kind_ == LocatorKind::Plugin && Model->GetRoot() ? Model->GetRoot()->WriteProvider() : nullptr;
     hc::document::DocumentOpenRequest Request; Request.intent_ = hc::document::DocumentIntent::Edit;
+    const auto Origin = CaptureOrigin();
     Request.documents_.push_back({Source, Writer});
-    Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this)] { return !Guard.isNull(); };
-    const auto Editor = [this, Request, Reader, Locator = Entry.locator_] {
+    Request.stillCurrent_ = [Guard = QPointer<CommandUiBridge>(this), Origin] {
+            return Guard && Origin.window_ && Origin.window_->Main();
+        };
+    const auto Editor = [this, Request, Reader, Locator = Entry.locator_, Origin] {
         // Resolve a fresh revision whenever the source is reopened for editing.
         auto* Watcher = new QFutureWatcher<Result<EntrySnapshot>>(this);
-        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Reader, Request]() mutable {
+        connect(Watcher, &QFutureWatcherBase::finished, this, [this, Watcher, Reader, Request, Origin]() mutable {
+            CommandScope Scope(*this, Origin);
             const auto Fresh = Watcher->result(); Watcher->deleteLater();
-            if (!Fresh.HasValue()) { hc::ui::MessageDialog::warning(main_, tr("HyperEditor로 열기"), QString::fromStdString(Fresh.Failure().code_)); return; }
+            if (!Origin.window_ || !Origin.window_->Main()) return;
+            if (!Fresh.HasValue()) { hc::ui::MessageDialog::warning(mainWidget(), tr("HyperEditor로 열기"), QString::fromStdString(Fresh.Failure().code_)); return; }
             Request.documents_[0].source_ = std::make_shared<ProviderContentSource>(Reader, Fresh.Value());
-            documents_->Open(documents_->Capture(std::move(Request)));
+            const auto Token = documents_->Capture(std::move(Request));
+            documentOrigins_.insert(Token, Origin);
+            if (!documents_->Open(Token)) documentOrigins_.remove(Token);
         });
         Watcher->setFuture(QtConcurrent::run([Reader, Locator] {
             OperationContext Context; Context.deadline_ = std::chrono::steady_clock::now() + std::chrono::minutes(2);
@@ -81,7 +94,7 @@ void CommandUiBridge::OpenRegistryImport(CFSModel* Model, const QModelIndex& Ind
     if (Entry.locator_.kind_ == LocatorKind::Local || Entry.locator_.kind_ == LocatorKind::Smb) {
         // The dialog hashes the freshly reloaded native file and checks the same
         // bytes at apply time, so do not retain the original directory revision.
-        registryCommands_->OpenImport(QString::fromStdString(Entry.locator_.root_), {}, Editor); return;
+        ui().registryCommands_->OpenImport(QString::fromStdString(Entry.locator_.root_), {}, Editor); return;
     }
     const hc::registry::RegistryImportLoader Loader = [Reader, Locator = Entry.locator_](const std::atomic_bool* Cancel) {
         hc::registry::RegistryImportSource Result;
@@ -107,5 +120,5 @@ void CommandUiBridge::OpenRegistryImport(CFSModel* Model, const QModelIndex& Ind
     };
     // Reload replaces the materialized lease and its revision guard together.
     // The loader runs on the preview worker, never on the GUI thread.
-    registryCommands_->OpenImport(QString::fromStdString(Entry.locator_.root_), {}, Editor, {}, Loader);
+    ui().registryCommands_->OpenImport(QString::fromStdString(Entry.locator_.root_), {}, Editor, {}, Loader);
 }

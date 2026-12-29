@@ -327,7 +327,7 @@ CSystemView::CSystemView( Kind Value, QWidget* Parent, bool Restoring )
         QTimer::singleShot( 0, this, [this] { ShowContextMenu( QCursor::pos() ); } );
     } );
     connect( view_, &Qtitan::GridViewBase::rowDblClicked, this, [this] {
-        if( auto* B = Bridge() ) B->ExecuteCommand( kind_ == Kind::Processes ? "hc.process.properties" : "hc.service.properties" );
+        if( auto* B = Bridge() ) B->ExecuteFrom( this, kind_ == Kind::Processes ? "hc.process.properties" : "hc.service.properties" );
     } );
 
     refreshApplyTimer_.setInterval( 16 );
@@ -467,7 +467,7 @@ void CSystemView::buildServiceBar( QWidget* Bar )
         auto* Button = new fm::ui::Button( Label, Bar );
         Button->setCompact( true );
         Button->setObjectName( QString( "hc.system.button." ) + Id );
-        connect( Button, &QAbstractButton::clicked, this, [Id = QString( Id )] { if( auto* B = Bridge() ) B->ExecuteCommand( Id ); } );
+        connect( Button, &QAbstractButton::clicked, this, [this, Id = QString( Id )] { if( auto* B = Bridge() ) B->ExecuteFrom( this, Id ); } );
         Layout->addWidget( Button );
     }
     hc::ui::UseToolFont( Bar );
@@ -1191,6 +1191,9 @@ void CSystemView::ShowContextMenu( QPoint Global )
     auto* B = Bridge();
     if( !B )
         return;
+    auto* Owner = B->For(this);
+    if (!Owner) return;
+    CommandScope Origin(*B, {Owner});
     QMenu Menu( this );
     Menu.setObjectName( "hc.system.contextMenu" );
     const auto Add = [&]( QMenu* Target, const char* Id ) { if( auto* Action = B->Action( Id ) ) Target->addAction( Action ); };
@@ -1563,11 +1566,11 @@ bool CSystemView::handleKey( QKeyEvent* Event )
     if( Key == Qt::Key_Escape && Modifiers == Qt::NoModifier )
         if( auto* B = Bridge(); B && ( B->CancelAudioPreview() || ( B->System() && B->System()->CloseDetail() ) ) )
             return true;
-    if( TyStCommandMgr::GetInstance()->ProcessScopedKeyPress( Event, Scope() ) )
+    if( TyStCommandMgr::GetInstance()->ProcessScopedKeyPress( this, Event, Scope() ) )
         return true;
     if( ( Key == Qt::Key_Return || Key == Qt::Key_Enter ) && Modifiers == Qt::NoModifier )
     {
-        if( auto* B = Bridge() ) B->ExecuteCommand( kind_ == Kind::Processes ? "hc.process.properties" : "hc.service.properties" );
+        if( auto* B = Bridge() ) B->ExecuteFrom( this, kind_ == Kind::Processes ? "hc.process.properties" : "hc.service.properties" );
         return true;
     }
     // 목록 이동 키는 표가 처리한다.
@@ -1583,7 +1586,7 @@ bool CSystemView::handleKey( QKeyEvent* Event )
     if( Id.isEmpty() )
         return false;
     if( hc::ui::IsSystemViewGlobalCommand( Id ) )
-        TyStCommandMgr::GetInstance()->ProcessKeyPressEvent( Event, {} );
+        TyStCommandMgr::GetInstance()->ProcessKeyPressEvent( this, Event, {} );
     // 파일 작업 키는 숨은 파일 목록에 닿지 않도록 여기서 끝낸다.
     return true;
 }

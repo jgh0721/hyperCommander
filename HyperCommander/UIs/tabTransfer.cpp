@@ -4,6 +4,7 @@
 /// 모듈
 
 /// UIs
+#include "appWindows.hpp"
 #include "cmpPanel.hpp"
 #include "cmpPanelGit.hpp"
 #include "panelSet.hpp"
@@ -41,6 +42,20 @@ CmpPanel* Find( CPanelSet* Set, const QString& Id )
 {
     if( Set ) for( auto* Panel : Set->Panels() ) if( Panel->Id() == Id ) return Panel;
     return nullptr;
+}
+
+bool SharesList( CmpPanel* From, CmpPanel* To )
+{
+    if( From->window() == To->window() ) return true;
+    const auto Owner = []( CmpPanel* Panel ) -> CWorkspaceManager* {
+        auto* Set = CPanelSet::Owner( Panel );
+        auto* Page = Set ? qobject_cast<CWorkspacePage*>( Set->parent() ) : nullptr;
+        auto* Manager = Page ? Page->Manager() : nullptr;
+        return Manager && Manager->Find( Page->Id() ) == Page ? Manager : nullptr;
+    };
+    auto* Source = Owner( From );
+    auto* Target = Owner( To );
+    return Source && Target && Source->List() == Target->List();
 }
 
 bool CloseEmpty( CPanelSet* Set )
@@ -105,7 +120,7 @@ bool CTabTransfer::CanCopy( CmpPanel* From, int Index )
 
 QString CTabTransfer::Copy( CmpPanel* From, CmpPanel* To, int Index, int At )
 {
-    if( !From || !To || From->window() != To->window() || From->IsTemporary() || To->IsTemporary()
+    if( !From || !To || !SharesList( From, To ) || From->IsTemporary() || To->IsTemporary()
         || Index < 0 || Index >= From->TabCount() || At < -1 || At > To->TabCount() )
         return tr( "보낼 탭이나 받을 자리가 바뀌었습니다." );
     if( const auto Why = MoveRules::Capacity( To->TabCount(), 1 ); !Why.isEmpty() ) return Why;
@@ -263,8 +278,8 @@ QString CTabTransfer::movePages( CmpPanel* From, CmpPanel* To, const QStringList
 {
     // To가 비어 있으면 Store가 만들어 둔 저장 사본으로 넘긴다.
     auto* Set = CPanelSet::Owner( From );
-    if( Ids.isEmpty() || From->IsTemporary() || ( To && ( To->IsTemporary() || From->window() != To->window() ) ) )
-        return tr( "같은 창의 일반 패널 사이에서만 옮길 수 있습니다." );
+    if( Ids.isEmpty() || From->IsTemporary() || ( To && ( To->IsTemporary() || !SharesList( From, To ) ) ) )
+        return tr( "같은 워크스페이스 목록의 일반 패널 사이에서만 옮길 수 있습니다." );
     const auto Problem = [&]() -> QString {
         if( Close && ( !Set || Set->Count() < 2 || From->TabIds() != Ids ) ) return tr( "마지막 패널은 닫을 수 없습니다." );
         if( !To ) return {};
@@ -272,10 +287,40 @@ QString CTabTransfer::movePages( CmpPanel* From, CmpPanel* To, const QStringList
         return At < -1 || At > To->TabCount() ? tr( "놓을 자리가 바뀌었습니다." ) : QString{};
     };
     if( const auto Why = Problem(); !Why.isEmpty() ) return Why;
-    if( Close )
+    auto* Into = To ? CPanelSet::Owner( To ) : nullptr;
+    const bool Leaves = Show >= 0 && Set && Set != Into && Set->Quick().source_ == From && Set->Quick().view_
+        && Ids.contains( From->TabIds().value( From->CurrentTabIndex() ) );
+    if( Close || Leaves )
     {
-        // 패널과 함께 닫을 미리 보기는 뷰어의 답을 기다릴 수 있다. 탭을 떼기 전에 닫고, 그 사이에 바뀐 것이 있는지 다시 본다.
-        if( !Set->CloseFollowers( From ) ) return tr( "저장하지 않은 내용이 있어 배치를 바꾸지 않았습니다." );
+        // 다른 집합으로 가는 앞 탭은 원래 집합의 미리 보기가 따라갈 수 없다.
+        // 탭을 떼기 전에 답을 받고, 기다리는 동안 패널이나 탭이 바뀌었으면 멈춘다.
+        const QPointer<CmpPanel> Source = From, Target = To;
+        const QPointer<CPanelSet> Origin = Set, Destination = Into;
+        const auto Front = From->TabIds().value( From->CurrentTabIndex() );
+        const auto Before = To ? To->TabIds() : QStringList{};
+        const auto Same = [&] {
+            return Source && Origin && CPanelSet::Owner( Source ) == Origin
+                && Source->TabIds().value( Source->CurrentTabIndex() ) == Front
+                && ( !To || ( Target && Destination && CPanelSet::Owner( Target ) == Destination
+                              && Target->TabIds() == Before && SharesList( Source, Target ) ) );
+        };
+        const auto Quick = Set->Quick();
+        bool Accepted = false;
+        if( Close ) Accepted = Set->CloseFollowers( From );
+        else if( Quick.panel_ )
+        {
+            int Index = 0;
+            while( Index < Quick.panel_->TabCount() && Quick.panel_->GetFocusView( Index ) != Quick.view_ ) ++Index;
+            if( Index == Quick.panel_->TabCount() ) return tr( "옮길 탭 목록이 바뀌었습니다." );
+#ifdef QT_TESTLIB_LIB
+            if( askPreviewForTest_ ) Accepted = askPreviewForTest_();
+            else
+#endif
+                Accepted = Quick.panel_->CloseCover( Index );
+        }
+        if( !Accepted ) return tr( "저장하지 않은 내용이 있어 배치를 바꾸지 않았습니다." );
+        if( !Same() ) return tr( "옮길 탭 목록이 바뀌었습니다." );
+        if( !Close && Set->Quick().view_ == Quick.view_ ) Set->Quick() = {};
         if( const auto Why = Problem(); !Why.isEmpty() ) return Why;
     }
     if( To && At == -1 ) At = To->TabCount();
@@ -416,6 +461,7 @@ QString CTabTransfer::Dispatch( CWorkspaceManager* Manager, const Plan& Request 
     if( !Source || !Source->IsOpened() ) return tr( "보낼 워크스페이스가 닫혔습니다." );
     if( Route.intoWorkspace_ == Route.workspace_ ) return Apply( Source->Panels(), Source->Panels(), Work );
 
+    const QPointer<CWorkspaceManager> Guard = Manager;
     const QString Previous = Manager->Current()->Id();
     const bool New = Route.newWorkspace_;
     if( New )
@@ -441,7 +487,11 @@ QString CTabTransfer::Dispatch( CWorkspaceManager* Manager, const Plan& Request 
     QString Seed;
     const bool Follow = Route.mode_ == SendMode::Follow;
     const auto Why = SendTo( Source->Panels(), Sleeping, Work, [&]() -> CPanelSet* {
-        if( !Page || ( ( !Page->IsOpened() || Follow ) && !Manager->Switch( Route.intoWorkspace_ ) ) ) return nullptr;
+        if( !Page ) return nullptr;
+        // 이미 보이는 창은 전송이 성공하기 전까지 앞으로 가져오지 않는다.
+        auto* Owner = Page->Manager();
+        if( ( !Page->IsOpened() || ( Follow && ( !Owner || Owner->Current() != Page ) ) )
+            && !Manager->Switch( Route.intoWorkspace_ ) ) return nullptr;
         if( !Page || !Page->IsOpened() ) return nullptr;
         if( New ) if( auto* Target = Page->Panel( Route.intoPanel_ ) ) Seed = Target->TabIds().value( 0 );
         return Page->Panels();
@@ -452,9 +502,17 @@ QString CTabTransfer::Dispatch( CWorkspaceManager* Manager, const Plan& Request 
         else if( auto* Target = Page->Panel( Route.intoPanel_ ) )
         {
             if( !Seed.isEmpty() ) removeSeed( Target, Seed );
-            if( Follow ) emit Page->Panels()->focusRequested( Target );
+            if( Follow )
+            {
+                const QPointer<CmpPanel> Received = Target;
+                if( auto* App = CAppWindows::Existing() )
+                    if( auto* Window = App->Showing( Page->Id() ) ) App->ShowMain( {}, Window );
+                if( Page && Received && Page->Panel( Route.intoPanel_ ) == Received )
+                    emit Page->Panels()->focusRequested( Received );
+            }
         }
     }
+    if( !Guard ) return Why;
     if( ( !Follow || !Why.isEmpty() ) && Manager->Current() == Page ) Manager->Switch( Previous );
     if( New && !Why.isEmpty() && Manager->Remove( Route.intoWorkspace_ ) ) Manager->Discard( Route.intoWorkspace_ );
     return Why;
@@ -467,7 +525,7 @@ QString CTabTransfer::Apply( CPanelSet* Source, CPanelSet* Destination, const Pl
     const QPointer<CmpPanel> From = Find( Source, Route.panel_ );
     auto* To = Find( Destination, Route.intoPanel_ );
     const int Index = From ? From->FindTab( Route.tab_ ) : -1;
-    if( !To || Index < 0 || From->window() != To->window() ) return tr( "보낼 탭이나 받을 패널이 닫혔습니다." );
+    if( !To || Index < 0 || !SharesList( From, To ) ) return tr( "보낼 탭이나 받을 패널이 닫혔습니다." );
     const auto Info = From->DescribeTab( Index );
     const bool Duplicate = Route.mode_ == SendMode::Copy;
     if( Info.preview_ ) return MoveRules::Blocked( true, false, false );
@@ -483,7 +541,10 @@ QString CTabTransfer::Apply( CPanelSet* Source, CPanelSet* Destination, const Pl
         Seed = To->TabIds().value( 0 );
     }
     const auto Current = From && Source->IndexOf( From ) >= 0 ? From->FindTab( Route.tab_ ) : -1;
+    const QPointer<CPanelSet> Receiving = Destination;
+    const QPointer<CmpPanel> Kept = To;
     const auto Why = Duplicate ? Copy( From, To, Current, Route.insertion_ ) : Move( From, To, Current, Route.insertion_ );
+    if( !Kept || !Receiving || CPanelSet::Owner( Kept ) != Receiving ) return Why;
     if( !Seed.isEmpty() ) removeSeed( To, Seed );
     if( !Why.isEmpty() && Route.split_ )
     {

@@ -409,7 +409,7 @@ bool QuickVideo::canStep(const Request& Media, bool Pip) const
 {
     // A materialized member has no meaningful neighbours in its cache directory.
     if (!Media.temporary_) return true;
-    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel_.data();
+    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel().data();
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
     if (!Model || !Model->CanUseSnapshot() || !Grid->BaseView()) return false;
@@ -451,15 +451,19 @@ void QuickVideo::Bind(CQuickView* Quick)
         if (session_ && !shown_) drop();
     });
     connect(Quick, &CQuickView::VideoClosed, this, [this, Quick] {
+        CommandScope Scope(*owner_, {owner_->For(Quick)});
         // 여기서 글을 열어도 숨은 워크스페이스에 멈춰 둔 영상은 그대로 둔다.
         const bool Here = Quick == owner_->quick().view_;
         if (Here) stopLoading();
         if (Quick == shown_ || (Here && !hidden())) drop();
     });
     connect(Quick, &CQuickView::VideoCancelled, this, [this, Quick] {
+        CommandScope Scope(*owner_, {owner_->For(Quick)});
         if (Quick == owner_->quick().view_) Quick->SetInformation(tr("동영상 열기를 취소했습니다."));
     });
-    connect(Quick, &CQuickView::VideoViewerRequested, this, &QuickVideo::openViewer);
+    connect(Quick, &CQuickView::VideoViewerRequested, this, [this, Quick] {
+        owner_->RunFrom(Quick, [&](CommandWindow*) { openViewer(); });
+    });
 }
 
 bool QuickVideo::eventFilter(QObject* Object, QEvent* Event)
@@ -467,9 +471,11 @@ bool QuickVideo::eventFilter(QObject* Object, QEvent* Event)
     if (shown_ && Object == shown_ && Event->type() == QEvent::Hide && player_) {
         // Panel swaps can briefly hide the tab. Pause only if it stays hidden
         // after layout, leaving the independent PIP and fullscreen sessions alone.
-        QTimer::singleShot(0, this, [this, Old = player_] {
+        QTimer::singleShot(0, this, [this, Old = player_, View = shown_] {
+            if (!View || View != shown_) return;
+            CommandScope Scope(*owner_, {owner_->For(View)});
             if (!Old || player_ != Old || !session_ || sending_ || Old->Fullscreen() || Old->IsAway()
-                || !shown_ || !owner_->main_ || shown_->isVisibleTo(owner_->main_)) return;
+                || !shown_ || !owner_->mainWidget() || shown_->isVisibleTo(owner_->mainWidget())) return;
             const auto& StateNow = session_->Snapshot();
             if (StateNow.place_ == Place::Panel && (Playing(StateNow) || StateNow.state_ == State::Opening))
                 session_->Pause();
@@ -504,13 +510,22 @@ void QuickVideo::drop()
     current_ = {};
 }
 
-bool QuickVideo::hidden() const { return session_ && shown_ && shown_ != owner_->quick().view_; }
+bool QuickVideo::hidden() const
+{
+    if (!session_ || !shown_) return false;
+    auto* Window = owner_->For(shown_);
+    CommandScope Scope(*owner_, {Window ? Window : owner_->Current()});
+    const auto* State = owner_->quickIfOpen();
+    return !State || shown_ != State->view_;
+}
 
 CPanelSet::QuickState* QuickVideo::stateOf(const CQuickView* View) const
 {
     if (!View) return nullptr;
-    if (owner_->quick().view_ == View) return &owner_->quick();
-    if (const auto* Main = qobject_cast<QMainUI*>(owner_->main_.data()))
+    auto* Window = owner_->For(View);
+    CommandScope Scope(*owner_, {Window ? Window : owner_->Current()});
+    if (auto* State = owner_->quickIfOpen(); State && State->view_ == View) return State;
+    if (const auto* Main = qobject_cast<QMainUI*>(owner_->mainWidget().data()))
         for (auto* Page : Main->Workspaces()->Pages())
             if (Page->Panels() && Page->Panels()->Quick().view_ == View) return &Page->Panels()->Quick();
     return nullptr;
@@ -532,7 +547,7 @@ bool QuickVideo::PlaySelection(const EntrySnapshot& Entry)
     probing_.request_stop();
     probePath_.clear();
     if (!candidate(Entry) || blocked(QString::fromStdString(Entry.locator_.root_))) return false;
-    auto* Panel = owner_->activePanel_.data();
+    auto* Panel = owner_->activePanel().data();
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
     if (!Model || !Model->CanUseSnapshot() || Grid->SelectedSourceIndexes().size() > 1) return false;
@@ -550,7 +565,8 @@ bool QuickVideo::PlaySelection(const EntrySnapshot& Entry)
         return true;
     }
     const auto Start = [this, Panel = QPointer<CmpPanel>(Panel), Entry] {
-        if (!Panel || Panel != owner_->activePanel_ || blocked(QString::fromStdString(Entry.locator_.root_))) return false;
+        CommandScope Scope(*owner_, {owner_->For(Panel)});
+        if (!Panel || Panel != owner_->activePanel() || blocked(QString::fromStdString(Entry.locator_.root_))) return false;
         if (owner_->quick().view_ && (owner_->quick().source_ != Panel || !owner_->quick().view_->isVisible()))
             owner_->closeQuick();
         if (owner_->quick().view_ && (owner_->quick().source_ != Panel || !owner_->quick().view_->isVisible() || owner_->quick().view_->IsPinned()))
@@ -645,7 +661,9 @@ bool QuickVideo::Preview(Source Content, std::shared_ptr<IWritableStorage> Write
         loadingKey_ = ItemKey(Entry);
         loadingPath_ = QString::fromStdString(Entry.locator_.root_);
         auto* Watch = new QFutureWatcher<bool>(this);
-        connect(Watch, &QFutureWatcher<bool>::finished, this, [this, Watch, Token, Content, Writer, Explain] {
+        connect(Watch, &QFutureWatcher<bool>::finished, this, [this, Watch, Token, Content, Writer, Explain, View = owner_->quick().view_] {
+            CommandScope Scope(*owner_, {owner_->For(View)});
+            if (!View || owner_->quick().view_ != View) { Watch->deleteLater(); return; }
             const bool Video = Watch->result();
             Watch->deleteLater();
             if (Token.stop_requested() || !owner_->quick().view_) return;
@@ -759,16 +777,18 @@ void QuickVideo::prepare(Source Content, bool Pip, std::function<void(Request, L
     const auto Progress = std::make_shared<std::atomic<int>>(0);
     if (!Pip && Media.temporary_) {
         auto* Timer = new QTimer(Watch);
-        connect(Timer, &QTimer::timeout, Watch, [this, Token, Progress] {
-            if (!Token.stop_requested() && owner_->quick().view_) owner_->quick().view_->ShowVideoProgress({}, Progress->load());
+        connect(Timer, &QTimer::timeout, Watch, [Token, Progress, View = owner_->quick().view_] {
+            if (!Token.stop_requested() && View) View->ShowVideoProgress({}, Progress->load());
         });
         connect(Watch, &QFutureWatcher<Result>::finished, Timer, &QTimer::stop);
         Timer->start(100);
     }
-    connect(Watch, &QFutureWatcher<Result>::finished, this, [this, Watch, Token, Ready, NotVideo, Media, Pip]() mutable {
+    connect(Watch, &QFutureWatcher<Result>::finished, this, [this, Watch, Token, Ready, NotVideo, Media, Pip,
+            View = owner_->quick().view_, Origin = owner_->CaptureOrigin()]() mutable {
+        CommandScope Scope(*owner_, {Pip ? owner_->NotifyAt(Origin) : owner_->For(View)});
         const auto Output = Watch->result();
         Watch->deleteLater();
-        if (Token.stop_requested() || (!Pip && !owner_->quick().view_)) return;
+        if (Token.stop_requested() || (!Pip && (!View || View != owner_->quick().view_))) return;
         (Pip ? pipLoadingPath_ : loadingPath_).clear();
         if (!Output.matched_) {
             if (NotVideo) NotVideo();
@@ -855,7 +875,7 @@ void QuickVideo::display(Request Media, Lease File, bool Take, bool Pause)
         }
         // The active tab can change during signature probing or extraction.
         // Resolve the start policy after applying any saved position.
-        if (!Quick->isVisible() || (owner_->main_ && owner_->main_->isHidden())) Media.start_ = Start::Still;
+        if (!Quick->isVisible() || (owner_->mainWidget() && owner_->mainWidget()->isHidden())) Media.start_ = Start::Still;
         session_->Open(Media);
     }
     owner_->refreshAudioActions();
@@ -875,12 +895,12 @@ void QuickVideo::wire()
         });
     });
     connect(player_, &Player::ConvertRequested, this, [this] {
-        owner_->showMediaDialog({}, {current_.path_}, lease_);
+        owner_->RunFrom(shown_, [&](CommandWindow*) { owner_->showMediaDialog({}, {current_.path_}, lease_); });
     });
     connect(player_, &Player::ExternalOpenRequested, this, [this] {
         QDesktopServices::openUrl(QUrl::fromLocalFile(current_.path_));
     });
-    connect(player_, &Player::FileInfoRequested, this, [this] { owner_->ShowProperties({current_.path_}); });
+    connect(player_, &Player::FileInfoRequested, this, [this] { owner_->RunFrom(shown_, [&](CommandWindow*) { owner_->ShowProperties({current_.path_}); }); });
     connect(player_, &Player::SubtitleChanged, this, [this](const QJsonObject& Style) { save("subtitle", Style); });
     connect(player_, &Player::EndActionChanged, this, [this](EndAction End) {
         save("atEnd", QStringList{"stop", "repeat", "next"}.at(int(End)));
@@ -890,9 +910,10 @@ void QuickVideo::wire()
             step(1, false, current_);
     });
     connect(session_, &Session::SnapshotChanged, this, [this](const Snapshot& S) {
+        CommandScope Scope(*owner_, {shown_ ? owner_->For(shown_) : owner_->Current()});
         if (S.place_ == Place::Pip && player_ && shown_) shown_->SetVideoAway(true);
         // Play may have been queued just before the close button was clicked, or the workspace was left.
-        if (S.place_ == Place::Panel && Playing(S) && !sending_ && owner_->main_ && (owner_->main_->isHidden() || hidden())) {
+        if (S.place_ == Place::Panel && Playing(S) && !sending_ && owner_->mainWidget() && (owner_->mainWidget()->isHidden() || hidden())) {
             session_->Pause();
             return;
         }
@@ -948,6 +969,8 @@ void QuickVideo::HiddenToTray()
 
 void QuickVideo::Leave()
 {
+    // 합칠 창의 이전 워크스페이스가 떠날 때 다른 창에서 옮겨 오는 영상은 계속 재생한다.
+    if (shown_ && owner_->quick().view_ != shown_) return;
     HiddenToTray();
     // 다 읽지 못한 파일은 돌아왔을 때 다시 연다.
     if (!loadingKey_.isEmpty()) {
@@ -998,8 +1021,9 @@ void QuickVideo::requestTake(bool Pause)
 
 void QuickVideo::take(Request Media, bool Pause)
 {
+    CommandScope Scope(*owner_, {pipSource_ ? owner_->For(pipSource_) : owner_->Current()});
     if (blocked(Media.path_) || !client_->OwnsPip() || Media.path_.isEmpty() || (!pipId_.isEmpty() && client_->PipId() != pipId_)) return;
-    auto* Main = owner_->main_.data();
+    auto* Main = owner_->mainWidget().data();
     if (!Main) return;
     // Restore through the tray controller before transferring the live session.
     // This also restores the menu, background state and application marker.
@@ -1014,13 +1038,15 @@ void QuickVideo::take(Request Media, bool Pause)
     const auto* State = current_.itemKey_ == Media.itemKey_ ? stateOf(shown_) : nullptr;
     const auto* Home = CPanelSet::Owner(State ? State->source_.data() : pipSource_.data());
     if (Home && Home != owner_->panels()) {
-        const auto* Window = qobject_cast<QMainUI*>(Main);
+        auto* Window = qobject_cast<QMainUI*>(Main);
         if (!Window || QApplication::activeModalWidget()) return;
         for (auto* Page : Window->Workspaces()->Pages())
-            if (Page->Panels() == Home) { Window->Workspaces()->Switch(Page->Id()); break; }
-        if (Home != owner_->panels()) return;
+            if (Page->Panels() == Home) { Main = Window->Windows().Select(Page->Id(), Window); break; }
     }
-    auto* Panel = owner_->quick().view_ ? owner_->quick().source_.data() : pipSource_ ? pipSource_.data() : owner_->activePanel_.data();
+    if (!Main || !owner_->For(Main)) return;
+    CommandScope Resumed(*owner_, {owner_->For(Main)});
+    if (Home && Home != owner_->panels()) return;
+    auto* Panel = owner_->quick().view_ ? owner_->quick().source_.data() : pipSource_ ? pipSource_.data() : owner_->activePanel().data();
     if (!Panel || (!owner_->quick().view_ && !owner_->openQuick(Panel))) return;
     const auto Quick = owner_->quick().view_;
     const auto Target = owner_->quick().panel_;
@@ -1080,10 +1106,12 @@ void QuickVideo::replacePip(const QString& Expected, Request Media, Lease File, 
 
 void QuickVideo::step(int Direction, bool Pip, Request Current)
 {
+    auto* SourceWindow = Pip && pipSource_ ? owner_->For(pipSource_) : owner_->For(shown_);
+    CommandScope Scope(*owner_, {SourceWindow ? SourceWindow : owner_->Current()});
     if (Direction != -1 && Direction != 1) return;
     const auto Expected = Pip ? client_->PipId() : QString{};
     if (Pip ? sending_ || Expected.isEmpty() || !client_->OwnsPip() || pipId_ != Expected : hidden()) return;
-    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel_.data();
+    auto* Panel = Pip && pipSource_ ? pipSource_.data() : owner_->quick().source_ ? owner_->quick().source_.data() : owner_->activePanel().data();
     auto* Grid = GridFor(Panel);
     auto* Model = Grid ? qobject_cast<CFSModel*>(Grid->BaseModel()) : nullptr;
     struct Choice { QPersistentModelIndex index_; Source content_; };
@@ -1117,6 +1145,7 @@ void QuickVideo::step(int Direction, bool Pip, Request Current)
     const auto Fallback = std::make_shared<QString>();
     connect(Watch, &QFutureWatcher<int>::finished, this,
         [this, Watch, Token, Choices, Pip, Current, Expected, Fallback, View = QPointer<CGridView>(Grid)] {
+        CommandScope Scope(*owner_, {View ? owner_->For(View) : owner_->Current()});
         const int At = Watch->result();
         Watch->deleteLater();
         if (Token.stop_requested() || (Pip && (!client_->OwnsPip() || Expected != client_->PipId()))) return;

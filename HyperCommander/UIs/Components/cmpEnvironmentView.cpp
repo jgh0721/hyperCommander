@@ -547,8 +547,10 @@ bool CEnvironmentView::eventFilter(QObject* Watched, QEvent* Event)
             auto* Toggle = Menu.addAction(tr("프로필 켜기 / 끄기")); Toggle->setEnabled(CurrentProfile().has_value());
             connect(Toggle, &QAction::triggered, this, [this] { ExecuteCommand("hc.systemEnvironment.profileToggle"); });
         }
+        auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto* Owner = Bridge ? Bridge->For(this) : nullptr;
         for (const auto* Command : {"hc.systemEnvironment.describe", "hc.systemEnvironment.edit", "hc.systemEnvironment.new", "hc.systemEnvironment.rename", "hc.systemEnvironment.moveScope", "hc.systemEnvironment.addEntry", "hc.systemEnvironment.delete", "hc.systemEnvironment.follow", "hc.systemEnvironment.copy", "hc.systemEnvironment.undo", "hc.systemEnvironment.redo"}) {
-            if (auto* Action = TyStCommandMgr::GetInstance()->Bridge()->Action(Command)) {
+            if (auto* Action = Owner ? Owner->Action(Command) : nullptr) {
                 auto* Item = Menu.addAction(Action->text()); Item->setEnabled(CanExecuteCommand(Command)); connect(Item, &QAction::triggered, this, [this, Command] { ExecuteCommand(Command); });
             }
         }
@@ -560,7 +562,7 @@ bool CEnvironmentView::eventFilter(QObject* Watched, QEvent* Event)
         if (!Command.isEmpty()) { ExecuteCommand(Command); return true; }
         if (Key->modifiers() == Qt::NoModifier && (Key->key() == Qt::Key_Return || Key->key() == Qt::Key_Enter)) { ExecuteCommand("hc.environment.activate"); return true; }
         const auto Global = hc::ui::ShortcutCommand(*Key, TyStCommandMgr::GetInstance()->Retrieve());
-        if (!Global.isEmpty()) { if (!ExecuteCommand(Global) && hc::ui::IsSystemViewGlobalCommand(Global)) TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(Key, {}); return true; }
+        if (!Global.isEmpty()) { if (!ExecuteCommand(Global) && hc::ui::IsSystemViewGlobalCommand(Global)) TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(this, Key, {}); return true; }
     }
     return CViewT::eventFilter(Watched, Event);
 }

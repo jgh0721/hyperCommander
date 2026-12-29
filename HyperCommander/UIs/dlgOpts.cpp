@@ -28,6 +28,8 @@
 #include "UniqueLibs/workspace/ui/panelHead.hpp"
 #include "UniqueLibs/workspace/ui/workspaceSettingsPage.hpp"
 #include "workspaceUi.hpp"
+#include "dlgMain.hpp"
+#include "appWindows.hpp"
 #include "UniqueLibs/audio/audioSession.hpp"
 #include "menuBarSettingsPage.hpp"
 #include "themeSettingsPage.hpp"
@@ -340,7 +342,7 @@ QMainOpts::QMainOpts( QWidget* parent, Qt::WindowFlags flags, hc::ui::AliasBacke
     ui.lstOptCate->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
     ui.verticalLayout->setStretchFactor(ui.frmContent, 1);
     layout()->activate();
-    resize(1200, 840);
+    resize(QSize(1200, 840).boundedTo(screen()->availableGeometry().size() - QSize(24, 48)));
 
     QTimer::singleShot(0, this, [this] {
         LoadSettings(); layout()->activate();
@@ -892,7 +894,12 @@ bool QMainOpts::SaveSettings()
     hc::settings::AppSettings().Put(hc::settings::Section::General, General);
     // 열린 프로세스·서비스 보기에 새 설정을 바로 반영한다.
     hc::sys::AdminSession().SetIdleTimeout(hc::sys::Settings::Load().helperIdleMinutes * 60000);
-    if (auto* Main = parentWidget()) for (auto* View : Main->findChildren<CSystemView*>()) View->ApplySettings();
+    QList<QPointer<QWidget>> Windows;
+    if (auto* App = CAppWindows::Existing())
+        for (auto* Main : App->All()) Windows.append(Main);
+    if (Windows.isEmpty() && parentWidget()) Windows.append(parentWidget()->window());
+    for (const auto& Main : Windows) if (Main)
+        for (auto* View : Main->findChildren<CSystemView*>()) View->ApplySettings();
     auto Appearance = hc::settings::AppSettings().Read(hc::settings::Section::Appearance).toObject();
     storeDisplayAppearance(Appearance);
     Appearance["watercolorTheme"] = themeSettings_->Save();
@@ -912,7 +919,7 @@ bool QMainOpts::SaveSettings()
         Bridge->Audio()->ReloadSettings();
         Bridge->ReloadVideoSettings();
     }
-    if (auto* Main = parentWidget() ? parentWidget()->window() : nullptr)
+    for (const auto& Main : Windows) if (Main)
         if (auto* Solo = Main->findChild<CSoloMode*>("hc.soloMode")) Solo->ReloadSettings();
     if (passwordSettings_ && !passwordSettings_->Apply()) {
         if (!hc::settings::AppSettings().Replace(PreviousSettings) || !hc::settings::AppSettings().Commit())
@@ -921,7 +928,9 @@ bool QMainOpts::SaveSettings()
     }
     if (ColumnsRequested) {
         QSet<CGridView*> Skip; for (const auto& View : Targets) if (View) Skip.insert(View);
-        bool Applied = !Apply.sync_ || hc::columns::SyncOpenViews(parentWidget() ? parentWidget()->window() : nullptr, ChangedProfiles, Skip, PreviousViews);
+        bool Applied = true;
+        if (Apply.sync_) for (const auto& Main : Windows)
+            if (Main && !hc::columns::SyncOpenViews(Main, ChangedProfiles, Skip, PreviousViews)) { Applied = false; break; }
         if (Applied) for (const auto& View : Targets) if (!View || !View->ApplyColumnProfile(columnEditor_->Profile())) { Applied = false; break; }
         if (!Applied) {
             hc::columns::RestoreViews(PreviousViews);
@@ -949,14 +958,19 @@ bool QMainOpts::SaveSettings()
     TyStCommandMgr::GetInstance()->Refresh();
     if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) {
         Bridge->ApplyPackageVerification();
-        Bridge->ReloadMenu(); Bridge->RefreshShortcutLabels(); Bridge->RefreshFunctionBar();
+        for (const auto& Main : Windows) if (Main)
+            Bridge->RunFrom(Main, [Bridge](CommandWindow*) {
+                Bridge->ReloadMenu(); Bridge->RefreshShortcutLabels(); Bridge->RefreshFunctionBar();
+            });
     }
     CmpPanel::ApplyPluginConsent();
-    if (FlatChanged && parentWidget()) for (auto* Panel : CPanelSet::All(parentWidget())) Panel->RefreshFlatProfiles();
+    if (FlatChanged) for (const auto& Main : Windows) if (Main)
+        for (auto* Panel : CPanelSet::All(Main)) Panel->RefreshFlatProfiles();
     if (ColumnsRequested || FlatChanged) columnEditor_->MarkSaved();
     if (resetListModeDraft_ && listView_) { listView_->SetListMode("inherit"); resetListModeDraft_ = false; }
     if (thumbnailSettings_->ClearRequested()) {
-        for (auto* View : parentWidget()->window()->findChildren<CGridView*>()) View->ClearThumbnailCache();
+        for (const auto& Main : Windows) if (Main)
+            for (auto* View : Main->findChildren<CGridView*>()) View->ClearThumbnailCache();
         thumbnailSettings_->MarkApplied();
     }
     auto* ClearTags = findChild<QPushButton*>("hc.settings.tags.clear");
@@ -1001,7 +1015,7 @@ bool QMainOpts::SaveSettings()
     emit Colors->sigColorSchemeChanged(Scheme);
     emit NotifyColorSchemeChanged(Scheme);
     if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->FileJobs()->ApplyDefaults();
-    if (auto* Owner = parentWidget()) for (auto* Model : Owner->findChildren<CFSModel*>()) {
+    for (const auto& Owner : Windows) if (Owner) for (auto* Model : Owner->findChildren<CFSModel*>()) {
         if (PreviousSettings["connections"] != connections_->Draft() && hc::remote::panel::IsRemote(Model->WorkspaceLocation())) {
             hc::workspace::TabState Tab; Tab.location_ = Model->WorkspaceLocation();
             if (!hc::remote::panel::IsPeer(Tab.location_)
@@ -2097,7 +2111,10 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     connect(workspaceSettings_, &hc::ui::workspace::CWorkspaceSettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
     workspaceSettings_->SetLossQuestion([this](const QString& Workspace, const QStringList& Panels, const QString& Title) {
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-        return Bridge && Bridge->Workspaces() ? Bridge->Workspaces()->AskLoss(Workspace, Panels, Title, this) : std::optional(hc::ui::UnsavedItems{});
+        const auto* App = CAppWindows::Existing();
+        const auto* Shown = App && Panels.isEmpty() ? App->Showing(Workspace) : nullptr;
+        const bool Confirm = Shown && (Shown != parentWidget() || !App->CanDetach(Workspace, Shown));
+        return Bridge && Bridge->Workspaces() ? Bridge->Workspaces()->AskLoss(Workspace, Panels, Title, this, Confirm) : std::optional(hc::ui::UnsavedItems{});
     });
     workspaceSettings_->SetCloseQuestion([this](const QString& Workspace, const QString& Panel, int Tabs, const QString& Into) {
         using Answer = hc::ui::workspace::CWorkspaceSettingsPage::CloseAnswer;

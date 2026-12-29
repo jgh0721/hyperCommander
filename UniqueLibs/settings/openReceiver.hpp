@@ -14,6 +14,7 @@
 #include <QQueue>
 #include <QTimer>
 #include <QWindow>
+#include <algorithm>
 #include <functional>
 
 namespace hc::settings
@@ -23,6 +24,17 @@ namespace hc::settings
     public:
         using Deliver = std::function<void(const OpenRequest&)>;
         using Count = std::function<int()>;
+
+        using Choose = std::function<QObject*(QObject*)>;
+        using TabCount = std::function<int(QObject*)>;
+        using DeliverTo = std::function<void(QObject*, const OpenRequest&)>;
+        void Route(Choose Pick, TabCount Tabs, DeliverTo Open, std::function<bool()> Busy = {})
+        {
+            choose_ = std::move(Pick);
+            busy_ = std::move(Busy);
+            count_ = std::move(Tabs);
+            deliver_ = std::move(Open);
+        }
 
         using FileCheck = std::function<bool(const QString&)>;
         using Reply = std::function<void(QByteArray)>;
@@ -73,9 +85,12 @@ namespace hc::settings
             return SetPropW(reinterpret_cast<HWND>(marker_.winId()), scope_.c_str(), HANDLE(2));
         }
 
-        void MarkMain(WId Window) const
+        void MarkMain(WId Window)
         {
-            if (!scope_.empty()) SetPropW(reinterpret_cast<HWND>(Window), scope_.c_str(), HANDLE(1));
+            if (scope_.empty() || marked_ == Window) return;
+            if (marked_) RemovePropW(reinterpret_cast<HWND>(marked_), scope_.c_str());
+            marked_ = Window;
+            if (Window) SetPropW(reinterpret_cast<HWND>(Window), scope_.c_str(), HANDLE(1));
         }
 
         // Only syntactic requests can be accepted synchronously. Media validation
@@ -107,12 +122,15 @@ namespace hc::settings
         {
             if (!Request.Valid()) return "ERROR\n";
             if (recent_.contains(Request.id_)) return "ACCEPTED\n";
-            if (pending_.size() >= 64) return "ERROR\n";
+            if ((busy_ && busy_()) || pending_.size() >= 64) return "ERROR\n";
+            auto* Target = choose_ ? choose_(nullptr) : nullptr;
             if (!Request.folder_.isEmpty() && Request.newTab_) {
-                if (tabs_() + reserved_ >= 64) return "ERROR\n";
-                ++reserved_;
+                const auto Reserved = std::count_if(pending_.cbegin(), pending_.cend(), [this, Target](const Pending& Item) {
+                    return (choose_ ? choose_(Item.target_) : Item.target_.data()) == Target && !Item.request_.folder_.isEmpty() && Item.request_.newTab_;
+                });
+                if ((count_ ? count_(Target) : tabs_()) + Reserved >= 64) return "ERROR\n";
             }
-            pending_.enqueue(Request);
+            pending_.enqueue({Request, Target});
             recent_.enqueue(Request.id_);
             if (recent_.size() > 128) recent_.dequeue();
             if (!delivering_ && !timer_.isActive()) timer_.start(0);
@@ -121,27 +139,34 @@ namespace hc::settings
 
         void drain()
         {
-            if (QApplication::activeModalWidget()) { timer_.start(100); return; }
+            if ((busy_ && busy_()) || QApplication::activeModalWidget()) { timer_.start(100); return; }
             // 설정 대화상자의 exec()가 중첩 이벤트 루프를 돌려도 다음 요청은 닫힌 후 처리한다.
             delivering_ = true;
-            const auto Request = pending_.dequeue();
-            if (!Request.folder_.isEmpty() && Request.newTab_) --reserved_;
-            open_(Request);
+            auto Item = pending_.dequeue();
+            if (choose_) Item.target_ = choose_(Item.target_);
+            if (!deliver_) open_(Item.request_);
+            else if (Item.request_.folder_.isEmpty() || !Item.request_.newTab_ || count_(Item.target_) < 64)
+                deliver_(Item.target_, Item.request_);
             delivering_ = false;
             if (!pending_.isEmpty()) timer_.start(0);
         }
 
         QLocalServer server_;
         QWindow marker_;
+        WId marked_ = 0;
         std::wstring scope_;
-        QQueue<OpenRequest> pending_;
+        struct Pending { OpenRequest request_; QPointer<QObject> target_; };
+        QQueue<Pending> pending_;
+        Choose choose_;
+        std::function<bool()> busy_;
+        TabCount count_;
+        DeliverTo deliver_;
         QQueue<QString> recent_;
         QTimer timer_;
         Count tabs_;
         Deliver open_;
         FileCheck check_;
         int checking_ = 0;
-        int reserved_ = 0;
         bool delivering_ = false;
     };
 }

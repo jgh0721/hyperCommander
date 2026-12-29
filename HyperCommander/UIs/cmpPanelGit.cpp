@@ -278,7 +278,7 @@ namespace
                 return true;
             }
             if (!Global) return false;
-            Manager->ProcessKeyPressEvent(Key, {});
+            Manager->ProcessKeyPressEvent(this, Key, {});
             return true;
         }
         void keyPressEvent(QKeyEvent* Key) override
@@ -1557,7 +1557,9 @@ void GitPanel::UpdateCommands(CommandUiBridge* Bridge)
 {
     const auto* Session = session();
     const auto* History = page();
-    for (auto It = Bridge->actions_.cbegin(); It != Bridge->actions_.cend(); ++It) {
+    auto* Window = Bridge->Current();
+    if (!Window) return;
+    for (auto It = Window->actions_.cbegin(); It != Window->actions_.cend(); ++It) {
         auto* Action = It.value().data();
         if (!Action) continue;
         const auto& Id = It.key();
@@ -1569,7 +1571,7 @@ void GitPanel::UpdateCommands(CommandUiBridge* Bridge)
             Action->setEnabled(Anywhere || (Session && Session->data_.repository_ && (!Both || !Session->peer_.isEmpty())));
         } else if (Session && Blocked(Id)) {
             Action->setEnabled(false);
-            Bridge->systemDisabled_.insert(Id);
+            Window->systemDisabled_.insert(Id);
         } else if (Session && Session->data_.repository_ && (Id == "hc.file.compare" || Id == "hc.viewer.open"
             || Id == "hc.viewer.quick" || Id == "hc.file.copy" || Id == "hc.clipboard.copy" || Id == "hc.archive.create"))
             Action->setEnabled(true);
@@ -1736,7 +1738,7 @@ bool GitPanel::ContextMenu(QMenu* Menu, const QModelIndex& Index)
     }
     const auto Add = [this, Into, Cursor = QPersistentModelIndex(Index)](const QString& Text, const QString& Id) {
         auto* Item = Into->addAction(WithKey(Text, Id), this, [this, Cursor, Id] {
-            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand(Id, Cursor);
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteFrom(this, Id, Cursor);
         });
         Item->setObjectName(Id);
         MenuPicture(Into, Item, hc::ui::MenuIconKey(Id));
@@ -1866,7 +1868,7 @@ bool GitPanel::Execute(const QString& Id, const QModelIndex& Index)
             if (!Changed || Request->new_.kind_ == gui::DiffSide::Kind::None) return false;
             showDiff(*Request);
         } else {
-            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) (void)Bridge->Dispatch(Id, {}, "git-view", Index);
+            if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->RunFrom(this, [&](CommandWindow*) { (void)Bridge->Dispatch(Id, {}, "git-view", Index); });
         }
         return true;
     }
@@ -1927,7 +1929,7 @@ void GitPanel::view(const QString& Repository, const QByteArray& Commit, const Q
         }
         return Source;
     }, [this](const auto& Source) {
-        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Source && Bridge) Bridge->viewers_->OpenFull(Source);
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Source && Bridge) Bridge->Viewers()->OpenFull(Source);
         else notice(tr("이 버전의 내용을 열 수 없습니다."));
     });
 }
@@ -2164,7 +2166,7 @@ void GitPanel::copy(const QString& Repository, const QByteArray& Commit, const Q
             Request.sources_ = std::move(Input.sources_);
             for (const auto& Source : Request.sources_) Request.value_.sources_.push_back(Source.entry_);
             auto Prepared = hc::archive::PrepareCreation(std::move(Request), {}, Dialog.TakePassword());
-            if (!Prepared.HasValue() || !Bridge->fileJobs_->Submit(std::move(Prepared.Value()), tr("커밋 전체 압축"), {}, {}, Dialog.Background()).HasValue())
+            if (!Prepared.HasValue() || !Bridge->FileJobs()->Submit(std::move(Prepared.Value()), tr("커밋 전체 압축"), {}, {}, Dialog.Background()).HasValue())
                 notice(tr("커밋 전체를 압축할 수 없습니다."));
             return;
         }
@@ -2175,7 +2177,7 @@ void GitPanel::copy(const QString& Repository, const QByteArray& Commit, const Q
         Request.destinationWriter_ = MakeNativeWritableStorage(Request.destination_.kind_, MakeNativeReadProvider(Request.destination_.kind_));
         hc::ui::GitCopyDialog::Apply(Request, Choices.conflict_, Choices.parents_);
         if (Choices.rename_) hc::ui::GitCopyDialog::UseTargetName(Request);
-        if (!Bridge->fileJobs_->Submit(std::move(Request), {}, false, Choices.background_).HasValue())
+        if (!Bridge->FileJobs()->Submit(std::move(Request), {}, false, Choices.background_).HasValue())
             notice(tr("복사를 시작할 수 없습니다."));
     });
 }
@@ -2816,7 +2818,7 @@ void GitPanel::refreshColumns(GitSession* Session, bool Changed, bool Recheck)
             const auto Index = Grid->ViewIndex(Pending);
             if (Index.isValid() && !Owner->Execute("hc.viewer.quick", Index)) {
                 if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge())
-                    (void)Bridge->Dispatch("hc.viewer.quick", {}, "git-view", Index);
+                    Bridge->RunFrom(Owner, [&](CommandWindow*) { (void)Bridge->Dispatch("hc.viewer.quick", {}, "git-view", Index); });
             }
         }
         if (Owner->session() == Session) {

@@ -38,7 +38,7 @@ public:
     FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Events);
     ~FileJobUi() override;
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::FileOperationRequest Request,
-        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true, bool Companions = true);
+        hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true, bool Companions = true, const std::string& Retry = {});
     hc::storage::Result<hc::operations::JobHandle> Submit(hc::operations::ArchiveOperationRequest Request,
         hc::storage::OperationContext Context, bool Deferred = false, bool Background = false, bool ShowForeground = true);
     hc::operations::JobScheduler& Scheduler() { return scheduler_; }
@@ -56,8 +56,11 @@ public:
     // 작업을 정리한 뒤 다시 닫았는데 창이 남았다.
     std::function<void()> stayed_;
     // 메뉴 줄이 좁으면 파일 작업 단추를 그림과 숫자로 줄인다. 너비는 지금 모습과 상관없이 같은 값이다.
-    void SetIndicatorCompact(bool On);
-    int IndicatorWidth(bool Compact) const;
+    void AttachWindow(QWidget* Window);
+    void DetachWindow(QWidget* Window, QWidget* Next);
+    bool Drain(QWidget* Window);
+    void SetIndicatorCompact(bool On, QWidget* Window = nullptr);
+    int IndicatorWidth(bool Compact, QWidget* Window = nullptr) const;
     // 기다린 뒤 창을 닫는 방법. 비어 있으면 창을 그냥 닫는다. 닫지 못했으면 false.
     std::function<bool()> retryClose_;
     using PreparedRetry = std::function<hc::storage::Result<hc::operations::PreparedJob>(const hc::operations::JobResult&, hc::storage::OperationContext)>;
@@ -83,23 +86,34 @@ public:
     bool BackgroundRename(const std::string& Id) override { return backgroundJob(Id); }
     // The caller shows a failure of this job itself.
     void ReportElsewhere(const std::string& Id) { reported_.insert(Id); }
-    void Show();
+    void Show(QWidget* Window = nullptr);
     // Quiet: 백그라운드에 자리가 없으면 알리지 않고 진행 창을 그대로 둔다.
-    void Background(bool Quiet = false);
+    void Background(bool Quiet = false, QWidget* Window = nullptr);
     void ApplyDefaults();
+    // track에서 호출한다. 완료를 처리할 수 있는 첫 신호보다 먼저 출발 창을 기록한다.
+    struct Place {
+        QPointer<QWidget> window_;
+        QString workspace_, panel_;
+    };
+    const Place* JobPlace(const std::string& Id) const;
+    QWidget* ParentFor(const std::string& Id) const;
+    std::function<Place(const std::string&, const Place*)> onTracked_;
+    std::function<QWidget*(const std::string&)> notificationWindow_;
     std::function<void(const std::string&, const hc::operations::FileOperationRequest&)> onResubmitted_;
     std::function<void(const hc::operations::JobResult&)> onFinished_;
 protected:
     bool eventFilter(QObject* Object, QEvent* Event) override;
 private:
     friend class SmbTests;
+    friend struct CommandWindowTests;
+    std::map<std::string, Place> places_;
     MutationSubmitted reserveMutation(const hc::operations::FileOperationRequest& Request);
     hc::storage::Result<hc::operations::JobHandle> submitPeer(hc::remote::panel::PeerWork Work,
-        bool ShowForeground, MutationSubmitted Bind);
+        bool ShowForeground, MutationSubmitted Bind, const std::string& Retry = {});
     static void transferSettings(hc::operations::FileOperationRequest& Request, hc::storage::OperationContext& Context);
     hc::storage::Result<hc::operations::JobHandle> track(hc::storage::Result<hc::operations::JobHandle> Submitted,
         hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true,
-        MutationSubmitted* Bind = nullptr);
+        MutationSubmitted* Bind = nullptr, const std::string& Retry = {});
     void controlAll(hc::operations::JobControl Control);
     bool backgroundJob(const std::string& Id, bool Quiet = false);
     void reorderSelected(int Direction);
@@ -148,7 +162,12 @@ private:
     std::map<std::string, hc::operations::JobResult> results_;
     QPointer<QWidget> main_;
     class TaskbarProgress;
-    std::unique_ptr<TaskbarProgress> taskbarProgress_;
+    struct WindowUi {
+        QPointer<QPushButton> indicator_;
+        bool compact_ = false;
+        std::unique_ptr<TaskbarProgress> taskbar_;
+    };
+    std::map<QWidget*, WindowUi> windows_;
     bool managerAutoSize_ = true;
     QPointer<QObject> previousPermissionController_;
     QDialog* dialog_ = nullptr;
@@ -209,9 +228,7 @@ private:
     std::map<std::string, PreparedRetryRecord> preparedRetries_;
     std::map<std::string, hc::storage::OperationContext> retryContexts_;
     QPushButton* managerOpen_ = nullptr;
-    QPushButton* indicator_ = nullptr;
     QString indicatorText_, indicatorShort_;
-    bool indicatorCompact_ = false;
     std::function<MutationSubmitted(const QStringList&)> beforeMutation_;
     QCheckBox* autoClose_ = nullptr;
     bool detailed_ = false;

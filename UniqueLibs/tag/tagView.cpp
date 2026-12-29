@@ -1183,14 +1183,14 @@ namespace hc::tag
             if (Command.isEmpty() && Key==QKeyCombination(Qt::Key_Backspace)) Command="hc.navigate.parent";
             if (Command=="hc.navigate.favorites" || Command=="hc.navigate.path") {
                 Event->accept();
-                if (Event->type()==QEvent::KeyPress) Manager->ProcessKeyPressEvent(Event,{});
+                if (Event->type()==QEvent::KeyPress) Manager->ProcessKeyPressEvent(this, Event,{});
                 return true;
             }
             if (Command=="hc.navigate.parent" || Command=="hc.navigate.back" || Command=="hc.navigate.forward"
                 || Command=="hc.navigate.refresh" || Command=="hc.navigate.forceRefresh" || Command.startsWith("hc.navigate.gotoDrive")
                 || Command.startsWith("hc.tag.")) {
                 Event->accept();
-                if (Event->type()==QEvent::KeyPress && Manager->Bridge()) { selection(); Manager->Bridge()->ExecuteCommand(Command); }
+                if (Event->type()==QEvent::KeyPress && Manager->Bridge()) { selection(); Manager->Bridge()->ExecuteFrom(this, Command); }
                 return true;
             }
         }
@@ -1216,7 +1216,7 @@ namespace hc::tag
             if (!active_->CancelField()) focusList();
         } else if (Step && List) {
             if (detail_) FocusEditor();
-            else TyStCommandMgr::GetInstance()->InvokeCommand("hc.panel.switch",{});
+            else TyStCommandMgr::GetInstance()->InvokeCommand(this, "hc.panel.switch",{});
         } else if (Id=="open" && List) openFile();
         else if (Id=="properties") fileAction("properties");
         else if (Id=="menu") {

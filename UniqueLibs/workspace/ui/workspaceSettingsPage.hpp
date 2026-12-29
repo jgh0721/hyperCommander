@@ -18,6 +18,7 @@ class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QHBoxLayout;
 class QListWidget;
 class QPushButton;
 namespace fm::ui { class Card; class ReorderListWidget; class Switch; }
@@ -25,6 +26,7 @@ namespace fm::ui { class Card; class ReorderListWidget; class Switch; }
 namespace hc::ui::workspace {
 class CIconButton;
 class LayoutButton;
+class MultiWindowCard;
 class ListBox;
 class TextLabel;
 class WorkspacePicture;
@@ -96,6 +98,12 @@ signals:
     void  draftsClearRequested();                       // '모두 지우기…'. 물어보고 지우는 일은 받는 쪽이 한다
 
 private:
+    bool eventFilter(QObject* Watched, QEvent* Event) override;
+    int wideWidth_ = 0;
+    int fixedWidth_ = 0;
+    int listMinimum_ = 0;
+    QHBoxLayout* middleRow_ = nullptr;
+    QHBoxLayout* listButtons_ = nullptr;
     WorkspaceSetup*       item();
     PanelSetup*           panel();
     QString               panelTitle(const WorkspaceSetup& Item, const PanelSetup& Panel) const;
@@ -137,6 +145,7 @@ private:
     TextLabel*                 targetLabel_ = nullptr;
     QCheckBox*                 target_ = nullptr;
     QComboBox*                 open_ = nullptr;
+    MultiWindowCard*           windows_ = nullptr;
     QWidget*                   common_ = nullptr;
     QComboBox*                 menu_ = nullptr;
     QComboBox*                 startup_ = nullptr;

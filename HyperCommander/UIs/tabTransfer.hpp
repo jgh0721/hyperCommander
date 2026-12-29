@@ -54,6 +54,7 @@ class CTabTransfer final
     static QString Store( CPanelSet* Source, Panel& Destination, const Plan& Request );
 #ifdef QT_TESTLIB_LIB
     static inline int failAfterForTest_ = 0;
+    static inline std::function<bool()> askPreviewForTest_;
 #endif
   private:
     struct Page;

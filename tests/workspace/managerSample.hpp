@@ -67,6 +67,26 @@ inline QList<Entry> FiveEntries()
     return Result;
 }
 
+inline QList<Entry> WindowEntries(bool Detached = false)
+{
+    auto Values = FiveEntries();
+    for (auto& Item : Values) {
+        Item.current_ = Item.number_ == (Detached ? 3 : 4);
+        Item.otherWindow_ = Item.number_ == (Detached ? 4 : 3);
+        Item.opened_ = Item.current_ || Item.otherWindow_;
+        Item.detached_ = Item.number_ == 3;
+        Item.canDetach_ = !Item.otherWindow_ && !Item.detached_;
+    }
+    return Values;
+}
+
+inline QList<ClosedEntry> ClosedEntries()
+{
+    const auto Now = QDateTime::currentDateTime();
+    return {{"ws3", "서버", "terminal", Now, 3, 5}, {"summer", "여름 여행 고르기", "picture", Now.addDays(-1), 2, 3},
+        {"move", "이사 준비", "folder", QDateTime(QDate(2025, 12, 21), QTime(12, 0)), 2, 6}};
+}
+
 inline QList<Entry> TenEntries()
 {
     auto Result = FiveEntries();

@@ -13,16 +13,17 @@
 #include <functional>
 #include <optional>
 
-class QMimeData;
+class QDropEvent;
 class QMenu;
-namespace fm::ui { enum class InputLanguage; }
+class QPushButton;
+namespace fm::ui { class Menu; enum class InputLanguage; }
 
 namespace hc::ui::workspace {
 class DropList;
 class SegmentButton;
 class SingleButton;
 
-// 메뉴 줄의 워크스페이스 단추. 워크스페이스가 하나뿐이면 스스로 숨는다.
+// 메뉴 줄의 워크스페이스 단추. 한 곳뿐이고 되살릴 목록도 없으면 숨는다.
 class CWorkspaceButton final : public QWidget {
     Q_OBJECT
 public:
@@ -43,16 +44,29 @@ public:
     bool  IsExpanded() const { return wide_; }             // 지금 펼쳐 보이는가
     void  SetOverviewKey(const QKeySequence& Key);         // '모두 보기' 옆에 적는 키
     void  OpenMenu();
+    void  SetDetachKey(const QKeySequence& Key) { detachKey_ = Key; }
+    void  SetWindowKeys(const QKeySequence& Gather, const QKeySequence& Reopen) { gatherKey_ = Gather; reopenKey_ = Reopen; }
+    void  SetClosed(const QList<ClosedEntry>& Items);
+    void  OpenClosedMenu();
 
 signals:
+    void  pictureRequested(const QString& Id, QPixmap* Picture);
     void  switchRequested(const QString& Id);
+    void  detachRequested();
+    void  mergeAllRequested();
+    void  reopenRequested(const QString& Id);
+    void  clearClosedRequested();
+    void  reorderRequested(const QString& Id, int Index);
+    void  detachAtRequested(const QString& Id, const QPoint& Global);
+    void  mergeAtRequested(const QString& Id, CWorkspaceButton* Target);
     void  overviewRequested();
     void  createRequested();
     void  renameRequested(const QString& Id);
     void  manageRequested();
     // 놓을 수 있는지 묻는다. 받는 쪽이 바로 *Allowed 를 바꾼다(직접 연결). 아무도 없으면 놓을 수 있다.
-    void  dropAsked(const QString& Id, const QMimeData* Data, bool Copy, bool* Allowed);
-    void  tabDropped(const QString& Id, const QMimeData* Data, bool Copy);
+    void  dropAsked(const QString& Id, QObject* Source, const QString& Tab, bool Copy, bool* Allowed);
+    void  tabDropped(const QString& Id, QObject* Source, bool Copy);
+    void  hoverRequested(const QString& Id);
 
 protected:
     bool  eventFilter(QObject* Object, QEvent* Event) override;
@@ -64,20 +78,29 @@ protected:
 
 private:
     friend class DropList;
+    friend class WorkspaceDrag;
+    void  setDropActive(bool On);
     const Entry* current() const;
     const Entry* waiting() const;                          // 답을 기다리는 다른 워크스페이스
     void  refresh();
     bool  spreads() const;                                 // 펼치기로 했고 창이 넉넉하다
     void  watchWindow();
     void  openList();
+    void  fillClosed(fm::ui::Menu* Menu);
+    void  watchDrag(QPushButton* Source);
     void  closeList();
-    bool  mayDrop(const QString& Id, const QMimeData* Data, bool Copy);
+    bool  mayDrop(const QString& Id);
+    bool  accepts(const QString& Id, const QDropEvent* Event);
     void  hover(const QString& Id);                        // 끌어온 탭이 그 이름 위에 있다. 빈 글자면 아무 이름도 아니다
     QString segmentAt(const QPoint& At) const;
 
-    QString                tabMime_, previous_, hovered_;
+    QString                tabMime_, previous_, hovered_, tab_;
+    QPointer<QObject>      source_;
+    bool                   copy_ = false;
     QList<Entry>           entries_;
-    QKeySequence           overview_;
+    QKeySequence           overview_, gatherKey_, reopenKey_;
+    QKeySequence           detachKey_ = QKeySequence("Ctrl+Alt+Shift+W");
+    QList<ClosedEntry>     recent_;
     bool                   expanded_ = false, wide_ = false;
     Form                   form_ = Form::Whole;
     SingleButton*          single_ = nullptr;

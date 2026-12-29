@@ -34,9 +34,11 @@ namespace hc::rules
         static bool Logon(bool Enabled,const QString& Name,const QString& Directory);
         std::function<QDateTime()> clock_=[] { return QDateTime::currentDateTime(); };
         std::function<void()> open_;
+        std::function<void()> hide_;
         std::function<bool()> close_;
         bool KeepAlive();
         bool StartAtLogin(bool Automation) const;
+        bool HasAssignedJobs() const;
         bool ConfirmExit(QWidget* Parent) const;
         // 창을 닫으면 끝내지 않고 트레이에 숨기는가.
         bool CanHideToTray() const;

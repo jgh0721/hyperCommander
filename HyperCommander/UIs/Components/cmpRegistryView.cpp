@@ -927,9 +927,10 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
     }
     if (Event->type() == QEvent::ContextMenu) {
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
+        auto* Owner = Bridge ? Bridge->For(this) : nullptr;
         fm::ui::Menu Menu(this); Menu.setObjectName("hc.registry.context");
         const auto Add = [&](QMenu* Target, const char* Id) {
-            if (auto* Command = Bridge->Action(Id)) {
+            if (auto* Command = Owner ? Owner->Action(Id) : nullptr) {
                 auto* Item = Target->addAction(Command->text()); Item->setEnabled(Command->isEnabled());
                 connect(Item, &QAction::triggered, this, [this, Id] { emit sigCommandRequested(QString::fromLatin1(Id)); });
             }
@@ -1010,7 +1011,7 @@ bool CRegistryView::eventFilter(QObject* Watched, QEvent* Event)
         if (Key->modifiers() == Qt::NoModifier && Key->key() == Qt::Key_Backspace) { Up(); return true; }
         const auto Global = hc::ui::ShortcutCommand(*Key, TyStCommandMgr::GetInstance()->Retrieve());
         if (!Global.isEmpty()) {
-            if (hc::ui::IsSystemViewGlobalCommand(Global)) TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(Key, {});
+            if (hc::ui::IsSystemViewGlobalCommand(Global)) TyStCommandMgr::GetInstance()->ProcessKeyPressEvent(this, Key, {});
             return true;
         }
     }

@@ -3,6 +3,7 @@
 #include "packageVerification.hpp"
 #include "document/loadingImageFrame.hpp"
 #include "UniqueLibs/qtMessageDialog.hpp"
+#include <QMainWindow>
 #include <QMessageBox>
 #include "commonLibs/document/epub/epubAppearance.hpp"
 #include <QEvent>
@@ -137,8 +138,25 @@ void QtPluginViewerController::Retire(QWidget* Anchor, const std::shared_ptr<Hos
     {
         // Same Qt::Widget flags retain the HWND on Windows. The hidden native
         // parent outlives tab/surface deletion until SDK close and process reap.
-        Anchor->hide(); Anchor->setParent(parking_);
+        park(Anchor);
     }
+}
+void QtPluginViewerController::park(QWidget* Anchor)
+{
+    // 키보드를 쥔 화면이 다른 최상위 창으로 들어가면 Windows가 그 창을 앞으로 활성화해, 문서를 닫은 창에 입력이 끊긴다.
+    // 보관 위젯이 먼저 그 화면이 있는 메인 창으로 간다.
+    for (auto* At = parking_ ? Anchor->window() : nullptr; At; At = At->parentWidget() ? At->parentWidget()->window() : nullptr) {
+        if (!qobject_cast<QMainWindow*>(At)) continue;
+        if (parking_->parentWidget() != At && !At->property("hc.viewer.released").toBool()) parking_->setParent(At);
+        break;
+    }
+    Anchor->hide(); Anchor->setParent(parking_);
+}
+void QtPluginViewerController::ReleaseWindow(QWidget* Window, QWidget* Next)
+{
+    // 닫힌 창에서 회수한 네이티브 뷰어도 서비스가 다 정리할 때까지 살아 있어야 한다. 곧 지울 창에는 다시 넣지 않는다.
+    Window->setProperty("hc.viewer.released", true);
+    if (parking_ && parking_->parentWidget() == Window) parking_->setParent(Next);
 }
 void QtPluginViewerController::HoldPreview(QWidget* Owner)
 {
@@ -168,7 +186,7 @@ bool QtPluginViewerController::CachePreview(QWidget* Anchor, const std::shared_p
     // Writer authority belongs to a document, never to the cached process.
     previewOptions_->writer_.reset(); previewClearSequence_ = Clear.Value(); previewIdle_.invalidate();
     previewInteracted_ = Interacted || !Replaceable;
-    Anchor->hide(); Anchor->setParent(parking_);
+    park(Anchor);
     return true;
 }
 QtPluginViewerController::CachedPreview QtPluginViewerController::TakePreview(const PluginViewerOptions& Options)

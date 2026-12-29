@@ -227,6 +227,22 @@
         <translation>Add workspace</translation>
     </message>
     <message>
+        <source>새 창</source>
+        <translation>New window</translation>
+    </message>
+    <message>
+        <source>새 창으로 분리 / 다시 합치기</source>
+        <translation>Detach or reattach workspace</translation>
+    </message>
+    <message>
+        <source>모든 창 합치기</source>
+        <translation>Gather all windows</translation>
+    </message>
+    <message>
+        <source>최근에 닫은 워크스페이스</source>
+        <translation>Recently closed workspaces</translation>
+    </message>
+    <message>
         <source>워크스페이스 이름 바꾸기</source>
         <translation>Rename workspace</translation>
     </message>
@@ -1704,6 +1720,14 @@ Item count and total size: Not calculated</translation>
         <source>이 문서에서는 찾기를 사용할 수 없습니다.</source>
         <translation>Find is not available in this document.</translation>
     </message>
+    <message>
+        <source>기존 창이 경로를 받지 못했습니다. 기존 창의 대화상자나 탭 수를 확인하세요.</source>
+        <translation>The existing window couldn’t accept the path. Check for open dialogs or too many tabs in that window.</translation>
+    </message>
+    <message>
+        <source>기존 창에 연결하지 못했습니다. 시작 또는 종료 중인지 확인한 뒤 다시 실행하세요.</source>
+        <translation>Couldn’t connect to the existing window. Check whether HyperCommander is starting up or shutting down, then try again.</translation>
+    </message>
 </context>
 <context>
     <name>TagCommands</name>
@@ -2014,6 +2038,22 @@ Item count and total size: Not calculated</translation>
         <translation>Add workspace (&amp;A)…</translation>
     </message>
     <message>
+        <source>새 창(&amp;W)</source>
+        <translation>New window (&amp;W)</translation>
+    </message>
+    <message>
+        <source>새 창으로 분리 / 다시 합치기(&amp;O)</source>
+        <translation>Detach or reattach workspace (&amp;O)</translation>
+    </message>
+    <message>
+        <source>모든 창 합치기(&amp;G)</source>
+        <translation>Gather all windows (&amp;G)</translation>
+    </message>
+    <message>
+        <source>최근에 닫은 워크스페이스(&amp;Z)</source>
+        <translation>Recently closed workspaces (&amp;Z)</translation>
+    </message>
+    <message>
         <source>이름 바꾸기(&amp;N)…</source>
         <translation>Rename (&amp;N)…</translation>
     </message>
@@ -2214,6 +2254,10 @@ Item count and total size: Not calculated</translation>
     <message>
         <source>작업을 마쳤습니다.</source>
         <translation>Operation complete.</translation>
+    </message>
+    <message>
+        <source>모든 창 숨기기</source>
+        <translation>Hide all windows</translation>
     </message>
 </context>
 <context>
@@ -6920,6 +6964,14 @@ Limit %3 MiB</translation>
         <source>지금</source>
         <translation>Current</translation>
     </message>
+    <message>
+        <source>다른 창</source>
+        <translation>Other window</translation>
+    </message>
+    <message>
+        <source>닫기 — ‘%1’ 워크스페이스도 닫습니다</source>
+        <translation>Close — also closes the “%1” workspace</translation>
+    </message>
 </context>
 <context>
     <name>hc::ui::workspace::TabDropOverlay</name>
@@ -7257,8 +7309,8 @@ Limit %3 MiB</translation>
         <translation>New workspace</translation>
     </message>
     <message>
-        <source>복제(&amp;D)</source>
-        <translation>&amp;Duplicate</translation>
+        <source>복제(&amp;C)</source>
+        <translation>Make a &amp;copy</translation>
     </message>
     <message>
         <source>마지막 하나는 삭제할 수 없습니다.</source>
@@ -7305,8 +7357,8 @@ Limit %3 MiB</translation>
         <translation>Close</translation>
     </message>
     <message>
-        <source>이 화면 없이 바로 전환</source>
-        <translation>Switch directly without this screen</translation>
+        <source>이 화면 없이 바로</source>
+        <translation>Switch directly</translation>
     </message>
     <message>
         <source>%1 · 지금 쓰는 워크스페이스입니다.</source>
@@ -7357,12 +7409,52 @@ Limit %3 MiB</translation>
         <translation>Recent folders open in the current panel</translation>
     </message>
     <message>
-        <source>전환(&amp;O)</source>
-        <translation>Switch (&amp;O)</translation>
+        <source>이 창에서 열기(&amp;O)</source>
+        <translation>&amp;Open in this window</translation>
     </message>
     <message>
-        <source>삭제(&amp;X)</source>
-        <translation>Delete (&amp;X)</translation>
+        <source>삭제(&amp;D)…</source>
+        <translation>&amp;Delete…</translation>
+    </message>
+    <message>
+        <source>모든 창 합치기(&amp;M)</source>
+        <translation>&amp;Merge all windows</translation>
+    </message>
+    <message>
+        <source>이 창으로 가져오기</source>
+        <translation>Bring to this window</translation>
+    </message>
+    <message>
+        <source>이 창으로 가져오기(&amp;W)</source>
+        <translation>Bring to this &amp;window</translation>
+    </message>
+    <message>
+        <source>그 창으로 가기</source>
+        <translation>Go to that window</translation>
+    </message>
+    <message>
+        <source>그 창으로 가기(&amp;O)</source>
+        <translation>G&amp;o to that window</translation>
+    </message>
+    <message>
+        <source>새 창으로 열기</source>
+        <translation>Open in a new window</translation>
+    </message>
+    <message>
+        <source>새 창으로 열기(&amp;W)</source>
+        <translation>Open in a new &amp;window</translation>
+    </message>
+    <message>
+        <source>이 창에서 바꾸기</source>
+        <translation>Switch in this window</translation>
+    </message>
+    <message>
+        <source>끌기 취소</source>
+        <translation>Cancel drag</translation>
+    </message>
+    <message>
+        <source>%1 › %2</source>
+        <translation>%1 › %2</translation>
     </message>
 </context>
 <context>
@@ -7525,6 +7617,57 @@ Press the Hangul/English key to switch.</translation>
     </message>
 </context>
 <context>
+    <name>hc::ui::workspace::CWindowCloseDialog</name>
+    <message>
+        <source>%1 저장</source>
+        <translation>Save %1</translation>
+    </message>
+    <message>
+        <source>계속 쓰려면 창만 없애고 다시 합칠 수 있습니다. 파일은 지우지 않습니다.</source>
+        <translation>Merge the workspace back to keep using it. Your files will stay intact.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 창을 닫을까요?</source>
+        <translation>Close the “%1” window?</translation>
+    </message>
+    <message>
+        <source>워크스페이스도 함께 닫힙니다 · 패널 %1 · 탭 %2</source>
+        <translation>The workspace will also close · %1 panels · %2 tabs</translation>
+    </message>
+    <message>
+        <source>다시 합치기(&amp;M)</source>
+        <translation>&amp;Merge back</translation>
+    </message>
+    <message>
+        <source>취소(&amp;C)</source>
+        <translation>&amp;Cancel</translation>
+    </message>
+    <message>
+        <source>저장하지 못했습니다. 다시 시도하세요.</source>
+        <translation>Couldn’t save. Try again.</translation>
+    </message>
+    <message>
+        <source>저장 중…</source>
+        <translation>Saving…</translation>
+    </message>
+    <message>
+        <source>저장</source>
+        <translation>Save</translation>
+    </message>
+    <message>
+        <source>저장(&amp;S)</source>
+        <translation>&amp;Save</translation>
+    </message>
+    <message>
+        <source>버리고 닫기(&amp;D)</source>
+        <translation>&amp;Discard and close</translation>
+    </message>
+    <message>
+        <source>닫기(&amp;D)</source>
+        <translation>Close (&amp;D)</translation>
+    </message>
+</context>
+<context>
     <name>hc::ui::workspace::CQuitDialog</name>
     <message>
         <source>취소(&amp;C)</source>
@@ -7559,16 +7702,16 @@ Press the Hangul/English key to switch.</translation>
         <translation>Shells will stop.</translation>
     </message>
     <message>
-        <source>배치와 탭, 저장하지 않은 내용은 다음에 그대로 열립니다. %1</source>
-        <translation>Your layout, tabs and unsaved changes will reopen next time. %1</translation>
+        <source>창의 자리와 배치, 탭, 저장하지 않은 내용은 다음에 그대로 열립니다. %1</source>
+        <translation>Window positions, layouts, tabs and unsaved changes will be restored next time. %1</translation>
     </message>
     <message>
         <source>끝나지 않은 일이 있습니다</source>
         <translation>Some tasks are still running</translation>
     </message>
     <message>
-        <source>워크스페이스 %1곳</source>
-        <translation>%1 workspaces</translation>
+        <source>창 %1개 · 워크스페이스 %2곳</source>
+        <translation>%1 windows · %2 workspaces</translation>
     </message>
     <message>
         <source>중단하고 끝내기(&amp;O)</source>
@@ -7869,12 +8012,16 @@ Press the Hangul/English key to switch.</translation>
 <context>
     <name>hc::ui::workspace::CWorkspaceSettingsPage</name>
     <message>
+        <source>복사 · 이동 대상으로(&amp;T)</source>
+        <translation>Default copy/move &amp;target</translation>
+    </message>
+    <message>
         <source>패널은 여섯 개까지 둘 수 있습니다.</source>
         <translation>You can have up to six panels.</translation>
     </message>
     <message>
-        <source>이름(&amp;N)</source>
-        <translation>&amp;Name</translation>
+        <source>이름(&amp;I)</source>
+        <translation>Name (&amp;I)</translation>
     </message>
     <message>
         <source>하는 일마다 패널 배치와 탭을 따로 두고 Ctrl+Shift+`로 바꿔 씁니다.</source>
@@ -7897,8 +8044,8 @@ Press the Hangul/English key to switch.</translation>
         <translation>&amp;Duplicate</translation>
     </message>
     <message>
-        <source>삭제(&amp;R)…</source>
-        <translation>&amp;Remove…</translation>
+        <source>삭제(&amp;Y)…</source>
+        <translation>Delete (&amp;Y)…</translation>
     </message>
     <message>
         <source>끌어서 순서를 바꾸면 번호도 바뀝니다. 앞의 아홉 개만 Ctrl+Shift+번호를 씁니다.</source>
@@ -8118,6 +8265,69 @@ Press the Hangul/English key to switch.</translation>
     </message>
 </context>
 <context>
+    <name>hc::ui::workspace::MultiWindowCard</name>
+    <message>
+        <source>여러 창</source>
+        <translation>Multiple windows</translation>
+    </message>
+    <message>
+        <source>떠 있지 않은 것을 고르면(&amp;N)</source>
+        <translation>Workspace &amp;not shown</translation>
+    </message>
+    <message>
+        <source>이 창에서 바꾸기</source>
+        <translation>Switch in this window</translation>
+    </message>
+    <message>
+        <source>새 창으로 열기</source>
+        <translation>Open in a new window</translation>
+    </message>
+    <message>
+        <source>다른 창의 것을 고르면(&amp;G)</source>
+        <translation>Workspace in another window (&amp;G)</translation>
+    </message>
+    <message>
+        <source>그 창으로 가기</source>
+        <translation>Go to that window</translation>
+    </message>
+    <message>
+        <source>이 창으로 가져오기</source>
+        <translation>Bring to this window</translation>
+    </message>
+    <message>
+        <source>HC를 다시 켤 때(&amp;R)</source>
+        <translation>When HC &amp;restarts</translation>
+    </message>
+    <message>
+        <source>모든 창 그대로</source>
+        <translation>Restore all windows</translation>
+    </message>
+    <message>
+        <source>창 하나로</source>
+        <translation>Restore one window</translation>
+    </message>
+    <message>
+        <source>닫은 워크스페이스 기억(&amp;K)</source>
+        <translation>&amp;Keep closed workspaces</translation>
+    </message>
+    <message>
+        <source>기억하지 않음</source>
+        <translation>None</translation>
+    </message>
+    <message>
+        <source>%1개</source>
+        <translation>%1</translation>
+    </message>
+    <message>
+        <source>분리한 창의 크기와 자리를 워크스페이스마다 기억(&amp;P)</source>
+        <translation>Remember window size and &amp;position for each detached workspace</translation>
+    </message>
+    <message>
+        <source>분리한 창을 X로 닫으면 워크스페이스도 닫힙니다. 창만 없애려면 다시 합치기를 쓰세요.</source>
+        <translation>Closing a detached window also closes its workspace. To close just the window, merge the workspace back.</translation>
+    </message>
+</context>
+<context>
     <name>hc::ui::workspace::CSplitNotice</name>
     <message>
         <source>이 패널은 좌우로 나눌 수 없습니다</source>
@@ -8155,12 +8365,20 @@ Press the Hangul/English key to switch.</translation>
 <context>
     <name>hc::ui::workspace::CUndoLine</name>
     <message>
-        <source>되돌리기</source>
-        <translation>Undo</translation>
+        <source>되돌리기(&amp;Z)</source>
+        <translation>Undo (&amp;Z)</translation>
     </message>
     <message>
         <source>되돌리기: %1</source>
         <translation>Undo: %1</translation>
+    </message>
+    <message>
+        <source>%1초</source>
+        <translation>%1s</translation>
+    </message>
+    <message>
+        <source>‘%1’ 워크스페이스를 닫았습니다</source>
+        <translation>Closed the “%1” workspace</translation>
     </message>
 </context>
 <context>
@@ -8204,6 +8422,50 @@ Press the Hangul/English key to switch.</translation>
     <message>
         <source>모두 %1개</source>
         <translation>Total: %1</translation>
+    </message>
+    <message>
+        <source>다른 창 %1개</source>
+        <translation>Other windows: %1</translation>
+    </message>
+    <message>
+        <source>다시 합치기(&amp;D)</source>
+        <translation>Merge back (&amp;D)</translation>
+    </message>
+    <message>
+        <source>새 창으로 분리(&amp;D)</source>
+        <translation>&amp;Detach to new window</translation>
+    </message>
+    <message>
+        <source>모든 창 합치기(&amp;M)</source>
+        <translation>&amp;Merge all windows</translation>
+    </message>
+    <message>
+        <source>최근에 닫은 워크스페이스(&amp;Z)</source>
+        <translation>Recently closed workspaces (&amp;Z)</translation>
+    </message>
+    <message>
+        <source>방금</source>
+        <translation>Just now</translation>
+    </message>
+    <message>
+        <source>어제</source>
+        <translation>Yesterday</translation>
+    </message>
+    <message>
+        <source>%1 · 패널 %2 · 탭 %3</source>
+        <translation>%1 · %2 panels · %3 tabs</translation>
+    </message>
+    <message>
+        <source>목록 지우기(&amp;L)</source>
+        <translation>Clear &amp;list</translation>
+    </message>
+    <message>
+        <source>놓으면 이 창으로 합칩니다</source>
+        <translation>Drop to merge into this window</translation>
+    </message>
+    <message>
+        <source>놓으면 새 창으로 분리합니다</source>
+        <translation>Drop to open in a new window</translation>
     </message>
 </context>
 <context>
@@ -8592,6 +8854,10 @@ If you quit now, you may lose your latest changes.</translation>
         <source>로</source>
         <translation>to</translation>
     </message>
+    <message>
+        <source>보낼 탭이나 받을 패널이 닫혔습니다.</source>
+        <translation>The source tab or target panel was closed.</translation>
+    </message>
 </context>
 <context>
     <name>CTabTransfer</name>
@@ -8683,6 +8949,10 @@ If you quit now, you may lose your latest changes.</translation>
         <source>저장하지 않은 내용이 있어 배치를 바꾸지 않았습니다.</source>
         <translation>The layout was not changed because there are unsaved changes.</translation>
     </message>
+    <message>
+        <source>같은 워크스페이스 목록의 일반 패널 사이에서만 옮길 수 있습니다.</source>
+        <translation>You can move tabs only between regular panels in the same workspace list.</translation>
+    </message>
 </context>
 <context>
     <name>CWorkspaceDrafts</name>
@@ -8700,7 +8970,38 @@ If you quit now, you may lose your latest changes.</translation>
     </message>
 </context>
 <context>
+    <name>CAppWindows</name>
+    <message>
+        <source>새 워크스페이스</source>
+        <translation>New workspace</translation>
+    </message>
+    <message>
+        <source>저장하지 않은 변경이 있습니다</source>
+        <translation>There are unsaved changes.</translation>
+    </message>
+    <message>
+        <source>셸 %1개가 실행 중이며 닫으면 끝납니다</source>
+        <translation>Closing this workspace will end %1 running shell sessions.</translation>
+    </message>
+    <message>
+        <source>빠른 보기 문서를 보관하지 못해 ‘%1’을 다시 표시했습니다.</source>
+        <translation>Couldn’t retain the Quick View document. The “%1” workspace is shown again.</translation>
+    </message>
+    <message>
+        <source>‘%1’ 워크스페이스를 다시 표시했습니다. %2</source>
+        <translation>The “%1” workspace is shown again. %2</translation>
+    </message>
+</context>
+<context>
     <name>CWorkspaceUi</name>
+    <message>
+        <source>%1: 설정을 닫은 뒤 이 창에서 삭제하세요.</source>
+        <translation>%1: Close Settings, then delete the workspace from this window.</translation>
+    </message>
+    <message>
+        <source>%1: 삭제하지 못했습니다.</source>
+        <translation>%1: Could not delete the workspace.</translation>
+    </message>
     <message>
         <source>이동 %1%</source>
         <translation>Moving %1%</translation>
@@ -8806,6 +9107,14 @@ If you quit now, you may lose your latest changes.</translation>
     <message>
         <source>‘%1’ 워크스페이스를 다시 표시했습니다. %2</source>
         <translation>The “%1” workspace is shown again. %2</translation>
+    </message>
+    <message>
+        <source>원격 작업</source>
+        <translation>Remote jobs</translation>
+    </message>
+    <message>
+        <source>다른 PC에서 맡긴 작업이 중지됩니다</source>
+        <translation>Jobs assigned by other PCs will stop.</translation>
     </message>
 </context>
 <context>
@@ -9120,6 +9429,10 @@ Item count and total size: Not calculated</translation>
         <source>외부 명령은 로컬 폴더에서 실행할 수 있습니다. 현재 위치: %1</source>
         <translation>External commands can only run in local folders. Current location: %1</translation>
     </message>
+    <message>
+        <source>새 워크스페이스</source>
+        <translation>New workspace</translation>
+    </message>
 </context>
 <context>
     <name>hc::comic::ComicDetailView</name>
@@ -9350,10 +9663,36 @@ Item count and total size: Not calculated</translation>
     </message>
 </context>
 <context>
+    <name>CWorkspaceList</name>
+    <message>
+        <source>저장하지 않은 내용이 있어 삭제하지 않았습니다.</source>
+        <translation>Not deleted because it has unsaved changes.</translation>
+    </message>
+</context>
+<context>
     <name>CWorkspaceManager</name>
     <message>
         <source>저장하지 않은 내용이 있어 삭제하지 않았습니다.</source>
         <translation>Not deleted because it has unsaved changes.</translation>
+    </message>
+</context>
+<context>
+    <name>TaskbarMenu</name>
+    <message>
+        <source>워크스페이스</source>
+        <translation>Workspaces</translation>
+    </message>
+    <message>
+        <source>%1 (떠 있음)</source>
+        <translation>%1 (open)</translation>
+    </message>
+    <message>
+        <source>새 창</source>
+        <translation>New window</translation>
+    </message>
+    <message>
+        <source>모든 창 닫고 끝내기</source>
+        <translation>Close all windows and exit</translation>
     </message>
 </context>
 </TS>

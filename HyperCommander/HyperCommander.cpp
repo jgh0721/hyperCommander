@@ -20,6 +20,9 @@
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
 #include "HyperCommander.hpp"
+#include "UIs/appWindows.hpp"
+#include "UniqueLibs/workspace/taskbarMenu.hpp"
+#include "UniqueLibs/workspace/ui/workspaceModel.hpp"
 #include "UniqueLibs/startupTrace.hpp"
 #include "UIs/Components/cmpView.hpp"
 
@@ -196,6 +199,10 @@ private:
 HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     : QApplication( argc, argv )
 {
+    using SI = hc::settings::SingleInstance;
+    const auto Args = arguments();
+    const bool Shift = hc::workspace::TaskbarMenu::ShiftClick(Args);
+    auto& Windows = CAppWindows::Ensure();
     hc::ui::InstallQtTranslation(*this);
     hc::fonts::RegisterBundledFonts();
     auto& Theme = fm::style::ThemeManager::instance();
@@ -220,17 +227,24 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     auto& Settings = hc::settings::AppSettings();
     Settings.SetErrorHandler([this](const QString& Error) {
         if (hc::settings::AppSettings().Editing()) return;
-        QTimer::singleShot(0, this, [this, Error] { hc::ui::MessageDialog::warning(mainUI, tr("설정 저장 실패"), Error); });
+        QTimer::singleShot(0, this, [this, Error] { hc::ui::MessageDialog::warning(CAppWindows::Ensure().Recent(), tr("설정 저장 실패"), Error); });
     });
-    const bool Hidden=arguments().contains("--background");
-    const auto StartupPaths = hc::settings::SingleInstance::Paths(QCoreApplication::arguments());
-    if (!QStandardPaths::isTestModeEnabled() && Settings.Read(hc::settings::Section::General).toObject()["singleInstance"].toBool(hc::defaults::DefaultValue("general/singleInstance").toBool())) {
-        singleInstance_ = new hc::settings::SingleInstance(this);
-        const auto Result = singleInstance_->Start(Config.directory_, StartupPaths, [this](const QJsonArray& Paths) {
+    const auto Start = SI::Parse(Args, !Args.contains("--background"));
+    if (!Start) { shouldRun_ = false; startupExitCode_ = 1; return; }
+    const bool SingleEnabled = !QStandardPaths::isTestModeEnabled() && Settings.Read(hc::settings::Section::General)
+        .toObject()["singleInstance"].toBool(hc::defaults::DefaultValue("general/singleInstance").toBool());
+    if (!SingleEnabled && !Start->ShouldRun()) { shouldRun_ = false; return; }
+    if (SingleEnabled) {
+        singleInstance_ = new SI(this);
+        const auto Result = singleInstance_->Start(Config.directory_, *Start, [this](const SI::Request& Request) {
+            if (Request.action_ == SI::Action::Quit) {
+                QTimer::singleShot(0, this, [this] { if (CAppWindows::Ensure().RequestExit()) quit(); });
+                return true;
+            }
             if (!background_) return false;
-            showMain();
-            return mainUI && (Paths.isEmpty() || mainUI->OpenStartupPaths(Paths));
-        },!Hidden);
+            auto* Main = CAppWindows::Ensure().ShowMain(Request);
+            return Main && (Request.paths_.isEmpty() || Main->OpenStartupPaths(Request.paths_));
+        }, Shift);
         if (Result != hc::settings::SingleInstance::Result::Primary) {
             shouldRun_ = false;
             if (Result == hc::settings::SingleInstance::Result::Failed) {
@@ -263,6 +277,10 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
     inputIndicator_ = std::make_unique<hc::ui::InputIndicatorSettings>(Config.directory_, hc::ui::InputIndicatorSettings::Commander);
 
     if (!QStandardPaths::isTestModeEnabled()) {
+        taskbar_ = new hc::workspace::TaskbarMenu(Config.directory_, SingleEnabled, [](const QString& Name, int Size) {
+            return hc::ui::workspace::WorkspaceIcon(Name, nullptr).pixmap(QSize(Size, Size), 1.0).toImage();
+        }, this);
+        Windows.SetTaskbar(taskbar_);
         hc::remote::peer::StartHost(this, Config.directory_, Settings, Jobs);
         background_=new hc::rules::BackgroundController(Settings,Jobs,this,hc::remote::peer::Current());
         connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
@@ -277,27 +295,37 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
             else { hc::remote::peer::RestoreAfterUpdate(); background_->Restore(); }
         };
         background_->open_=[this]{ showMain(); };
-        background_->close_=[this]{return !mainUI || mainUI->RequestExit();};
-        openReceiver_ = std::make_unique<hc::settings::OpenReceiver>(this,
-            [this] { return mainUI ? mainUI->ActiveTabCount() : 0; },
-            [this](const hc::settings::OpenRequest& Request) {
-                showMain();
+        background_->hide_=[] { CAppWindows::Ensure().HideWindows(); };
+        background_->close_=[] { return CAppWindows::Ensure().RequestExit(); };
+        using Receiver = hc::settings::OpenReceiver;
+        openReceiver_ = std::make_unique<Receiver>(this, Receiver::Count{}, Receiver::Deliver{});
+        openReceiver_->Route([](QObject* Owner) { return CAppWindows::Ensure().RequestTarget(qobject_cast<QMainUI*>(Owner)); },
+            [](QObject* Owner) { auto* Main = qobject_cast<QMainUI*>(Owner); return Main ? Main->ActiveTabCount() : 0; },
+            [this](QObject* Owner, const hc::settings::OpenRequest& Request) {
+                auto* Main = CAppWindows::Ensure().ShowMain({}, qobject_cast<QMainUI*>(Owner));
+                if (!Main) return;
+                openReceiver_->MarkMain(Main->winId());
                 if (!Request.mediaFile_.isEmpty()) {
                     // 대기 중에 파일이 없어졌으면 빈 변환 창을 열지 않는다.
-                    auto* Watch = new QFutureWatcher<bool>(mainUI);
-                    connect(Watch, &QFutureWatcher<bool>::finished, mainUI, [this, Watch, Path = Request.mediaFile_] {
+                    auto* Watch = new QFutureWatcher<bool>(Main);
+                    connect(Watch, &QFutureWatcher<bool>::finished, Main, [Main, Watch, Path = Request.mediaFile_] {
                         Watch->deleteLater();
+                        auto& App = CAppWindows::Ensure();
+                        if (App.Closing() || App.RequestTarget(Main) != Main) return;
                         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge();
-                        if (Bridge && Watch->result()) Bridge->OpenMediaDialogForFile(Path);
-                        else if (mainUI) mainUI->statusBar()->showMessage(tr("미디어 변환 창을 열지 못했습니다."), 5000);
+                        if (Bridge && Watch->result()) Bridge->RunFrom(Main, [&](CommandWindow*) { Bridge->OpenMediaDialogForFile(Path); });
+                        else if (Main) Main->statusBar()->showMessage(tr("미디어 변환 창을 열지 못했습니다."), 5000);
                     });
                     Watch->setFuture(QtConcurrent::run([Path = Request.mediaFile_] { return QFileInfo(Path).isFile(); }));
-                } else if (!Request.page_.isEmpty()) mainUI->ShowSearchSettings(Request.page_);
-                else if (!Request.folder_.isEmpty()) mainUI->OpenStartupPaths(Request.Paths());
-            });
+                } else if (!Request.page_.isEmpty()) Main->ShowSearchSettings(Request.page_);
+                else if (!Request.folder_.isEmpty()) Main->OpenStartupPaths(Request.Paths());
+            }, [] { return CAppWindows::Ensure().Closing(); });
         if (!openReceiver_->Start(hc::settings::OpenScope(applicationDirPath(), Config.directory_)))
             qWarning() << "HC open request listener unavailable";
-        if (Hidden) {
+        connect(&Windows, &CAppWindows::windowsChanged, this, [this] {
+            if (auto* Main = CAppWindows::Ensure().Recent(); openReceiver_) openReceiver_->MarkMain(Main ? Main->winId() : 0);
+        });
+        if (!Start->show_) {
             setQuitOnLastWindowClosed(false);
             background_->Window(false);
             if (!background_->KeepAlive()) shouldRun_=false;
@@ -305,13 +333,15 @@ HyperCommanderApp::HyperCommanderApp( int& argc, char** argv )
         }
     }
     else connect(this, &QCoreApplication::aboutToQuit, this, &hc::meta::Service::Shutdown);
-    showMain();
+    auto* Main = Windows.ShowMain(*Start);
+    if (!Main) { shouldRun_ = false; return; }
+    if (openReceiver_) openReceiver_->MarkMain(Main->winId());
     hc::startup::Record("window.show");
     if(hc::startup::Enabled()){auto* Timer=new QTimer(this);Timer->setSingleShot(true);connect(Timer,&QTimer::timeout,this,[]{hc::startup::Flush();});Timer->start(20000);}
-    if (!QStandardPaths::isTestModeEnabled() && !StartupPaths.isEmpty())
-        QTimer::singleShot(0, mainUI, [this, StartupPaths] { mainUI->OpenStartupPaths(StartupPaths); });
+    if (!QStandardPaths::isTestModeEnabled() && !Start->paths_.isEmpty())
+        QTimer::singleShot(0, Main, [Main, Paths = Start->paths_] { Main->OpenStartupPaths(Paths); });
     if (!Settings.Error().isEmpty() || !Settings.Issues().isEmpty())
-        mainUI->statusBar()->showMessage(tr("설정 확인 필요: %1 %2").arg(Settings.Error(), Settings.Issues().join(", ")));
+        Main->statusBar()->showMessage(tr("설정 확인 필요: %1 %2").arg(Settings.Error(), Settings.Issues().join(", ")));
 }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -322,22 +352,16 @@ HyperCommanderApp::~HyperCommanderApp()
 {
     // The tray menu can still hold focus after Exit. Destroy it while
     // QApplication can deliver focus events, before QObject deletes children.
+    if (auto* Windows = CAppWindows::Existing()) Windows->Shutdown();
+    delete std::exchange(taskbar_, nullptr);
     delete std::exchange(background_, nullptr);
 }
 
-void HyperCommanderApp::showMain()
+QMainUI* HyperCommanderApp::showMain()
 {
-    if (background_) background_->Window(true);
-    if (!mainUI) {
-        mainUI=new QMainUI;
-        if (background_) mainUI->setAttribute(Qt::WA_DeleteOnClose);
-        connect(mainUI,&QObject::destroyed,this,[this] { mainUI=nullptr; });
-    }
-    if (mainUI->isMinimized()) mainUI->showNormal();
-    else mainUI->show();
-    if (openReceiver_) openReceiver_->MarkMain(mainUI->winId());
-    mainUI->raise();
-    mainUI->activateWindow();
+    auto* Main = CAppWindows::Ensure().ShowMain();
+    if (openReceiver_ && Main) openReceiver_->MarkMain(Main->winId());
+    return Main;
 }
 
 void HyperCommanderApp::initialize()

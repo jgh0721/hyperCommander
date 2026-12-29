@@ -24,6 +24,7 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QHBoxLayout>
 #include <QLoggingCategory>
+#include <QPainter>
 #include <QScrollArea>
 #include <QSet>
 #include <QStyle>
@@ -33,13 +34,13 @@ DECLARE_CMNLIBSV2_NAMESPACE
 Q_LOGGING_CATEGORY(lcWorkspaceConfirm, "hc.workspace.confirm")
 
 namespace hc::ui::workspace {
-namespace {
-constexpr int DialogWidth = 658, RowTall = 56, RowsShown = 6, BodyGap = 16;
+namespace confirm {
+constexpr int DialogWidth = 660, RowTall = 56, RowsShown = 6, BodyGap = 16;
 
 QString Quoted(const QString& Name) { return QStringLiteral("‘%1’").arg(Name); }
 
 // 그림, 두 줄 글, 오른쪽 단추.
-QWidget* ItemRow(const RunningItem& Item, QWidget* Action)
+QWidget* ItemRow(const RunningItem& Item, QWidget* Action, TextLabel** DetailOut)
 {
     auto* Row = new QWidget;
     auto* Line = new QHBoxLayout(Row);
@@ -52,10 +53,30 @@ QWidget* ItemRow(const RunningItem& Item, QWidget* Action)
     Title->SetElide(Qt::ElideRight);
     Title->setMinimumHeight(20);
     auto* Detail = new TextLabel(Item.detail_, 12, Ink::Muted);
+    if (DetailOut) *DetailOut = Detail;
     Detail->SetElide(Qt::ElideRight);
     Detail->setMinimumHeight(16);
     Text->addStretch(1);
-    Text->addWidget(Title);
+    if (Item.otherWindow_) {
+        class OtherLabel final : public QWidget {
+        public:
+            QSize sizeHint() const override { return OtherSize(font(), false).toSize(); }
+            void paintEvent(QPaintEvent*) override
+            {
+                QPainter Painter(this);
+                PaintOther(&Painter, rect(), false, this, false);
+            }
+        };
+        auto* Heading = new QHBoxLayout;
+        Heading->setSpacing(12);
+        Heading->addWidget(Title);
+        auto* Other = new OtherLabel;
+        Other->setAccessibleName(OtherText());
+        Other->setFixedSize(Other->sizeHint());
+        Heading->addWidget(Other);
+        Heading->addStretch();
+        Text->addLayout(Heading);
+    } else Text->addWidget(Title);
     Text->addWidget(Detail);
     Text->addStretch(1);
     Line->addLayout(Text, 1);
@@ -121,6 +142,8 @@ Kinds KindsOf(const QList<RunningItem>& Items)
 }
 }
 
+using namespace confirm;
+
 CWorkspaceDeleteDialog::CWorkspaceDeleteDialog(const Entry& Value, const QList<RunningItem>& Running, QWidget* Parent) : QDialog(Parent)
 {
     setObjectName("hc.workspace.delete");
@@ -150,7 +173,7 @@ CWorkspaceDeleteDialog::CWorkspaceDeleteDialog(const Entry& Value, const QList<R
     Cancel->setFocus();
 }
 
-CQuitDialog::CQuitDialog(const QList<RunningItem>& Items, QWidget* Parent) : QDialog(Parent)
+CQuitDialog::CQuitDialog(const QList<RunningItem>& Items, QWidget* Parent, int Windows) : QDialog(Parent)
 {
     setObjectName("hc.quit");
     auto* Body = new QVBoxLayout(this);
@@ -175,9 +198,12 @@ CQuitDialog::CQuitDialog(const QList<RunningItem>& Items, QWidget* Parent) : QDi
     const bool Works = Has.shell_ || Has.copy_ || Has.other_;
     const auto Stops = !Works ? QString() : Has.other_ ? tr("실행 중인 일은 중단됩니다.") : Has.shell_ && Has.copy_ ? tr("셸과 복사는 중단됩니다.")
         : Has.copy_ ? tr("복사는 중단됩니다.") : tr("셸은 중단됩니다.");
-    Body->addWidget(Note((Has.document_ ? tr("배치와 탭은 다음에 그대로 열립니다. 보관할 수 없는 내용은 사라지므로 남기려면 ‘보기’로 가서 저장하세요. %1")
-        : tr("배치와 탭, 저장하지 않은 내용은 다음에 그대로 열립니다. %1")).arg(Stops).trimmed()));
-    auto* Footer = FrameDialog(this, Mark::Warn, Works ? tr("끝나지 않은 일이 있습니다") : tr("저장하지 않은 내용이 있습니다"), tr("워크스페이스 %1곳").arg(Places.size()));
+    auto* Message = Note((Has.document_ ? tr("배치와 탭은 다음에 그대로 열립니다. 보관할 수 없는 내용은 사라지므로 남기려면 ‘보기’로 가서 저장하세요. %1")
+        : tr("창의 자리와 배치, 탭, 저장하지 않은 내용은 다음에 그대로 열립니다. %1")).arg(Stops).trimmed());
+    Message->setContentsMargins(0, 0, 4, 0);
+    Body->addWidget(Message);
+    auto* Footer = FrameDialog(this, Mark::Warn, Works ? tr("끝나지 않은 일이 있습니다") : tr("저장하지 않은 내용이 있습니다"),
+        tr("창 %1개 · 워크스페이스 %2곳").arg(Windows).arg(Places.size()));
     auto* Cancel = new QPushButton(tr("취소(&C)"));
     Cancel->setAutoDefault(false);
     auto* Quit = new QPushButton(Works ? tr("중단하고 끝내기(&O)") : tr("저장하지 않고 끝내기(&O)"));
@@ -203,9 +229,9 @@ CUndoLine::CUndoLine(QWidget* Parent) : QWidget(Parent)
     auto* Line = new QHBoxLayout(this);
     Line->setContentsMargins(0, 0, 0, 0);
     Line->setSpacing(8);
-    text_ = new TextLabel({}, 12, Ink::Muted);
+    text_ = new TextLabel;
     text_->SetElide(Qt::ElideRight);
-    undo_ = new SmallButton(tr("되돌리기"));
+    undo_ = new SmallButton(tr("되돌리기(&Z)"));
     undo_->setObjectName("hc.workspace.undo.button");
     undo_->setFocusPolicy(Qt::TabFocus);
     undo_->installEventFilter(this);
@@ -213,44 +239,92 @@ CUndoLine::CUndoLine(QWidget* Parent) : QWidget(Parent)
     Line->addWidget(text_);
     Line->addWidget(undo_);
     Line->addStretch(1);
-    timer_.setSingleShot(true);
-    connect(&timer_, &QTimer::timeout, this, &CUndoLine::Finish);
+    seconds_ = new TextLabel({}, 12, Ink::Muted);
+    seconds_->setObjectName("hc.workspace.undo.seconds");
+    Line->addWidget(seconds_);
+    tick_.setInterval(200);
+    connect(&tick_, &QTimer::timeout, this, [this] {
+        const int Left = deadline_ && !paused_ ? qMax(0, deadline_->remainingTime()) : left_;
+        seconds_->setText(tr("%1초").arg((Left + 999) / 1000));
+    });
     connect(undo_, &QPushButton::clicked, this, [this] {
-        timer_.stop();
-        const auto Token = std::exchange(token_, {});
-        hide();
+        const auto Token = token_;
         if (!Token.isEmpty()) emit undoRequested(Token);
     });
     hide();
 }
 
-void CUndoLine::Show(const QString& Token, const QString& Text, int Milliseconds)
+CUndoLine::~CUndoLine()
 {
-    Finish();
+    // 창이 먼저 사라져도 앱이 가진 남은 시간은 흘러야 한다.
+    if (paused_ && deadline_) deadline_->start(left_);
+}
+
+void CUndoLine::Present(const QString& Token, const QString& Text, bool Closed, QTimer* Deadline)
+{
+    if (Shows(Token)) return;
+    Withdraw();
+    const auto Label = Closed ? tr("‘%1’ 워크스페이스를 닫았습니다").arg(Text) : Text;
+    const int Milliseconds = Deadline->remainingTime();
+    layout()->setContentsMargins(Closed ? QMargins(17, 5, 17, 5) : QMargins());
+    if (Closed) seconds_->setText(tr("%1초").arg((Milliseconds + 999) / 1000));
+    seconds_->setVisible(Closed);
     token_ = Token;
     left_ = Milliseconds;
-    text_->setText(Text);
-    undo_->setAccessibleName(tr("되돌리기: %1").arg(Text));
+    deadline_ = Deadline;
+    text_->setText(Label);
+    undo_->setAccessibleName(tr("되돌리기: %1").arg(Label));
     show();
-    timer_.start(Milliseconds);
+    if (Closed) tick_.start();
+}
+
+void CUndoLine::Withdraw()
+{
+    if (paused_ && deadline_) deadline_->start(left_);
+    paused_ = false;
+    deadline_.clear();
+    token_.clear();
+    tick_.stop();
+    hide();
+}
+
+void CUndoLine::paintEvent(QPaintEvent*)
+{
+    if (seconds_->isHidden()) return;
+    // 상태 줄의 기본 바탕과 다르므로 안쪽 여백까지 한 번에 칠한다.
+    const auto& Colors = fm::style::themeColorsFor(this);
+    QPainter Painter(this);
+    Painter.setRenderHint(QPainter::Antialiasing);
+    Painter.setPen(QPen(Colors[fm::style::Token::Line], 1));
+    Painter.setBrush(Colors[fm::style::Token::Foot]);
+    Painter.drawRoundedRect(QRectF(rect()).adjusted(.5, .5, -.5, -.5), 7.5, 7.5);
 }
 
 void CUndoLine::Finish()
 {
-    timer_.stop();
-    const auto Token = std::exchange(token_, {});
-    hide();
+    const auto Token = token_;
+    Withdraw();
     if (!Token.isEmpty()) emit expired(Token);
 }
 
 void CUndoLine::hold(bool On)
 {
-    if (token_.isEmpty()) return;
+    if (token_.isEmpty() || !deadline_ || paused_ == On) return;
     if (On) {
-        if (!timer_.isActive()) return;
-        left_ = qMax(1000, timer_.remainingTime());
-        timer_.stop();
-    } else if (!timer_.isActive() && !underMouse() && !undo_->hasFocus()) timer_.start(left_);
+        if (!deadline_->isActive()) return;
+        left_ = qMax(0, deadline_->remainingTime());
+        deadline_->stop();
+        paused_ = true;
+    } else if (!isVisible() || (!underMouse() && !undo_->hasFocus())) {
+        paused_ = false;
+        deadline_->start(left_);
+    }
+}
+
+void CUndoLine::hideEvent(QHideEvent* Event)
+{
+    QWidget::hideEvent(Event);
+    hold(false);
 }
 
 void CUndoLine::enterEvent(QEnterEvent* Event)

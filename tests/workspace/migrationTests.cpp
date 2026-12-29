@@ -54,6 +54,68 @@ class MigrationTests : public QObject {
         }
     }
 private slots:
+    void singleWindowBytes() {
+        // 새 필드가 없던 형식 3의 고정 바이트. 새 인코더로 기대값을 만들지 않는다.
+        const QByteArray Before =
+            R"({"commandHistory":["dir"],"current":"w","defaults":{},"geometry":"AQI=","previous":"","version":3,)"
+            R"("workspaces":[{"activePanel":"p","icon":"folder","id":"w","layout":{"panel":"p"},"name":"files",)"
+            R"("panels":[{"active":0,"columnKey":"left","id":"p","name":"","tabs":[{"focus":"","history":[],)"
+            R"("historyConnections":{},"historyIndex":-1,"id":"t","location":{"kind":0,"nesting":[],"root":"C:/data"},)"
+            R"("nativeRoot":"","provider":"","selection":[],"view":{}}]}],"solo":{},"startup":"last","target":""}]})";
+        const auto Loaded = DecodeSession(Before);
+        QVERIFY(Loaded.error_.isEmpty() && Loaded.dropped_.isEmpty());
+        QCOMPARE(Loaded.state_.windows_.size(), 1);
+        QVERIFY(Loaded.state_.windows_.first().first_);
+        QCOMPARE(EncodeSession(Loaded.state_), Before);
+        auto Old = Loaded.state_;
+        Old.geometry_ = "next";
+        Old.workspaces_.append(DefaultSession().workspaces_.first());
+        Old.current_ = Old.workspaces_.last().id_;
+        const auto Edited = DecodeSession(EncodeSession(Old));
+        QCOMPARE(Edited.state_.current_, Old.current_);
+        QCOMPARE(Edited.state_.geometry_, Old.geometry_);
+        Old = Loaded.state_;
+        Old.windows_.clear();
+        QCOMPARE(EncodeSession(Old), Before);
+    }
+    void previousReaderFields() {
+        auto S = DefaultSession();
+        S.workspaces_.append(DefaultSession().workspaces_.first());
+        S.workspaces_.append(DefaultSession().workspaces_.first());
+        const auto Main = S.workspaces_[1].id_, Last = S.workspaces_[2].id_;
+        S.windows_ = {{"last", Last, Main, "other", false, "first"}, {"first", Main, Last, "main", true}};
+        S.workspaces_[2].window_ = "detached";
+        S.closed_.append(ClosedWorkspace{QDateTime::currentDateTimeUtc(), DefaultSession().workspaces_.first(), "closed"});
+        const auto Bytes = EncodeSession(S);
+        auto Root = QJsonDocument::fromJson(Bytes).object();
+        QCOMPARE(Root["version"].toInt(), 3);
+        QCOMPARE(Root["windows"].toArray().size(), 2);
+        QCOMPARE(Root["closed"].toArray().size(), 1);
+        QCOMPARE(Root["current"].toString(), Main);
+        QCOMPARE(Root["previous"].toString(), Last);
+        QCOMPARE(QByteArray::fromBase64(Root["geometry"].toString().toLatin1()), QByteArray("main"));
+        // 모르는 항목으로 이름을 바꿔 읽으면 예전 해독기가 보는 필드들만 쓰인다.
+        Root["unknownWindows"] = Root.take("windows");
+        Root["unknownClosed"] = Root.take("closed");
+        auto Array = Root["workspaces"].toArray();
+        auto Detached = Array.last().toObject();
+        QVERIFY(Detached.contains("window"));
+        Detached["unknownWindow"] = Detached.take("window");
+        Array[Array.size() - 1] = Detached;
+        QVERIFY(!Array.last().toObject().contains("window"));
+        Root["workspaces"] = Array;
+        const auto Legacy = DecodeSession(QJsonDocument(Root).toJson());
+        QVERIFY(Legacy.error_.isEmpty() && Legacy.dropped_.isEmpty() && Legacy.skipped_.isEmpty());
+        QCOMPARE(Legacy.state_.windows_.size(), 1);
+        QVERIFY(Legacy.state_.closed_.isEmpty());
+        S.current_ = Main;
+        S.previous_ = Last;
+        S.geometry_ = "main";
+        S.windows_.clear();
+        S.closed_.clear();
+        S.workspaces_[2].window_.clear();
+        QCOMPARE(EncodeSession(Legacy.state_), EncodeSession(S));
+    }
     void legacyProfile() {
         QTemporaryDir Dir;
         QVERIFY(Dir.isValid());

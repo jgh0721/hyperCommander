@@ -42,11 +42,16 @@ class CCommandMgr : public QObject, public QAbstractNativeEventFilter
 
     QWidget*         GetMainUI() const;
     void             SetMainUI( QWidget* MainUI );
+    void             Detach( QWidget* Main, QWidget* Next );
+    CommandWindow*   Ensure(QWidget* Main);
     CommandUiBridge* Bridge() const
     {
         return bridge_;
     }
 
+    bool ProcessKeyPressEvent(const QObject* Receiver, QKeyEvent* Key, const QModelIndex& Index);
+    bool ProcessScopedKeyPress(const QObject* Receiver, QKeyEvent* Key, hc::ui::InputScope Scope, const QModelIndex& Index = {});
+    bool InvokeCommand(const QObject* Receiver, const QString& Id, const QModelIndex& Index);
     bool ProcessKeyPressEvent( QKeyEvent* KeyEvent, const QModelIndex& CursorIndex );
     bool InvokeCommand( const QString& Id, const QModelIndex& CursorIndex );
     void ProcessFavoriteDir( const QString& Command, const QString& Path );
@@ -111,7 +116,7 @@ class CCommandMgr : public QObject, public QAbstractNativeEventFilter
 
     TySpMapKeyToCMDStr SpMapKeyToCMDText_;
 
-    QWidget*                  MainUI_ = nullptr;
+    QPointer<QWidget>         MainUI_;
     QPointer<CommandUiBridge> bridge_;
 };
 

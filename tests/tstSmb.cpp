@@ -200,6 +200,11 @@
 #include "ui/tabManagementUi.hpp"
 #include "ui/multiPanelUi.hpp"
 #include "ui/workspacesUi.hpp"
+#include "ui/multiWindowUi.hpp"
+#include "ui/multiWindowMoveUi.hpp"
+#include "ui/multiWindowScreenUi.hpp"
+#include "ui/multiWindowCloseUi.hpp"
+#include "ui/multiWindowRestoreUi.hpp"
 #include "ui/documentTabsUi.hpp"
 #include "HyperCommander/UIs/tabTransfer.hpp"
 #include "HyperCommander/UIs/workspaceManager.hpp"
@@ -570,6 +575,8 @@ public slots:
     void capture(const QUrl& Url) { path_=Url.toLocalFile(); }
 };
 
+void MultiWindowBooksUi(QMainUI* Main);
+
 class SmbTests : public QObject
 {
     Q_OBJECT
@@ -604,7 +611,7 @@ private:
         return Image.save(QDir(Out).filePath(QString("%1-dpr%2-%3.png").arg(Name, QString::number(Dialog.devicePixelRatioF()), Font)));
     }
     bool legacyOpen(CFSModel* Model, const QModelIndex& Index) {
-        const auto Entry = Model->GetFileInfo(Index); auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        const auto Entry = Model->GetFileInfo(Index); auto* Host = main_->Windows().Commands().Viewers();
         return Host && Entry && Entry->storageEntry_ && Host->OpenFull(std::make_shared<hc::storage::ProviderContentSource>(Model->SnapshotProvider(), *Entry->storageEntry_));
     }
 private:
@@ -659,7 +666,12 @@ private slots:
         panels_ = main_->findChildren<CmpPanel*>();
         QCOMPARE(panels_.size(), 2);
         // 빠른 보기를 열어 둔 채 다시 켰으면 파일 목록이 앞에 없다.
-        const auto Covered = [](CmpPanel* Panel) { return Panel->RegistryView() || qobject_cast<CQuickView*>(Panel->GetFocusView(Panel->CurrentTabIndex())); };
+        // 서적 복원 시험은 양쪽 모두 파일 목록 대신 책장과 읽던 권을 앞에 둔다.
+        const bool Books = qEnvironmentVariable("HC_MW_RESTORE") == "book-recover";
+        const auto Covered = [Books](CmpPanel* Panel) {
+            return (Books && (BookPanel::Current(Panel) || Panel->Document()))
+                || Panel->RegistryView() || qobject_cast<CQuickView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        };
         QTRY_VERIFY_WITH_TIMEOUT(Covered(panels_.front()) || (model(panels_.front()) && model(panels_.front())->GetRoot()), 5000);
         for (auto* Panel : panels_) QTRY_VERIFY_WITH_TIMEOUT(Covered(Panel) || (model(Panel) && !model(Panel)->IsLoading()), 15000);
     }
@@ -703,6 +715,7 @@ private slots:
                 || QString::fromLatin1(QTest::currentTestFunction()) == "keyboardGlobalShortcuts"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "appActivationGlobalShortcut"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "startupShortcutLabelsUi"
+                || QString::fromLatin1(QTest::currentTestFunction()).startsWith("multiWindow")
                 || QString::fromLatin1(QTest::currentTestFunction()) == "workspaceBeforeShowUi"
                 || QString::fromLatin1(QTest::currentTestFunction()) == "driveListOrderUi"
                 || (QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragUi" || QString::fromLatin1(QTest::currentTestFunction()) == "externalFileDragNativeFormatsUi")
@@ -976,6 +989,19 @@ private slots:
         QVERIFY(NativeFocusReaches(&Edit));
     }
 
+    HC_MULTI_WINDOW_MOVE_SLOTS
+    void multiWindowBooksUi() { MultiWindowBooksUi(main_); }
+    HC_MULTI_WINDOW_SCREEN_SLOTS
+    HC_MULTI_WINDOW_CLOSE_SLOTS
+    HC_MULTI_WINDOW_RESTORE_SLOTS
+    void multiWindowCommandScopeUi() { CommandWindowTests::Scope(main_); }
+    void multiWindowJobOriginUi() { CommandWindowTests::JobOrigin(main_); }
+    void multiWindowSharedSessionUi() { CommandWindowTests::SharedSession(main_); }
+    void multiWindowAbsolutePathUi() { CommandWindowTests::AbsolutePath(main_); }
+    void multiWindowBatchSelectionUi() { CommandWindowTests::BatchSelection(main_); }
+    void multiWindowRecycleLifetimeUi() { CommandWindowTests::RecycleLifetime(main_); }
+    void multiWindowInteractionUi() { CommandWindowTests::Interaction(main_); }
+    void multiWindowJobWorkspaceUi() { CommandWindowTests::JobWorkspace(main_); }
     void startupShortcutLabelsUi()
     {
         auto* Manager = TyStCommandMgr::GetInstance();
@@ -7210,7 +7236,7 @@ private slots:
         auto& Settings = hc::settings::AppSettings(); const auto Before = Settings.Object();
         const auto Workspace = main_->CaptureWorkspace();
         auto* Find = main_->findChild<QLineEdit*>("hc.mainFind"); QVERIFY(Find);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         QTemporaryDir Directory(QDir(qEnvironmentVariable("HC_UI_LOCAL_ROOT", QDir::tempPath())).filePath("everything-viewer-XXXXXX")); QVERIFY(Directory.isValid());
         QPointer<QProcess> Editor;
         const auto Restore = qScopeGuard([&] {
@@ -7346,7 +7372,7 @@ private slots:
         }
         if (Action == 1) {
             QVERIFY(Press(VK_F4));
-            auto* Controller = main_->findChild<QObject*>("hc.document.openController"); QVERIFY(Controller);
+            auto* Controller = main_->Windows().Commands().DocumentOpener(); QVERIFY(Controller);
             QTRY_VERIFY_WITH_TIMEOUT(Controller->findChild<QProcess*>(), 15000); Editor = Controller->findChild<QProcess*>();
             QTRY_COMPARE(Editor->state(), QProcess::Running); QVERIFY(Editor->program().endsWith("/HyperEditor.exe"));
             QCOMPARE(Editor->arguments().back(), QDir::toNativeSeparators(Path));
@@ -12639,7 +12665,7 @@ private slots:
         const auto Id = profiles::NewId();
         hc::remote::test::PeerPc Pc;
         QPointer<QProcess> Editor;
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        auto* Host = main_->Windows().Commands().Viewers();
         QVERIFY(Host);
         const auto Restore = qScopeGuard([&] {
             if (Editor && Editor->state() != QProcess::NotRunning) { Editor->kill(); Editor->waitForFinished(); }
@@ -12682,7 +12708,7 @@ private slots:
         QVERIFY(User::Select(Panel, {tr("설계 메모.txt")}));
         const auto Before = Pc.Count("fs.read");
         QVERIFY(Me.Run("hc.file.edit"));
-        auto* Controller = main_->findChild<QObject*>("hc.document.openController");
+        auto* Controller = main_->Windows().Commands().DocumentOpener();
         QVERIFY(Controller);
         QTRY_VERIFY2_WITH_TIMEOUT(Controller->findChild<QProcess*>(), qPrintable(main_->statusBar()->currentMessage()), 20000);
         Editor = Controller->findChild<QProcess*>();
@@ -14692,7 +14718,7 @@ private slots:
             QVERIFY(Tray && Tray->isVisible() && Tray->contextMenu());
         }
 
-        auto* Host = dynamic_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        auto* Host = main_->Windows().Commands().Viewers();
         QVERIFY(Host);
         auto Provider = std::make_shared<hc::storage::test::MemoryProvider>();
         const auto Id = Provider->Add(Provider->Root(), "pending.txt", std::vector<std::byte>(12));
@@ -15329,7 +15355,7 @@ private slots:
             return QString("data:%1").arg(Name == ".." ? Name : QString("entry"));
         };
         const bool Preview = Streaming && qEnvironmentVariableIsSet("HC_INPUT_FLOOD_PREVIEW");
-        auto* PreviewHost = Preview ? static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")) : nullptr;
+        auto* PreviewHost = Preview ? main_->Windows().Commands().Viewers() : nullptr;
         const auto RetirePreview = qScopeGuard([&] {
             if (!PreviewHost) return;
             PreviewHost->CloseAll(); QElapsedTimer Wait; Wait.start();
@@ -18403,7 +18429,7 @@ private slots:
         const auto Inspected = InspectManifestFile(ManifestPath);
         QVERIFY2(Inspected.HasValue(), Inspected.HasValue() ? "" : Inspected.Failure().code_.c_str());
         const auto OriginalPlugins = hc::settings::AppSettings().Read(hc::settings::Section::Plugins);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         const auto Restore = qScopeGuard([&] {
             Host->CloseAll(); while (!Host->IsIdle()) QTest::qWait(10);
             hc::settings::AppSettings().Put(hc::settings::Section::Plugins, OriginalPlugins);
@@ -18513,7 +18539,7 @@ private slots:
         auto* Model = static_cast<CFSModel*>(model(Source));
         auto* Grid = qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex())); QVERIFY(Grid);
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); QVERIFY(Bridge);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         // The closed preview keeps its host cached; later tests must start without it.
         const auto Retire = qScopeGuard([Host] { Host->CloseAll(); QElapsedTimer Wait; Wait.start(); while (!Host->IsIdle() && Wait.elapsed() < 15000) QTest::qWait(20); });
         const auto Main = reinterpret_cast<HWND>(main_->winId());
@@ -25073,7 +25099,7 @@ hc.events.unsubscribe(sub)
         auto* Source=panels_.front();auto* Model=static_cast<CFSModel*>(model(Source));Model->SetProviderEnabled(true);
         Source->ChangeCurrentPath(QDir::toNativeSeparators(Root),{});QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading(),15000);
         auto* Grid=qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex()));QVERIFY(Grid);
-        auto* Controller=main_->findChild<QObject*>("hc.document.openController");QVERIFY(Controller);
+        auto* Controller=main_->Windows().Commands().DocumentOpener();QVERIFY(Controller);
         const auto Select=[&](const QString& Name)->QWidget* {
             bool Found=false;
             for(int Row=0;Row<Grid->BaseView()->modelController()->getGridRowCount();++Row){
@@ -25108,7 +25134,7 @@ private:
             }
             QVERIFY(Selected); main_->activateWindow(); QApplication::setActiveWindow(main_); Grid->EnsureKeyboardFocusOnView();
             QVERIFY(QApplication::focusWidget()); QTest::keyClick(QApplication::focusWidget(), (Editable ? Qt::Key_F4 : Qt::Key_F3));
-            auto* Controller = main_->findChild<QObject*>("hc.document.openController"); QVERIFY(Controller);
+            auto* Controller = main_->Windows().Commands().DocumentOpener(); QVERIFY(Controller);
             QTRY_VERIFY_WITH_TIMEOUT(Controller->findChild<QProcess*>(), 15000);
             QPointer<QProcess> Viewer = Controller->findChild<QProcess*>();
             const auto Cleanup = qScopeGuard([&] { if (Viewer && Viewer->state() != QProcess::NotRunning) { Viewer->kill(); Viewer->waitForFinished(); } });
@@ -25172,7 +25198,7 @@ private slots:
         QElapsedTimer Startup;Startup.start();
         QTest::keyClick(QApplication::focusWidget(), Editor ? Qt::Key_F4 : Qt::Key_F3);
         qInfo("EPUB product key dispatched");
-        auto* Controller = main_->findChild<QObject*>("hc.document.openController"); QVERIFY(Controller);
+        auto* Controller = main_->Windows().Commands().DocumentOpener(); QVERIFY(Controller);
         if(!Editor) {
             QTRY_VERIFY_WITH_TIMEOUT(main_->findChild<QDialog*>("hc.document.workspace"),15000);
             QPointer<QDialog> Window = main_->findChild<QDialog*>("hc.document.workspace");
@@ -25310,7 +25336,7 @@ private slots:
         auto& Settings = hc::settings::AppSettings();
         const auto Before = Settings.Object();
         const auto Workspace = main_->CaptureWorkspace();
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        auto* Host = main_->Windows().Commands().Viewers();
         QVERIFY(Host);
         QPointer<QDialog> Window;
         const auto Restore = qScopeGuard([&] {
@@ -25532,13 +25558,13 @@ private slots:
         QTRY_COMPARE(Grid->BaseView()->focusedRowIndex(), FocusedRow - 1);
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_Down);
         QTRY_COMPARE(Grid->BaseView()->focusedRowIndex(), FocusedRow);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"));
+        auto* Host = main_->Windows().Commands().Viewers();
         // The hidden prepared viewer intentionally survives a document close.
         // Drain it explicitly before asserting that all isolated jobs stopped.
         Host->CloseAll(); QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 15000);
         // No test-side activation/focus repair: F4 must work after ESC returns.
         QTRY_VERIFY(QApplication::focusWidget()); QTest::keyClick(QApplication::focusWidget(), Qt::Key_F4);
-        auto* Controller = main_->findChild<QObject*>("hc.document.openController"); QVERIFY(Controller);
+        auto* Controller = main_->Windows().Commands().DocumentOpener(); QVERIFY(Controller);
         QTRY_VERIFY_WITH_TIMEOUT(Controller->findChild<QProcess*>(), 15000); QPointer<QProcess> Editor = Controller->findChild<QProcess*>();
         const auto Cleanup = qScopeGuard([&] { if (Editor && Editor->state() != QProcess::NotRunning) { Editor->kill(); Editor->waitForFinished(); } });
         QTRY_COMPARE(Editor->state(), QProcess::Running); QVERIFY(Editor->program().endsWith("/HyperEditor.exe")); QCOMPARE(Editor->arguments().back(), QDir::toNativeSeparators(Path));
@@ -25614,7 +25640,7 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(Full.isNull() || (Full->isHidden() && Full->objectName() == "hc.document.prepared"), 10000);
             Close.dismiss();
         }
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         Host->CloseAll(); QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 15000);
     }
     void viewerCommandsAndPreviewUi()
@@ -25795,7 +25821,7 @@ private slots:
         QCOMPARE(QString::fromStdString(Surface->Snapshot().source_.name_), QString("alpha.txt"));
         TargetPanel->CloseTab(); QTRY_VERIFY_WITH_TIMEOUT(Quick.isNull(), 15000); if (OriginalView) TargetPanel->CloseTab(); QVERIFY(OriginalView.isNull()); QCOMPARE(Tabs->count(), OriginalCount); QCOMPARE(Tabs->widget(0), FirstTab.data());
         SourcePanel->ChangeCurrentPath(QDir::toNativeSeparators(Directory.path()), {}); QTRY_VERIFY(!Model->IsLoading());
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         // A clean HyperViewer preview stays warm for 60 seconds after its tab closes.
         QTRY_VERIFY_WITH_TIMEOUT(Host->IsIdle(), 75000);
         const auto AfterBytes = PrivateBytes(); PeakBytes = std::max(PeakBytes, AfterBytes); MemorySampler.stop();
@@ -25820,7 +25846,7 @@ private slots:
         }
         auto* Model = static_cast<CFSModel*>(model(Source));
         auto* Grid = qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex())); QVERIFY(Grid);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); QVERIFY(Bridge);
         const QStringList Names{"large.txt", "picture.png", "document.md"};
         const auto Focus = [&](const QString& Name) {
@@ -26178,7 +26204,7 @@ private slots:
         const auto Workspace = main_->CaptureWorkspace(); QPointer<QDialog> Full; bool Verified = false;
         const auto Restore = qScopeGuard([&] {
             if (Full && Full->isVisible()) Full->close();
-            if (!Verified) if (auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host"))) {
+            if (!Verified) if (auto* Host = main_->Windows().Commands().Viewers()) {
                 Host->CloseAll(); QElapsedTimer Wait; Wait.start(); while (!Host->IsIdle() && Wait.elapsed() < 5000) QTest::qWait(10);
             }
             main_->RestoreWorkspace(Workspace); QThreadPool::globalInstance()->waitForDone();
@@ -26825,7 +26851,7 @@ private slots:
         QFETCH(bool, Automatic); QFETCH(bool, NativeKeys);
         QTemporaryDir Package; PluginViewerOptions Options; QVERIFY(configureWlx(Options, Package));
         const auto Original = hc::settings::AppSettings().Read(hc::settings::Section::Plugins);
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         const auto Restore = qScopeGuard([&] {
             Host->CloseAll();
             // Data rows also need isolation after an assertion fails: otherwise
@@ -27021,7 +27047,7 @@ private slots:
         { QFile Input(Root.filePath("sample.bitmap")); QVERIFY(Input.open(QIODevice::WriteOnly)); QCOMPARE(Input.write("dopus product"), 13); }
         const auto Saved = hc::settings::AppSettings().Read(hc::settings::Section::Plugins);
         auto* Panel = panels_.front(); Panel->sig_NotifyPanelActivated(); const auto PreviousTab = Panel->CurrentTabIndex();
-        auto* Host = static_cast<QtViewerHost*>(main_->findChild<QObject*>("hc.viewer.host")); QVERIFY(Host);
+        auto* Host = main_->Windows().Commands().Viewers(); QVERIFY(Host);
         const auto Restore = qScopeGuard([&] {
             Host->CloseAll(); for (auto* Dialog : main_->findChildren<QDialog*>("hc.viewer.full")) Dialog->close();
             for (auto* Dialog : main_->findChildren<QDialog*>("hc.dataPluginDialog")) Dialog->close();

@@ -1003,6 +1003,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     managerSplit_->addWidget(managerLists_);
 
     managerDetails_ = new QScrollArea(managerSplit_);
+    connect(managerDetails_, &QObject::destroyed, this, [this] { managerDetails_ = nullptr; });
     managerDetails_->setObjectName("hc.jobs.controls");
     managerDetails_->setWidgetResizable(true);
     managerDetails_->setFrameShape(QFrame::NoFrame);
@@ -1211,12 +1212,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     manager_->installEventFilter(this);
     updateManagerLayout();
     managerOpen_->setChecked(SavedLayout["details"].toBool(managerOpen_->isChecked()));
-    if (auto* Window = qobject_cast<QMainWindow*>(Main)) {
-        taskbarProgress_ = std::make_unique<TaskbarProgress>(Window);
-        indicator_ = new fm::ui::Button(tr("파일 작업"), Window); indicator_->setObjectName("hc.jobs.indicator");
-        Window->statusBar()->addPermanentWidget(indicator_);
-        connect(indicator_, &QPushButton::clicked, this, [this] { Show(); });
-    }
+    AttachWindow(Main);
     connect(clearHistory_, &QAction::triggered, this, [this] {
         if (clearingHistory_) return;
         clearingHistory_ = true;
@@ -1229,7 +1225,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
             const auto Result = Watcher->result(); Watcher->deleteLater(); clearingHistory_ = false;
             for (const auto& Id : Result.first)
             {
-                service_->Forget(Id); results_.erase(Id); samples_.erase(Id); sampleKinds_.erase(Id); samplePhases_.erase(Id); endpoints_.erase(Id); companionCounts_.erase(Id); sizeFormats_.erase(Id); retryRequests_.erase(Id); preparedRetries_.erase(Id); retryContexts_.erase(Id);
+                service_->Forget(Id); places_.erase(Id); results_.erase(Id); samples_.erase(Id); sampleKinds_.erase(Id); samplePhases_.erase(Id); endpoints_.erase(Id); companionCounts_.erase(Id); sizeFormats_.erase(Id); retryRequests_.erase(Id); preparedRetries_.erase(Id); retryContexts_.erase(Id);
                 const auto Row = jobs_->findData(QString::fromStdString(Id)); if (Row >= 0) jobs_->removeItem(Row);
             }
             updateSelection(); updateManager();
@@ -1286,6 +1282,55 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
     }
     ApplyDefaults();
     updateSelection();
+}
+
+static void MoveJobDialog(QWidget* Dialog, QWidget* Parent)
+{
+    if (!Dialog || !Parent || Dialog->parentWidget() == Parent) return;
+    const bool Visible = Dialog->isVisible();
+    const auto Geometry = Dialog->saveGeometry();
+    Dialog->setParent(Parent, Dialog->windowFlags());
+    Dialog->restoreGeometry(Geometry);
+    if (Visible) Dialog->show();
+}
+
+void FileJobUi::AttachWindow(QWidget* Main)
+{
+    auto* Window = qobject_cast<QMainWindow*>(Main);
+    if (!Window || windows_.contains(Window)) return;
+    auto& Ui = windows_[Main];
+    Ui.taskbar_ = std::make_unique<TaskbarProgress>(Window);
+    auto* Button = new fm::ui::Button(tr("파일 작업"), Window);
+    Button->setObjectName("hc.jobs.indicator");
+    Ui.indicator_ = Button;
+    Window->statusBar()->addPermanentWidget(Button);
+    connect(Button, &QPushButton::clicked, this, [this, Main] { Show(Main); });
+}
+
+void FileJobUi::DetachWindow(QWidget* Window, QWidget* Next)
+{
+    windows_.erase(Window);
+    Window->removeEventFilter(this);
+    if (main_ == Window) main_ = Next;
+    if (!Next) {
+        // 마지막 창의 자식들은 생성 순서로 사라진다. 뒤에 없애는 대화상자의 이벤트에서 앞의 것을 참조하지 않는다.
+        if (managerDetails_ && managerDetails_->widget()) managerDetails_->widget()->removeEventFilter(this);
+        concurrency_->removeEventFilter(this);
+        manager_->removeEventFilter(this);
+        dialog_->removeEventFilter(this);
+        return;
+    }
+    for (auto* Dialog : Window->findChildren<QDialog*>(QString(), Qt::FindDirectChildrenOnly))
+        if (Dialog == dialog_ || Dialog == manager_ || Dialog == interaction_.data()
+            || Dialog->objectName() == "hc.jobs.failure" || dynamic_cast<GitCopyReport*>(Dialog))
+            MoveJobDialog(Dialog, Next);
+}
+
+bool FileJobUi::Drain(QWidget* Window)
+{
+    main_ = Window;
+    QCloseEvent Event;
+    return !eventFilter(Window, &Event);
 }
 
 FileJobUi::~FileJobUi() { if (interaction_) interaction_->Dismiss(); timer_->stop(); service_->Detach(); if(hc::permissions::Controller()==this)QCoreApplication::instance()->setProperty("hc.permission.controller",QVariant::fromValue<QObject*>(previousPermissionController_.data())); }
@@ -1348,7 +1393,7 @@ FileJobUi::MutationSubmitted FileJobUi::reserveMutation(const FileOperationReque
     return beforeMutation_(Paths);
 }
 
-Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions)
+Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationContext Context, bool Deferred, bool Background, bool ShowForeground, bool Companions, const std::string& Retry)
 {
     if (Request.operation_ != hc::operations::FileOperation::Delete && Request.operation_ != hc::operations::FileOperation::Rename
         && Request.destination_.kind_ == LocatorKind::Local && Request.destination_.nesting_.empty()
@@ -1365,7 +1410,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
     if (auto Work = hc::remote::panel::PeerWork::Of(Request)) {
         Work->deferred_ = Deferred;
         Work->foreground_ = !Deferred && !Background;
-        return submitPeer(std::move(*Work), ShowForeground, std::exchange(Bind, {}));
+        return submitPeer(std::move(*Work), ShowForeground, std::exchange(Bind, {}), Retry);
     }
     auto Label = Request.sources_.empty() ? Request.destination_.root_ : Request.sources_.front().entry_.name_;
     const auto Operation = Request.operation_;
@@ -1412,7 +1457,7 @@ Result<JobHandle> FileJobUi::Submit(FileOperationRequest Request, OperationConte
             : Operation == hc::operations::FileOperation::Rename ? JobKind::Rename : JobKind::MakeDirectory;
         if (Request.presentation_) Prepared.Value().request_.metadata_.kind_ = *Request.presentation_;
     }
-    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground, &Bind);
+    auto Submitted = track(service_->Submit(std::move(Prepared.Value())), Operation, Label, ShowForeground, &Bind, Retry);
     if (Submitted.HasValue()) {
         if (CompanionCount) companionCounts_[Submitted.Value().id_] = CompanionCount;
         if (!CompanionCount && !Request.selection_ && !Request.sources_.empty() && (Operation == hc::operations::FileOperation::Copy || Operation == hc::operations::FileOperation::Move)
@@ -1445,7 +1490,7 @@ Result<JobHandle> FileJobUi::Submit(hc::remote::panel::PeerWork Work, bool ShowF
     return submitPeer(std::move(Work), ShowForeground, {});
 }
 
-Result<JobHandle> FileJobUi::submitPeer(hc::remote::panel::PeerWork Work, bool ShowForeground, MutationSubmitted Bind)
+Result<JobHandle> FileJobUi::submitPeer(hc::remote::panel::PeerWork Work, bool ShowForeground, MutationSubmitted Bind, const std::string& Retry)
 {
     const auto Rollback = qScopeGuard([&] { if (Bind) Bind({}); });
     if (closing_) return Error{ErrorCategory::Cancelled, "window-closing"};
@@ -1494,7 +1539,7 @@ Result<JobHandle> FileJobUi::submitPeer(hc::remote::panel::PeerWork Work, bool S
     Work.metadata_ = {Label, Source.toStdString(), Destination.toStdString(), {}, {}};
     Work.metadata_.kind_ = Kind;
     Work.metadata_.requestedBy_ = ("hc://" + Work.pc_).toStdString();
-    auto Submitted = track(peers_->Submit(std::move(Work)), Operation, Label, ShowForeground, &Bind);
+    auto Submitted = track(peers_->Submit(std::move(Work)), Operation, Label, ShowForeground, &Bind, Retry);
     if (Submitted.HasValue()) {
         const auto Id = Submitted.Value().id_;
         jobs_->setItemText(jobs_->findData(QString::fromStdString(Id)), PeerJobName(Kind, QString::fromStdString(Label)));
@@ -1591,7 +1636,7 @@ Result<JobHandle> FileJobUi::Submit(PreparedJob Job, const QString& Label, Prepa
 }
 
 Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::FileOperation Operation,
-    const std::string& Label, bool ShowForeground, MutationSubmitted* Bind)
+    const std::string& Label, bool ShowForeground, MutationSubmitted* Bind, const std::string& Retry)
 {
     const auto OperationLabel = Operation == hc::operations::FileOperation::Copy ? tr("복사")
         : Operation == hc::operations::FileOperation::Move ? tr("이동") : Operation == hc::operations::FileOperation::Delete ? tr("삭제")
@@ -1599,10 +1644,17 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     if (!Submitted.HasValue()) return Submitted.Failure();
     const auto& Handle = Submitted.Value();
     pending_.emplace(Handle.id_, Handle);
+    QPointer<QWidget> Owner = main_;
+    if (onTracked_) {
+        const auto Snapshot = scheduler_.Snapshot(Handle.id_);
+        const auto* Previous = JobPlace(!Retry.empty() || !Snapshot.HasValue() ? Retry : Snapshot.Value().metadata_.retryOf_);
+        const auto& Place = places_[Handle.id_] = onTracked_(Handle.id_, Previous);
+        Owner = Place.window_;
+    }
     // Register before any UI signal or queue warning can pump job completions.
     if (Bind && *Bind) std::exchange(*Bind, {})(Handle.id_);
     hc::columns::FormatOptions SizeFormat; SizeFormat.size_=hc::columns::SizeFormat::Adaptive; SizeFormat.precision_=1;
-    if (const auto* Set=CPanelSet::Of(main_)) if (auto* Panel=Set->Active())
+    if (const auto* Set=CPanelSet::Of(Owner)) if (auto* Panel=Set->Active())
         if (auto* Grid=qobject_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex())))
             for (const auto& Column:Grid->ColumnProfile().columns_) if (Column.fieldId_=="file.size" && Column.template_.isEmpty()) { SizeFormat=Column.format_; break; }
     sizeFormats_[Handle.id_]=QJsonObject{{"size",int(SizeFormat.size_)},{"precision",SizeFormat.precision_},{"grouping",SizeFormat.grouping_}};
@@ -1628,7 +1680,7 @@ Result<JobHandle> FileJobUi::track(Result<JobHandle> Submitted, hc::operations::
     }
     autoClose_->setChecked(Defaults["jobCloseOnSuccess"].toBool(hc::defaults::DefaultValue("options/jobCloseOnSuccess").toBool()));
     if (detailed_ != Defaults["jobDetailed"].toBool(hc::defaults::DefaultValue("options/jobDetailed").toBool())) dialog_->findChild<QPushButton*>("hc.jobs.toggleDetails")->click();
-    if (Snapshot.HasValue() && Snapshot.Value().deferred_) { filter_->setCurrentIndex(DeferredTab); Show(); }
+    if (Snapshot.HasValue() && Snapshot.Value().deferred_) { filter_->setCurrentIndex(DeferredTab); Show(Owner); }
     else if (ShowForeground && (!Snapshot.HasValue() || Snapshot.Value().foreground_)) showProgress();
     return Handle;
 }
@@ -1801,8 +1853,9 @@ void FileJobUi::ApplyDefaults()
     }
 }
 
-void FileJobUi::Background(bool Quiet)
+void FileJobUi::Background(bool Quiet, QWidget* Window)
 {
+    if (Window && dialog_->parentWidget() != Window) return;
     if (dialog_->isVisible()) backgroundJob(selectedId(), Quiet);
 }
 
@@ -1825,8 +1878,9 @@ bool FileJobUi::backgroundJob(const std::string& Id, bool Quiet)
     if (Id == selectedId()) dialog_->hide();
     return true;
 }
-void FileJobUi::Show()
+void FileJobUi::Show(QWidget* Window)
 {
+    MoveJobDialog(manager_, Window ? Window : main_.data());
     updateManager();
     // 처음 초점이 동시 실행 한도에 가면 휠이나 화살표로 값이 바뀐다. 작업 목록에서 시작한다.
     if (!manager_->isVisible())
@@ -1846,6 +1900,7 @@ void FileJobUi::showProgress(bool Foreground) {
             return;
         }
     }
+    MoveJobDialog(dialog_, ParentFor(selectedId()));
     const bool Opening = !dialog_->isVisible();
     updateSelection(); fitProgressDialog(); dialog_->show(); dialog_->raise(); dialog_->activateWindow(); updateSelection();
     if (Opening) cancel_->setFocus(Qt::OtherFocusReason);
@@ -1961,7 +2016,7 @@ void FileJobUi::retryJob(const std::string& Id)
                     Check->deleteLater();
                     if (!Candidate.HasValue() || !results_.contains(Id)) { Failed(); return; }
                     auto& Job = Candidate.Value();
-                    auto Started = Submit(std::move(Job.request_), Job.context_, false, true, false, false);
+                    auto Started = Submit(std::move(Job.request_), Job.context_, false, true, false, false, Id);
                     if (!Started.HasValue()) { Failed(); return; }
                     results_.at(Id).snapshot_.retriedAs_ = Started.Value().id_;
                     preparingRetry_.clear();
@@ -2289,6 +2344,7 @@ void FileJobUi::updateJobs()
             retryRequests_.erase(Stored->first); retryContexts_.erase(Stored->first);
             preparedRetries_.erase(Stored->first);
         }
+        QPointer<QWidget> Owner = ParentFor(Stored->first);
         if (!closing_ && !reported_.erase(Stored->first) && !HostOf(Stored->first) && !CloseFinishedJob(Stored->second) && (Stored->second.snapshot_.state_ == JobState::Failed
             || Stored->second.snapshot_.failedItems_ || Stored->second.snapshot_.error_ || !Stored->second.cleanupErrors_.empty())) {
             const auto& Snapshot = Stored->second.snapshot_;
@@ -2296,7 +2352,7 @@ void FileJobUi::updateJobs()
             auto* Message = new hc::ui::MessageDialog(QMessageBox::Warning, tr("파일 작업 실패"),
                 tr("파일 작업을 완료하지 못했습니다. 완료 %1 / 건너뜀 %2 / 실패 %3")
                     .arg(Snapshot.completedItems_).arg(Snapshot.skippedItems_).arg(Snapshot.failedItems_),
-                QMessageBox::Ok, dialog_->isVisible() ? dialog_ : main_.data());
+                QMessageBox::Ok, dialog_->isVisible() && dialog_->parentWidget() == Owner ? dialog_ : Owner.data());
             Message->setOption(QMessageBox::Option::DontUseNativeDialog);
             Message->setObjectName("hc.jobs.failure");
             Message->setProperty("hc.jobs.id", QString::fromStdString(Snapshot.id_));
@@ -2368,12 +2424,12 @@ void FileJobUi::updateJobs()
                 std::ranges::any_of(Stored->second.items_, [](const auto& Item) {
                     return Item.status_ == ItemOutcome::Status::Skipped && Item.error_ && Item.item_.starts_with("git://");
                 }))) {
-            auto* Report = new GitCopyReport(main_.data(), Stored->second);
+            auto* Report = new GitCopyReport(Owner.data(), Stored->second);
             Report->show();
         }
         if (onFinished_) onFinished_(Stored->second);
         const auto Notification = notifications_[Stored->first]; notifications_.erase(Stored->first);
-        if (auto* Window = qobject_cast<QMainWindow*>(main_.data()); Window && !dialog_->isVisible() && Notification != "none") {
+        if (auto* Window = qobject_cast<QMainWindow*>(Owner.data()); Window && !dialog_->isVisible() && Notification != "none") {
             if (Notification == "attention" || Notification == "sound") QApplication::alert(Window, 3000);
             if (Notification == "sound") QApplication::beep();
             const auto Message = tr("파일 작업 %1 · 완료 %2 / 실패 %3").arg(StateText(Stored->second.snapshot_.state_)).arg(Stored->second.snapshot_.completedItems_).arg(Stored->second.snapshot_.failedItems_);
@@ -2383,7 +2439,7 @@ void FileJobUi::updateJobs()
         if (Stored->first == selectedId() && autoClose_->isChecked() && CloseFinishedJob(Stored->second)) dialog_->hide();
     }
     const auto Snapshots = scheduler_.Snapshots();
-    if (taskbarProgress_) taskbarProgress_->Update(Snapshots);
+    for (auto& [Window, Ui] : windows_) if (Ui.taskbar_) Ui.taskbar_->Update(Snapshots);
     recordSamples(Snapshots);
     updateManager();
     // Snapshot polling recovers even when a bounded event subscriber drops progress.
@@ -2393,6 +2449,7 @@ void FileJobUi::updateJobs()
     if (closing_ && !blocksClosing() && main_ && !passwordDialogOpen_) {
         timer_->stop();
         const QPointer<FileJobUi> Alive = this;
+        main_->setProperty("hc.jobs.closePending", false);
         const auto Retry = std::exchange(retryClose_, {});
         const bool Closed = Retry ? Retry() : main_->close();
         // 다른 까닭으로 창이 남았으면 새 작업을 다시 받는다. 뷰어를 기다리는 닫기는 아직 이어진다.
@@ -2937,20 +2994,24 @@ void FileJobUi::updateManager()
     for (const auto Control : {JobControl::Pause, JobControl::Resume, JobControl::Cancel})
         manager_->findChild<QAction*>("hc.jobs.all." + QString::number(static_cast<int>(Control)))->setEnabled(Eligible[Control] > 0);
     clearHistory_->setEnabled(!clearingHistory_ && preparingRetry_.empty() && !results_.empty());
-    if (indicator_) {
+    for (auto& [Window, Ui] : windows_) if (auto* indicator_ = Ui.indicator_.data()) {
         indicatorText_ = tr("파일 작업 %1 · 응답 필요 %2").arg(Active).arg(Waiting);
         indicatorShort_ = QStringLiteral("%1 · %2").arg(Active).arg(Waiting);
-        indicator_->setText(indicatorCompact_ ? indicatorShort_ : indicatorText_);
-        indicator_->setToolTip(indicatorCompact_ ? indicatorText_ : QString{});
+        indicator_->setText(Ui.compact_ ? indicatorShort_ : indicatorText_);
+        indicator_->setToolTip(Ui.compact_ ? indicatorText_ : QString{});
         indicator_->setAccessibleName(indicatorText_);
     }
     const auto Current = Snapshots.find(selectedId());
     updateManagerSelection(Current == Snapshots.end() ? nullptr : &Current->second);
 }
 
-void FileJobUi::SetIndicatorCompact(bool On)
+void FileJobUi::SetIndicatorCompact(bool On, QWidget* Window)
 {
-    if (!indicator_ || std::exchange(indicatorCompact_, On) == On) return;
+    const auto It = windows_.find(Window ? Window : main_.data());
+    if (It == windows_.end()) return;
+    auto& Ui = It->second;
+    auto* indicator_ = Ui.indicator_.data();
+    if (!indicator_ || std::exchange(Ui.compact_, On) == On) return;
     static_cast<fm::ui::Button*>(indicator_)->setGlyph(On ? fm::ui::glyph::Clock : fm::ui::glyph::None);
     // 그림 없음으로 바꾸어도 단추는 앞서 그린 그림을 지우지 않는다.
     if (!On) indicator_->setIcon({});
@@ -2958,8 +3019,11 @@ void FileJobUi::SetIndicatorCompact(bool On)
     indicator_->setToolTip(On ? indicatorText_ : QString{});
 }
 
-int FileJobUi::IndicatorWidth(bool Compact) const
+int FileJobUi::IndicatorWidth(bool Compact, QWidget* Window) const
 {
+    const auto It = windows_.find(Window ? Window : main_.data());
+    if (It == windows_.end()) return 0;
+    auto* indicator_ = It->second.indicator_.data();
     if (!indicator_) return 0;
     QStyleOptionButton Option;
     Option.initFrom(indicator_);
@@ -3048,6 +3112,18 @@ void FileJobUi::resumeRemoteJobs(const QString& Key)
     }
 }
 
+const FileJobUi::Place* FileJobUi::JobPlace(const std::string& Id) const
+{
+    const auto It = places_.find(Id);
+    return It == places_.end() ? nullptr : &It->second;
+}
+
+QWidget* FileJobUi::ParentFor(const std::string& Id) const
+{
+    if (notificationWindow_) if (auto* Window = notificationWindow_(Id)) return Window;
+    return main_;
+}
+
 void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
 {
     if (passwordDialogOpen_) return;
@@ -3055,23 +3131,28 @@ void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
         if (!closing_ && std::ranges::any_of(Snapshots, [this](const auto& Snapshot) { return interaction_->Matches(Snapshot); })) return;
         interaction_->Dismiss(); interaction_.clear();
     }
-    if (closing_ || !main_ || !main_->isVisible() || main_->isMinimized()) return;
+    if (closing_) return;
 
     // Conversion has a separate prompt on its dedicated progress page.
     const JobSnapshot* Next = nullptr;
     for (const auto& Snapshot : Snapshots) {
         if (!pending_.contains(Snapshot.id_) || Snapshot.state_ != JobState::WaitingForUser || !Snapshot.interaction_
             || Snapshot.cancelRequested_ || Snapshot.metadata_.kind_ == JobKind::MediaConvert || awaitsLink(Snapshot)) continue;
+        auto* Window = ParentFor(Snapshot.id_);
+        if (!Window || !Window->isVisible() || Window->isMinimized()) continue;
+        if (auto* Active = QApplication::activeWindow(); Active && Active != Window && Active != HostOf(Snapshot.id_)
+            && Active != dialog_ && Active != manager_ && QGuiApplication::applicationState() == Qt::ApplicationActive) continue;
         if (!Next || (Snapshot.foreground_ != Next->foreground_ ? Snapshot.foreground_ : Snapshot.queueOrder_ < Next->queueOrder_))
             Next = &Snapshot;
     }
     if (!Next) { attentionRequest_.clear(); return; }
 
+    auto* Window = ParentFor(Next->id_);
     const auto* Active = QApplication::activeWindow();
     if (QGuiApplication::applicationState() != Qt::ApplicationActive) {
         if (attentionRequest_ != Next->interaction_->id_) {
             attentionRequest_ = Next->interaction_->id_;
-            QApplication::alert(main_, 3000);
+            QApplication::alert(Window, 3000);
         }
         return;
     }
@@ -3081,7 +3162,7 @@ void FileJobUi::updateInteractions(const std::vector<JobSnapshot>& Snapshots)
         if (Active == Host) showInteraction(*Next, Host);
         return;
     }
-    if ((Active == main_.data() || Active == dialog_ || Active == manager_) && !QApplication::activeModalWidget())
+    if ((Active == Window || Active == dialog_ || Active == manager_) && !QApplication::activeModalWidget())
         showInteraction(*Next);
 }
 
@@ -3102,7 +3183,7 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         Context.stopToken_ = passwordScopes_[Id].get_token();
         passwordDialogOpen_ = true;
         QPointer<FileJobUi> Guard(this);
-        auto Answer = hc::passwords::ShowWfxInteraction(*Request.provider_, Context);
+        auto Answer = hc::passwords::ShowWfxInteraction(*Request.provider_, Context, ParentFor(Id));
         if (!Guard) return;
         passwordDialogOpen_ = false;
         const auto Choice = !Answer.HasValue() ? InteractionChoice::Cancel
@@ -3157,7 +3238,7 @@ void FileJobUi::showInteraction(const JobSnapshot& Snapshot, QWidget* Host)
         Shown.interaction_->source_ = hc::passwords::ArchiveLocation(QString::fromStdString(Request.source_)).toStdString();
     interaction_ = new hc::ui::FileJobInteraction(std::move(Shown), Operation,
         [this, Id, Key = Request.id_](InteractionChoice Choice, const QString& Value) { replyInteraction(Id, Key, Choice, Value); },
-        std::move(SavedPasswords), std::move(Details), Host ? Host : main_.data());
+        std::move(SavedPasswords), std::move(Details), Host ? Host : ParentFor(Id));
     interaction_->show(); interaction_->raise(); interaction_->activateWindow();
 }
 
@@ -3182,7 +3263,7 @@ void FileJobUi::replyInteraction(const std::string& Id, const std::string& Reque
             if (interaction_->property("hc.openPending").toBool()) return;
             interaction_->setProperty("hc.openPending", true);
             const auto Profiles = hc::settings::AppSettings().CommittedObject()["connections"].toObject();
-            R::Sessions::Shared().Open(main_, this, hc::settings::Paths().directory_, Profiles, At.Value(),
+            R::Sessions::Shared().Open(ParentFor(Id), this, hc::settings::Paths().directory_, Profiles, At.Value(),
                 [this, Id, Request, Prompt = interaction_](const hc::remote::Frame& Reply) {
                     if (!Prompt || Prompt != interaction_ || !Prompt->IsRequest(Id, Request)) return;
                     Prompt->setProperty("hc.openPending", {});
@@ -3228,7 +3309,7 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
             if (!Owner) return false; const auto Now = Owner->Scheduler().Snapshot(Id);
             return Now.HasValue() && !Now.Value().cancelRequested_ && Now.Value().interaction_ && Now.Value().interaction_->id_ == Key;
         };
-        hc::ui::FileLockDialog Dialog(std::move(Request), main_); Dialog.exec();
+        hc::ui::FileLockDialog Dialog(std::move(Request), ParentFor(Snapshot.id_)); Dialog.exec();
         using Reply = hc::ui::FileLockDialog::Reply;
         if (Dialog.SelectedReply() == Reply::Retry || Dialog.SelectedReply() == Reply::Skip || Dialog.SelectedReply() == Reply::CancelJob)
             replyInteraction(Snapshot.id_, Query.id_, Dialog.SelectedReply() == Reply::Retry ? InteractionChoice::Retry
@@ -3240,7 +3321,7 @@ void FileJobUi::showInteractionDetails(const JobSnapshot& Snapshot)
         Request.reason_ = QString::fromStdString(Query.reason_); Request.jobId_ = QString::fromStdString(Snapshot.id_);
         Request.canSkip_ = Has(InteractionChoice::Skip); Request.canRetry_ = Has(InteractionChoice::Retry); Request.canCopyOnly_ = Has(InteractionChoice::CopyOnly);
         Request.canElevate_ = Has(InteractionChoice::Elevate); Request.canApplyAll_ = Has(InteractionChoice::ElevateAll) || Has(InteractionChoice::SkipAll);
-        hc::ui::PermissionDialog Dialog(Request, main_); Dialog.exec();
+        hc::ui::PermissionDialog Dialog(Request, ParentFor(Snapshot.id_)); Dialog.exec();
         switch (Dialog.ResultDecision()) {
         case hc::ui::PermissionDialog::Elevate: replyInteraction(Snapshot.id_, Query.id_, Dialog.ApplyAll() ? InteractionChoice::ElevateAll : InteractionChoice::Elevate, {}); break;
         case hc::ui::PermissionDialog::Skip: replyInteraction(Snapshot.id_, Query.id_, Dialog.ApplyAll() ? InteractionChoice::SkipAll : InteractionChoice::Skip, {}); break;
@@ -3268,7 +3349,8 @@ void FileJobUi::answerWithSavedPassword(const std::string& Id, const std::string
             Source.request_stop();
     });
     Cancellation.start(50);
-    auto Reply = hc::plugins::PromptArchivePassword(Query.source_, Query.passwordAttempt_, Context);
+    if (Context.Check({"wcx"})) return;
+    auto Reply = hc::passwords::AcquireArchivePassword(Query.source_, Query.passwordAttempt_, Context, ParentFor(Id));
     if (Reply.HasValue()) replyInteraction(Id, Request, InteractionChoice::Confirm, QString::fromStdString(Reply.Value().Value()));
     else replyInteraction(Id, Request, InteractionChoice::Cancel, {});
 }
@@ -3341,6 +3423,7 @@ bool FileJobUi::eventFilter(QObject* Object, QEvent* Event)
     if (Object == main_ && Event->type() == QEvent::Close && !keepOnClose_ && blocksClosing())
     {
         closing_ = true;
+        main_->setProperty("hc.jobs.closePending", true);
         for (const auto& [Id, Handle] : pending_) if (!peers_->Continues(Id)) scheduler_.Cancel(Id);
         static_cast<QCloseEvent*>(Event)->ignore();
         Show();

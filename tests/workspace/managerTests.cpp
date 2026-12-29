@@ -9,7 +9,10 @@
 /// 고유 라이브러리
 #include "UniqueLibs/errorPresentation.hpp"
 #include "UniqueLibs/productTheme.hpp"
+#include "UniqueLibs/qtTranslation.hpp"
+#include "UniqueLibs/workspace/ui/windowClose.hpp"
 #include "UniqueLibs/workspace/ui/workspaceBar.hpp"
+#include "UniqueLibs/workspace/ui/workspaceWidgets.hpp"
 #include "UniqueLibs/workspace/ui/workspaceConfirm.hpp"
 #include "UniqueLibs/workspace/ui/workspaceCreateDialog.hpp"
 #include "UniqueLibs/workspace/ui/workspacePicture.hpp"
@@ -19,10 +22,14 @@
 /// 외부 라이브러리
 #include <fmstyle/ThemeManager.h>
 #include <fmwidgets/InputIndicator.h>
+#include <fmwidgets/Menu.h>
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QCheckBox>
 #include <QComboBox>
+#include <QStyleOptionComboBox>
+#include "UniqueLibs/workspace/ui/workspaceMarks.hpp"
+#include <fmstyle/StylePaint.h>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QInputMethodEvent>
@@ -30,12 +37,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLayout>
 #include <QListView>
 #include <QListWidget>
 #include <QMenu>
 #include <QMimeData>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScopeGuard>
@@ -125,6 +134,53 @@ bool Shoot(const QImage& Picture, const QString& Name, bool Dark, const QString&
     Painter.drawImage(Wanted.width() + 16, 0, Picture);
     Painter.end();
     return Both.save(QDir(Shots()).filePath("cmp-" + Base + ".png"));
+}
+
+// 제품 부품만 같은 배율로 나란히 놓는다. 설명 그림은 시안 쪽에만 둔다.
+QImage Canvas(QSize Size, fm::style::Token Fill = fm::style::Token::Win)
+{
+    const qreal Scale = QGuiApplication::primaryScreen()->devicePixelRatio();
+    QImage Picture((QSizeF(Size) * Scale).toSize(), QImage::Format_ARGB32_Premultiplied);
+    Picture.setDevicePixelRatio(Scale);
+    Picture.fill(fm::style::themeColorsFor(nullptr)[Fill]);
+    return Picture;
+}
+
+void Place(QImage& Picture, QWidget* Widget, QPoint At, QRect Crop = {})
+{
+    if (Crop.isNull()) Crop = Widget->rect();
+    QPainter Painter(&Picture);
+    Painter.drawPixmap(At, Widget->grab(Crop));
+}
+
+bool BoardShot(const QString& Name, bool Dark, const QImage& Picture, const QRect& Region)
+{
+    if (Shots().isEmpty()) return true;
+    const int Scale = qRound(Picture.devicePixelRatio() * 100);
+    const auto Base = Name + (Dark ? "-dark" : "-light");
+    QDir Dir(Shots());
+    if (!Dir.mkpath("compare")) return false;
+    const auto File = Base + (Scale == 100 ? QString() : QStringLiteral("-%1").arg(Scale)) + ".png";
+    if (!Picture.save(Dir.filePath(File))) return false;
+    if (Boards().isEmpty()) return true;
+    QImage Reference(QDir(Boards()).filePath(Base + ".png"));
+    if (Reference.isNull()) Reference.load(QDir(Boards()).filePath(Name + "-light.png"));
+    if (Reference.isNull()) return false;
+    auto Pair = Canvas({Region.width() + 16 + qRound(Picture.deviceIndependentSize().width()),
+        qMax(Region.height(), qRound(Picture.deviceIndependentSize().height()))});
+    QPainter Painter(&Pair);
+    Painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    Painter.drawImage(QPoint(0, 0), Reference.copy(Region));
+    Painter.drawImage(QPoint(Region.width() + 16, 0), Picture);
+    Painter.end();
+    return Pair.save(Dir.filePath("compare/" + File));
+}
+
+void DragTo(QWidget* Source, const QPoint& Global, bool Drop = false)
+{
+    QMouseEvent Event(Drop ? QEvent::MouseButtonRelease : QEvent::MouseMove, Source->mapFromGlobal(Global), Global,
+        Drop ? Qt::LeftButton : Qt::NoButton, Drop ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(Source, &Event);
 }
 
 QImage Panel(CWorkspaceSwitcher& Switcher)
@@ -244,6 +300,609 @@ private slots:
         Theme.setUiFontPx(15);
     }
     void cleanup() { UseTheme(false); }
+
+    void windowSwitch()
+    {
+        auto Entries = WindowEntries();
+        for (bool Pictures : {true, false}) {
+            for (bool Ctrl : {false, true}) {
+                Opened Now(Entries, {1200, 900}, "ws3", Pictures);
+                QCOMPARE(Now.board_->Selected(), "ws3");
+                QSignalSpy Go(Now.board_, &CWorkspaceSwitcher::switchRequested);
+                QSignalSpy Take(Now.board_, &CWorkspaceSwitcher::alternateRequested);
+                Now.Key(Qt::Key_Return, Ctrl ? Qt::ControlModifier : Qt::NoModifier);
+                QCOMPARE(Go.size(), Ctrl ? 0 : 1);
+                QCOMPARE(Take.size(), Ctrl ? 1 : 0);
+                QCOMPARE((Ctrl ? Take : Go).first().first().toString(), "ws3");
+            }
+        }
+        for (const auto& Id : {"ws3", "ws5"}) {
+            for (bool Flip : {false, true}) {
+                Opened Now(Entries, {1200, 900}, Id);
+                Now.board_->SetWindowOptions({Flip, Flip});
+                const auto Hints = Now.board_->findChild<QWidget*>("hc.workspace.switcher.hints")->accessibleName();
+                QVERIFY(Hints.startsWith(QString(Id) == "ws3" ? (Flip ? "Enter 이 창으로 가져오기" : "Enter 그 창으로 가기")
+                    : (Flip ? "Enter 새 창으로 열기" : "Enter 이 창에서 바꾸기")));
+                Now.Key(Qt::Key_F10, Qt::ShiftModifier);
+                auto* Menu = Now.board_->findChild<QMenu*>("hc.workspace.card.menu");
+                QVERIFY(Menu);
+                const auto First = Menu->actions().at(0)->text(), Second = Menu->actions().at(1)->text();
+                QVERIFY(First.endsWith("\tEnter") && Second.endsWith("\tCtrl+Enter"));
+                QVERIFY((Flip ? Second : First).startsWith(QString(Id) == "ws3" ? "그 창으로 가기" : "이 창에서 열기"));
+                QVERIFY((Flip ? First : Second).startsWith(QString(Id) == "ws3" ? "이 창으로 가져오기" : "새 창으로 열기"));
+                Menu->close();
+            }
+        }
+        Entries[4].canDetach_ = false;
+        {
+            Opened Locked(Entries, {1200, 900}, "ws5");
+            Locked.Key(Qt::Key_Return, Qt::ControlModifier);
+            QVERIFY(Locked.Is());
+        }
+        Entries[2].canBring_ = false;
+        Opened Now(Entries, {1200, 900}, "ws3");
+        Now.Key(Qt::Key_Return, Qt::ControlModifier);
+        QVERIFY(Now.Is());
+        auto* Merge = Now.board_->findChild<QPushButton*>("hc.workspace.switcher.mergeAll");
+        QVERIFY(Merge && Merge->isVisible());
+        QCOMPARE(Now.board_->focusWidget(), Now.edit_);
+        Now.Key(Qt::Key_Tab);
+        QCOMPARE(Now.board_->focusWidget(), Merge);
+        QTest::keyClick(Merge, Qt::Key_Tab);
+        QCOMPARE(Now.board_->focusWidget()->objectName(), "hc.workspace.switcher.manage");
+        Now.board_->SetEntries(FiveEntries());
+        QVERIFY(!Merge->isVisible());
+        Now.board_->SetEntries(Entries);
+        QSignalSpy Gather(Now.board_, &CWorkspaceSwitcher::mergeAllRequested);
+        Now.Key(Qt::Key_M, Qt::AltModifier);
+        QTRY_COMPARE_WITH_TIMEOUT(Gather.size(), 1, 700);
+    }
+
+    void windowMenu()
+    {
+        for (int Mode : {0, 1, 2}) {
+            Window Host;
+            CWorkspaceButton Button("test/tab", &Host);
+            Button.SetEntries(Mode == 0 ? FiveEntries() : WindowEntries(Mode == 2));
+            if (Mode) Button.SetClosed(ClosedEntries());
+            Button.OpenMenu();
+            auto* Menu = Button.findChild<QMenu*>("hc.workspace.menu");
+            QVERIFY(Menu);
+            QSet<QString> Keys;
+            for (auto* Item : Menu->actions()) {
+                const auto Key = QKeySequence::mnemonic(Item->text()).toString();
+                if (Key.isEmpty()) continue;
+                QVERIFY2(!Keys.contains(Key), qPrintable(Key));
+                Keys.insert(Key);
+            }
+            QCOMPARE(Keys.size(), 8);
+            const auto Actions = Menu->actions();
+            QVERIFY(Actions[6]->text().startsWith(Mode == 2 ? "다시 합치기" : "새 창으로 분리"));
+            for (int Index : {6, 7, 8}) QCOMPARE(Actions[Index]->isEnabled(), Mode != 0);
+            QSignalSpy Toggle(&Button, &CWorkspaceButton::detachRequested);
+            QSignalSpy Merge(&Button, &CWorkspaceButton::mergeAllRequested);
+            if (Mode) {
+                Actions[6]->trigger();
+                Actions[7]->trigger();
+                QCOMPARE(Toggle.size(), 1);
+                QCOMPARE(Merge.size(), 1);
+            }
+            auto* Recent = Actions[8]->menu();
+            QVERIFY(Recent);
+            if (Mode) {
+                QSignalSpy Open(&Button, &CWorkspaceButton::reopenRequested);
+                QSignalSpy Clear(&Button, &CWorkspaceButton::clearClosedRequested);
+                Recent->actions()[1]->trigger();
+                Recent->actions().last()->trigger();
+                QCOMPARE(Open.size(), 1);
+                QCOMPARE(Open.first()[0].toString(), "summer");
+                QCOMPARE(Clear.size(), 1);
+            }
+            Menu->close();
+        }
+    }
+
+    void closeWindow()
+    {
+        const auto Server = WindowEntries(true)[2];
+        QCOMPARE(CloseWindowTip(Server.name_), "닫기 — ‘서버’ 워크스페이스도 닫습니다");
+        const RunningItem Doc{RunningItem::Kind::Document, "ws3", "document", "nginx.conf", "저장하지 않은 변경이 있습니다", false, true};
+        CWindowCloseDialog Dialog(Server, {Doc, Doc});
+        Dialog.show();
+        QCOMPARE(Dialog.windowTitle(), "‘서버’ 창을 닫을까요?");
+        auto* First = Dialog.findChild<QPushButton*>("hc.workspace.save.0");
+        auto* Second = Dialog.findChild<QPushButton*>("hc.workspace.save.1");
+        auto* Close = Dialog.findChild<QPushButton*>("hc.workspace.close.accept");
+        auto* Cancel = qobject_cast<QPushButton*>(Dialog.focusWidget());
+        QVERIFY(First && Second && Close && Cancel);
+        QCOMPARE(Cancel->text(), "취소(&C)");
+        QCOMPARE(First->text(), "저장(&S)");
+        QCOMPARE(Second->text(), "저장");
+        QCOMPARE(Close->text(), "버리고 닫기(&D)");
+        QSignalSpy Save(&Dialog, &CWindowCloseDialog::saveRequested);
+        First->click();
+        QVERIFY(!Close->isEnabled() && !First->isEnabled());
+        QCOMPARE(Second->text(), "저장(&S)");
+        Second->click();
+        QCOMPARE(Save.size(), 2);
+        QCOMPARE(Save.last()[0].toInt(), 1);
+        Dialog.SaveFinished(1, true);
+        QVERIFY(!Second->isVisible() && First->isVisible() && !Close->isEnabled());
+        Dialog.SaveFinished(0, false, "저장 실패");
+        QVERIFY(First->isEnabled() && Close->isEnabled());
+        First->click();
+        Dialog.SaveFinished(0, true);
+        QCOMPARE(Close->text(), "닫기(&D)");
+        QVERIFY(!First->isVisible());
+        Close->click();
+        QCOMPARE(Dialog.result(), int(QDialog::Accepted));
+        CWindowCloseDialog Safe(Server, {Doc});
+        Safe.show();
+        QTest::keyClick(&Safe, Qt::Key_Return);
+        QVERIFY(!Safe.isVisible());
+        QCOMPARE(Safe.result(), int(QDialog::Rejected));
+        CWindowCloseDialog Merge(Server, {Doc});
+        Merge.show();
+        for (auto* Button : Merge.findChildren<QPushButton*>())
+            if (Button->text() == "다시 합치기(&M)") Button->click();
+        QCOMPARE(Merge.result(), CWindowCloseDialog::Merge);
+
+        Window Host;
+        QLineEdit Editor(&Host);
+        Editor.show();
+        Editor.setFocus();
+        CUndoLine Undo(&Host);
+        Undo.move(200, 200);
+        QTimer Deadline;
+        Deadline.setSingleShot(true);
+        Deadline.setTimerType(Qt::PreciseTimer);
+        Deadline.start(2000);
+        Undo.Present("ws3", "서버", true, &Deadline);
+        auto* Seconds = Undo.findChild<QLabel*>("hc.workspace.undo.seconds");
+        QVERIFY(Seconds && Seconds->isVisible());
+        QCOMPARE(Seconds->text(), "2초");
+        QTRY_COMPARE_WITH_TIMEOUT(Seconds->text(), "1초", 1700);
+        Undo.Present("w1", "삭제", false, &Deadline);
+        QVERIFY(Seconds->isHidden());
+    }
+
+    void badgeClick()
+    {
+        auto Entries = WindowEntries();
+        auto& Other = Entries[2];
+        Other.badge_ = Badge::Unsaved;
+        Other.badgeText_ = "저장 안 함 1";
+        for (bool Pictures : {true, false}) for (bool BadgeHit : {false, true}) {
+            Opened Now(Entries, {1200, 900}, Other.id_, Pictures);
+            QSignalSpy Go(Now.board_, &CWorkspaceSwitcher::switchRequested);
+            QSignalSpy Focus(Now.board_, &CWorkspaceSwitcher::badgeRequested);
+            QTest::qWait(70);
+            if (Pictures) {
+                auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card." + Other.id_);
+                QVERIFY(Card && Card->isVisible());
+                QTest::mouseClick(Card, Qt::LeftButton, Qt::NoModifier,
+                                  BadgeHit ? Card->rect().bottomRight() - QPoint(24, 16) : Card->rect().center());
+            } else {
+                auto* List = Now.board_->findChild<QListView*>("hc.workspace.switcher.list");
+                QVERIFY(List && List->isVisible());
+                const auto Area = List->visualRect(List->currentIndex());
+                QTest::mouseClick(List->viewport(), Qt::LeftButton, Qt::NoModifier,
+                                  QPoint(BadgeHit ? Area.right() - 70 : Area.left() + 48, Area.center().y()));
+            }
+            QCOMPARE(Go.size(), BadgeHit ? 0 : 1);
+            QCOMPARE(Focus.size(), BadgeHit ? 1 : 0);
+            QCOMPARE((BadgeHit ? Focus : Go).first().first().toString(), Other.id_);
+        }
+    }
+
+    void windowText()
+    {
+        std::unique_ptr<QTranslator> Language(hc::ui::InstallTagTranslation(*qApp, QLocale(QLocale::English)));
+        if (!Language) QSKIP("English translation unavailable");
+        CWorkspaceSettingsPage Page;
+        Page.SetWorkspaces(Setups());
+        Page.Load({});
+        Page.resize(741, 1100);
+        Page.show();
+        int Missing = 0;
+        for (int Px : {14, 20}) {
+            auto Font = Page.font();
+            Font.setPixelSize(Px);
+            Page.setFont(Font);
+            QApplication::processEvents();
+            for (const auto Name : {"newWindow", "bringHere", "restoreWindows", "closedLimit"}) {
+                auto* Combo = Page.findChild<QComboBox*>(QString("hc.settings.workspace.") + Name);
+                QVERIFY(Combo);
+                QStyleOptionComboBox Option;
+                Option.initFrom(Combo);
+                const auto Area = Combo->style()->subControlRect(QStyle::CC_ComboBox, &Option, QStyle::SC_ComboBoxEditField, Combo);
+                int Need = 0;
+                for (int I = 0; I < Combo->count(); ++I) Need = qMax(Need, Combo->fontMetrics().horizontalAdvance(Combo->itemText(I)));
+                qInfo() << "choice width" << Name << QFontInfo(Combo->font()).pixelSize() << Need << Area.width() << Combo->sizeHint() << Combo->width();
+                Missing = qMax(Missing, Need - Area.width());
+            }
+        }
+        for (int Width : {850, 640, 480, 440, 380}) {
+            Opened Now(WindowEntries(), {Width, 580}, "ws3");
+            auto* Line = Now.board_->findChild<QWidget*>("hc.workspace.switcher.hints");
+            QVERIFY(Line && Line->isVisible());
+            QFont Large = Line->font();
+            Large.setPixelSize(20);
+            Line->setFont(Large);
+            const QFontMetricsF Metrics(fm::style::pixelFont(Line->font(), 12));
+            qreal Needed = 32;
+            for (const auto& Item : Line->accessibleName().split(", ")) {
+                const auto Key = Item.section(' ', 0, 0);
+                Needed += KeySize(Key, Line->font()).width() + 4 + Metrics.horizontalAdvance(Item.section(' ', 1));
+                if (Key == "Esc") break;
+                Needed += 16;
+            }
+            qInfo() << "hint width" << Line->accessibleName() << Needed << Line->width();
+            if (Needed > Line->width()) {
+                // 폭이 모자란 경우 오른쪽에 남긴 Esc 안내가 온전히 그려졌는지 같은 키를 단독으로 그려 비교한다.
+                HintLine Reference;
+                Reference.setFont(Line->font());
+                Reference.resize(Line->size());
+                Reference.SetHints({}, {"Esc", "Close"});
+                const auto End = [&](QWidget* Widget) {
+                    QImage Image(Widget->size(), QImage::Format_ARGB32_Premultiplied);
+                    Image.fill(Qt::transparent);
+                    Widget->render(&Image, {}, {}, QWidget::DrawChildren);
+                    const int Width = qFloor(KeySize("Esc", Line->font()).width() + 4 + Metrics.horizontalAdvance("Close"));
+                    return Image.copy(Image.width() - Width - 16, 0, Width, Image.height());
+                };
+                QCOMPARE(End(Line), End(&Reference));
+            }
+        }
+        QCOMPARE(Missing, 0);
+    }
+
+    void compactWorkspaceSettings_data()
+    {
+        QTest::addColumn<bool>("English");
+        QTest::newRow("ko") << false;
+        QTest::newRow("en") << true;
+    }
+
+    void compactWorkspaceSettings()
+    {
+        QFETCH(bool, English);
+        std::unique_ptr<QTranslator> Language;
+        if (English) {
+            Language.reset(hc::ui::InstallTagTranslation(*qApp, QLocale(QLocale::English)));
+            if (!Language) QSKIP("English translation unavailable");
+        }
+        QScrollArea Scroll;
+        Scroll.setFrameShape(QFrame::NoFrame);
+        Scroll.setWidgetResizable(true);
+        auto* Page = new CWorkspaceSettingsPage(&Scroll);
+        Scroll.setWidget(Page);
+        Page->SetWorkspaces(Setups(), "ws5");
+        Page->Load({});
+        Scroll.resize(1210, 520);
+        Scroll.show();
+        int Overflow = 0;
+        for (int Width : {1190, 971, 924, 741, 1190}) {
+            QTest::qWait(80);
+            Scroll.resize(Width + Scroll.width() - Scroll.viewport()->width(), 520);
+            QTest::qWait(90);
+            auto* List = Page->findChild<QWidget*>("hc.settings.workspace.list");
+            auto* Picture = Page->findChild<QWidget*>("hc.settings.workspace.picture");
+            auto* Split = Page->findChild<QPushButton*>("hc.settings.workspace.splitRight");
+            QVERIFY(List && Picture && Split);
+            qInfo() << "viewport, page, list, picture, split, overflow" << Scroll.viewport()->width() << Page->minimumSizeHint().width()
+                    << List->width() << Picture->width() << Split->width() << Scroll.horizontalScrollBar()->maximum();
+            if (Scroll.horizontalScrollBar()->maximum() > 0) {
+                auto* Upper = Page->layout()->itemAt(0)->layout();
+                for (auto* Card : {Upper->itemAt(0)->widget(), Upper->itemAt(1)->widget()}) {
+                    auto* Rows = Card->layout();
+                    for (int I = 0; I < Rows->count(); ++I) qInfo() << I << Rows->itemAt(I)->minimumSize();
+                }
+            }
+            Overflow = qMax(Overflow, Scroll.horizontalScrollBar()->maximum());
+            if (Width == 1190) {
+                QCOMPARE(Picture->width(), 260);
+                QVERIFY(!Split->text().isEmpty());
+            }
+        }
+        QCOMPARE(Overflow, 0);
+    }
+
+    void windowSettings()
+    {
+        CWorkspaceSettingsPage Page;
+        Page.SetWorkspaces(Setups());
+        QSignalSpy Edited(&Page, &CWorkspaceSettingsPage::edited);
+        Page.Load({});
+        QCOMPARE(Edited.size(), 0);
+        Page.resize(Page.minimumSizeHint().width(), 1100);
+        Page.show();
+        QApplication::processEvents();
+        auto* Card = Page.findChild<QWidget*>("hc.settings.workspace.windows");
+        QVERIFY(Card);
+        QSet<QString> Keys;
+        for (auto* Label : Card->findChildren<QLabel*>()) {
+            const auto Key = QKeySequence::mnemonic(Label->text()).toString();
+            if (!Key.isEmpty()) Keys.insert(Key);
+            QVERIFY2(Label->heightForWidth(Label->width()) <= Label->height(), qPrintable(Label->text()));
+        }
+        QCOMPARE(Keys.size(), 5);
+        const auto Field = [&](const QString& Name) { return Card->findChild<QComboBox*>("hc.settings.workspace." + Name); };
+        auto* Remember = Card->findChild<QCheckBox*>("hc.settings.workspace.rememberPosition");
+        QVERIFY(Remember && Remember->isChecked());
+        QCOMPARE(Field("closedLimit")->currentData().toInt(), 10);
+        const auto* Common = Page.findChild<QComboBox*>("hc.settings.workspace.menu");
+        QCOMPARE(Field("newWindow")->mapTo(&Page, QPoint()).x(), Common->mapTo(&Page, QPoint()).x());
+        for (auto* Combo : Card->findChildren<QComboBox*>()) Combo->setCurrentIndex(Combo->count() - 1);
+        Remember->setChecked(false);
+        QCOMPARE(Edited.size(), 5);
+        QJsonObject Saved;
+        Page.Store(Saved);
+        const auto Values = hc::workspace::ReadSettings(Saved);
+        QVERIFY(Values.newWindow_ && Values.bringHere_ && !Values.restoreWindows_ && !Values.rememberPosition_);
+        QCOMPARE(Values.closedLimit_, 20);
+        Page.Load({});
+        Page.Load(Saved);
+        QCOMPARE(Field("closedLimit")->currentData().toInt(), 20);
+        QCOMPARE(Edited.size(), 5);
+    }
+
+    void windowLooks_data() { switcherLooks_data(); }
+    void windowLooks()
+    {
+        QFETCH(bool, dark);
+        UseTheme(dark);
+        auto Values = WindowEntries();
+        {
+            Opened Now(Values, {1152, 698}, "ws3");
+            auto Image = Canvas({1152, 698}, fm::style::Token::Alt);
+            Place(Image, Now.board_, {8, 16});
+            QVERIFY(BoardShot("Switch", dark, Image, {0, 0, 1152, 698}));
+        }
+        {
+            auto Image = Canvas({1384, 560});
+            for (bool Detached : {false, true}) {
+                Window Host;
+                CWorkspaceButton Button("test/tab", &Host);
+                Button.SetEntries(WindowEntries(Detached));
+                Button.SetPrevious("ws2");
+                Button.SetClosed(ClosedEntries());
+                Button.adjustSize();
+                Button.OpenMenu();
+                auto* Menu = Host.findChild<fm::ui::Menu*>("hc.workspace.menu");
+                QVERIFY(Menu);
+                Menu->setActiveAction(Menu->actions()[6]);
+                QTest::qWait(150);
+                const int X = Detached ? 462 : 0;
+                Place(Image, &Button, {X + 34, 9});
+                Place(Image, Menu, QPoint(X + 41, 45) - Menu->panelRect().topLeft());
+                Menu->close();
+            }
+            for (bool Other : {false, true}) {
+                Opened Now(Values, {818, 800}, Other ? "ws3" : "ws5");
+                Now.Key(Qt::Key_F10, Qt::ShiftModifier);
+                auto* Menu = Now.board_->findChild<fm::ui::Menu*>("hc.workspace.card.menu");
+                QVERIFY(Menu);
+                Menu->setActiveAction(Menu->actions()[Other ? 0 : 1]);
+                QTest::qWait(150);
+                const int Y = Other ? 272 : 0;
+                auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card." + Now.board_->Selected());
+                QVERIFY(Card);
+                Place(Image, Card, {939, Y + 16});
+                Place(Image, Menu, QPoint(1044, Y + 81) - Menu->panelRect().topLeft());
+                Menu->close();
+            }
+            QVERIFY(BoardShot("BarMenu", dark, Image, {40, 166, 1360, 560}));
+        }
+        using Kind = RunningItem::Kind;
+        {
+            auto Server = Values[2];
+            Server.panels_[0].tabs_.append(TabEntry{});
+            CWindowCloseDialog Dialog(Server, {{Kind::Shell, "ws3", "terminal", "web01, web02, db01", "셸 3개가 실행 중이며 닫으면 끝납니다"},
+                {Kind::Document, "ws3", "document", "nginx.conf", "저장하지 않은 변경이 있습니다", false, true}});
+            Dialog.show();
+            auto Image = Canvas({1360, 456});
+            Place(Image, &Dialog, {700, 0});
+            Window Host;
+            CUndoLine Undo(&Host);
+            Undo.setGeometry(0, 0, 660, 34);
+            QTimer Deadline;
+            Deadline.setSingleShot(true);
+            Deadline.start(8000);
+            Undo.Present("test", "서버", true, &Deadline);
+            auto* Seconds = Undo.findChild<QLabel*>("hc.workspace.undo.seconds");
+            QVERIFY(Seconds);
+            QCOMPARE(Undo.width() - Seconds->geometry().right() - 1, 17);
+            QCOMPARE(Undo.sizeHint().height(), 34);
+            Place(Image, &Undo, {0, 174});
+            CWorkspaceButton Button("test/tab", &Host);
+            Button.SetEntries(Values);
+            Button.SetClosed(ClosedEntries());
+            Button.OpenClosedMenu();
+            auto* Recent = Button.findChild<fm::ui::Menu*>("hc.workspace.recent");
+            QVERIFY(Recent);
+            Recent->setActiveAction(Recent->actions().first());
+            QTest::qWait(150);
+            Place(Image, Recent, QPoint(0, 300) - Recent->panelRect().topLeft());
+            Recent->close();
+            QVERIFY(BoardShot("CloseX", dark, Image, {40, 166, 1360, 456}));
+        }
+        {
+            CQuitDialog Quit({{Kind::Copy, "ws1", "folder", "파일 관리", "문서 백업으로 복사 중 · 64%"},
+                {Kind::Shell, "ws3", "terminal", "서버", "셸 3개 실행 중", true}}, nullptr, 2);
+            Quit.show();
+            QVERIFY(BoardShot("CloseRules", dark, Quit.grab().toImage(), {40, 421, 660, 344}));
+        }
+        {
+            CWorkspaceSettingsPage Page;
+            Page.SetWorkspaces(Setups(), "ws5");
+            Page.SetDraftCount(1);
+            Page.resize(995, 1100);
+            Page.show();
+            QApplication::processEvents();
+            auto* Card = Page.findChild<QWidget*>("hc.settings.workspace.windows");
+            QVERIFY(Card);
+            QVERIFY(BoardShot("Settings", dark, Page.grab(QRect(0, Card->y(), 995, 490)).toImage(), {288, 250, 995, 490}));
+        }
+    }
+
+    void lostDropTarget()
+    {
+        Window Host({540, 400}), Other({440, 400});
+        Host.move(30, 40);
+        Other.move(640, 40);
+        CWorkspaceButton From("test/tab", &Other);
+        From.SetEntries(WindowEntries());
+        From.adjustSize();
+        From.move(10, 50);
+        auto* Single = From.findChild<QPushButton*>("hc.workspace.button.single");
+        QSignalSpy Merge(&From, &CWorkspaceButton::mergeAtRequested);
+        QSignalSpy Detach(&From, &CWorkspaceButton::detachAtRequested);
+        for (bool Cover : {false, true}) {
+            auto* To = new CWorkspaceButton("test/tab", &Host);
+            To->SetEntries(WindowEntries(true));
+            To->adjustSize();
+            To->move(60, 50);
+            QApplication::processEvents();
+            const auto At = To->mapToGlobal(To->rect().center());
+            QTest::mousePress(Single, Qt::LeftButton);
+            DragTo(Single, At);
+            QVERIFY(Host.findChild<QWidget*>("hc.workspace.dropOutline"));
+            QWidget Front;
+            if (Cover) {
+                Front.setAttribute(Qt::WA_ShowWithoutActivating);
+                Front.setGeometry(QRect(At - QPoint(60, 60), QSize(120, 120)));
+                Front.show();
+                Front.raise();
+            } else delete To;
+            DragTo(Single, At, true);
+            QCOMPARE(Detach.size(), 0);
+            QCOMPARE(Merge.size(), 0);
+        }
+    }
+
+    void cardTip()
+    {
+        auto Entries = FiveEntries();
+        Entries.last().name_ = "A name that will fit some cards";
+        Opened Now(Entries);
+        auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card.ws5");
+        QVERIFY(Card);
+        Card->resize(120, Card->height());
+        QCOMPARE(Card->toolTip(), Entries.last().name_);
+        Card->resize(620, Card->height());
+        QVERIFY(Card->toolTip().isEmpty());
+        Entries.last().name_ = QString(150, 'W');
+        Now.board_->SetEntries(Entries);
+        QCOMPARE(Card->toolTip(), Entries.last().name_);
+        Entries.removeLast();
+        Now.board_->SetEntries(Entries);
+        QCOMPARE(Card->objectName(), "hc.workspace.card.new");
+        QVERIFY(Card->toolTip().isEmpty());
+    }
+
+    void windowDrag_data() { switcherLooks_data(); }
+    void windowDrag()
+    {
+        QFETCH(bool, dark);
+        UseTheme(dark);
+        {
+            auto Values = FiveEntries();
+            Values[0].current_ = false;
+            Values[3].current_ = true;
+            Values[2].canDetach_ = true;
+            Opened Now({Values[3], Values[4], Values[2]}, {892, 358}, "ws4");
+            auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card.ws3");
+            auto* Next = Now.board_->findChild<QWidget*>("hc.workspace.card.ws5");
+            QVERIFY(Card && Next);
+            QSignalSpy Detach(Now.board_, &CWorkspaceSwitcher::detachAtRequested);
+            QSignalSpy Order(Now.board_, &CWorkspaceSwitcher::reorderRequested);
+            const QPoint Outside(1168, 456);
+            QTest::mousePress(Card, Qt::LeftButton);
+            DragTo(Card, Outside);
+            auto* Ghost = Card->findChild<QWidget*>("hc.workspace.dragPicture");
+            QVERIFY(Ghost && Ghost->isVisible() && Ghost->isWindow());
+            QVERIFY(Ghost->windowFlags().testFlag(Qt::WindowDoesNotAcceptFocus));
+            auto* Current = Now.board_->findChild<QPushButton*>("hc.workspace.switcher.manage");
+            auto* Doc = Now.board_->findChild<QAbstractButton*>("hc.workspace.card.ws4");
+            QVERIFY(Doc->accessibleName().contains("지금"));
+            QVERIFY(!Doc->isChecked() && !Current->isVisible());
+            const auto Frame = Now.board_->PanelRect();
+            const int Left = Doc->mapTo(Now.board_, QPoint()).x() - Frame.x();
+            const int Right = Frame.right() - Card->mapTo(Now.board_, Card->rect().topRight()).x();
+            QCOMPARE(Left, Right);
+            auto Image = Canvas({1360, 440});
+            Place(Image, Now.board_, {0, 0}, Now.board_->PanelRect());
+            Place(Image, Ghost, {919, 159});
+            QVERIFY(BoardShot("DragOut", dark, Image, {57, 129, 1360, 440}));
+            Now.Key(Qt::Key_Escape);
+            DragTo(Card, Outside, true);
+            QVERIFY(Now.Is() && !Card->graphicsEffect());
+            QVERIFY(Current->isVisible() && Doc->isChecked());
+            QCOMPARE(Detach.size(), 0);
+            QTest::mousePress(Card, Qt::LeftButton);
+            const auto To = Next->mapToGlobal(Next->rect().center());
+            DragTo(Card, To);
+            DragTo(Card, To, true);
+            QCOMPARE(Order.size(), 1);
+            QCOMPARE(Order.first()[1].toInt(), 1);
+            QTest::mousePress(Card, Qt::LeftButton);
+            DragTo(Card, Outside);
+            DragTo(Card, Outside, true);
+            QCOMPARE(Detach.size(), 1);
+            QCOMPARE(Detach.first()[1].toPoint(), Outside);
+        }
+        {
+            Opened Narrow(WindowEntries().mid(1, 3), {840, 358}, "ws4");
+            auto* First = Narrow.board_->findChild<QAbstractButton*>("hc.workspace.card.ws2");
+            auto* Last = Narrow.board_->findChild<QAbstractButton*>("hc.workspace.card.ws4");
+            auto* Merge = Narrow.board_->findChild<QPushButton*>("hc.workspace.switcher.mergeAll");
+            QVERIFY(Merge->isVisible());
+            const auto Before = Narrow.edit_->geometry();
+            QTest::mousePress(Last, Qt::LeftButton);
+            DragTo(Last, QPoint(1100, 280));
+            const auto Frame = Narrow.board_->PanelRect();
+            QCOMPARE(Frame.width(), 808);
+            QCOMPARE(First->mapTo(Narrow.board_, QPoint()).x() - Frame.x(),
+                Frame.right() - Last->mapTo(Narrow.board_, Last->rect().topRight()).x());
+            QCOMPARE(Narrow.edit_->geometry(), Before);
+            QVERIFY(!Merge->isVisible());
+            Narrow.Key(Qt::Key_Escape);
+            DragTo(Last, QPoint(1100, 280), true);
+            QVERIFY(Merge->isVisible());
+        }
+        {
+            Window Host({912, 640}), Other({664, 400});
+            Host.move(32, 32);
+            Other.move(744, 368);
+            CWorkspaceButton From("test/tab", &Other), To("test/tab", &Host);
+            From.SetEntries(WindowEntries(true));
+            To.SetEntries(WindowEntries());
+            From.adjustSize();
+            To.adjustSize();
+            To.move(744, 37);
+            QApplication::processEvents();
+            auto* Single = From.findChild<QPushButton*>("hc.workspace.button.single");
+            QSignalSpy Merge(&From, &CWorkspaceButton::mergeAtRequested);
+            QTest::mousePress(Single, Qt::LeftButton);
+            const auto At = To.mapToGlobal(To.rect().center());
+            DragTo(Single, At);
+            auto* Ghost = Single->findChild<QWidget*>("hc.workspace.dragPicture");
+            auto* Ring = Host.findChild<QWidget*>("hc.workspace.dropOutline");
+            QVERIFY(Ring && Ghost);
+            auto Image = Canvas({680, 420});
+            Place(Image, &Host, {0, 0}, QRect(696, 16, 216, 225));
+            Place(Image, Ghost, {64, 32});
+            Place(Image, &From, {512, 357});
+            QVERIFY(BoardShot("DragIn", dark, Image, {728, 48, 680, 420}));
+            DragTo(Single, At, true);
+            QCOMPARE(Merge.size(), 1);
+            QCOMPARE(Merge.first()[0].toString(), "ws3");
+            QCOMPARE(Merge.first()[1].value<CWorkspaceButton*>(), &To);
+            QVERIFY(!From.findChild<QMenu*>("hc.workspace.menu"));
+            QVERIFY(!Host.findChild<QWidget*>("hc.workspace.dropOutline"));
+        }
+    }
 
     void switcherLooks_data()
     {
@@ -471,7 +1130,7 @@ private slots:
         QAction* Last = nullptr;
         for (auto* Item : Menu->actions()) if (!Item->isSeparator()) { Names.append(Item->text().section('\t', 0, 0)); Last = Item; }
         qInfo() << "카드 메뉴" << Names;
-        QCOMPARE(Names.size(), 4);
+        QCOMPARE(Names.size(), 5);
         Last->trigger();
         QCoreApplication::processEvents();
         QCOMPARE(Delete.size(), 1);
@@ -679,6 +1338,11 @@ private slots:
         // 넓을 때만 펼친다.
         Button.SetExpanded(true);
         QVERIFY(Button.IsExpanded());
+        Button.SetEntries(WindowEntries());
+        auto* Remote = Button.findChild<QWidget*>("hc.workspace.segment.ws3");
+        QVERIFY(Remote && Remote->accessibleName().contains("다른 창"));
+        Button.SetEntries(FiveEntries());
+        QVERIFY(!Button.findChild<QWidget*>("hc.workspace.segment.ws3")->accessibleName().contains("다른 창"));
         Host.resize(1599, 60);
         QVERIFY(!Button.IsExpanded());
         Host.resize(1600, 60);
@@ -723,7 +1387,7 @@ private slots:
         QVERIFY(Single->accessibleName().contains("파일 관리") && Single->accessibleName().contains("서버에서 응답 필요"));
         QSignalSpy Switch(&Button, &CWorkspaceButton::switchRequested), Overview(&Button, &CWorkspaceButton::overviewRequested), Rename(&Button, &CWorkspaceButton::renameRequested);
         const auto Pick = [&](const QString& Text) {
-            QTest::mousePress(Single, Qt::LeftButton);
+            QTest::mouseClick(Single, Qt::LeftButton);
             auto* Menu = Button.findChild<QMenu*>("hc.workspace.menu");
             bool Found = false;
             for (auto* Item : Menu->actions()) if (Item->text().startsWith(Text)) { Item->trigger(); Found = true; break; }
@@ -757,6 +1421,9 @@ private slots:
         const auto Send = [](QWidget* To, auto&& Event) { QApplication::sendEvent(To, &Event); return Event.isAccepted(); };
         const auto Enter = [&](QWidget* To, QPoint At, QMimeData* Data) { return Send(To, QDragEnterEvent(At, Qt::MoveAction | Qt::CopyAction, Data, Qt::LeftButton, Qt::NoModifier)); };
         const auto Move = [&](QWidget* To, QPoint At, QMimeData* Data, Qt::KeyboardModifiers Keys = Qt::NoModifier) { return Send(To, QDragMoveEvent(At, Qt::MoveAction | Qt::CopyAction, Data, Qt::LeftButton, Keys)); };
+        QStringList Asked;
+        bool Allow = true;
+        connect(&Button, &CWorkspaceButton::dropAsked, this, [&](const QString& Id, QObject*, const QString&, bool, bool* Allowed) { Asked.append(Id); *Allowed = Allow; });
         QVERIFY(!Enter(&Button, {20, 16}, &Other));
         QVERIFY(Enter(&Button, {20, 16}, &Tab));
         const auto List = [&] { return Button.findChild<QWidget*>("hc.workspace.dropList"); };
@@ -768,17 +1435,25 @@ private slots:
         QPointer<QWidget> Board = List();
         const int Left = (Board->width() - 304) / 2, Top = Board->height() - 5 * 32 - 10;
         const auto Row = [&](int At) { return QPoint(Left + 100, (Top > 40 ? Top / 2 : Top / 3) + 5 + At * 32 + 16); };
-        QStringList Asked;
-        bool Allow = true;
-        connect(&Button, &CWorkspaceButton::dropAsked, this, [&](const QString& Id, const QMimeData*, bool, bool* Allowed) { Asked.append(Id); *Allowed = Allow; });
         QVERIFY(Enter(Board, Row(2), &Tab));
         QVERIFY(Move(Board, Row(2), &Tab));
         QCOMPARE(Asked.last(), "ws3");
         QVERIFY(Shoot(Board->grab().toImage(), "bar-drop", false, "BarSwitch", QRect(997 - Left, 827 - 12, 304 + 2 * Left, 170)));
         Allow = false;
-        QVERIFY(!Move(Board, Row(1), &Tab));
+        QSignalSpy Click(&Button, &CWorkspaceButton::switchRequested);
+        QSignalSpy Preview(&Button, &CWorkspaceButton::hoverRequested);
+        QVERIFY(!Move(Board, Row(1), &Tab, Qt::ControlModifier));
+        QTest::qWait(CWorkspaceButton::DragDelay + 100);
+        QCOMPARE(Preview.size(), 0);
+        QVERIFY(Board);
         Allow = true;
-        QSignalSpy Dropped(&Button, &CWorkspaceButton::tabDropped), Switch(&Button, &CWorkspaceButton::switchRequested);
+        QVERIFY(Move(Board, Row(1), &Tab));
+        Allow = false; // 머무르는 중에 원본을 닫거나 잠갔다.
+        QTest::qWait(CWorkspaceButton::DragDelay + 100);
+        QCOMPARE(Preview.size(), 0);
+        QVERIFY(Board);
+        Allow = true;
+        QSignalSpy Dropped(&Button, &CWorkspaceButton::tabDropped), Switch(&Button, &CWorkspaceButton::hoverRequested);
         QVERIFY(Move(Board, Row(3), &Tab, Qt::ControlModifier));
         QDropEvent Drop(Row(3), Qt::MoveAction | Qt::CopyAction, &Tab, Qt::LeftButton, Qt::ControlModifier);
         QApplication::sendEvent(Board, &Drop);
@@ -798,6 +1473,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(Switch.size(), 1, 900);
         QVERIFY(Clock.elapsed() >= 500);
         QCOMPARE(Switch[0][0].toString(), "ws5");
+        QCOMPARE(Click.size(), 0);
         QTRY_VERIFY(!Board);
         // 단추를 벗어나 목록에도 들어가지 않으면 닫는다.
         QVERIFY(Enter(&Button, {20, 16}, &Tab));
@@ -933,6 +1609,48 @@ private slots:
         QVERIFY(GetForegroundWindow() != Shell);
     }
 
+    void realWindowDrag()
+    {
+        if (!Native()) QSKIP("Requires an interactive Windows VM");
+        Window Host({360, 280}), Other({360, 280});
+        Host.move(12, 48);
+        Other.move(400, 48);
+        CWorkspaceButton From("test/tab", &Other), To("test/tab", &Host);
+        From.SetEntries(WindowEntries(true));
+        To.SetEntries(WindowEntries());
+        From.move(20, 20);
+        To.move(20, 20);
+        From.adjustSize();
+        To.adjustSize();
+        QVERIFY(ActivateTestWindow(HWND(Other.winId())));
+        QTest::qWait(250);
+        QSignalSpy Merge(&From, &CWorkspaceButton::mergeAtRequested);
+        const auto Start = OnScreen(&From, From.rect().center());
+        const auto Target = OnScreen(&To, To.rect().center());
+        const auto Release = qScopeGuard([&] { Mouse(Start, MOUSEEVENTF_LEFTUP); });
+        for (bool Cancel : {true, false}) {
+            QVERIFY(Mouse(Start));
+            QTest::qWait(80);
+            QVERIFY(Mouse(Start, MOUSEEVENTF_LEFTDOWN));
+            QTest::qWait(80);
+            QVERIFY(Mouse(Start + QPoint(50, 0)));
+            QTRY_VERIFY(From.findChild<QWidget*>("hc.workspace.dragPicture"));
+            QVERIFY(Mouse(Target));
+            QTRY_VERIFY(Host.findChild<QWidget*>("hc.workspace.dropOutline"));
+            QCOMPARE(GetForegroundWindow(), HWND(Other.winId()));
+            if (Cancel) {
+                QVERIFY(Press({VK_ESCAPE}));
+                QTRY_VERIFY(!From.findChild<QWidget*>("hc.workspace.dragPicture"));
+                QVERIFY(Mouse(Start));
+                QTest::qWait(80);
+            }
+            QVERIFY(Mouse(Cancel ? Start : Target, MOUSEEVENTF_LEFTUP));
+            QTest::qWait(120);
+            QCOMPARE(Merge.size(), Cancel ? 0 : 1);
+            QVERIFY(!From.findChild<QMenu*>("hc.workspace.menu"));
+        }
+    }
+
     void realDrag()
     {
         if (!Native()) QSKIP("Requires an interactive Windows VM");
@@ -947,7 +1665,10 @@ private slots:
         Button.adjustSize();
         QVERIFY(ActivateTestWindow(HWND(Host.winId())));
         QTest::qWait(300);
-        QSignalSpy Dropped(&Button, &CWorkspaceButton::tabDropped), Switch(&Button, &CWorkspaceButton::switchRequested);
+        connect(&Button, &CWorkspaceButton::dropAsked, this, [](const QString&, QObject* Source, const QString& Tab, bool, bool* Allowed) {
+            *Allowed = Source && Tab == "x";
+        });
+        QSignalSpy Dropped(&Button, &CWorkspaceButton::tabDropped), Switch(&Button, &CWorkspaceButton::hoverRequested);
         const auto List = [&] { return Button.findChild<QWidget*>("hc.workspace.dropList"); };
         const auto Start = OnScreen(&Source, Source.rect().center()), OnButton = OnScreen(&Button, QPoint(30, 16)), Away = OnScreen(&Host, QPoint(500, 300));
         // 끌기를 시작한 Qt 는 다음 마우스 메시지가 올 때까지 멈춰 있다. 사람의 손처럼 다른 스레드에서 계속 움직인다.
@@ -1071,6 +1792,70 @@ private slots:
         QCOMPARE(Picker.Icon(), "folder");
         Picker.SetIcon("book");
         QCOMPARE(Picker.Icon(), "book");
+    }
+
+    void bookWindowLooks_data() { switcherLooks_data(); }
+    void bookWindowLooks()
+    {
+        QFETCH(bool, dark);
+        UseTheme(dark);
+        auto Entries = WindowEntries();
+        auto& Remote = Entries[2];
+        Remote = MakeEntry(3, "서적", "book", Preset::SideBySide, {}, {{"책장"}, {"책 정보", "달빛 식당 3권", "골목 끝 책방"}});
+        Remote.otherWindow_ = Remote.opened_ = Remote.detached_ = true;
+        Remote.bookSummary_ = "달빛 식당 3권 36쪽 · 연 책 2권";
+        Remote.badge_ = Badge::Unsaved;
+        Remote.badgeText_ = "저장 안 함 1";
+        for (int Width : {1152, 840}) {
+            Opened Now(Entries, {Width, 698}, Remote.id_);
+            QTest::qWait(100);
+            auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card." + Remote.id_);
+            QVERIFY(Card && Card->isVisible());
+            for (const auto& Text : {OtherText(), Remote.bookSummary_, Remote.badgeText_})
+                QVERIFY2(Card->accessibleName().contains(Text), qPrintable(Card->accessibleName()));
+            QVERIFY(Shoot(Panel(*Now.board_), QString("books-switch-%1").arg(Width), dark));
+            QSignalSpy BadgeHit(Now.board_, &CWorkspaceSwitcher::badgeRequested);
+            QTest::mouseClick(Card, Qt::LeftButton, {}, Card->rect().bottomRight() - QPoint(24, 16));
+            QCOMPARE(BadgeHit.size(), 1);
+            QCOMPARE(BadgeHit.first().first().toString(), Remote.id_);
+        }
+        CreateOptions Options;
+        Options.gitAvailable_ = true;
+        Options.connections_ = {{"conn1", "web01", "server"}};
+        Options.current_ = Entries.first();
+        Options.bookFolders_ = {"D:/만화", "D:/책"};
+        CWorkspaceCreateDialog Dialog(Options);
+        Dialog.Choose(Template::Books);
+        Dialog.show();
+        QTest::qWait(100);
+        auto* Card = Dialog.findChild<QAbstractButton*>(QString("hc.workspace.create.card.%1").arg(int(Template::Books)));
+        QVERIFY(Card && Card->isVisible() && Card->isChecked());
+        QVERIFY(Dialog.rect().contains(QRect(Card->mapTo(&Dialog, QPoint()), Card->size())));
+        QVERIFY(Shoot(Dialog.grab().toImage(), "books-create", dark));
+        const int Available = Dialog.screen()->availableGeometry().height();
+        qInfo() << "books creation height, screen" << Dialog.height() << Available;
+        if (Available >= 680) QVERIFY(Dialog.height() <= Available);
+        Dialog.hide();
+        QScrollArea Scroll;
+        Scroll.setWidgetResizable(true);
+        auto* Page = new CWorkspaceSettingsPage(&Scroll);
+        Scroll.setWidget(Page);
+        Page->SetWorkspaces(Setups());
+        Page->Load({});
+        Page->Add(Dialog.Result());
+        Scroll.show();
+        auto* Windows = Page->findChild<QWidget*>("hc.settings.workspace.windows");
+        auto* List = Page->findChild<QListWidget*>("hc.settings.workspace.list");
+        QVERIFY(Windows && List && Windows->isVisible());
+        QCOMPARE(List->currentRow(), List->count() - 1);
+        for (int Width : {1190, 924, 741}) {
+            Scroll.resize(Width + Scroll.width() - Scroll.viewport()->width(), 550);
+            QTest::qWait(150);
+            qInfo() << "books viewport, minimum, windows, overflow" << Scroll.viewport()->width()
+                    << Page->minimumSizeHint().width() << Windows->geometry() << Scroll.horizontalScrollBar()->maximum();
+            QVERIFY(Shoot(Page->grab().toImage(), QString("books-settings-%1").arg(Width), dark));
+            QCOMPARE(Scroll.horizontalScrollBar()->maximum(), 0);
+        }
     }
 
     void bookSwitcher()
@@ -1340,12 +2125,26 @@ private slots:
     {
         QWidget Host;
         Host.resize(600, 40);
+        const auto Screen = Host.screen()->availableGeometry();
+        Host.move(Screen.left() + 40, QCursor::pos().y() < Screen.center().y() ? Screen.bottom() - 110 : Screen.top() + 80);
         CUndoLine Line(&Host);
         Line.setGeometry(8, 8, 560, 24);
         Host.show();
         QCOMPARE(CUndoLine::Keep, 10000);
         QSignalSpy Undo(&Line, &CUndoLine::undoRequested), Expired(&Line, &CUndoLine::expired);
-        Line.Show("a", "‘서버’ 워크스페이스를 삭제했습니다.", 200);
+        QTimer Deadline;
+        Deadline.setSingleShot(true);
+        Deadline.setTimerType(Qt::PreciseTimer);
+        connect(&Deadline, &QTimer::timeout, &Line, &CUndoLine::Finish);
+        connect(&Line, &CUndoLine::undoRequested, &Deadline, [&] {
+            Line.Withdraw();
+            Deadline.stop();
+        });
+        const auto Show = [&](const QString& Token, const QString& Label, int Milliseconds) {
+            Deadline.start(Milliseconds);
+            Line.Present(Token, Label, false, &Deadline);
+        };
+        Show("a", "‘서버’ 워크스페이스를 삭제했습니다.", 200);
         QVERIFY(Line.isVisible() && Line.IsWaiting());
         QVERIFY(Shoot(Host.grab().toImage(), "undo", false));
         Line.findChild<QPushButton*>("hc.workspace.undo.button")->click();
@@ -1353,16 +2152,38 @@ private slots:
         QVERIFY(!Line.isVisible());
         QTest::qWait(300);
         QCOMPARE(Expired.size(), 0);
-        Line.Show("b", "둘째", 100);
+        Show("b", "둘째", 100);
+        auto* Button = Line.findChild<QPushButton*>("hc.workspace.undo.button");
+        QVERIFY(Button);
+        // 오프스크린의 초기 커서가 줄 안에 놓인다. 자동 만료를 살필 때에는 줄 밖으로 옮긴다.
+        Host.setFocusPolicy(Qt::StrongFocus);
+        Host.setFocus();
+        QEvent Leave(QEvent::Leave);
+        QApplication::sendEvent(&Line, &Leave);
+        QVERIFY(!Line.underMouse());
+        QVERIFY(!Button->hasFocus());
         QTRY_COMPARE_WITH_TIMEOUT(Expired.size(), 1, 1000);
         QCOMPARE(Expired[0][0].toString(), "b");
-        // 새 것이 뜨면 앞의 것을 먼저 끝낸다.
-        Line.Show("c", "셋째", 5000);
-        Line.Show("d", "넷째", 5000);
-        QCOMPARE(Expired.last()[0].toString(), "c");
+        // 새 알림을 보일 때 앞의 알림은 사라져도 앱이 가진 시한은 남아 있다.
+        QTimer Earlier;
+        Earlier.setSingleShot(true);
+        Earlier.start(5000);
+        Line.Present("c", "셋째", false, &Earlier);
+        Show("d", "넷째", 5000);
+        QVERIFY(Earlier.isActive() && Line.Shows("d"));
+        QCOMPARE(Expired.size(), 1);
+        // 초점을 둔 동안은 멈추고 돌려주면 남은 시간만큼만 기다린다.
+        Line.Finish();
+        Show("focus", "초점", 150);
+        Button->setFocus();
+        QTRY_VERIFY(Button->hasFocus());
+        QTest::qWait(300);
+        QVERIFY(Line.IsWaiting());
+        Host.setFocus();
+        QTRY_COMPARE_WITH_TIMEOUT(Expired.last()[0].toString(), "focus", 1000);
         // 마우스를 올린 동안에는 끝나지 않는다.
         Line.Finish();
-        Line.Show("e", "다섯째", 150);
+        Show("e", "다섯째", 150);
         QEnterEvent Enter(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5));
         QApplication::sendEvent(&Line, &Enter);
         QTest::qWait(300);
@@ -1387,6 +2208,7 @@ private slots:
         QCOMPARE(Edited.size(), 0);
         auto Saved = QJsonObject{{"other", 1}, {"workspaces", QJsonObject{{"version", 1}, {"later", "keep"}}}};
         Page.Store(Saved);
+        hc::workspace::WriteSettings(General, hc::workspace::ReadSettings(General));
         QCOMPARE(Saved, General);
         Page.findChild<QComboBox*>("hc.settings.workspace.menu")->setCurrentIndex(0);
         QCOMPARE(Edited.size(), 1);

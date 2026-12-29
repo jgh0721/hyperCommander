@@ -85,6 +85,10 @@ namespace hc::rules
         menu_=new QMenu;
         menu_->setObjectName("hc.rule.tray");
         menu_->addAction(tr("열기"),this,[this]{if (open_) open_();});
+        auto* Hide=menu_->addAction(tr("모든 창 숨기기"),this,[this]{if (hide_) hide_();});
+        connect(menu_,&QMenu::aboutToShow,this,[this,Hide] {
+            Hide->setVisible(hide_ && state_==WindowState::Open && CanHideToTray());
+        });
         pauseAction_=menu_->addAction(tr("자동화 일시 중지"));
         pauseAction_->setCheckable(true);
         connect(pauseAction_,&QAction::toggled,this,[this](bool On){paused_=On;});
@@ -196,9 +200,14 @@ namespace hc::rules
             && receiver_->state_.settings_.login_);
     }
 
+    bool BackgroundController::HasAssignedJobs() const
+    {
+        return receiver_ && !receiver_->state_.tasks_.isEmpty();
+    }
+
     bool BackgroundController::ConfirmExit(QWidget* Parent) const
     {
-        if (!receiver_ || receiver_->state_.tasks_.isEmpty()) return true;
+        if (!HasAssignedJobs()) return true;
         return hc::ui::MessageDialog::question(Parent, tr("완전히 끝내기"),
             tr("다른 PC에서 맡긴 작업이 진행 중입니다. 작업을 중지하고 완전히 끝낼까요?"),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;

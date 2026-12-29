@@ -168,10 +168,21 @@ void CPanelHead::refresh()
     // 줄은 LayoutRequest에서 오른쪽 여백과 자리를 함께 다시 계산한다.
     QEvent Request(QEvent::LayoutRequest);
     QCoreApplication::sendEvent(this, &Request);
+    placeWidgets();
+    update();
+}
+
+void CPanelHead::resizeEvent(QResizeEvent* Event)
+{
+    QWidget::resizeEvent(Event);
+    placeWidgets();
+}
+
+void CPanelHead::placeWidgets()
+{
     menu_->move(width() - 24, (height() - 24) / 2);
     edit_->move(width() - 160, (height() - 24) / 2);
     if (bar_) bar_->setGeometry(0, 0, bar_->sizeHint().width(), height());
-    update();
 }
 
 void CPanelHead::BeginRename()

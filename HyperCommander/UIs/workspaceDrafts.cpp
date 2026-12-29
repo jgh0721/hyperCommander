@@ -15,6 +15,8 @@
 #include "panelSet.hpp"
 #include "workspaceManager.hpp"
 #include "workspacePage.hpp"
+#include "workspaceList.hpp"
+#include "panelTree.hpp"
 #include "workspaceUi.hpp"
 
 /// 기타 헤더파일
@@ -183,19 +185,37 @@ CWorkspaceDrafts::CWorkspaceDrafts( QMainUI* Main, CWorkspaceManager* Manager )
         qCWarning( workspaceDraftLog ) << "Drafts were not kept:" << Error;
         if( !std::exchange( told_, true ) ) main_->statusBar()->showMessage( tr( "고치던 값을 보관하지 못했습니다. HC를 끝낼 때 확인합니다." ), 10000 );
     } );
-    connect( manager_, &CWorkspaceManager::switched, this, &CWorkspaceDrafts::Queue );
-    connect( manager_, &CWorkspaceManager::changed, this, &CWorkspaceDrafts::Queue );
-    connect( manager_, &CWorkspaceManager::pageRemoving, this, [this]( CWorkspacePage* Page ) {
+    connect( manager_->List(), &CWorkspaceList::changed, this, &CWorkspaceDrafts::Queue );
+    connect( manager_->List(), &CWorkspaceList::pageRemoving, this, [this]( CWorkspacePage* Page ) {
         if( closing_ ) return;
         // 다른 워크스페이스로 옮긴 탭의 값은 아직 이 워크스페이스의 것으로 적혀 있을 수 있으므로 탭으로 지운다.
-        for( const auto& Panel : Page->Capture().panels_ ) for( const auto& Each : Panel.tabs_ ) keeper_->RemoveTab( Each.id_ );
+        const auto Open = manager_->TabIds();
+        for( const auto& Panel : Page->Capture().panels_ ) for( const auto& Each : Panel.tabs_ )
+            if( !Open.contains( Each.id_ ) ) keeper_->RemoveTab( Each.id_ );
     } );
     // 문서는 다시 여는 동안 상태가 바뀐다. 열기 전에 센다.
     for( const auto* Page : manager_->Pages() )
         for( const auto& Panel : Page->Capture().panels_ )
             for( const auto& Each : Panel.tabs_ ) restored_ += hc::workspace::HoldsDocument( Each );
+    Attach( Main );
+    keeper_->Start( known_.values() );
+}
+
+void CWorkspaceDrafts::Attach( QMainUI* Main )
+{
+    if( main_ ) main_->removeEventFilter( this );
+    if( manager_ ) disconnect( manager_, &CWorkspaceManager::switched, this, &CWorkspaceDrafts::Queue );
+    main_ = Main;
+    manager_ = Main->Workspaces();
     main_->installEventFilter( this );
-    keeper_->Start();
+    connect( manager_, &CWorkspaceManager::switched, this, &CWorkspaceDrafts::Queue );
+}
+
+void CWorkspaceDrafts::Forget( const QSet<QString>& Tabs )
+{
+    for( const auto& Tab : Tabs ) keeper_->RemoveTab( Tab );
+    known_ = manager_->TabIds();
+    keeper_->SetOpenTabs( known_.values() );
 }
 
 bool CWorkspaceDrafts::eventFilter( QObject* Object, QEvent* Event )
@@ -301,7 +321,8 @@ void CWorkspaceDrafts::scan()
     for( const auto& Tab : std::as_const( known_ ) )
         if( !Open.contains( Tab ) && ( find( Registry, {}, Tab ) || find( Environment, {}, Tab ) || find( Tag, {}, Tab ) ) ) keeper_->RemoveTab( Tab );
     known_ = Open;
-    for( const auto* Each : manager_->Pages() )
+    keeper_->SetOpenTabs( Open.values() );
+    for( const auto* Each : manager_->List()->LivePages() )
     {
         if( !Each->IsOpened() ) continue;
         for( const auto* Panel : Each->Panels()->Shown() )
@@ -439,7 +460,7 @@ void CWorkspaceDrafts::restoreDocument( CPanelSet* Set, CmpPanel* Panel, int Ind
 std::function<void()> CWorkspaceDrafts::Place( const QtViewerSurface* Surface )
 {
     if( !main_->KeepsSession() ) return {};
-    for( const auto* Page : manager_->Pages() )
+    for( const auto* Page : manager_->List()->LivePages() )
     {
         if( !Page->IsOpened() || !Page->Panels()->Quick().view_ || !Page->Panels()->Quick().view_->Shows( Surface ) ) continue;
         const auto Found = DocumentAt( Page->Panels() );
@@ -456,7 +477,7 @@ std::function<void()> CWorkspaceDrafts::Place( const QtViewerSurface* Surface )
 
 void CWorkspaceDrafts::Reveal( const QtViewerSurface* Surface )
 {
-    if( const auto* Page = manager_->Owner( Surface ) ) manager_->Switch( Page->Id() );
+    if( const auto* Page = manager_->Owner( Surface ) ) main_->Windows().Select( Page->Id(), main_ );
 }
 
 template <class T> void CWorkspaceDrafts::watch( T* Item )
@@ -516,7 +537,7 @@ void CWorkspaceDrafts::forget( QObject* Item )
 {
     const auto Entry = editors_.take( Item );
     // 닫을 때 버리겠다고 답했거나 고친 것이 없던 화면이다.
-    if( !closing_ && Entry.watched_ ) keeper_->RemoveTab( Entry.key_.tab_ );
+    if( !closing_ && Entry.watched_ && !manager_->List()->ProtectedTab( Entry.key_.tab_ ) ) keeper_->RemoveTab( Entry.key_.tab_ );
 }
 
 bool CWorkspaceDrafts::comesBack( const CWorkspacePage* Page, const QString& Tab ) const
@@ -537,11 +558,15 @@ template <class T> bool CWorkspaceDrafts::keeps( const T* Item, const QString& T
 
 template <class F> bool CWorkspaceDrafts::each( F Visit ) const
 {
-    for( auto* Item : main_->findChildren<CRegistryDetailView*>() ) if( !Visit( Item, TabOf( Item->Source() ) ) ) return false;
-    for( auto* Item : main_->findChildren<CEnvironmentDetailView*>() ) if( !Visit( Item, TabOf( Item->Source() ) ) ) return false;
-    for( const auto* Panel : CPanelSet::All( main_ ) )
-        for( int Index = 0; Index < Panel->TabCount(); ++Index )
-            if( auto* Item = Panel->TagEditor( Index ); Item && !Visit( Item, Panel->TabIds().value( Index ) ) ) return false;
+    for( const auto* Page : manager_->List()->LivePages() )
+    {
+        if( !Page->IsOpened() || !Page->Tree() ) continue;
+        for( auto* Item : Page->Tree()->findChildren<CRegistryDetailView*>() ) if( !Visit( Item, TabOf( Item->Source() ) ) ) return false;
+        for( auto* Item : Page->Tree()->findChildren<CEnvironmentDetailView*>() ) if( !Visit( Item, TabOf( Item->Source() ) ) ) return false;
+        for( const auto* Panel : Page->Panels()->Panels() )
+            for( int Index = 0; Index < Panel->TabCount(); ++Index )
+                if( auto* Item = Panel->TagEditor( Index ); Item && !Visit( Item, Panel->TabIds().value( Index ) ) ) return false;
+    }
     return true;
 }
 
@@ -556,7 +581,11 @@ QList<CWorkspaceDrafts::LostValue> CWorkspaceDrafts::Losing()
     const auto Lost = keeper_->FlushNow() ? QList<DraftKey>{} : keeper_->Unkept();
     QList<LostValue> Result;
     (void)each( [&]( auto* Item, const QString& Tab ) {
-        if( const auto Now = Item->CaptureDraft(); Now && !keeps( Item, Tab, Lost ) ) Result.append( { Item, Now->title_, CmpPanel::UnsavedOf( *Now, Tab ) } );
+        if( const auto Now = Item->CaptureDraft(); Now && !keeps( Item, Tab, Lost ) )
+        {
+            const auto Content = CmpPanel::UnsavedOf( *Now, Tab );
+            if( !main_->Windows().answeredClose( Content ) ) Result.append( { Item, Now->title_, Content } );
+        }
         return true;
     } );
     return Result;
@@ -657,7 +686,7 @@ bool CWorkspaceDrafts::ConfirmClose()
     return each( [&]( auto* Item, const QString& ) {
         // 저장이 끝나지 않은 화면은 그 화면이 기다리라고 알린다.
         if( Item->Park() && ( !Lost.contains( Item ) || dropped_.contains( Lost.value( Item ) ) ) ) return true;
-        if( const auto* Page = manager_->Owner( Item ) ) manager_->Switch( Page->Id() );
+        if( const auto* Page = manager_->Owner( Item ) ) main_->Windows().Select( Page->Id(), main_ );
         return Item->RequestClose();
     } );
 }
@@ -668,7 +697,7 @@ void CWorkspaceDrafts::Finish()
 {
     closing_ = true;
     if( dropped_.isEmpty() ) return;
-    for( const auto& Item : std::as_const( dropped_ ) ) keeper_->RemoveTab( Item.tab_ );
+    for( const auto& Item : std::as_const( dropped_ ) ) if( !manager_->List()->ProtectedTab( Item.tab_ ) ) keeper_->RemoveTab( Item.tab_ );
     dropped_.clear();
     keeper_->FlushNow();
 }

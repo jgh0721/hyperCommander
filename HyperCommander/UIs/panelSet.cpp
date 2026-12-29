@@ -5,6 +5,7 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "dlgMain.hpp"
 #include "cmpPanelGit.hpp"
 #include "panelTree.hpp"
 #include "soloMode.hpp"
@@ -110,6 +111,8 @@ CPanelSet* CPanelSet::Of( const QWidget* Any )
     // 대화상자와 팝업은 그것을 연 창에서 찾는다.
     for( const auto* Window = Any ? Any->window() : nullptr; Window; Window = Window->parentWidget() ? Window->parentWidget()->window() : nullptr )
     {
+        if( const auto* Main = qobject_cast<const QMainUI*>( Window ) )
+            if( auto* Active = Main->Panels(); Active && Sets().contains( Active ) && Active->tree_ && Active->tree_->window() == Window ) return Active;
         CPanelSet* Found = nullptr;
         for( auto* Set : Sets() )
             if( Set->tree_ && Set->tree_->window() == Window && ( !Found || Set->tree_->isVisibleTo( Window ) ) ) Found = Set;
@@ -370,7 +373,8 @@ bool CPanelSet::Close( CmpPanel* Panel )
 // 저장하지 않은 내용을 남기겠다고 하면 false.
 bool CPanelSet::CloseFollowers( const CmpPanel* Panel )
 {
-    // 하나를 닫으며 기다리는 동안 다음 것의 패널이 없어질 수 있다.
+    // 하나를 닫으며 기다리는 동안 다음 것의 패널이나 이 집합이 없어질 수 있다.
+    const QPointer<CPanelSet> Guard = this;
     QList<std::pair<QPointer<CmpPanel>, QString>> Closing;
     for( const auto& [Beside, Id] : followers( Panel, false ) ) Closing.append( { Beside, Id } );
     for( const auto& [Beside, Id] : std::as_const( Closing ) )
@@ -378,7 +382,7 @@ bool CPanelSet::CloseFollowers( const CmpPanel* Panel )
         const int Index = Beside ? Beside->FindTab( Id ) : -1;
         if( Index < 0 ) continue;
         const QPointer<CViewT> View = Beside->GetFocusView( Index );
-        if( !Beside->CloseCover( Index ) ) return false;
+        if( !Beside->CloseCover( Index ) || !Guard ) return false;
         if( View && quick_.view_ == View ) quick_ = {};
     }
     return true;
@@ -802,6 +806,16 @@ QString CPanelSet::Reshape( const PanelLayout& Layout, const QList<Seat>& Seats,
         auto Next = tree_->Layout();
         if( Panel && Next.Remove( Panel->Id() ) ) drop( Panel, &Next );
     };
+    // 임시 패널 생성과 탭 이동 중 Qt가 먼저 포커스를 옮길 수 있다.
+    // 남는 활성 패널은 되돌리기와 마지막 배치가 끝난 뒤에도 그대로 쓴다.
+    const QPointer<CmpPanel> Kept = Active();
+    const auto RestoreActive = qScopeGuard( [&] {
+        if( !Kept || !has( Kept ) || Moves.isEmpty() ) return;
+        SetActive( Kept );
+        auto* Input = PanelOf( QApplication::focusWidget() );
+        if( Input && Input != Kept && Kept->isVisible() && tree_->window()->isActiveWindow() )
+            emit focusRequested( Kept );
+    } );
     // 새 패널을 만들고 탭을 옮긴다. Try 면 되는지만 보고 모두 되돌린다.
     const auto Shift = [&]( bool Try ) -> QString {
         auto* const From = Active();

@@ -49,6 +49,13 @@ namespace hc::recycle
     public:
         RecycleUi(std::unique_ptr<Host> Value, QObject* Parent);
         ~RecycleUi() override;
+        using Completion = std::function<void(const hc::operations::JobResult&)>;
+        Completion WhileOpen(Completion Done)
+        {
+            return [Ui = QPointer<RecycleUi>(this), Done = std::move(Done)](const hc::operations::JobResult& Result) {
+                if (Ui && Done) Done(Result);
+            };
+        }
 
         static bool Handles(const QString& Id) { return Id.startsWith(QLatin1String("hc.recycle.")); }
         bool CanInvoke(const QString& Id) const;

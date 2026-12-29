@@ -179,7 +179,20 @@ DocumentOpenController::DocumentOpenController(QWidget* Main, Catalog Candidates
     : QObject(Main), main_(Main), catalog_(std::move(Candidates)), launch_(std::move(Launch)) {
     setObjectName("hc.document.openController"); Main->installEventFilter(this);
 }
-DocumentOpenController::~DocumentOpenController() { for (const auto& Stop : pending_) Stop->request_stop(); }
+void DocumentOpenController::SetMain(QWidget* Window) {
+    if (main_) main_->removeEventFilter(this);
+    main_ = Window;
+}
+bool DocumentOpenController::Drain(QWidget* Window)
+{
+    SetMain(Window);
+    QCloseEvent Event;
+    return !eventFilter(Window, &Event);
+}
+DocumentOpenController::~DocumentOpenController() {
+    for (const auto& Stop : pending_) Stop->request_stop();
+    delete probeAnchor_.data();
+}
 QString DocumentOpenController::Capture(DocumentOpenRequest Request) {
     const auto Token = QUuid::createUuid().toString(QUuid::Id128); requests_.insert(Token, std::move(Request));
     QTimer::singleShot(60000, this, [this, Token] { if (requests_.remove(Token)) report(Token, "cancelled", "document-request-expired"); }); return Token;
@@ -220,7 +233,8 @@ bool DocumentOpenController::Open(const QString& Token) {
     }
     if (!NeedProbe) return selectHandler(Token, std::move(Request), std::move(Selection), std::move(Catalog));
     if (!probeAnchor_) {
-        probeAnchor_ = new QWidget(main_); probeAnchor_->setObjectName("hc.document.detectAnchor");
+        probeAnchor_ = new QWidget;
+        probeAnchor_->setAttribute(Qt::WA_QuitOnClose, false); probeAnchor_->setObjectName("hc.document.detectAnchor");
         probeAnchor_->resize(640, 480); probeAnchor_->hide();
     }
     const auto HiddenParent = QString::number(probeAnchor_->winId(), 16);
@@ -266,6 +280,8 @@ bool DocumentOpenController::Open(const QString& Token) {
     return true;
 }
 bool DocumentOpenController::selectHandler(const QString& Token, DocumentOpenRequest Request, HandlerSelection Selection, DocumentHandlerCatalog Catalog) {
+    QPointer<QWidget> Window = owner_ ? owner_(Token) : main_.data();
+    if (!Window) { report(Token, "rejected", "document-context-changed"); return true; }
     const auto& Default = Request.intent_ == DocumentIntent::View ? Catalog.defaultView_ : Catalog.defaultEdit_;
     const auto Resolution = DocumentHandlerResolver::Resolve(Catalog.registry_, Request.intent_, Selection, Default);
     if (Selection.directory_ || !Selection.providerSupported_ || Selection.names_.empty()) { report(Token, "rejected", QString::fromStdString(Resolution.reason_)); return true; }
@@ -275,9 +291,14 @@ bool DocumentOpenController::selectHandler(const QString& Token, DocumentOpenReq
         || (AutomaticView(Catalog, Request) && !Resolution.candidates_.empty())) {
         Choice.handler_ = Preferred.empty() ? Resolution.candidates_.front() : Preferred; for (std::size_t I = 0; I < Request.documents_.size(); ++I) Choice.indexes_.push_back(I);
     } else {
-        Choice = DocumentHandlerMenu::Choose(main_, Catalog, Request.intent_, Selection, Resolution);
+        Choice = DocumentHandlerMenu::Choose(Window, Catalog, Request.intent_, Selection, Resolution);
     }
-    if (Choice.configure_) { report(Token, "cancelled"); emit ConfigureRequested(); return true; }
+    if (Choice.configure_) {
+        report(Token, "cancelled");
+        if (withOwner_) withOwner_(Window, [this] { emit ConfigureRequested(); });
+        else emit ConfigureRequested();
+        return true;
+    }
     if (Choice.handler_.empty() || cancelled_.contains(Token)) { report(Token, "cancelled"); return true; }
     std::vector<hc::plugins::HostedViewerSession::DocumentInput> Inputs;
     HandlerSelection ChosenSelection;
@@ -365,7 +386,12 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
             const auto Completion = [Guard = QPointer<DocumentOpenController>(this), Token](bool Ready, const QString& Error) {
                 if (Guard) Guard->report(Token, Ready ? "ready" : "failed", Error);
             };
-            if (!launch_ || !launch_(Target, Request.documents_, Completion)) report(Token, "failed", "document-plugin-open"); return;
+            bool Started = false;
+            const auto Launch = [&] { Started = launch_ && launch_(Target, Request.documents_, Completion); };
+            if (withOwner_) withOwner_(owner_ ? owner_(Token) : main_.data(), Launch);
+            else Launch();
+            if (!Started) report(Token, "failed", "document-plugin-open");
+            return;
         }
         auto Shared = std::make_shared<PreparedOpen>(std::move(Prepared));
         const auto StartsLeft = std::make_shared<qsizetype>(Target.descriptor_.delivery_ == FileDelivery::OnePerProcess ? Shared->paths_.size() : 1);
@@ -408,7 +434,7 @@ void DocumentOpenController::prepare(const QString& Token, DocumentOpenRequest R
     }));
 }
 bool DocumentOpenController::eventFilter(QObject* Object, QEvent* Event) {
-    if (Object == main_ && Event->type() == QEvent::Close && (leasedProcesses_ || !pending_.empty())) {
+    if (Object == main_ && Event->type() == QEvent::Close && !CanClose()) {
         static_cast<QCloseEvent*>(Event)->ignore(); emit Finished({}, "rejected", leasedProcesses_ ? QObject::tr("외부 프로그램이 임시 파일을 사용 중입니다. 해당 프로그램을 닫은 후 종료할 수 있습니다.") : QObject::tr("문서를 준비 중입니다. 준비가 끝난 후 종료할 수 있습니다.")); return true;
     }
     if (Object == main_ && Event->type() == QEvent::Close) {

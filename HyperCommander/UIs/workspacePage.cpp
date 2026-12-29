@@ -1,10 +1,14 @@
 ﻿#include "stdafx.h"
 #include "workspacePage.hpp"
+#include "workspaceManager.hpp"
 
 /// 모듈
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "dlgMain.hpp"
+#include "tabManager.hpp"
+#include "nativePathCompletion.hpp"
 #include "panelSet.hpp"
 #include "panelTree.hpp"
 #include "soloMode.hpp"
@@ -45,6 +49,38 @@ CWorkspacePage::~CWorkspacePage()
     delete tree_.data();
 }
 
+QMainWindow* CWorkspacePage::Attached() const { return window_; }
+
+CWorkspaceManager* CWorkspacePage::Manager() const
+{
+    return window_ ? window_->findChild<CWorkspaceManager*>( QString(), Qt::FindDirectChildrenOnly ) : nullptr;
+}
+
+void CWorkspacePage::Rehost( QMainWindow* Window, QStackedWidget* Stack )
+{
+    if( window_ == Window && stack_ == Stack ) return;
+    if( tree_ )
+    {
+        if( auto* Old = qobject_cast<QMainUI*>( window_.data() ) ) Old->unbindPage( this );
+        tree_->hide();
+        if( stack_ ) stack_->removeWidget( tree_ );
+    }
+    if( solo_ )
+    {
+        solo_->SetWindow( Window );
+        solo_->setParent( Window );
+    }
+    window_ = Window;
+    stack_ = Stack;
+    if( tree_ && Stack )
+    {
+        Stack->addWidget( tree_ );
+        hc::ui::RehostPathCompletions( tree_ );
+        if( auto* Next = qobject_cast<QMainUI*>( Window ); Next && Next->workspaceLoaded_ )
+            Next->bindPage( this );
+    }
+}
+
 void CWorkspacePage::SetLook( const QString& Name, const QString& Icon )
 {
     if( !Name.trimmed().isEmpty() ) saved_.name_ = Name.trimmed();
@@ -80,6 +116,7 @@ void CWorkspacePage::Build()
     if( auto* Active = Panel( saved_.activePanel_ ) ) set_->SetActive( Active );
     if( auto* Target = Panel( saved_.target_ ) ) set_->Pin( Target );
     solo_ = new CSoloMode( window_, set_ );
+    solo_->SetWindow( window_ );
 }
 
 void CWorkspacePage::Settle()

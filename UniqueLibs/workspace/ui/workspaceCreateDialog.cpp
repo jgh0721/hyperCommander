@@ -333,13 +333,17 @@ CWorkspaceCreateDialog::CWorkspaceCreateDialog(const CreateOptions& Options, QWi
     Choose(Template::Files);
     setFixedWidth(888);
     // 배율이 큰 화면에서도 하단 단추에 닿도록 배치 미리 보기의 높이부터 줄인다.
-    const int Over = sizeHint().height() - screen()->availableGeometry().height() + 32;
-    if (Over > 0) {
+    const int Height = sizeHint().height();
+    const int Over = Height - screen()->availableGeometry().height() + 32;
+    const int PictureRows = Cards->rowCount() - (Options.current_ ? 1 : 0);
+    const int Shrink = qBound(0, (Over + PictureRows - 1) / PictureRows, CardHeight + 2 - 112);
+    if (Shrink > 0) {
         for (auto* Card : cards_->buttons())
             if (cards_->id(Card) != int(Template::Duplicate))
-                Card->setFixedHeight(qMax(112, CardHeight + 2 - (Over + 1) / 2));
+                Card->setFixedHeight(CardHeight + 2 - Shrink);
     }
-    setFixedHeight(sizeHint().height());
+    // 숨은 카드의 크기 변경은 창을 보인 뒤에야 바깥 배치에 반영된다. 줄인 만큼 창에서도 바로 뺀다.
+    setFixedHeight(Height - PictureRows * Shrink);
 }
 
 void CWorkspaceCreateDialog::Choose(Template Kind)

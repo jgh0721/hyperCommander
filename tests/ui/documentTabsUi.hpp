@@ -187,7 +187,7 @@ inline void DocumentRetireUi( QMainUI* Main )
     QVERIFY( H.Edit( Changed, "stored draft" ) );
     QPointer<hc::document::DocumentTab> Missing = Clean->Document();
     QPointer<hc::document::DocumentTab> Held = Changed->Document();
-    auto* Tabs = Main->findChild<hc::document::DocumentTabs*>();
+    auto* Tabs = Main->Windows().DocumentsIfCreated();
     QVERIFY( Tabs );
     QSignalSpy Done( Tabs, &hc::document::DocumentTabs::parkFinished );
     Right->ActivateTab( 0 );
@@ -218,7 +218,7 @@ inline void DocumentShutdownUi( QMainUI* Main )
     QVERIFY( H.Start() );
     auto* A = H.OpenFile( "in-docs.txt" );
     QVERIFY( A && !A->Dirty() );
-    auto* Tabs = Main->findChild<hc::document::DocumentTabs*>();
+    auto* Tabs = Main->Windows().DocumentsIfCreated();
     QVERIFY( Tabs && A->Document()->Parkable() );
     auto* First = A->Document();
     qint64 Longest = 0;
@@ -330,7 +330,7 @@ inline void DocumentCollisionUi( QMainUI* Main )
     };
     QVERIFY( Overwrite( "b.txt" ) );
     QTRY_VERIFY_WITH_TIMEOUT( A->Title() == "b.txt" && !A->Dirty() && !Clean, 12000 );
-    auto* Tabs = Main->findChild<hc::document::DocumentTabs*>();
+    auto* Tabs = Main->Windows().DocumentsIfCreated();
     QVERIFY( Tabs );
     QTRY_VERIFY( !Tabs->ClosingDocuments() );
     auto* C = H.OpenFile( "c.txt" );

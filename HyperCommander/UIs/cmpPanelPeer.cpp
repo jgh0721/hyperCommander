@@ -247,7 +247,7 @@ bool CmpPanel::openRemoteFile(const QModelIndex& Index)
         return true;
     }
     if (TyStPlugInMgr::GetInstance()->RetrieveWCXByExts(Item->Ext_, Item->Name_).isEmpty()) {
-        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteCommand("hc.viewer.open");
+        if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge()) Bridge->ExecuteFrom(this, "hc.viewer.open");
         return true;
     }
     const auto Started = Model->EnterFile(Index);
