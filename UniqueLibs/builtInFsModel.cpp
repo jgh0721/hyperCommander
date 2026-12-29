@@ -412,6 +412,9 @@ void CFSModel::multiData( const QModelIndex& index, QModelRoleDataSpan roleDataS
                     RoleWith.setData(navigationError_ && navigationError_->category_ == hc::storage::ErrorCategory::Cancelled
                         ? tr("..   [취소]") : tr("..   [오류]")); break;
                 }
+                if (Col == 0 && Role == Qt::DisplayRole && Item->storageEntry_ && Item->storageEntry_->hints_.contains("damagedArchiveEntry")) {
+                    RoleWith.setData(tr("%1   [손상]").arg(Item->Name_)); break;
+                }
                 if (Col == 0 && Role == Qt::DisplayRole && Item->storageEntry_ && Item->storageEntry_->hints_.contains("virtualArchiveRoot")) {
                     RoleWith.setData(QString::fromStdString(Item->storageEntry_->hints_.at("displayName"))); break;
                 }

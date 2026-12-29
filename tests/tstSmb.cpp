@@ -26268,6 +26268,73 @@ private slots:
         }
         QVERIFY(hc::settings::AppSettings().Plugins("wcx").isEmpty());
     }
+    void comicDamagedZipNavigationUi()
+    {
+        using namespace hc::plugins;
+        using namespace hc::storage;
+        QTemporaryDir Directory, Input;
+        auto Path = qEnvironmentVariable("HC_TEST_DAMAGED_COMIC");
+        const bool Fixture = Path.isEmpty();
+        if (Fixture) {
+            Path = Directory.filePath("damaged.zip");
+            for (const auto* Name : {"001.jpg", "002.jpg"}) {
+                QFile File(Input.filePath(Name));
+                QVERIFY(File.open(QIODevice::WriteOnly));
+                QCOMPARE(File.write(Name), 7);
+            }
+            auto Backend = MakeApprovedWcxBackend(BuiltinSevenZipOptions());
+            ArchiveUpdate Create{Path.toStdString(), Input.path().toStdString(), {"001.jpg", "002.jpg"}};
+            Create.creation_ = ArchiveCreationOptions{};
+            QVERIFY(Backend->Update(Create, {}).HasValue());
+            QFile File(Path);
+            QVERIFY(File.open(QIODevice::ReadWrite));
+            const auto Next = File.readAll().indexOf(QByteArray("PK\x03\x04", 4), 4);
+            QVERIFY(Next > 37);
+            QVERIFY(File.seek(4));
+            QCOMPARE(File.write(QByteArray(Next - 4, '\0')), Next - 4);
+        }
+        auto* Panel = panels_.front();
+        auto* Model = static_cast<CFSModel*>(model(Panel));
+        Model->SetProviderEnabled(true);
+        auto Restore = qScopeGuard([&] { Panel->ChangeCurrentPath(unc_, {}); });
+        auto* View = static_cast<CGridView*>(Panel->GetFocusView(Panel->CurrentTabIndex()));
+        auto* Grid = View->findChild<Qtitan::Grid*>();
+        QVERIFY(Grid);
+        const auto Find = [&](const QString& Name) {
+            for (int Row = 0; Row < Model->rowCount(); ++Row) {
+                const auto Index = Model->index(Row, 0);
+                if (Model->GetName(Index) == Name) return Index;
+            }
+            return QModelIndex{};
+        };
+        Panel->sig_NotifyPanelActivated();
+        QApplication::setActiveWindow(main_);
+        const QFileInfo Archive(Path);
+        for (const bool Enter : {true, false}) {
+            Panel->ChangeCurrentPath(QDir::toNativeSeparators(Archive.absolutePath()), {});
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && Find(Archive.fileName()).isValid(), 15000);
+            const auto Item = Model->GetFileInfo(Find(Archive.fileName()));
+            QVERIFY(Item && Item->storageEntry_);
+            View->RestoreSelection({}, hc::workspace::SelectionKey(*Item->storageEntry_));
+            View->EnsureKeyboardFocusOnView();
+            if (Enter) QTest::keyClick(Grid->viewport(), Qt::Key_Return);
+            else QTest::keyClick(Grid->viewport(), Qt::Key_PageDown, Qt::ControlModifier);
+            QTRY_VERIFY_WITH_TIMEOUT(!Model->IsLoading() && (Model->WorkspaceLocation().kind_ == LocatorKind::Archive || Model->LastNavigationError()), 15000);
+            QVERIFY2(!Model->LastNavigationError(), Model->LastNavigationError() ? Model->LastNavigationError()->code_.c_str() : "");
+            QVERIFY(Find("001.jpg").isValid());
+            QVERIFY(Model->GetFileInfo(Find("001.jpg"))->storageEntry_->hints_.contains("damagedArchiveEntry"));
+            QVERIFY(Find("002.jpg").isValid());
+            const auto Entry = *Model->GetFileInfo(Find("002.jpg"))->storageEntry_;
+            auto Stream = Model->ProviderFor(Entry)->OpenRead(Entry.id_, {}).get();
+            QVERIFY2(Stream.HasValue(), Stream.HasValue() ? "" : Stream.Failure().code_.c_str());
+            auto Chunk = Stream.Value()->Read(64, {}).get();
+            QVERIFY2(Chunk.HasValue(), Chunk.HasValue() ? "" : Chunk.Failure().code_.c_str());
+            const QByteArray Bytes(reinterpret_cast<const char*>(Chunk.Value().bytes_.data()), Chunk.Value().bytes_.size());
+            if (Fixture) QCOMPARE(Bytes, QByteArray("002.jpg"));
+            else QVERIFY(Bytes.startsWith("\xff\xd8"));
+            qInfo() << (Enter ? "Enter" : "Ctrl+PgDn") << "002.jpg read" << Model->rowCount() << "rows";
+        }
+    }
     void tarGzipNavigationUi()
     {
         using namespace hc::storage;

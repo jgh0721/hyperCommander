@@ -520,7 +520,9 @@ storage::Result<std::shared_ptr<ImageBook>> OpenImageBook(const QString &Path, s
             for (auto &Entry : Batch.Value().entries_)
             {
                 const auto Name = QString::fromUtf8(Entry.name_).replace('\\', '/');
-                if (!Entry.directory_ && IsPage(Name))
+                if (Entry.damaged_)
+                    Book->listingWarning_ = "image-recovery-partial-directory";
+                else if (!Entry.directory_ && IsPage(Name))
                 {
                     ImagePage Page;
                     Page.name_ = Name;

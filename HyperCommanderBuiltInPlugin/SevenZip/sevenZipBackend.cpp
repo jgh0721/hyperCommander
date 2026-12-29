@@ -398,6 +398,7 @@ struct Archive {
     std::map<UInt32, QString> nsisNames_;
     std::map<UInt32, uint64_t> decodedSizes_;
     bool singleStream_ = false;
+    bool lostFirstHeader_ = false;
     ~Archive() { if (archive_.value_) archive_->Close(); }
     Result<ArchiveHeader> Header(UInt32 Index) {
         ArchiveHeader Header;
@@ -425,7 +426,8 @@ struct Archive {
             return Failure("7zip-special-entry", ErrorCategory::Unsupported);
         Header.name_ = Name.toStdString(); Header.size_ = Size.Number(); Header.packedSize_ = Packed.Number(); Header.directory_ = Dir.Boolean();
         if (const auto Found = decodedSizes_.find(Index); Found != decodedSizes_.end()) Header.size_ = Found->second;
-        Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && (!state_->volumeSet_ || (format_ == "zip" && IsZipx(QString::fromStdString(state_->archive_))));
+        Header.damaged_ = lostFirstHeader_ && Index == 0;
+        Header.metadataRename_ = !lostFirstHeader_ && (format_ == "7z" || format_ == "zip") && (!state_->volumeSet_ || (format_ == "zip" && IsZipx(QString::fromStdString(state_->archive_))));
         Header.encrypted_ = Encrypted.Boolean(); Header.attributes_ = uint32_t(Attr.Number()); Header.crc_ = uint32_t(Crc.Number());
         Property Posix; if (!Read(kpidPosixAttrib, Posix)) return Failure("7zip-entry-properties");
         const auto Mode = Posix.Number() ? Posix.Number() : (Attr.Number() & 0x8000) ? Attr.Number() >> 16 : 0;
@@ -664,7 +666,9 @@ Result<Unit> PrepareNsisSizes(Archive& Value) {
     }
     return Unit{};
 }
-Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, OperationContext Context, unsigned FirstAttempt = 0, const QString& GeneratedFormat = {}) {
+enum class OpenMode { Strict, Read };
+Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, OperationContext Context, unsigned FirstAttempt = 0,
+                                      const QString& GeneratedFormat = {}, OpenMode Mode = OpenMode::Strict) {
     if (const auto Stop = Context.Check({"7zip"})) return *Stop;
     const auto SelectedPath = QString::fromStdString(Path);
     auto FilePath = SelectedPath;
@@ -701,6 +705,13 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
     UInt32 Read = 0;
     if (PinnedInput->Read(Prefix.data(), UInt32(Prefix.size()), &Read) != S_OK) return Initial->Result(E_FAIL);
 
+    // A zeroed local header can leave the signature and the whole central directory intact.
+    // Start the SDK at the next marker so it can verify that marker against the directory
+    // without walking every local header over SMB. Never use this for verification or updates.
+    const bool LostFirst = Mode == OpenMode::Read && Volume.kind_ == ArchiveVolumeKind::None && !IsZipx(FilePath)
+        && Read >= 30 && qFromLittleEndian<quint32>(Prefix.data()) == 0x04034b50
+        && std::all_of(Prefix.begin() + 4, Prefix.begin() + 30, [](Byte B) { return B == 0; });
+
     // Discover readers from the loaded SDK. A signature is a ranking hint, not
     // proof: the reader must still accept the pinned stream. Try SFX only after
     // whole archives, and PE-like stubs only after their embedded payloads.
@@ -730,7 +741,7 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
         const bool Match = Bytes && Offset.Number() + Bytes <= Read && !memcmp(Prefix.data() + Offset.Number(), Signature.bstrVal, Bytes);
         const auto Verdict = Probe ? Probe(Prefix.data(), Read) : k_IsArc_Res_NEED_MORE;
         if (Handler.flags_ & NArcInfoFlags::kPreArc) Handler.pass_ = Pass::Stub;
-        else if (Match || Verdict == k_IsArc_Res_YES) Handler.pass_ = Pass::Signature;
+        else if (Match || Verdict == k_IsArc_Res_YES || (LostFirst && Handler.name_ == "zip")) Handler.pass_ = Pass::Signature;
         if (Handler.pass_ == Pass::Signature || Verdict != k_IsArc_Res_NO || Handler.name_ == "tar") Candidates.push_back(Handler);
         if (Handler.flags_ & NArcInfoFlags::kFindSignature) {
             Handler.pass_ = Handler.name_ == "nsis" ? Pass::Installer : Pass::Sfx;
@@ -758,11 +769,14 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
         }
         if (Create(&Handler.id_, &IID_IInArchive, reinterpret_cast<void**>(&Value->archive_.value_)) != S_OK) continue;
         Value->input_->ReadsDirectory();
-        const auto Code = Value->archive_->Open(Value->input_.value_, Scan ? nullptr : &StartOnly, Value->callback_.value_);
+        const bool Recover = LostFirst && Handler.name_ == "zip";
+        constexpr UInt64 SearchLimit = 8 * 1024 * 1024;
+        if (Recover && Value->input_->Seek(30, 0, nullptr) != S_OK) return Failure("7zip-recovery-seek");
+        const auto Code = Value->archive_->Open(Value->input_.value_, Recover ? &SearchLimit : Scan ? nullptr : &StartOnly, Value->callback_.value_);
         if (Code != S_OK && Value->state_->attempts_ > FirstAttempt && Value->state_->attempts_ < 104
             && (!Value->state_->error_ || Value->state_->error_->category_ == ErrorCategory::AccessDenied)) {
             const auto Attempt = Value->state_->attempts_; Value.reset();
-            return Open(Module, SelectedPath.toStdString(), Context, Attempt, GeneratedFormat);
+            return Open(Module, SelectedPath.toStdString(), Context, Attempt, GeneratedFormat, Mode);
         }
         if (Value->state_->error_) return Value->state_->Result(Code);
         if (Code != S_OK && Value->state_->attempts_ > FirstAttempt) return Failure("7zip-password-or-header-error", ErrorCategory::AccessDenied);
@@ -789,6 +803,15 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
             if (Value->archive_->GetArchiveProperty(kpidOffset, &Offset) != S_OK || Value->archive_->GetArchiveProperty(kpidPhySize, &Size) != S_OK
                 || Offset.Number() > UINT64_MAX - Size.Number() || Offset.Number() + Size.Number() <= Value->input_->PartOffset(Volume.number_))
                 return Failure("7zip-volume-not-in-set", ErrorCategory::InvalidRequest);
+        }
+        if (Recover) {
+            Property Base, First, Next;
+            if (Value->count_ < 2 || Value->state_->volumeSet_
+                || Value->archive_->GetArchiveProperty(kpidOffset, &Base) != S_OK || Base.vt != VT_UI8 || Base.Number()
+                || Value->archive_->GetProperty(0, kpidOffset, &First) != S_OK || First.vt != VT_UI8 || First.Number()
+                || Value->archive_->GetProperty(1, kpidOffset, &Next) != S_OK || Next.vt != VT_UI8 || Next.Number() < 30)
+                return Failure("7zip-recovery-directory");
+            Value->lostFirstHeader_ = true;
         }
         if (Value->count_ > Context.EnumerationLimit()) return Failure("7zip-enumeration-budget", ErrorCategory::BudgetExceeded);
         if ((Handler.flags_ & NArcInfoFlags::kKeepName) && Value->count_ == 1) {
@@ -856,19 +879,20 @@ public:
         if (auto File = RemoteArchiveFile::Open(QString::fromStdString(Path), *Context.contentCache_)) book_ = RemoteArchiveFile::Keeper(std::move(File));
     }
     Result<std::unique_ptr<IArchiveListing>> Enumerate(std::string Path, bool Test, OperationContext Context) override {
-        auto Value = Open(module_, std::move(Path), Context); if (!Value.HasValue()) return Value.Failure();
+        auto Value = Open(module_, std::move(Path), Context, 0, {}, Test ? OpenMode::Strict : OpenMode::Read); if (!Value.HasValue()) return Value.Failure();
         return std::unique_ptr<IArchiveListing>(new Listing(module_, std::move(Value.Value()), Test));
     }
     Result<Unit> Extract(std::string Path, ArchiveHeader Expected, std::string OutputPath, OperationContext Context) override {
         return extractOne(std::move(Path), std::move(Expected), std::move(OutputPath), std::move(Context), 0);
     }
     Result<Unit> extractOne(std::string Path, ArchiveHeader Expected, std::string OutputPath, OperationContext Context, unsigned FirstAttempt) {
-        auto Value = Open(module_, Path, Context, FirstAttempt); if (!Value.HasValue()) return Value.Failure(); auto& Archive = *Value.Value();
+        auto Value = Open(module_, Path, Context, FirstAttempt, {}, OpenMode::Read); if (!Value.HasValue()) return Value.Failure(); auto& Archive = *Value.Value();
         std::optional<UInt32> Selected;
         for (UInt32 Index = 0; Index < Archive.count_; ++Index) {
             if (const auto Stop = Context.Check({"7zip"})) return *Stop;
             auto Header = Archive.Header(Index); if (!Header.HasValue()) return Header.Failure();
             if (Header.Value().name_ != Expected.name_) continue;
+            if (Header.Value().damaged_) return Failure("7zip-damaged-local-header");
             if (Header.Value().attributes_ & FILE_ATTRIBUTE_REPARSE_POINT) return Failure("7zip-link-extraction", ErrorCategory::Unsupported);
             if (Selected) return Failure("7zip-ambiguous-entry", ErrorCategory::InvalidRequest);
             if (Header.Value().size_ != Expected.size_ || Header.Value().crc_ != Expected.crc_ || Header.Value().directory_)
@@ -912,7 +936,9 @@ public:
         BY_HANDLE_FILE_INFORMATION DirectoryInfo{};
         if(!GetFileInformationByHandle(DirectoryPin,&DirectoryInfo) || !(DirectoryInfo.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)
             || (DirectoryInfo.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT))return Failure("7zip-batch-private-directory",ErrorCategory::InvalidRequest);
-        auto Value = Open(module_, Path, Context, FirstAttempt); if (!Value.HasValue()) return Value.Failure(); auto& Archive = *Value.Value();
+        auto Value = Open(module_, Path, Context, FirstAttempt, {}, Indices ? OpenMode::Read : OpenMode::Strict);
+        if (!Value.HasValue()) return Value.Failure(); auto& Archive = *Value.Value();
+        if (Archive.lostFirstHeader_ && Indices && Indices->front() == 0) return Failure("7zip-damaged-local-header");
         if (Indices && Indices->back() >= Archive.count_) return Failure("7zip-selected-index-range", ErrorCategory::InvalidRequest);
         std::vector<ArchiveHeader> Headers; Headers.reserve(Archive.count_); std::uint64_t Required=0;
         ArchiveSelectionDigest Digest;

@@ -28,6 +28,7 @@ namespace hc::plugins
             Out["attributeMask"] = int(*Header.attributeMask_);
             Out["hasModified"] = Header.hasModified_;
         }
+        if (Header.damaged_) Out["damaged"] = true;
         if (Header.metadataRename_) Out["metadataRename"] = true;
         if (Header.virtualRoot_) Out["virtualRoot"] = true;
         if (!Header.virtualError_.empty()) Out["virtualError"] = Text(Header.virtualError_);
@@ -35,13 +36,15 @@ namespace hc::plugins
     }
     Result<ArchiveHeader> DecodeArchiveHeader(const QJsonObject& Object)
     {
-        if (Object.size() != 9 + Object.contains("attributeMask") + Object.contains("hasModified") + Object.contains("metadataRename") + Object.contains("virtualRoot") + Object.contains("virtualError")
+        if (Object.size() != 9 + Object.contains("attributeMask") + Object.contains("hasModified") + Object.contains("metadataRename") + Object.contains("virtualRoot") + Object.contains("virtualError") + Object.contains("damaged")
+            || (Object.contains("damaged") && !Object["damaged"].isBool())
             || (Object.contains("virtualRoot") && (!Object["virtualRoot"].isBool() || !Object["directory"].toBool()))
             || (Object.contains("virtualError") && (!Object["virtualRoot"].toBool() || !String(Object["virtualError"], 1024))) || (Object.contains("metadataRename") && !Object["metadataRename"].isBool()) || !Object["rebuildEncrypted"].isBool() || !String(Object["name"], 1024) || Object["name"].toString().isEmpty() || !Object["directory"].isBool() || !Object["encrypted"].isBool() || !Object["modifiedUtcMs"].isString()) return Invalid();
         auto Size = WireUnsigned(Object["size"]), Packed = WireUnsigned(Object["packedSize"]), Attributes = WireUnsigned(Object["attributes"]), Crc = WireUnsigned(Object["crc"]);
         if (!Size.HasValue() || !Packed.HasValue() || !Attributes.HasValue() || !Crc.HasValue() || Attributes.Value() > UINT32_MAX || Crc.Value() > UINT32_MAX) return Invalid();
         bool Ok = false; auto Time = Object["modifiedUtcMs"].toString().toLongLong(&Ok); if (!Ok) return Invalid();
         ArchiveHeader Header{Object["name"].toString().toStdString(), Size.Value(), Packed.Value(), static_cast<std::uint32_t>(Attributes.Value()), static_cast<std::uint32_t>(Crc.Value()), Time, Object["directory"].toBool(), Object["encrypted"].toBool(), Object["rebuildEncrypted"].toBool(), Object["metadataRename"].toBool(), Object["virtualRoot"].toBool(), Object["virtualError"].toString().toStdString()};
+        Header.damaged_ = Object["damaged"].toBool();
         if (Object.contains("attributeMask") || Object.contains("hasModified")) {
             const int Mask = Object["attributeMask"].toInt(-1);
             if ((Mask & ~0x27) || !Object["hasModified"].isBool()) return Invalid();
@@ -51,7 +54,7 @@ namespace hc::plugins
     }
     namespace
     {
-        constexpr std::uint8_t Directory = 1, Encrypted = 2, RebuildEncrypted = 4, MetadataRename = 8, VirtualRoot = 16, HasMask = 32, HasModified = 64;
+        constexpr std::uint8_t Directory = 1, Encrypted = 2, RebuildEncrypted = 4, MetadataRename = 8, VirtualRoot = 16, HasMask = 32, HasModified = 64, Damaged = 128;
         constexpr qsizetype RecordFixed = ArchiveRecordLimit - 2 * 3 * 1024;
         template <typename Value> void Put(char*& Out, Value Item) { qToLittleEndian(Item, Out); Out += sizeof(Value); }
         template <typename Value> Value Take(const char*& In) { const auto Item = qFromLittleEndian<Value>(In); In += sizeof(Value); return Item; }
@@ -71,7 +74,7 @@ namespace hc::plugins
         Put(At, quint32(Size)); Put(At, quint64(Header.size_)); Put(At, quint64(Header.packedSize_)); Put(At, quint32(Header.attributes_)); Put(At, quint32(Header.crc_));
         Put(At, qint64(Header.modifiedUtcMs_));
         Put(At, quint8((Header.directory_ ? Directory : 0) | (Header.encrypted_ ? Encrypted : 0) | (Header.rebuildEncrypted_ ? RebuildEncrypted : 0)
-            | (Header.metadataRename_ ? MetadataRename : 0) | (Header.virtualRoot_ ? VirtualRoot : 0) | (Header.attributeMask_ ? HasMask : 0) | (Header.hasModified_ ? HasModified : 0)));
+            | (Header.metadataRename_ ? MetadataRename : 0) | (Header.virtualRoot_ ? VirtualRoot : 0) | (Header.attributeMask_ ? HasMask : 0) | (Header.hasModified_ ? HasModified : 0) | (Header.damaged_ ? Damaged : 0)));
         Put(At, quint8(Header.attributeMask_.value_or(0))); Put(At, quint16(Name.size())); Put(At, quint16(Problem.size()));
         std::memcpy(At, Name.constData(), std::size_t(Name.size())); std::memcpy(At + Name.size(), Problem.constData(), std::size_t(Problem.size()));
         return Unit{};
@@ -89,11 +92,11 @@ namespace hc::plugins
             Header.modifiedUtcMs_ = Take<qint64>(At);
             const auto Flags = Take<quint8>(At), Mask = Take<quint8>(At); const qsizetype Name = Take<quint16>(At), Problem = Take<quint16>(At);
             if (Size > Left || Size != RecordFixed + Name + Problem || !Name || !RecordText({At, Name}) || !RecordText({At + Name, Problem})
-                || ((Flags & VirtualRoot) && !(Flags & Directory)) || (Problem && !(Flags & VirtualRoot)) || (Flags & 128) || (Mask & ~0x27) || (Mask && !(Flags & HasMask)))
+                || ((Flags & VirtualRoot) && !(Flags & Directory)) || (Problem && !(Flags & VirtualRoot)) || (Mask & ~0x27) || (Mask && !(Flags & HasMask)))
                 return Invalid();
             Header.name_.assign(At, std::size_t(Name)); Header.virtualError_.assign(At + Name, std::size_t(Problem));
             Header.directory_ = Flags & Directory; Header.encrypted_ = Flags & Encrypted; Header.rebuildEncrypted_ = Flags & RebuildEncrypted;
-            Header.metadataRename_ = Flags & MetadataRename; Header.virtualRoot_ = Flags & VirtualRoot; Header.hasModified_ = Flags & HasModified;
+            Header.metadataRename_ = Flags & MetadataRename; Header.virtualRoot_ = Flags & VirtualRoot; Header.hasModified_ = Flags & HasModified; Header.damaged_ = Flags & Damaged;
             if (Flags & HasMask) Header.attributeMask_ = Mask;
             Out.push_back(std::move(Header)); At += Name + Problem;
         }

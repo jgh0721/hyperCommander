@@ -113,10 +113,11 @@ private:
             context_.passwordPrompt_=[this](const std::string& Subject,unsigned Attempt,const OperationContext& Context){return password(Subject,Attempt,Context);};
             unsigned Attempt = 0;
             for (;;) {
-                auto Opened=module_?Open(module_,path_,context_,Attempt):hc::storage::Result<std::unique_ptr<Archive>>(Failure("7zip-stream-module"));
+                auto Opened=module_?Open(module_,path_,context_,Attempt,{},OpenMode::Read):hc::storage::Result<std::unique_ptr<Archive>>(Failure("7zip-stream-module"));
                 if (!Opened.HasValue()) { Result=Opened.Failure(); break; }
                 auto& Value=*Opened.Value();
                 if (ordinals_.back()>=Value.count_) { Result=Failure("7zip-stream-indices",ErrorCategory::InvalidRequest); break; }
+                if (Value.lostFirstHeader_ && ordinals_.front() == 0) { Result = Failure("7zip-damaged-local-header"); break; }
                 bool Encrypted = false, HeadersValid = true;
                 for (const auto Ordinal : ordinals_) {
                     auto Header = Value.Header(Ordinal);

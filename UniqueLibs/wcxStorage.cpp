@@ -476,6 +476,7 @@ namespace hc::storage
                     if (Header.encrypted_) Entry.hints_["encrypted"] = "1";
                     if (Header.virtualRoot_) { Entry.hints_["displayName"] = "<Browse>"; Entry.hints_["virtualArchiveRoot"] = "1"; }
                     if (!Header.virtualError_.empty()) Entry.hints_["virtualArchiveError"] = Header.virtualError_;
+                    if (Header.damaged_) Entry.hints_["damagedArchiveEntry"] = "1";
                     if (Header.metadataRename_) Entry.hints_["metadataRename"] = "1";
                     if (Header.rebuildEncrypted_) Entry.hints_["rebuildEncrypted"] = "1";
                     // Deletion must use the plugin's exact directory marker:

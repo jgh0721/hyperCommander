@@ -4159,6 +4159,64 @@ private slots:
         Bytes[6]=char(quint8(Bytes[6])|1);QVERIFY(File.open(QIODevice::WriteOnly|QIODevice::Truncate));File.write(Bytes);File.close();
         QVERIFY(!zipRecovery::Scan(File.fileName(),{}).HasValue());
     }
+    void damagedFirstZipHeaderRetainsReadablePages()
+    {
+        QTemporaryDir Root;
+        const auto Path = Root.filePath("damaged.zip");
+        {
+            QZipWriter Zip(Path);
+            Zip.addFile("001.png", Png(Qt::red));
+            Zip.addFile("002.png", Png(Qt::green));
+            Zip.addFile("003.png", Png(Qt::blue));
+            Zip.close();
+        }
+        // The signature and central directory survive, but the first local header and data are lost.
+        QFile File(Path);
+        QVERIFY(File.open(QIODevice::ReadWrite));
+        const auto Second = File.readAll().indexOf(QByteArray("PK\x03\x04", 4), 4);
+        QVERIFY(Second > 37);
+        QVERIFY(File.seek(4));
+        QCOMPARE(File.write(QByteArray(Second - 4, '\0')), Second - 4);
+        File.close();
+
+        const auto Book = OpenImageBook(Path);
+        QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
+        QCOMPARE(Book.Value()->pages_.size(), 2);
+        QCOMPARE(Book.Value()->pages_.first().name_, QString("002.png"));
+        QCOMPARE(Book.Value()->pages_.first().ordinal_, 1u);
+        QCOMPARE(Book.Value()->pages_.first().recoveredMethod_, -1);
+        QVERIFY(!Book.Value()->listingWarning_.isEmpty());
+        const auto First = ReadImagePage(Book.Value(), 0), Last = ReadImagePage(Book.Value(), 1);
+        QVERIFY2(First.HasValue(), First.HasValue() ? "" : First.Failure().code_.c_str());
+        QVERIFY(Last.HasValue());
+        QCOMPARE(First.Value().image_.pixelColor(0, 0), QColor(Qt::green));
+        QCOMPARE(Last.Value().image_.pixelColor(0, 0), QColor(Qt::blue));
+
+        const auto Backend = Book.Value()->archive_;
+        auto Test = Backend->Enumerate(Path.toStdString(), true, {});
+        QVERIFY(!Test.HasValue() || !Test.Value()->Next(10, {}).HasValue());
+        auto Bad = Backend->OpenReadSession(Path.toStdString(), {0}, {});
+        QVERIFY(!Bad.HasValue() || !Bad.Value()->Read(0, 64, {}).HasValue());
+    }
+    void reportedDamagedComic()
+    {
+        const auto Path = qEnvironmentVariable("HC_TEST_DAMAGED_COMIC");
+        if (Path.isEmpty()) QSKIP("Optional read-only ZIP with a lost first page");
+        const auto Book = OpenImageBook(Path);
+        QVERIFY2(Book.HasValue(), Book.HasValue() ? "" : Book.Failure().code_.c_str());
+        const auto& Pages = Book.Value()->pages_;
+        QCOMPARE(Pages.size(), 562);
+        QCOMPARE(Pages.first().name_, QString("002.jpg"));
+        QCOMPARE(Pages.first().ordinal_, 1u);
+        QCOMPARE(Pages.last().ordinal_, 562u);
+        QVERIFY(!Book.Value()->listingWarning_.isEmpty());
+        for (const int Index : {0, 280, 561}) {
+            const auto Page = ReadImagePage(Book.Value(), Index);
+            QVERIFY2(Page.HasValue(), Page.HasValue() ? "" : Page.Failure().code_.c_str());
+            QVERIFY(!Page.Value().image_.isNull());
+            QVERIFY(Page.Value().warning_.isEmpty());
+        }
+    }
     void missingZipDirectoryRetainsReadablePages()
     {
         QTemporaryDir Root;const auto Path=Root.filePath("damaged.cbz");
@@ -7652,6 +7710,7 @@ private slots:
         }
         Sample[1].directory_ = Sample[1].virtualRoot_ = true;
         Sample[1].virtualError_ = "damaged";
+        Sample[0].damaged_ = true;
         Sample[2].metadataRename_ = true;
         Sample[3].attributeMask_ = std::uint8_t(0x27);
         Sample[3].hasModified_ = true;

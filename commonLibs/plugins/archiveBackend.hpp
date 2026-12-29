@@ -21,6 +21,8 @@ namespace hc::plugins
         std::string virtualError_;
         std::optional<uint32_t> attributeMask_;
         bool hasModified_ = true;
+        // Keep the original ordinal for other members when this local header is lost.
+        bool damaged_ = false;
     };
     struct ArchivePage { std::vector<ArchiveHeader> entries_; bool end_ = false; };
     class IArchiveListing
