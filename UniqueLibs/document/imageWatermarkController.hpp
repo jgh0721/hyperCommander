@@ -118,7 +118,7 @@ class ImageWatermarkController final : public QObject
     bool learning_ = false, independent_ = false, marksOk_ = true, showFills_ = false;
     // 책 전체를 읽을 수 있는지, 이 책을 훑었는지, 훑는 중인지
     bool whole_ = false, surveyed_ = false, surveying_ = false;
-    static constexpr int SurveyVersion = 2; // 훑는 방식이 바뀌면 올려 다시 훑게 한다.
+    static constexpr int SurveyVersion = 3; // 훑는 방식이 바뀌면 올려 다시 훑게 한다.
     // 여러 화를 묶은 책은 읽는 화와 그다음 화를 따로 배운다. 배우는 단위의 첫 쪽들, 배운 단위의 표식, 지금 배우는 단위
     QList<int> lessons_;
     QHash<int, QStringList> learned_;

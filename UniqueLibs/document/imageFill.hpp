@@ -29,6 +29,8 @@ namespace hc::document
     {
         QRect area_;  // 원본 화소 좌표
         QImage mask_; // area_ 크기의 Grayscale8. 0이 아닌 곳만 채운다.
+        // 있으면 mask_ 와 같은 꼴이다. 0이 아닌 곳은 모형에게만 가리고 결과에는 원본을 그대로 둔다. 로고와 겹친 대사처럼 지우면 안 되는 획이다.
+        QImage kept_{};
     };
     struct ImageFillOptions
     {

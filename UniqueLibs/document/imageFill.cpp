@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <numeric>
 #include <utility>
 #include <vector>
 
@@ -86,7 +87,8 @@ namespace hc::document
         // 마스크에 여백이 있어도 구멍 자체가 조각 가운데에 오도록 한다.
         QRect Bounds(const ImageFillHole& Hole, const QRect& Page, std::stop_token Stop)
         {
-            if (Hole.mask_.format() != QImage::Format_Grayscale8 || Hole.area_.size() != Hole.mask_.size())
+            if (Hole.mask_.format() != QImage::Format_Grayscale8 || Hole.area_.size() != Hole.mask_.size()
+                || (!Hole.kept_.isNull() && (Hole.kept_.format() != Hole.mask_.format() || Hole.kept_.size() != Hole.mask_.size())))
                 throw ImageUpscaleError("image-fill-failed");
             const auto Area = Page.intersected(Hole.area_);
             QRect Box;
@@ -122,7 +124,8 @@ namespace hc::document
             QRect area_;
             std::vector<float> mask_, output_;
         };
-        QImage MaskIn(const QList<ImageFillHole>& Holes, const QRect& Area)
+        // 모형에게 가릴 자리. Painted 면 그 가운데 결과를 써넣을 자리만 돌려준다.
+        QImage MaskIn(const QList<ImageFillHole>& Holes, const QRect& Area, bool Painted = false)
         {
             QImage Mask(Area.size(), QImage::Format_Grayscale8);
             if (Mask.isNull()) throw std::bad_alloc();
@@ -131,8 +134,10 @@ namespace hc::document
                 const auto Part = Hole.area_.intersected(Area);
                 for (int Y = Part.top(); Y <= Part.bottom(); ++Y) {
                     const auto* From = Hole.mask_.constScanLine(Y - Hole.area_.y());
+                    const auto* Kept = Painted && !Hole.kept_.isNull() ? Hole.kept_.constScanLine(Y - Hole.area_.y()) : nullptr;
                     auto* To = Mask.scanLine(Y - Area.y());
-                    for (int X = Part.left(); X <= Part.right(); ++X) To[X - Area.x()] |= From[X - Hole.area_.x()];
+                    for (int X = Part.left(); X <= Part.right(); ++X)
+                        if (!Kept || !Kept[X - Hole.area_.x()]) To[X - Area.x()] |= From[X - Hole.area_.x()];
                 }
             }
             return Mask;
@@ -273,6 +278,7 @@ namespace hc::document
         {
             // 프로필 변환과 양자화를 거친 값은 구멍 안에만 쓴다. 나머지는 원본의 바이트가 그대로 남는다.
             const bool Convert = Transform(Source);
+            const auto Mark = MaskIn({Hole}, Box, true);
             QImage Patch;
             if (Convert) {
                 Patch = QImage(Box.size(), QImage::Format_RGB32);
@@ -282,9 +288,9 @@ namespace hc::document
             }
             for (int Y = Box.top(); Y <= Box.bottom(); ++Y) {
                 Check(Stop);
-                const auto* Mask = Hole.mask_.constScanLine(Y - Hole.area_.y());
+                const auto* Mask = Mark.constScanLine(Y - Box.y());
                 for (int X = Box.left(); X <= Box.right(); ++X) {
-                    if (!Mask[X - Hole.area_.x()]) continue;
+                    if (!Mask[X - Box.x()]) continue;
                     auto Color = Blend(Tiles, X, Y, Gray);
                     if (Convert) Patch.setPixelColor(X - Box.x(), Y - Box.y(), Color);
                     else WriteColor(Output, Source, X, Y, Color);
@@ -295,12 +301,219 @@ namespace hc::document
             if (Patch.isNull()) throw ImageUpscaleError("image-fill-failed");
             const int Bytes = Source.depth() / 8;
             for (int Y = Box.top(); Y <= Box.bottom(); ++Y) {
-                const auto* Mask = Hole.mask_.constScanLine(Y - Hole.area_.y());
+                const auto* Mask = Mark.constScanLine(Y - Box.y());
                 auto* Row = Output.scanLine(Y);
                 const auto* From = Patch.constScanLine(Y - Box.y());
                 for (int X = Box.left(); X <= Box.right(); ++X)
-                    if (Mask[X - Hole.area_.x()]) std::memcpy(Row + X * Bytes, From + (X - Box.x()) * Bytes, Bytes);
+                    if (Mask[X - Box.x()]) std::memcpy(Row + X * Bytes, From + (X - Box.x()) * Bytes, Bytes);
             }
+        }
+    }
+
+    namespace
+    {
+        // 모형은 종이 위에도 지워진 획을 흐릿하게 다시 그린다. 구멍 밖의 원화와 이어지지 않고 고른 바탕에 홀로 뜬 자국만
+        // 둘레의 바탕색으로 되돌린다. 선이나 망점에 닿은 것은 모형이 이은 원화이므로 그대로 둔다.
+        void Tidy(QImage& Output, const QList<ImageFillHole>& Holes, const QRect& Box, std::stop_token Stop)
+        {
+            constexpr int Cell = 24, Far = 72, Dark = 110, Step = 12;
+            const int Bytes = Output.depth() / 8;
+            const auto Area = Box.adjusted(-Far, -Far, Far, Far).intersected(Output.rect());
+            const int W = Area.width(), H = Area.height();
+            if (Box.isEmpty() || Bytes < 1 || W < 8 || H < 8) return;
+            const auto Mask = MaskIn(Holes, Area, true);
+            const auto Part = Colors(Output, Area);
+            std::vector<float> Gray(size_t(W) * H), Level(Gray.size(), -1);
+            for (int Y = 0; Y < H; ++Y) {
+                const auto* Row = Part.constScanLine(Y);
+                for (int X = 0; X < W; ++X, Row += 4) Gray[size_t(Y) * W + X] = .299f * Row[0] + .587f * Row[1] + .114f * Row[2];
+            }
+            // 구멍에 바로 붙은 고리(구멍에서 3~9 화소). 로고 곁에 그림이 있으면 넓은 창에서는 종이가 절반도 되지 않는다.
+            std::vector<uchar> Ring(Gray.size(), 0);
+            {
+                std::vector<int> Steps(Gray.size(), 99);
+                const auto Relax = [&](int To, int Next) { Steps[To] = std::min(Steps[To], Steps[Next] + 1); };
+                for (int Y = 0; Y < H; ++Y) {
+                    const auto* Row = Mask.constScanLine(Y);
+                    for (int X = 0; X < W; ++X) {
+                        const int J = Y * W + X;
+                        if (Row[X]) { Steps[J] = 0; continue; }
+                        if (X) Relax(J, J - 1);
+                        if (Y) Relax(J, J - W);
+                    }
+                }
+                for (int J = W * H - 1; J >= 0; --J) {
+                    if (J % W + 1 < W) Relax(J, J + 1);
+                    if (J + W < W * H) Relax(J, J + W);
+                    Ring[J] = Steps[J] >= 3 && Steps[J] <= 9;
+                }
+            }
+            // 구멍 밖 화소만으로 자리마다 바탕을 잰다. 바탕색을 그대로 옮길 수 있도록 그 밝기에 가장 가까운 화소를 기억한다.
+            // 창에 그림이 많아 흔한 색이 없으면 고리가 거의 한 색인지 본다. 그렇게 정한 바탕은 덜 미더우므로 따로 적어 둔다.
+            std::vector<uchar> Guess(Gray.size(), 0);
+            std::vector<int> From(Gray.size(), -1);
+            for (int V = 0; V < H; V += Cell)
+                for (int U = 0; U < W; U += Cell) {
+                    Check(Stop);
+                    const QRect Spot = QRect(U, V, Cell, Cell).intersected(Mask.rect());
+                    // 구멍에 바로 붙은 칸도 바탕을 알아야 한다. 모르면 그 칸에 닿은 자국까지 원화에 이어진 것으로 보인다.
+                    const auto Touch = Spot.adjusted(-3, -3, 3, 3).intersected(Mask.rect());
+                    bool Any = false;
+                    for (int Y = Touch.top(); Y <= Touch.bottom() && !Any; ++Y) {
+                        const auto* Row = Mask.constScanLine(Y);
+                        Any = std::any_of(Row + Touch.left(), Row + Touch.right() + 1, [](uchar Value) { return Value != 0; });
+                    }
+                    if (!Any) continue;
+                    std::array<int, 256> Counts{};
+                    int Total = 0;
+                    QRect Around;
+                    int Best = 0, Most = 0, Even = 0;
+                    bool Found = false, Ringed = false;
+                    for (const auto& [R, Close] : {std::pair{Far / 2, false}, std::pair{Far, false}, std::pair{Far / 3, true}}) {
+                        if (R == Far && Total > 400) continue;
+                        Around = Spot.adjusted(-R, -R, R, R).intersected(Mask.rect());
+                        Counts.fill(0);
+                        Total = Best = Most = Even = 0;
+                        for (int Y = Around.top(); Y <= Around.bottom(); ++Y)
+                            for (int X = Around.left(); X <= Around.right(); ++X)
+                                if (Close ? Ring[size_t(Y) * W + X] != 0 : !Mask.constScanLine(Y)[X]) { ++Counts[int(Gray[size_t(Y) * W + X])]; ++Total; }
+                        for (int L = 3; L < 253; ++L) {
+                            const int Sum = std::accumulate(Counts.cbegin() + L - 3, Counts.cbegin() + L + 4, 0);
+                            if (Sum > Most) { Most = Sum; Best = L; }
+                        }
+                        // 결이 있는 바탕을 한 색으로 덮으면 그 자리만 매끈해진다. 고른 종이는 거의 모두가 한두 단계 안에 든다.
+                        const auto Peak = std::max_element(Counts.begin() + Best - 3, Counts.begin() + Best + 4) - Counts.begin();
+                        for (auto I = std::max<qsizetype>(0, Peak - 1); I <= std::min<qsizetype>(255, Peak + 1); ++I) Even += Counts[I];
+                        Found = Total >= 200 && Even * 2 >= Most && (Close ? Most * 5 >= Total * 4 : Most * 2 >= Total);
+                        Ringed = Close;
+                        if (Found && (Close || Total > 400 || R == Far)) break;
+                    }
+                    if (!Found) continue;
+                    double Sum = 0;
+                    int Count = 0;
+                    for (int I = Best - 3; I <= Best + 3; ++I) { Sum += double(I) * Counts[I]; Count += Counts[I]; }
+                    const float Paper = float(Sum / Count) + .5f;
+                    // 밝기가 같은 다른 색의 선이 곁에 있을 수 있다. 그 밝기인 화소들의 채널마다의 가운데값에 가장 가까운 화소를 고른다.
+                    std::array<std::array<int, 256>, 3> Tones{};
+                    int Same = 0;
+                    const auto Alike = [&](int X, int Y) { return !Mask.constScanLine(Y)[X] && std::abs(Gray[size_t(Y) * W + X] - Paper) <= 4; };
+                    for (int Y = Around.top(); Y <= Around.bottom(); ++Y)
+                        for (int X = Around.left(); X <= Around.right(); ++X)
+                            if (Alike(X, Y)) {
+                                for (int C = 0; C < 3; ++C) ++Tones[C][Part.constScanLine(Y)[4 * X + C]];
+                                ++Same;
+                            }
+                    std::array<int, 3> Middle{};
+                    for (int C = 0; C < 3; ++C)
+                        for (int Sum = 0; Middle[C] < 255 && (Sum += Tones[C][Middle[C]]) * 2 < Same; ++Middle[C]) {}
+                    int Nearest = -1, Least = INT_MAX;
+                    for (int Y = Around.top(); Y <= Around.bottom(); ++Y)
+                        for (int X = Around.left(); X <= Around.right(); ++X) {
+                            if (!Alike(X, Y)) continue;
+                            const auto* P = Part.constScanLine(Y) + 4 * X;
+                            const int Away = std::abs(P[0] - Middle[0]) + std::abs(P[1] - Middle[1]) + std::abs(P[2] - Middle[2]);
+                            if (Away < Least) { Least = Away; Nearest = Y * W + X; }
+                        }
+                    for (int Y = Spot.top(); Y <= Spot.bottom(); ++Y)
+                        for (int X = Spot.left(); X <= Spot.right(); ++X) { Level[size_t(Y) * W + X] = Paper; From[size_t(Y) * W + X] = Nearest; Guess[size_t(Y) * W + X] = Ringed; }
+                }
+            const auto Around = [&](int J, int R, const auto& Visit) {
+                const int X = J % W, Y = J / W;
+                for (int V = std::max(0, Y - R); V <= std::min(H - 1, Y + R); ++V)
+                    for (int U = std::max(0, X - R); U <= std::min(W - 1, X + R); ++U) Visit(V * W + U);
+            };
+            const auto Hidden = [&](int J) { return Mask.constScanLine(J / W)[J % W] != 0; };
+            // 1 = 바탕과 뚜렷이 다른 심, 3 = 심의 둘레에 번진 옅은 그늘, 2 = 이미 묶은 것
+            std::vector<uchar> Mark(Gray.size(), 0);
+            int Whole = 0;
+            for (int J = 0; J < int(Gray.size()); ++J) {
+                if (!Hidden(J)) continue;
+                ++Whole;
+                // 구멍의 바로 바깥까지 이어서 봐야 원화에 닿았는지 안다.
+                Around(J, 3, [&](int K) {
+                    if (Mark[K]) return;
+                    const float Away = Level[K] < 0 ? 255 : std::abs(Gray[K] - Level[K]);
+                    Mark[K] = Away > 12 ? 1 : Away > 5 ? 3 : 0;
+                });
+            }
+            // 덩이의 둘레가 온통 빈 종이인가. 이어질 원화가 가까이 없으면 모형이 지어낸 것이다.
+            const auto Alone = [&](const std::vector<int>& Parts) {
+                QRect Box;
+                for (const int J : Parts) Box |= QRect(J % W, J / W, 1, 1);
+                Box = Box.adjusted(-Cell, -Cell, Cell, Cell).intersected(Mask.rect());
+                int Count = 0, Drawn = 0;
+                for (int Y = Box.top(); Y <= Box.bottom(); ++Y)
+                    for (int X = Box.left(); X <= Box.right(); ++X) {
+                        const int J = Y * W + X;
+                        if (!Ring[J]) continue;
+                        ++Count;
+                        Drawn += std::abs(Gray[J] - Level[Parts.front()]) > 30;
+                    }
+                return Count > 100 && Drawn < 3;
+            };
+            struct Blob { std::vector<int> parts_; bool tied_ = false; size_t core_ = 0; };
+            std::vector<Blob> Blobs;
+            for (const uchar Kind : {uchar(1), uchar(3)}) {
+                for (int First = 0; First < int(Mark.size()); ++First) {
+                    if (Mark[First] != Kind) continue;
+                    Check(Stop);
+                    Blob Next{{First}};
+                    Mark[First] = 2;
+                    int Soft = 0, Firm = 0;
+                    float Deep = 0;
+                    bool Unsure = false, Edged = false;
+                    for (size_t I = 0; I < Next.parts_.size(); ++I) {
+                        const int J = Next.parts_[I];
+                        const float Away = std::abs(Gray[J] - Level[J]);
+                        // 구멍 밖에는 로고에서 번진 JPEG 잡음도 조금 남아 있다. 원화의 선은 그보다 훨씬 짙고, 옅은 그림자는 넓게 이어진다.
+                        Next.tied_ |= Level[J] < 0;
+                        Firm += !Hidden(J) && Away > 30;
+                        Deep = std::max(Deep, Away);
+                        if (Guess[J]) {
+                            Unsure = true;
+                            Around(J, 1, [&](int K) { Edged |= Level[K] >= 0 && std::abs(Level[K] - Level[J]) > Step; });
+                        }
+                        Soft += !Hidden(J) && Away > 12;
+                        // 망점처럼 띄엄띄엄 이어진 것은 한 그림으로 본다.
+                        Around(J, Kind == 1 ? 4 : 1, [&](int K) { if (Mark[K] == Kind) { Mark[K] = 2; Next.parts_.push_back(K); } });
+                    }
+                    // 가는 선도 구멍 밖 세 줄에서 한 화소씩은 보인다. 그보다 적으면 옅은 덩이이거나 둘레가 빈 종이일 때 잡티로 본다.
+                    Next.tied_ |= Firm >= 3 || (Soft >= 8 && Soft * 10 > int(Next.parts_.size()));
+                    // 고리로 짐작한 바탕에서는 옅은 자국만 지운다. 원화 곁의 짙은 획과, 바탕이 바뀌는 경계에 닿은 것은 모형이 이은 그림이다.
+                    Next.tied_ |= (Unsure && Edged) || ((Unsure || Firm) && Deep > Dark && !Next.tied_ && !Alone(Next.parts_));
+                    Next.core_ = Next.parts_.size();
+                    Blobs.push_back(std::move(Next));
+                }
+                if (Kind != 1) break;
+                // 옅은 그늘은 가장 가까운 심에 붙인다. 그늘만으로 이어진 자국과 원화의 선은 한 덩이가 아니다.
+                std::vector<std::pair<int, int>> Edge;
+                for (int B = 0; B < int(Blobs.size()); ++B) for (const int J : Blobs[B].parts_) Edge.emplace_back(J, B);
+                for (size_t I = 0; I < Edge.size(); ++I)
+                    Around(Edge[I].first, 1, [&, B = Edge[I].second](int K) {
+                        if (Mark[K] != 3) return;
+                        Mark[K] = 2;
+                        Blobs[B].parts_.push_back(K);
+                        Edge.emplace_back(K, B);
+                    });
+            }
+            std::vector<int> Clear, Kept;
+            for (const auto& [Parts, Tied, Core] : Blobs) {
+                // 짙은 심이 구멍을 넓게 채웠으면 자국이 아니라 모형이 그린 그림이다.
+                auto& To = Tied || Core * 5 > size_t(Whole) * 2 ? Kept : Clear;
+                To.insert(To.end(), Parts.begin(), Parts.end());
+            }
+            if (Clear.empty()) return;
+            std::vector<uchar> Held(Gray.size(), 0);
+            for (const int J : Kept) Around(J, 1, [&](int K) { Held[K] = 1; });
+            // 바이트를 그대로 옮기므로 어떤 형식과 프로필에서도 둘레의 바탕과 똑같은 색이 된다.
+            const auto Source = Output.copy(Area);
+            for (const int J : Clear)
+                Around(J, 2, [&](int K) {
+                    if (!Hidden(K) || Held[K] || From[K] < 0) return;
+                    Held[K] = 1;
+                    std::memcpy(Output.scanLine(K / W + Area.y()) + (K % W + Area.x()) * Bytes,
+                        Source.constScanLine(From[K] / W) + (From[K] % W) * Bytes, Bytes);
+                });
         }
     }
 
@@ -434,6 +647,7 @@ namespace hc::document
             if (Boxes[I].isEmpty()) continue;
             Paint(Output, Source, Holes[I], Boxes[I], Gray(Source, Holes, Boxes[I]), Tiles, Stop);
         }
+        for (const auto& Box : std::as_const(Boxes)) Tidy(Output, Holes, Box, Stop);
         Check(Stop);
         return {Output, {}, int(Tiles.size()), (Clock.nsecsElapsed() - Setup) / 1.e6};
     }

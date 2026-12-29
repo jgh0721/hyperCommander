@@ -22,6 +22,7 @@
 #include <QString>
 #include <optional>
 #include <functional>
+#include <memory>
 #include <stop_token>
 #include <vector>
 
@@ -43,6 +44,13 @@ namespace hc::document::watermark
         int pages_ = 0, samples_ = 0;
         bool printed_ = false;
         bool solid_ = false; // 풀어도 획이 남는 불투명한 표식. 되살리지 않고 자리를 통째로 채운다.
+        // 한 장에서 알아본 표식만 갖는 값이라 저장하지 않는다. 줄이거나 자르기 전의 견본과, 그 견본 전체가 놓이는 자리다.
+        // 자리는 pattern_ 의 왼쪽 위에서 잰다. 견본을 여러 번 줄이면 획이 흐려져 지운 자리에 옅은 테두리가 남는다.
+        std::shared_ptr<const Mark> source_;
+        QRectF frame_;
+        bool exact_ = false; // 크기가 같은 여러 장에서 배워 화소까지 맞는다.
+        QRectF fitted_;      // 이 장에서 이미 맞춘 견본 전체의 자리(장 화소). 비어 있으면 되살릴 때 맞춘다.
+        double sharp_ = 0;   // fitted_ 와 함께 맞춘 또렷함
         QJsonObject Encode() const;
         static std::optional<Mark> Decode(const QJsonObject& Value);
     };
@@ -81,7 +89,19 @@ namespace hc::document::watermark
     };
     ChapterMarks LearnChapter(const QList<int>& Pages, const QList<Mark>& Known, const MarkReader& Read, std::stop_token Stop);
 
-    struct MarkHole { QRect area_; QImage mask_; };
+    // 같은 로고를 화마다 크기만 바꿔 찍는 책이 있다. 앞 화에서 배운 표식을 내장 로고 Site 가 놓인 자리에 맞춰 늘려 보고,
+    // 지웠을 때 윤곽이 더 적게 남는 쪽을 이 장에 맞춘 표식으로 돌려준다.
+    Mark BorrowMark(const QImage& Page, QSize Original, const QList<Mark>& Learned, const Mark& Site, std::stop_token Stop);
+    // 배운 표식이 보이지 않은 장을 한 번 더 살핀다. 복잡한 그림에 묻혀 놓친 것을 제자리에서 찾고, 없으면 다른 자리로 옮겨 찍혔는지
+    // 장 전체를 훑는다. 짙기와 크기를 풀어 두고 맞춰도 그 표식 그대로인 것만 돌려준다.
+    QList<Mark> RoamMarks(const QImage& Page, QSize Original, const QList<Mark>& Learned, std::stop_token Stop);
+
+    struct MarkHole
+    {
+        QRect area_;
+        QImage mask_;
+        QImage kept_{}; // ImageFillHole 의 것과 같다. 채우는 모형에게만 가리고 결과에는 원화를 남긴다.
+    };
     struct MarkRepair
     {
         enum class State { Absent, Restored, Partial, Covered, Text };

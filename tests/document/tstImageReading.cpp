@@ -135,6 +135,33 @@ int Rim(const QImage& A, const QImage& B, QRect Area)
     return Most;
 }
 }
+namespace plates
+{
+#include "UniqueLibs/document/imageWatermarkLogos.inl"
+// 표에는 그림이 없다. 덮을 모양 안을 가장 가까운 점의 색으로 칠한 로고를 지어 쓴다.
+QImage Emblem(const LogoData& Data)
+{
+    const auto Raw = qUncompress(QByteArray::fromBase64(Data.probes_)), Bits = qUncompress(QByteArray::fromBase64(Data.hole_));
+    struct Dot { int x_, y_; QRgb color_; };
+    std::vector<Dot> Dots;
+    for (qsizetype I = 0; I+6 <= Raw.size(); I += 6) {
+        const auto* P = reinterpret_cast<const uchar*>(Raw.constData())+I;
+        const int U = qint8(P[4]), V = 2*qint8(P[5]);
+        const int Light = (std::max(std::abs(U),V)+std::min(255-std::abs(U),255+V))/2;
+        const auto Byte = [](int Value) { return std::clamp(Value,0,255); };
+        Dots.push_back({P[0]|P[1]<<8,P[2]|P[3]<<8,qRgb(Byte(Light+U),Byte(Light-U),Byte(Light-V))});
+    }
+    QImage Image(Data.width_,Data.height_,QImage::Format_ARGB32);
+    Image.fill(0);
+    for (int Y = 0; Y < Data.height_; ++Y)
+        for (int X = 0; X < Data.width_; ++X) {
+            if (!(Bits[Y*((Data.width_+7)/8)+X/8] & (0x80 >> X%8))) continue;
+            const auto Far = [&](const Dot& D) { return (D.x_-X)*(D.x_-X)+(D.y_-Y)*(D.y_-Y); };
+            Image.setPixel(X,Y,std::min_element(Dots.begin(),Dots.end(),[&](const Dot& A, const Dot& B) { return Far(A) < Far(B); })->color_);
+        }
+    return Image;
+}
+}
 // Decoder-level fixture: the archive engine has already yielded decoded bytes,
 // then reports damage or an authority failure. This contract is format-neutral.
 namespace st=hc::storage;namespace plug=hc::plugins;
@@ -2320,6 +2347,225 @@ class ImageReadingTests : public QObject
         Task.policy_ = 3;
         Task.samples_ = {Task.image_, Book[5].image_, Book[6].image_};
         Task.Use(Marks, {});
+        QVERIFY(watermark::RepairPage(Task, {}).display_.isNull());
+    }
+    void toonFooterOnOnePage_data()
+    {
+        QTest::addColumn<QColor>("Paper"); QTest::addColumn<double>("Depth");
+        QTest::newRow("white") << QColor(Qt::white) << 1.;
+        QTest::newRow("pale") << QColor(Qt::white) << .92;
+        QTest::newRow("deep") << QColor(Qt::white) << 1.2;
+        QTest::newRow("beige strip") << QColor(226, 214, 190) << 1.1;
+        QTest::newRow("gray strip") << QColor(188, 188, 188) << .9;
+    }
+    void toonFooterOnOnePage()
+    {
+        // 아직 배운 것이 없는 책의 첫 쪽에서도 지운다. 책마다 짙기가 다르고, 색 띠 위에서는 어두운 자국도 밝은 자국도 남기지 않는다.
+        QFETCH(QColor, Paper); QFETCH(double, Depth);
+        QImage Clean(700, 1000, QImage::Format_RGB32);
+        Clean.fill(Qt::white);
+        QPainter Pen(&Clean);
+        Pen.setRenderHint(QPainter::Antialiasing);
+        Pen.fillRect(0, 930, 700, 70, Paper);
+        Pen.setPen(QPen(QColor(40, 40, 40), 3));
+        Pen.drawRect(40, 60, 620, 700);
+        Pen.drawEllipse(QPoint(300, 400), 160, 110);
+        Pen.end();
+        auto Page = Clean;
+        const auto Area = toon::Stamp(Page, 1, QPointF(1.4, -.9), .993);
+        for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+            for (int X = Area.left(); X <= Area.right(); ++X) {
+                const auto A = Clean.pixel(X, Y), B = Page.pixel(X, Y);
+                const auto Mix = [&](int From, int To) { return qBound(0, qRound(From + (To - From) * Depth), 255); };
+                Page.setPixel(X, Y, qRgb(Mix(qRed(A), qRed(B)), Mix(qGreen(A), qGreen(B)), Mix(qBlue(A), qBlue(B))));
+            }
+        watermark::RepairTask Task;
+        Task.image_ = Page;
+        Task.original_ = Page.size();
+        Task.scan_ = Task.first_ = true;
+        Task.policy_ = 3;
+        Task.samples_ = {Page};
+        const auto Out = watermark::RepairPage(Task, {});
+        QVERIFY2(Out.rule_.toon_ && Out.automatic_ && Out.holes_.isEmpty() && !Out.display_.isNull(), qPrintable(Out.reason_));
+        int Dark = 0, Light = 0;
+        for (int Y = Area.top() - 2; Y <= qMin(999, Area.bottom() + 2); ++Y)
+            for (int X = Area.left() - 2; X <= Area.right() + 2; ++X) {
+                const int D = qGreen(Out.display_.pixel(X, Y)) - qGreen(Clean.pixel(X, Y));
+                Dark = qMax(Dark, -D);
+                Light = qMax(Light, D);
+            }
+        QVERIFY2(Dark <= 6 && Light <= 6, qPrintable(QString("dark %1 light %2").arg(Dark).arg(Light)));
+        // 문구가 없는 쪽은 한 화소도 바꾸지 않는다.
+        Task.image_ = Clean;
+        Task.samples_ = {Clean};
+        QVERIFY(watermark::RepairPage(Task, {}).display_.isNull());
+    }
+    void toonFooterOnNoisyPaper()
+    {
+        // 훑은 종이를 JPEG 으로 담으면 고른 바탕도 조금씩 흔들리고, 문구를 빼는 동안 그 흔들림이 커진다.
+        // 고른 종이로 알아보고 획을 남기지 않는다.
+        QImage Clean(700, 1000, QImage::Format_RGB32);
+        Clean.fill(QColor(228, 228, 228));
+        auto Page = Clean;
+        const auto Area = toon::Stamp(Page, 1, QPointF(1.4, -.9), .993);
+        quint32 Seed = 7;
+        for (int Y = 0; Y < Page.height(); ++Y)
+            for (int X = 0; X < Page.width(); ++X) {
+                Seed = Seed * 1664525 + 1013904223;
+                const int G = qGreen(Page.pixel(X, Y)) + int(Seed >> 24) % 5 - 2;
+                Page.setPixel(X, Y, qRgb(G, G, G));
+            }
+        QByteArray Bytes;
+        QBuffer Buffer(&Bytes);
+        QVERIFY(Buffer.open(QIODevice::WriteOnly) && Page.save(&Buffer, "JPEG", 92));
+        Page = QImage::fromData(Bytes, "JPEG").convertToFormat(QImage::Format_RGB32);
+        QVERIFY(!Page.isNull());
+        watermark::RepairTask Task;
+        Task.image_ = Page;
+        Task.original_ = Page.size();
+        Task.scan_ = Task.first_ = true;
+        Task.policy_ = 3;
+        Task.samples_ = {Page};
+        const auto Out = watermark::RepairPage(Task, {});
+        QVERIFY2(Out.rule_.toon_ && !Out.display_.isNull(), qPrintable(Out.reason_));
+        int Left = 0;
+        for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+            for (int X = Area.left(); X <= Area.right(); ++X) Left += std::abs(qGreen(Out.display_.pixel(X, Y)) - 228) > 12;
+        QVERIFY2(Left < 12, qPrintable(QString::number(Left)));
+    }
+    void widerLearnedPlate()
+    {
+        // 색 로고의 견본에 없는 검은 원판이 이 책에는 함께 찍힌다. 배운 판이 더 넓으면 원판까지 덮는다.
+        const auto& D = plates::LogoTable[10];
+        QImage Page(QSize(900,1286),QImage::Format_RGB32);
+        Page.fill(Qt::white);
+        const double Unit = D.unit_*Page.width();
+        const QPointF At(200,400), Center = At+QPointF(D.discX_+.5,D.discY_+.5)*Unit;
+        const double R = D.radius_*Unit*1.7;
+        const QRect Box = QRectF(Center-QPointF(R,R),QSizeF(2*R,2*R)).united(QRectF(At,QSizeF(D.width_,D.height_)*Unit)).toAlignedRect();
+        QImage Plate(Box.size(),QImage::Format_ARGB32_Premultiplied);
+        Plate.fill(Qt::transparent);
+        QPainter Pen(&Plate);
+        Pen.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        Pen.translate(-Box.topLeft());
+        Pen.setPen(Qt::NoPen);
+        Pen.setBrush(QColor(30,30,30));
+        Pen.drawEllipse(Center,R,R);
+        Pen.drawImage(QRectF(At,QSizeF(D.width_,D.height_)*Unit),plates::Emblem(D));
+        Pen.end();
+        Pen.begin(&Page);
+        Pen.drawImage(Box.topLeft(),Plate);
+        Pen.end();
+        watermark::Mark M;
+        M.id_ = QStringLiteral("learned");
+        M.page_ = Page.size();
+        M.center_ = QRectF(Box).center();
+        M.pattern_ = Plate.convertToFormat(QImage::Format_RGBA8888);
+        M.mask_ = M.pattern_.convertToFormat(QImage::Format_Alpha8).copy();
+        M.mask_.reinterpretAsFormat(QImage::Format_Grayscale8);
+        M.hole_ = M.mask_;
+        M.kind_ = watermark::Mark::Kind::Opaque;
+        M.solid_ = true;
+        M.samples_ = M.pages_ = 8;
+        watermark::RepairTask Task;
+        Task.image_ = Page;
+        Task.original_ = Page.size();
+        Task.scan_ = Task.first_ = true;
+        Task.policy_ = 3;
+        Task.samples_ = {Page};
+        const QPoint Edge = (Center+QPointF(-R*.93,0)).toPoint();
+        const auto Covers = [&](const watermark::RepairOutcome& Out) {
+            return std::any_of(Out.holes_.cbegin(),Out.holes_.cend(),[&](const auto& Hole) {
+                const auto P = Edge-Hole.area_.topLeft();
+                return Hole.mask_.rect().contains(P) && Hole.mask_.constScanLine(P.y())[P.x()];
+            });
+        };
+        const auto Alone = watermark::RepairPage(Task,{});
+        QVERIFY(std::any_of(Alone.items_.cbegin(),Alone.items_.cend(),[&](const auto& Item) { return Item.mark_ == QStringLiteral("logo:")+QString::fromUtf8(D.name_); }));
+        QVERIFY(!Covers(Alone));
+        Task.known_ = {M};
+        Task.enabled_ = {M.id_};
+        QVERIFY(Covers(watermark::RepairPage(Task,{})));
+    }
+    void markAwayFromColorLogo()
+    {
+        // 색 로고가 있는 장의 다른 구석에 배운 분홍 글자가 반 화소 어긋나 찍혀 있다. 색 로고에 가리지 않은 표식은 색 로고가 없는 장에서와 똑같이 다듬는다.
+        const auto& D = plates::LogoTable[10];
+        QImage Ink(130,34,QImage::Format_RGBA8888), Shifted(Ink.size(),Ink.format());
+        Ink.fill(Qt::transparent);
+        for (int X = 4; X < 122; X += 13)
+            for (int Y = 6; Y < 28; ++Y)
+                for (int U = 0; U < (Y < 24 ? 4 : 9); ++U) Ink.setPixelColor(X+U,Y,QColor(230,60,60,110));
+        Shifted.fill(Qt::transparent);
+        for (int Y = 0; Y < Ink.height(); ++Y)
+            for (int X = 1; X < Ink.width(); ++X)
+                if (const int A = (Ink.pixelColor(X-1,Y).alpha()+Ink.pixelColor(X,Y).alpha())/2) Shifted.setPixelColor(X,Y,QColor(230,60,60,A));
+        const QPoint At(700,1180);
+        const QRect Area(At,Ink.size());
+        const auto Repair = [&](bool Logo) {
+            QImage Page(QSize(900,1286),QImage::Format_RGB32);
+            Page.fill(Qt::white);
+            for (int Y = 1100; Y < 1286; ++Y)
+                for (int X = 500; X < 900; ++X) if ((X+Y)%9 < 3) Page.setPixel(X,Y,qRgb(120,120,120));
+            QPainter Pen(&Page);
+            Pen.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+            if (Logo) Pen.drawImage(QRectF(QPointF(200,400),QSizeF(D.width_,D.height_)*D.unit_*Page.width()),plates::Emblem(D));
+            Pen.drawImage(At,Shifted);
+            Pen.end();
+            watermark::Mark M;
+            M.id_ = QStringLiteral("learned");
+            M.page_ = Page.size();
+            M.center_ = QRectF(Area).center();
+            M.pattern_ = Ink;
+            M.mask_ = QImage(Ink.size(),QImage::Format_Grayscale8);
+            M.mask_.fill(255);
+            M.hole_ = M.mask_;
+            M.samples_ = M.pages_ = 8;
+            watermark::RepairTask Task;
+            Task.image_ = Page;
+            Task.original_ = Page.size();
+            Task.scan_ = Task.first_ = true;
+            Task.policy_ = 3;
+            Task.samples_ = {Page};
+            Task.known_ = {M};
+            Task.enabled_ = {M.id_};
+            return watermark::RepairPage(Task,{});
+        };
+        const auto Alone = Repair(false), Both = Repair(true);
+        QVERIFY(std::any_of(Both.items_.cbegin(),Both.items_.cend(),[&](const auto& Item) { return Item.mark_ == QStringLiteral("logo:")+QString::fromUtf8(D.name_); }));
+        QVERIFY(!Alone.display_.isNull() && !Both.display_.isNull());
+        int Other = 0;
+        for (int Y = Area.top(); Y <= Area.bottom(); ++Y)
+            for (int X = Area.left(); X <= Area.right(); ++X) {
+                const auto A = Alone.display_.pixel(X,Y), B = Both.display_.pixel(X,Y);
+                Other += std::max({std::abs(qRed(A)-qRed(B)),std::abs(qGreen(A)-qGreen(B)),std::abs(qBlue(A)-qBlue(B))}) > 2;
+            }
+        QVERIFY2(Other == 0,qPrintable(QString::number(Other)));
+    }
+    void toonFooterOnHalftone()
+    {
+        // 망점 위에서는 점의 윤곽이 글자의 윤곽을 덮는다. 한 장만 보고도 알아보되, 문구가 없는 망점은 건드리지 않는다.
+        QImage Clean(700, 1000, QImage::Format_RGB32);
+        Clean.fill(Qt::white);
+        for (int Y = 700; Y < 1000; ++Y)
+            for (int X = 0; X < 700; ++X) {
+                const auto Wave = [](int V) { return std::cos(V * 3.14159265 / 2 / 1.41421356); };
+                const int G = qRound(160 + 40 * std::clamp(.5 + 1.2 * Wave(X + Y) * Wave(X - Y), 0., 1.));
+                Clean.setPixel(X, Y, qRgb(G, G, G));
+            }
+        auto Page = Clean;
+        const auto Area = toon::Stamp(Page, 1, QPointF(1.4, -.9), .993);
+        watermark::RepairTask Task;
+        Task.image_ = Page;
+        Task.original_ = Page.size();
+        Task.scan_ = Task.first_ = true;
+        Task.policy_ = 3;
+        Task.samples_ = {Page};
+        const auto Out = watermark::RepairPage(Task, {});
+        QVERIFY2(Out.rule_.toon_ && !Out.display_.isNull(), qPrintable(Out.reason_));
+        QVERIFY2(toon::Error(Out.display_, Clean, Area) < toon::Error(Page, Clean, Area) / 3, qPrintable(QString::number(toon::Error(Out.display_, Clean, Area))));
+        Task.image_ = Clean;
+        Task.samples_ = {Clean};
         QVERIFY(watermark::RepairPage(Task, {}).display_.isNull());
     }
     void optionalToonStrip()

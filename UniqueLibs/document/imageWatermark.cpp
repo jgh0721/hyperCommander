@@ -7,6 +7,7 @@
 /// UIs
 
 /// 기타 헤더파일
+#include "imageWatermarkKernels.hpp"
 
 /// 고유 라이브러리
 
@@ -305,6 +306,9 @@ QImage ToonInk(int Layout)
 
 // Compare local contrast at strokes in four different parts of the lettering.
 // Clipping keeps a few black borders from dominating the score on a busy page.
+// 이만큼 닮으면 여러 장에 되풀이되는지만 보고도 문구로 친다. 망점 위의 문구는 조금 모자라므로, 지워 보아 윤곽이 줄어드는지까지 본다.
+constexpr int ToonAlike = 100, ToonFaint = 80;
+
 int ToonScore(const QImage &Page, const QRect &Area, const QImage &Mask)
 {
     if (Mask.isNull() || !Page.rect().contains(Area))
@@ -339,7 +343,7 @@ int ToonScore(const QImage &Page, const QRect &Area, const QImage &Mask)
         Total += Score;
         Sectors += Score >= 15;
     }
-    return Sectors >= 3 && Total >= 100 ? Total : 0;
+    return Sectors >= 3 && Total >= ToonFaint ? Total : 0;
 }
 
 struct ToonMatch
@@ -587,12 +591,12 @@ Pattern LearnToon(const QList<QImage> &Samples)
 {
     const auto &Page = Samples.front();
     const auto Mark = LocateToon(Page);
-    if (!Mark.score_)
+    if (Mark.score_ < ToonAlike)
         return {};
     QSet<qint64> Seen{Page.cacheKey()};
     for (const auto &Peer : Samples)
     {
-        if (Seen.contains(Peer.cacheKey()) || !LocateToon(Peer).score_)
+        if (Seen.contains(Peer.cacheKey()) || LocateToon(Peer).score_ < ToonAlike)
             continue;
         Seen.insert(Peer.cacheKey());
         if (Seen.size() == 3)
@@ -605,8 +609,53 @@ Pattern LearnToon(const QList<QImage> &Samples)
     return {};
 }
 
+// 문구를 옅은 흰 띠와 검은 글자를 합친 반투명한 한 겹으로 나타낸다. 흰 종이에서는 글자만큼 어두워지고, 먹에서는 띠만큼 밝아진다.
+QImage ToonLayer(const QImage &Ink)
+{
+    QImage Out(Ink.size(), QImage::Format_RGBA8888);
+    for (int Y = 0; Y < Out.height(); ++Y)
+    {
+        const auto *In = Ink.constScanLine(Y);
+        auto *Row = Out.scanLine(Y);
+        for (int X = 0; X < Out.width(); ++X, Row += 4)
+        {
+            const double Light = 33. * (77 - In[X]) / 77, Cover = In[X] + Light;
+            Row[0] = Row[1] = Row[2] = uchar(qRound(255 * Light / Cover));
+            Row[3] = uchar(qRound(Cover));
+        }
+    }
+    return Out;
+}
+
+// 띠의 짙기도 책마다 조금씩 다르다. 되살린 자리에 글자의 윤곽이 가장 적게 남는 값을 쓴다.
+detail::Placement ToonStrength(const QImage &Page, const ToonMatch &Mark)
+{
+    return detail::Refit(Page, ToonLayer(Mark.ink_), Mark.area_, 1, false, {});
+}
+
+// 한 장만 보고도 문구라고 할 수 있는지. 찍히지 않은 장에서는 지우려 할수록 없던 글자가 생기므로, 손대지 않는 것이 가장 매끄럽다.
+bool ToonCertain(const QImage &Page, const ToonMatch &Mark)
+{
+    if (!Mark.score_)
+        return false;
+    const auto Fit = ToonStrength(Page, Mark);
+    if (Fit.rest_ >= 0 && Fit.strength_ > .7 && Fit.strength_ < 1.4 && Fit.rest_ < Fit.plain_ * .97)
+        return true;
+    // 망점 위에서는 점마다의 윤곽이 글자의 윤곽을 덮는다. 두 화소씩 묶어 점을 뭉갠 그림에서 한 번 더 본다.
+    auto Window = Mark.area_.adjusted(-24, -24, 24, 24).intersected(Page.rect());
+    // 홀수이면 줄일 때 배율이 어긋나 글자 끝이 한 화소쯤 밀린다.
+    Window.setSize({Window.width() / 2 * 2, Window.height() / 2 * 2});
+    const QRectF Area((Mark.area_.left() - Window.left()) / 2., (Mark.area_.top() - Window.top()) / 2., Mark.area_.width() / 2., Mark.area_.height() / 2.);
+    const auto Shrink = [](const QImage &Image) { return Image.scaled(qMax(1, Image.width() / 2), qMax(1, Image.height() / 2), Qt::IgnoreAspectRatio, Qt::SmoothTransformation); };
+    const auto Half = detail::Refit(Shrink(Page.copy(Window)), Shrink(ToonLayer(Mark.ink_)), Area, 1, false, {});
+    return Half.rest_ >= 0 && Half.strength_ > .8 && Half.strength_ < 1.4 && Half.rest_ < Half.plain_ * .9;
+}
+
 void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength)
 {
+    const auto Source = Out;
+    const auto Fit = ToonStrength(Out, Mark);
+    const double Gain = Fit.rest_ < 0 ? 1 : qBound(.8, Fit.strength_, 1.3);
     // On white, black ink darkens the paper by up to 77 levels. On black,
     // the backing adds about 33 levels between strokes. Invert both layers
     // together to keep the drawing visible through the lettering.
@@ -614,7 +663,8 @@ void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength
     const auto Ink = [&](int X, int Y) {
         return Mark.ink_.constScanLine(qBound(0, Y - Area.top(), Area.height() - 1))[qBound(0, X - Area.left(), Area.width() - 1)];
     };
-    const auto Undo = [](int C, int Mask, double Cover) {
+    const auto Undo = [Gain](int C, int Mask, double Cover) {
+        Cover *= Gain;
         const double Offset = Cover * 33 * (77 - Mask) / 77, Transmission = 255 - Cover * Mask - Offset;
         return qBound(0, qRound(255. * (C - Offset) / Transmission), 255);
     };
@@ -652,6 +702,8 @@ void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength
         return At < First ? qMax(0., Before - 1) : At == First ? qMin(1., Before) : At > Last ? qMax(0., After - 1) : At == Last ? qMin(1., After) : 1.;
     };
     const auto Whole = Area.adjusted(-1, -1, 1, 1).intersected(Out.rect());
+    const auto Window = Area.adjusted(-20, -20, 20, 20).intersected(Out.rect());
+    detail::Layer Layer{Window.size(), std::vector<std::array<float, 4>>(size_t(Window.width()) * Window.height())};
     for (int Y = Whole.top(); Y <= Whole.bottom(); ++Y)
     {
         auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(Y));
@@ -662,17 +714,37 @@ void RestoreToon(QImage &Out, const ToonMatch &Mark, QRect Protect, int Strength
             if (Cover <= 0 || Protect.contains(X, Y) || qAlpha(Row[X]) != 255)
                 continue;
             const int Mask = Ink(X, Y);
-            const auto RestoreChannel = [&](int C) { return C + qRound((Undo(C, Mask, Cover) - C) * Strength / 100.); };
-            Row[X] = qRgb(RestoreChannel(qRed(Row[X])), RestoreChannel(qGreen(Row[X])), RestoreChannel(qBlue(Row[X])));
+            Row[X] = qRgb(Undo(qRed(Row[X]), Mask, Cover), Undo(qGreen(Row[X]), Mask, Cover), Undo(qBlue(Row[X]), Mask, Cover));
+            const float Light = float(Cover * Gain * 33 * (77 - Mask) / 77);
+            Layer.data_[size_t(Y - Window.top()) * Window.width() + X - Window.left()] =
+                {(Light + float(Cover * Gain * Mask)) / 255, Light, Light, Light};
+        }
+    }
+    // 고른 바탕에서는 역계산이 남긴 옅은 획을 그 자리의 바탕색으로 덮는다.
+    auto Part = Out.copy(Window).convertToFormat(QImage::Format_RGBA8888);
+    if (Part.isNull())
+        return;
+    detail::Flatten(Part, Layer, detail::Plane(Window.size()), {}, false, 4);
+    for (int Y = Window.top(); Y <= Window.bottom(); ++Y)
+    {
+        auto *Row = reinterpret_cast<QRgb *>(Out.scanLine(Y));
+        const auto *Before = reinterpret_cast<const QRgb *>(Source.constScanLine(Y));
+        const auto *Clean = Part.constScanLine(Y - Window.top());
+        for (int X = Window.left(); X <= Window.right(); ++X, Clean += 4)
+        {
+            if (Protect.contains(X, Y) || qAlpha(Row[X]) != 255)
+                continue;
+            const auto Mix = [&](int From, int To) { return From + qRound((To - From) * Strength / 100.); };
+            Row[X] = qRgb(Mix(qRed(Before[X]), Clean[0]), Mix(qGreen(Before[X]), Clean[1]), Mix(qBlue(Before[X]), Clean[2]));
         }
     }
 }
 }
 
-Pattern FindFooter(const QImage &Image)
+Pattern FindFooter(const QImage &Image, bool Certain)
 {
     const auto Mark = LocateToon(Image);
-    if (!Mark.score_)
+    if (!Mark.score_ || ((Certain || Mark.score_ < ToonAlike) && !ToonCertain(Image, Mark)))
         return {};
     auto Rule = Sample(Image, Mark.area_);
     Rule.toon_ = true;
@@ -1097,7 +1169,7 @@ Decision Check(const QImage &Image, const Pattern &Rule, QSize Original)
 {
     if (Rule.toon_ && !Rule.reference_.isNull())
     {
-        if (LocateToon(Image).score_)
+        if (LocateToon(Image).score_ >= ToonAlike)
             return {true, QObject::tr("11toon 하단 문구 일치"), 100};
         return {false, QObject::tr("11toon 하단 문구 불일치")};
     }
@@ -1203,7 +1275,7 @@ QImage Display(const QImage &Image, const Pattern &Rule, std::stop_token Stop, Q
     if (Rule.toon_ && !Fill)
     {
         const auto Strip = LocateToon(Image);
-        if (!Strip.score_)
+        if (!Strip.score_ || (Strip.score_ < ToonAlike && !ToonCertain(Image, Strip)))
             return Image;
         RestoreToon(Out, Strip, Protected, Rule.strength_);
         return DisplayCopy(std::move(Out), Image);

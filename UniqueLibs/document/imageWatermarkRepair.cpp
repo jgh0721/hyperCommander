@@ -142,8 +142,12 @@ namespace hc::document::watermark
         const auto& Original = Task.original_;
         // 이 책에서 배우지 못한 자리에서만 내장 로고를 쓴다. 배운 표식은 이 책의 화소에 그대로 맞는다.
         QList<Mark> Sites;
-        if (Task.scan_ && Task.policy_ == 3 && Task.strength_ > 0 && !Task.fixed_ && !Stop.stop_requested()) Sites = SeekSites(Image, Original, true, Stop);
-        if ((Task.known_.isEmpty() && Sites.isEmpty()) || Stop.stop_requested()) return Out;
+        const bool Built = Task.scan_ && Task.policy_ == 3 && Task.strength_ > 0 && !Task.fixed_;
+        if (Built && !Stop.stop_requested()) Sites = SeekSites(Image, Original, true, Stop);
+        // 사이트가 모든 책의 쪽 아래에 똑같이 찍는 문구는 아직 배우지 않은 책의 첫 쪽에서도 이 장만 보고 지울 수 있다.
+        auto Footer = Built && !Out.automatic_ && Out.display_.isNull() && !Stop.stop_requested() ? FindFooter(Image, true) : Pattern{};
+        const bool Sure = Footer.toon_;
+        if ((Task.known_.isEmpty() && Sites.isEmpty() && !Sure) || Stop.stop_requested()) return Out;
         auto Found = RecognizeMarks({0, Image, Original}, Task.known_, Stop);
         const auto Cover = [](const Mark& Item) { QRectF Area(QPointF(), Item.pattern_.size()); Area.moveCenter(Item.center_); return Area; };
         Sites.removeIf([&](const Mark& Site) {
@@ -152,7 +156,13 @@ namespace hc::document::watermark
             });
         });
         if (!Sites.isEmpty()) Sites = RecognizeMarks({0, Image, Original}, Sites, Stop);
+        // 배운 표식이 이 장에서 보이지 않았으면 화가 바뀌며 로고의 크기가 달라졌을 수 있다.
+        QList<Mark> Own;
+        for (const auto& Item : Task.known_) if (Task.enabled_.contains(Item.id_)) Own.append(Item);
+        for (auto& Site : Sites) if (!Stop.stop_requested()) Site = BorrowMark(Image, Original, Own, Site, Stop);
         Found += Sites;
+        // 번역자나 사이트가 화 중간에 로고를 다른 구석으로 옮기기도 한다. 어디서도 못 찾은 장에서만 장 전체를 훑는다.
+        if (Built && Found.isEmpty() && !Sure && !Out.automatic_ && Out.display_.isNull() && !Stop.stop_requested()) Found = RoamMarks(Image, Original, Own, Stop);
         const auto Enabled = [&](const QString& Id) {
             return Task.enabled_.contains(Id) || std::any_of(Sites.cbegin(), Sites.cend(), [&](const Mark& Site) { return Site.id_ == Id; });
         };
@@ -184,12 +194,12 @@ namespace hc::document::watermark
         // 쪽 아래 문구 뒤에는 옅은 흰 띠가 깔려 있다. 흰 쪽에서 배운 표식은 그 띠를 몰라 색이 있거나 검은 바탕에 자국을 남긴다.
         // 되풀이되는 것은 배운 표식이 알려 주므로, 한 장만 보고도 띠까지 아는 내장 문구로 지운다.
         if (!Task.fixed_ && !Out.automatic_ && Out.display_.isNull() && Task.strength_ > 0 && !Stop.stop_requested() &&
-            std::any_of(Found.cbegin(), Found.cend(), [&](const Mark& Item) { return Enabled(Item.id_); })) {
-            auto Footer = FindFooter(Image);
+            (Sure || std::any_of(Found.cbegin(), Found.cend(), [&](const Mark& Item) { return Enabled(Item.id_); }))) {
+            if (!Sure) Footer = FindFooter(Image);
             const auto Area = Footer.Map(Footer.area_, Image.size());
-            if (Footer.toon_ && std::any_of(Found.cbegin(), Found.cend(), [&](const Mark& Item) {
+            if (Footer.toon_ && (Sure || std::any_of(Found.cbegin(), Found.cend(), [&](const Mark& Item) {
                     return Enabled(Item.id_) && Share(Item, Area) > .7;
-                })) {
+                }))) {
                 Footer.strength_ = footerStrength(Task);
                 Out.rule_ = Footer;
                 Out.automatic_ = true;
@@ -221,6 +231,10 @@ namespace hc::document::watermark
         // 표식으로 되살릴 수 있으면 그쪽만 쓴다. 사용자가 정한 패턴과 저장한 프로필은 그대로 앞선다.
         MarkRepair Done;
         const bool Letters = !Task.fixed_ && Out.rule_.ungas_;
+        // 가는 글자만 있는 표식은 윤곽이 적어 다시 맞추면 원화에 끌려간다. 배운 견본 그대로가 더 깨끗했다(20장에서 15장과 4장).
+        if (Letters)
+            for (auto* List : {&Repair, &Same})
+                for (auto& Item : *List) Item.source_.reset();
         if (Out.automatic_ && (Out.verified_ || Letters) && !Same.isEmpty() && !Stop.stop_requested()) {
             using State = MarkRepair::State;
             auto Base = Image;
@@ -256,7 +270,7 @@ namespace hc::document::watermark
             if (!Out.replaced_) Done = RepairMarks(Out.display_.isNull() ? Image : Out.display_, Original, Repair, Stop);
             if (!Done.image_.isNull()) Out.display_ = std::move(Done.image_);
             Out.items_.append(Done.items_);
-            for (const auto& Hole : std::as_const(Done.holes_)) Out.holes_.append({Hole.area_, Hole.mask_});
+            for (const auto& Hole : std::as_const(Done.holes_)) Out.holes_.append({Hole.area_, Hole.mask_, Hole.kept_});
         }
         // 배운 자리에 표식이 없는 첫 장에서는 표지에 따로 붙인 판을 찾는다.
         for (qsizetype I = 0; Task.first_ && I < Task.known_.size() && !Stop.stop_requested(); ++I) {
@@ -275,6 +289,21 @@ namespace hc::document::watermark
         return Out;
     }
     }
+    static bool Wider(const RepairTask& Task, QRect Logo, std::stop_token Stop)
+    {
+        QList<Mark> Learned;
+        for (const auto& Item : Task.known_)
+            if (Task.enabled_.contains(Item.id_) && !Item.id_.startsWith(QLatin1String("logo:"))) Learned.append(Item);
+        if (Learned.isEmpty()) return false;
+        const auto Found = RecognizeMarks({0, Task.image_, Task.original_}, Learned, Stop);
+        if (Found.isEmpty() || Stop.stop_requested()) return false;
+        const auto Done = RepairMarks(Task.image_, Task.original_, Found, Stop);
+        return std::any_of(Done.items_.cbegin(), Done.items_.cend(), [&](const MarkRepair::Item& Item) {
+            const auto Size = [](QRect Area) { return qint64(Area.width()) * Area.height(); };
+            return Item.state_ == MarkRepair::State::Covered && Item.area_.contains(Logo.center()) && Size(Item.area_) * 5 > Size(Logo) * 6;
+        });
+    }
+
     RepairOutcome RepairPage(const RepairTask& Task, std::stop_token Stop)
     {
         // 첫 장과 끝 장의 짙은 색 로고부터 치우고, 남은 옅은 표식을 그 그림에서 찾는다.
@@ -287,13 +316,18 @@ namespace hc::document::watermark
             Logos.items_ += Bright.items_;
         }
         if (Logos.items_.isEmpty() || Stop.stop_requested()) return repairRest(Task, {}, Stop);
+        // 색 로고의 견본에 없는 원판이나 띠가 이 책에는 함께 찍히기도 한다. 이 책에서 배운 불투명한 판이 뚜렷이 넓으면 그쪽으로 한꺼번에 덮는다.
+        if (Logos.items_.size() == 1 && Wider(Task, Logos.items_.first().area_, Stop)) return repairRest(Task, {}, Stop);
         auto Next = Task;
         // 색 로고에 가린 옅은 표식도 로고 밖에 비치는 만큼은 지운다. 구멍 안은 어차피 채우고, 바탕색으로 메운 곳은 끝났다.
         const auto Shut = Logos.holes_ + Bright.painted_;
         for (const auto& Item : Task.known_) {
             if (Shut.isEmpty() || !Task.enabled_.contains(Item.id_) || Stop.stop_requested()) continue;
-            const auto Area = RepairBeneath(Logos.image_, Task.original_, Item, Shut, Stop);
-            if (!Area) continue;
+            auto Clean = Logos.image_;
+            const auto Area = RepairBeneath(Clean, Task.original_, Item, Shut, Stop);
+            // 색 로고와 떨어진 자리의 표식은 가려진 것이 없다. 윤곽과 색까지 다듬는 보통의 길에 맡긴다.
+            if (!Area || std::none_of(Shut.cbegin(), Shut.cend(), [&](const auto& Hole) { return Hole.area_.intersects(*Area); })) continue;
+            Logos.image_ = std::move(Clean);
             Logos.items_.append({Item.id_, MarkRepair::State::Restored, *Area, 0});
             Next.known_.removeIf([&](const Mark& Old) { return Old.id_ == Item.id_; });
         }
@@ -301,7 +335,7 @@ namespace hc::document::watermark
         auto Out = repairRest(Next, Logos.items_, Stop);
         if (Out.display_.isNull()) Out.display_ = Logos.image_;
         Out.items_ = Logos.items_ + Out.items_;
-        for (const auto& Hole : Logos.holes_) Out.holes_.append({Hole.area_, Hole.mask_});
+        for (const auto& Hole : Logos.holes_) Out.holes_.append({Hole.area_, Hole.mask_, Hole.kept_});
         return Out;
     }
 }

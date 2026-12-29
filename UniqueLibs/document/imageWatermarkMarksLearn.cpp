@@ -541,12 +541,53 @@ namespace hc::document::watermark
         return true;
     }
 
+    namespace
+    {
+        // 이 책에 찍힌 로고의 가로세로 비율이 내장 로고와 뚜렷이 다른가. 견본을 다시 맞춘 크기가 여러 장에서 똑같이 다를 때만 그렇게 본다.
+        bool Stretched(const Mark& Site, const QList<MarkSample>& Samples, std::stop_token Stop)
+        {
+            constexpr int Most = 5;
+            // 맞추는 크기의 걸음이 1% 남짓이라 같은 책에서도 그만큼은 흔들린다.
+            constexpr double Near = .015, Far = .04;
+            if (Site.solid_ || Site.kind_ != Mark::Kind::Translucent) return false;
+            QList<const MarkSample*> Same;
+            for (const auto& S : Samples) if (S.image_.size() == Site.page_ && (S.original_.isEmpty() || S.original_ == Site.page_)) Same.append(&S);
+            std::vector<QSizeF> Sizes;
+            const auto Count = std::min<qsizetype>(Most,Same.size());
+            for (qsizetype I = 0; I < Count; ++I) {
+                const auto& S = *Same[I*(Same.size()-1)/std::max<qsizetype>(1,Count-1)];
+                for (const auto& M : SeekSites(S.image_,S.original_,false,Stop)) {
+                    if (M.id_ != Site.id_ || M.solid_) continue;
+                    const QRectF Area(M.center_-QRectF(M.pattern_.rect()).center(),QSizeF(M.pattern_.size()));
+                    const auto Fit = Refit(S.image_,M.pattern_,Area,M.strength_,true,Stop);
+                    if (Fit.rest_ >= 0 && Fit.rest_ < .97*Fit.plain_ && Fit.strength_ > .75 && Fit.strength_ < 1.3)
+                        Sizes.emplace_back(Fit.area_.width()/Site.pattern_.width(),Fit.area_.height()/Site.pattern_.height());
+                }
+                if (Stop.stop_requested()) return false;
+            }
+            return std::any_of(Sizes.cbegin(),Sizes.cend(),[&](const QSizeF& S) {
+                const auto Alike = std::count_if(Sizes.cbegin(),Sizes.cend(),[&](const QSizeF& T) {
+                    return std::abs(S.width()-T.width()) < Near && std::abs(S.height()-T.height()) < Near;
+                });
+                return std::abs(S.width()/S.height()-1) > Far && Alike >= 3 && Alike*2 > qsizetype(Sizes.size());
+            });
+        }
+    }
+
     QList<Mark> LearnMarks(const QList<MarkSample>& Samples, const QList<Mark>& Before, std::stop_token Stop)
     try {
         QList<Mark> Result;
         // 이 표본에 찍힌 내장 로고도 전에 배운 표식처럼 견준다.
-        const auto Sites = Samples.size() >= 4 ? AdoptSites(Samples,Stop) : QList<Mark>{};
+        auto Sites = Samples.size() >= 4 ? AdoptSites(Samples,Stop) : QList<Mark>{};
         auto Known = Before;
+        // 비율이 다른 견본을 겹쳐 다듬으면 획마다 이웃한 원화가 배어든다. 그런 로고는 배우지 않고, 장마다 내장 로고를 맞추어 지우게 둔다.
+        QList<Mark> Loose;
+        Sites.removeIf([&](const Mark& Site) {
+            if (!Stretched(Site,Samples,Stop)) return false;
+            Known.removeIf([&](const Mark& M) { return M.id_ == Site.id_; });
+            Loose.append(Site);
+            return true;
+        });
         for (const auto& Site : Sites) {
             Known.removeIf([&](const Mark& M) { return M.id_ == Site.id_; });
             Known.append(Site);
@@ -621,6 +662,7 @@ namespace hc::document::watermark
             Box = Box.adjusted(-3,-3,3,3).intersected(M.hole_.rect());
             for (int Y = Box.top(); Y <= Box.bottom(); ++Y) std::fill_n(M.hole_.scanLine(Y)+Box.x(),Box.width(),uchar(255));
         }
+        Result.removeIf([&](const Mark& M) { return std::any_of(Loose.cbegin(),Loose.cend(),[&](const Mark& Site) { return SamePlace(M,Site); }); });
         // 이전 책의 식별자를 계속 써야 사용자가 끈 표식을 다음 책에서 다시 켜지 않는다.
         if (!Known.isEmpty() && Samples.size() >= 4) {
             QList<int> Hits(Known.size(),0);
@@ -630,7 +672,11 @@ namespace hc::document::watermark
                 for (const auto& M : RecognizeMarks(S,Known,Stop)) {
                     for (int I = 0; I < Known.size(); ++I) {
                         if (M.id_ != Known[I].id_) continue;
-                        if (!Hits[I]++) Adjusted[I] = M;
+                        if (Hits[I]++) continue;
+                        // 한 장에서 알아본 값은 배운 표식에 남기지 않는다.
+                        Adjusted[I] = M;
+                        Adjusted[I].source_.reset();
+                        Adjusted[I].exact_ = false;
                     }
                 }
             }

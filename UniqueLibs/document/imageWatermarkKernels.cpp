@@ -1073,7 +1073,8 @@ namespace detail
             return {Both/Own,Both/std::sqrt(Own*Other+1e-6),std::sqrt(Own/Count)};
         }
 
-        bool Smoother(const QImage& Page, const Match& A, const Match& B)
+        // Learned 는 둘 다 여러 장에서 배운 견본일 때다.
+        bool Smoother(const QImage& Page, const Match& A, const Match& B, bool Learned)
         {
             const auto Both = A.area_.intersected(B.area_);
             if (Both.width()*Both.height()*2 < std::max(A.area_.width()*A.area_.height(),B.area_.width()*B.area_.height())) return false;
@@ -1093,10 +1094,14 @@ namespace detail
                 return std::array<float,3>{.299f*C[0]+.587f*C[1]+.114f*C[2],C[0]-C[1],C[2]-C[1]};
             };
             double Rough[2]{}, Tint[2]{};
-            int Count = 0;
+            int Count = 0, Blind[2]{};
             for (int Y = 1; Y < H; ++Y) {
                 for (int X = 1; X < W; ++X) {
                     const auto *P = Pixel(A,X,Y), *Q = Pixel(B,X,Y);
+                    // 로고의 글자가 본디 불투명하면 흰 종이에서는 상대 견본도 그만큼 짙다. 한쪽에만 있는 짙은 잉크만 센다.
+                    const auto Depth = [](const uchar* Cell) { return Cell[3]*(255-qGray(Cell[0],Cell[1],Cell[2]))/255; };
+                    Blind[0] += P[3] > HoleAlpha*255 && Depth(P) > Depth(Q)+64;
+                    Blind[1] += Q[3] > HoleAlpha*255 && Depth(Q) > Depth(P)+64;
                     if (std::max(P[3],Q[3]) > HoleAlpha*255) continue;
                     int Change = 0;
                     for (int C = 0; C < 3; ++C) Change = std::max(Change,std::abs(P[3]*(255-P[C])-Q[3]*(255-Q[C]))/255);
@@ -1111,6 +1116,8 @@ namespace detail
                     }
                 }
             }
+            // 내장 견본은 로고의 일부만 담기도 하므로, 배운 견본끼리만 견준다. 장마다 같은 자리에 찍힌 쪽수와 잡지 이름까지 배운 견본은 그것을 지울수록 매끄럽다. 그런 화소가 훨씬 많은 쪽은 고르지 않는다.
+            if (const int Most = std::max(Blind[0],Blind[1]), Least = std::min(Blind[0],Blind[1]); Learned && Most > 2*Least+W*H/200) return Blind[0] < Blind[1];
             if (Count < 40) return false;
             const auto Gap = [&](const double (&V)[2]) { return (V[0]-V[1])/(V[0]+V[1]+Count); };
             return Gap(Rough)+2*Gap(Tint) < 0;
@@ -1209,27 +1216,31 @@ namespace detail
             }
             // 문턱에 조금 못 미친 판도 같은 자리의 다른 판과 견줄 때는 쓴다.
             const auto Color = MeasureTint(Page,QRect(Here,Size),Pattern,M.strength_);
-            const bool Present = Test.Verdict() || Color.Found() || Buried(Page,QRect(Here,Size),O,Test.strength_);
+            const bool Present = Test.Verdict() || !M.fitted_.isEmpty() || Color.Found() || Buried(Page,QRect(Here,Size),O,Test.strength_);
             if (!Present && Test.strength_ < .45) continue;
             Match Best;
             Best.index_ = I;
             Best.area_ = QRect(Here,Size);
             Best.score_ = 1/(1+std::abs((Color.Found() && !Test.Verdict() ? Color.slope_ : Test.strength_)-1)+.02*Test.remaining_);
             if (Color.Usable()) Best.tint_ = std::max(0.,Color.match_);
-            Best.strong_ = Test.Verdict() == 2;
+            // 이 장에 맞춰 짙기를 이미 잰 표식은 진한 판이 아니다. 견본의 가장자리가 흐리면 여기서는 획이 더 세게 보인다.
+            Best.strong_ = Test.Verdict() == 2 && M.fitted_.isEmpty();
             Best.pattern_ = Pattern;
             Best.mask_ = Mask;
             Best.hole_ = Resize(Best.strong_ ? ReadBody(M) : M.hole_,Size);
             (Present ? Found : Close).append(Best);
         }
         std::stable_sort(Found.begin(), Found.end(), [](const Match& A, const Match& B) { return A.score_ > B.score_; });
+        const auto Learned = [&](const Match& A, const Match& B) {
+            return std::min(Marks[A.index_].samples_,Marks[B.index_].samples_) >= 4 && !Marks[A.index_].solid_ && !Marks[B.index_].solid_;
+        };
         // 로고는 같고 그 위의 글자만 옮겨 찍힌 두 판은 점수가 거의 같다. 서로 다른 화소만 풀어 보고 매끄러운 쪽을 남긴다.
         for (auto& F : Found)
             for (const auto& C : Close)
-                if (!F.strong_ && !C.strong_ && Smoother(Page,C,F)) F = C;
+                if (!F.strong_ && !C.strong_ && Smoother(Page,C,F,Learned(C,F))) F = C;
         for (qsizetype I = 0; I+1 < Found.size(); ++I)
             for (qsizetype J = I+1; J < Found.size(); ++J)
-                if (Found[I].strong_ == Found[J].strong_ && Smoother(Page,Found[J],Found[I])) Found.swapItemsAt(I,J);
+                if (Found[I].strong_ == Found[J].strong_ && Smoother(Page,Found[J],Found[I],Learned(Found[J],Found[I]))) Found.swapItemsAt(I,J);
         QList<Match> Result;
         for (const auto& F : Found) {
             // 같은 위치의 다른 판에 역계산을 두 번 하면 획이 음각으로 남는다.

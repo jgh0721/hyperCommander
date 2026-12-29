@@ -28,6 +28,9 @@ documentation/source/images/watercolor_ui_plan
 
 # HyperEditor
 
+# 만화 워터마크 원본 조각( 학습에 쓴 자료의 보관소, 만화에서 오려 낸 그림이라 공개하지 않는다 )
+resources/watermark-raw/
+
 # Etc
 
 tools/**/*.ps1

@@ -162,6 +162,15 @@ namespace hc::document::watermark
             const double R = Scale(Original,M.page_,M.scaling_);
             const auto Size = M.pattern_.size()*R;
             if (!Fits(Size,MaxPattern)) continue;
+            if (!M.source_) {
+                M.source_ = std::make_shared<Mark>(Known[F.index_]);
+                M.frame_ = M.pattern_.rect();
+            }
+            const double Wide = double(Size.width())/M.pattern_.width(), High = double(Size.height())/M.pattern_.height();
+            M.frame_ = {M.frame_.x()*Wide,M.frame_.y()*High,M.frame_.width()*Wide,M.frame_.height()*High};
+            // 크기가 같은 여러 장에서 배운 표식은 화소 격자에 이미 맞아 있다. 다시 맞추면 그 장의 원화에 끌려간다.
+            // 한 화 안에서도 장의 너비는 몇 화소씩 다르다. 견본을 늘이거나 줄이지 않고 놓을 수 있으면 화소까지 맞는 것은 같다.
+            M.exact_ = M.samples_ >= 4 && Original == Page.image_.size() && Size == M.pattern_.size();
             for (auto* Image : {&M.pattern_,&M.mask_,&M.hole_})
                 *Image = Image->scaled(Size, Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(Image->format());
             if (Size != Known[F.index_].pattern_.size()) CacheBody(M,ReadBody(Known[F.index_]).scaled(Size));
@@ -669,6 +678,36 @@ namespace hc::document::watermark
 
     }
 
+    bool detail::Uncrowded(const Layer& Ink, const QImage& Art)
+    {
+        qint64 Drawn = 0, Body = 0;
+        for (int Y = 0; Y < Art.height(); ++Y)
+            for (int X = 0; X < Art.width(); ++X) {
+                if (Ink.data_[size_t(Y)*Art.width()+X][0] <= .02f) continue;
+                ++Body;
+                Drawn += Art.constScanLine(Y)[X] != 0;
+            }
+        // 772장 가운데 통째로 다시 그린 장을 견주면, 이보다 많이 그려진 장은 절반 넘게 대사나 그림을 잃었다.
+        return Drawn*20 < Body*3;
+    }
+    bool detail::Bold(const QImage& Pattern)
+    {
+        QRect Box;
+        int Body = 0, Heavy = 0;
+        for (int Y = 0; Y < Pattern.height(); ++Y) {
+            const auto* P = Pattern.constScanLine(Y);
+            for (int X = 0; X < Pattern.width(); ++X, P += 4) {
+                if (P[3] <= 30) continue;
+                Box |= QRect(X,Y,1,1);
+                ++Body;
+                Heavy += P[3]*(255-qGray(P[0],P[1],P[2])) > 95*255;
+            }
+        }
+        // 로고마다 짙은 쪽 4분의 1의 값을 재면 되살리는 편이 나은 로고는 82 까지, 획이 그대로 남는 로고는 113 부터다.
+        // 원판이나 그림이 있는 로고는 상자의 절반 넘게 덮으므로 통째로 다시 그리면 원화를 너무 많이 잃는다.
+        return Body > 0 && Heavy*4 >= Body && Body*2 < Box.width()*Box.height();
+    }
+
     QImage detail::GrowHoles(const QImage& Missing, const QImage& Limit)
     {
         auto Wide = Expand(Missing,1,1);
@@ -834,12 +873,435 @@ namespace hc::document::watermark
             }
         }
 
-        void Restore(const Match& F, const Mark& M, const QImage& Page, MarkRepair& Result, std::stop_token Stop)
+        // 몇 장으로 만든 견본에는 획에서 떨어진 곳에 옅은 잡티가 섞인다. 잿빛 종이에서는 그만큼 밝은 얼룩이 된다.
+        // 옅은 원판과는 가릴 수 없으므로 원판이 들어갈 자리가 없는 가로로 아주 긴 글자 표식에서만 빼고, 넓으면 띠로 보고 둔다.
+        QImage Unspotted(const QImage& Pattern)
         {
+            const int W = Pattern.width(), H = Pattern.height();
+            if (W*10 < H*35) return Pattern;
+            auto Strokes = Plane(Pattern.size());
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) if (Pattern.constScanLine(Y)[4*X+3] > 38) Strokes.scanLine(Y)[X] = 255;
+            const auto Near = Expand(Strokes,3,3);
+            auto Out = Pattern.copy();
+            if (Out.isNull()) throw std::bad_alloc();
+            int Gone = 0;
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) {
+                    auto* P = Out.scanLine(Y)+4*X;
+                    if (Near.constScanLine(Y)[X] || !P[3]) continue;
+                    std::fill_n(P,4,uchar(0));
+                    ++Gone;
+                }
+            return Gone*4 < W*H ? Out : Pattern;
+        }
+
+        // 알아본 자리에서 견본을 화소보다 잘게 다시 놓는다. 한 화소만 어긋나도 지운 자리에 밝고 어두운 윤곽이 나란히 남는다.
+        double Realign(Match& F, const Mark& M, const QImage& Page, std::stop_token Stop)
+        {
+            const auto& Source = *M.source_;
+            const auto Clean = Unspotted(Source.pattern_);
+            const double Wide = double(F.area_.width())/M.pattern_.width(), High = double(F.area_.height())/M.pattern_.height();
+            const QRectF Seen(F.area_.x()+M.frame_.x()*Wide,F.area_.y()+M.frame_.y()*High,M.frame_.width()*Wide,M.frame_.height()*High);
+            const auto Best = M.fitted_.isEmpty() ? Refit(Page,Clean,Seen,M.strength_,true,Stop) :
+                Placement{M.fitted_,M.strength_,0,0,M.sharp_};
+            const auto Area = Best.area_.toAlignedRect().intersected(Page.rect());
+            if (Best.rest_ < 0 || Area.isEmpty() || Stop.stop_requested()) return M.strength_;
+            const auto Ink = Place(Clean,Best.area_,Area,Best.sharp_);
+            QImage Pattern(Area.size(),QImage::Format_RGBA8888);
+            if (Pattern.isNull()) throw std::bad_alloc();
+            auto Mask = Plane(Area.size()), Hole = Plane(Area.size());
+            const int W = Source.pattern_.width(), H = Source.pattern_.height();
+            for (int Y = 0; Y < Area.height(); ++Y) {
+                const int V = std::clamp(int((Area.y()+Y+.5-Best.area_.y())*H/Best.area_.height()),0,H-1);
+                const auto *From = Source.pattern_.constScanLine(V), *On = Source.mask_.constScanLine(V), *Open = Source.hole_.constScanLine(V);
+                auto* P = Pattern.scanLine(Y);
+                for (int X = 0; X < Area.width(); ++X, P += 4) {
+                    const int U = std::clamp(int((Area.x()+X+.5-Best.area_.x())*W/Best.area_.width()),0,W-1);
+                    const auto& Cell = Ink.data_[size_t(Y)*Area.width()+X];
+                    const float A = Cell[0];
+                    for (int C = 0; C < 3; ++C) P[C] = A > .002f ? Byte(Cell[C+1]/A) : uchar(0);
+                    // 번호처럼 밑을 모르는 곳은 짙기를 낮춰 맞추더라도 구멍으로 남긴다.
+                    const bool Lost = From[4*U+3] > 255*HoleAlpha && Best.strength_ < 1;
+                    P[3] = Byte(255*std::min(1.,Lost ? A/Best.strength_ : double(A)));
+                    if (On[U] || A > .004f) Mask.scanLine(Y)[X] = 255;
+                    if (Open[U]) Hole.scanLine(Y)[X] = 255;
+                }
+            }
+            F.area_ = Area;
+            F.whole_ = Best.area_;
+            F.pattern_ = Pattern;
+            F.mask_ = Mask;
+            F.hole_ = Hole;
+            return Best.strength_;
+        }
+
+        // 흑백 원화에 색 로고가 비치지 않게 색을 뺄 때 손대지 않을 화소. 잿빛 획만 지나가 표식이 물들였을 수 없는 곳과,
+        // 표식에서 떨어진 곳에서 이어져 들어온 원화의 색이다.
+        QImage Colored(const QImage& Window, const Layer& Ink, const QImage& Strokes)
+        {
+            const int W = Window.width(), H = Window.height();
+            auto Dyed = Plane(Window.size());
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) {
+                    const auto& [A,R,G,B] = Ink.data_[size_t(Y)*W+X];
+                    if (std::max({R,G,B})-std::min({R,G,B}) > 8) Dyed.scanLine(Y)[X] = 255;
+                }
+            Dyed = Expand(Dyed,4,4);
+            const auto Near = Expand(Strokes,5,5);
+            const auto Chroma = [&](int X, int Y) {
+                const auto* P = Window.constScanLine(Y)+4*X;
+                return std::max({P[0],P[1],P[2]})-std::min({P[0],P[1],P[2]});
+            };
+            // 화소마다 엇갈리는 색 잡음은 이웃과 합치면 사라진다. 원화의 색은 가는 선이라도 남는다.
+            const auto Steady = [&](int X, int Y) {
+                int Sum[3]{}, Count = 0;
+                for (int V = std::max(0,Y-1); V <= std::min(H-1,Y+1); ++V)
+                    for (int U = std::max(0,X-1); U <= std::min(W-1,X+1); ++U, ++Count)
+                        for (int C = 0; C < 3; ++C) Sum[C] += Window.constScanLine(V)[4*U+C];
+                return double(std::max({Sum[0],Sum[1],Sum[2]})-std::min({Sum[0],Sum[1],Sum[2]}))/Count;
+            };
+            auto Out = Plane(Window.size());
+            std::vector<QPoint> Queue;
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X)
+                    if (Chroma(X,Y) > 30 && (!Near.constScanLine(Y)[X] || !Dyed.constScanLine(Y)[X]) && Steady(X,Y) > 12) Queue.emplace_back(X,Y);
+            for (const auto P : Queue) Out.scanLine(P.y())[P.x()] = 255;
+            for (size_t I = 0; I < Queue.size(); ++I) {
+                const auto P = Queue[I];
+                for (int Y = std::max(0,P.y()-1); Y <= std::min(H-1,P.y()+1); ++Y)
+                    for (int X = std::max(0,P.x()-1); X <= std::min(W-1,P.x()+1); ++X) {
+                        if (Out.constScanLine(Y)[X] || Chroma(X,Y) <= 18 || Steady(X,Y) <= 8) continue;
+                        Out.scanLine(Y)[X] = 255;
+                        Queue.emplace_back(X,Y);
+                    }
+            }
+            if (!Queue.empty()) Out = Expand(Out,1,1);
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) if (!Dyed.constScanLine(Y)[X]) Out.scanLine(Y)[X] = 255;
+            return Out;
+        }
+
+        // 통째로 다시 그릴 자리에 있는 원화의 글자. 흰 종이의 검은 획이나 검은 바탕의 흰 획이 로고가 만들 수 있는 짙기를 훨씬 넘고
+        // 가늘면 원화의 획이다. 굵은 덩어리는 그림의 명암이므로 구멍에 남긴다. 이 표식은 견본과 다른 판이라 잿빛 바탕에서는
+        // 로고의 획과 원화의 획을 가릴 수 없다.
+        // inside_ 는 구멍 안에 홀로 있는 글자이고, joined_ 는 구멍 가장자리에서 바깥의 원화와 이어지는 획이다.
+        struct Art { QImage inside_, joined_; };
+        Art Written(const QImage& Gray, const QImage& Pattern, QPoint At, const QRect& Area, std::stop_token Stop)
+        {
+            constexpr int Side = 12, Reach = 8, Half = 5;
+            constexpr double Beyond = 30, Black = 90, White = 150;
+            const int W = Area.width(), H = Area.height();
+            auto Out = Plane(Area.size());
+            // 획마다 짙기가 달라 어긋난 자리에서도 넘지 않도록 표식 전체에서 가장 짙은 값과 가장 밝은 값을 쓴다.
+            const auto Reachable = [&](double Paper, bool Dark) {
+                double Value = Paper;
+                for (int Y = 0; Y < Pattern.height(); Y += 2) {
+                    const auto* P = Pattern.constScanLine(Y);
+                    for (int X = 0; X < Pattern.width(); X += 2) {
+                        const double A = P[4*X+3]/255., V = Paper*(1-A)+A*(.299*P[4*X]+.587*P[4*X+1]+.114*P[4*X+2]);
+                        Value = Dark ? std::min(Value,V) : std::max(Value,V);
+                    }
+                }
+                return Value;
+            };
+            std::map<int,double> Limits;
+            for (int V = 0; V < H; V += Side)
+                for (int U = 0; U < W; U += Side) {
+                    if (Stop.stop_requested()) return {Plane(Area.size()),Plane(Area.size())};
+                    const QRect Cell = QRect(U,V,Side,Side).intersected(Out.rect());
+                    const auto Around = Cell.translated(At).adjusted(-Reach,-Reach,Reach,Reach).intersected(Gray.rect());
+                    std::array<int,256> Counts{};
+                    for (int Y = Around.top(); Y <= Around.bottom(); ++Y)
+                        for (int X = Around.left(); X <= Around.right(); ++X) ++Counts[Gray.constScanLine(Y)[X]];
+                    const int Total = Around.width()*Around.height();
+                    const auto Rank = [&](double Share) {
+                        int Level = 0;
+                        for (int Sum = Counts[0]; Sum < Share*Total && Level < 255; Sum += Counts[++Level]) {}
+                        return Level;
+                    };
+                    const bool Dark = Rank(.5) >= 128;
+                    const int Paper = Rank(Dark ? .8 : .2);
+                    if (Dark ? Paper < 215 : Paper > 60) continue;
+                    const auto [Limit,New] = Limits.try_emplace(Paper*2+Dark,0.);
+                    if (New) Limit->second = Dark ? std::min(Black,Reachable(Paper,true)-Beyond) : std::max(White,Reachable(Paper,false)+Beyond);
+                    for (int Y = Cell.top(); Y <= Cell.bottom(); ++Y)
+                        for (int X = Cell.left(); X <= Cell.right(); ++X) {
+                            const auto P = At+QPoint(X,Y);
+                            if (!Gray.rect().contains(P)) continue;
+                            const double Value = Gray.constScanLine(P.y())[P.x()];
+                            if (Dark ? Value < Limit->second : Value > Limit->second) Out.scanLine(Y)[X] = 255;
+                        }
+                }
+            // 열어서 남는 굵은 덩어리와 그 둘레는 뺀다.
+            auto Clear = Out.copy();
+            Clear.invertPixels();
+            auto Thick = Expand(Clear,Half,Half);
+            Thick.invertPixels();
+            Thick = Expand(Thick,Half+1,Half+1);
+            for (int Y = 0; Y < H; ++Y)
+                for (int X = 0; X < W; ++X) if (Thick.constScanLine(Y)[X]) Out.scanLine(Y)[X] = 0;
+            // 로고의 획이 자른 선과 그림은 조각만 남아 점선이 되므로 모형이 잇게 둔다. 지켜야 하는 것은 로고 위로도 끊기지 않고 온전히
+            // 남은 글자와, 끊기지 않고 구멍을 가로지르는 선이다.
+            if (Pattern.size() != Area.size()) return {Plane(Area.size()),Plane(Area.size())};
+            // 흰 종이(Dark)나 검은 바탕에 견본만 찍었을 때의 밝기
+            const auto Printed = [&](int X, int Y, bool Dark) {
+                const auto* P = Pattern.constScanLine(Y)+4*X;
+                const double A = P[3]/255.;
+                return (Dark ? 255*(1-A) : 0)+A*(.299*P[0]+.587*P[1]+.114*P[2]);
+            };
+            struct Letter { std::vector<QPoint> parts_; QRect box_, ends_; double same_ = 0; }; // ends_ 는 구멍 가장자리에 닿은 화소를 모두 품는 네모
+            std::vector<Letter> Letters;
+            Art Found{Plane(Area.size()),Plane(Area.size())};
+            const auto Inner = Out.rect().adjusted(2,2,-2,-2);
+            const auto Taken = Expand(Out,1,1);
+            auto Left = Out.copy();
+            int Logo = 0;
+            for (int V = 0; V < H; ++V)
+                for (int U = 0; U < W; ++U) {
+                    if (!Left.constScanLine(V)[U]) continue;
+                    if (Stop.stop_requested()) return Found;
+                    Letter Next{{{U,V}},QRect(U,V,1,1),{}};
+                    Left.scanLine(V)[U] = 0;
+                    for (size_t I = 0; I < Next.parts_.size(); ++I) {
+                        const auto P = Next.parts_[I];
+                        Next.box_ |= QRect(P,QSize(1,1));
+                        if (!Inner.contains(P)) Next.ends_ |= QRect(P,QSize(1,1));
+                        for (int Y = std::max(0,P.y()-1); Y <= std::min(H-1,P.y()+1); ++Y)
+                            for (int X = std::max(0,P.x()-1); X <= std::min(W-1,P.x()+1); ++X)
+                                if (Left.constScanLine(Y)[X]) { Left.scanLine(Y)[X] = 0; Next.parts_.emplace_back(X,Y); }
+                    }
+                    const int Size = std::max(Next.box_.width(),Next.box_.height()), Count = int(Next.parts_.size());
+                    if (Size < 8 || Count < std::max(12,Size)) continue;
+                    const bool Dark = Gray.constScanLine(At.y()+V)[At.x()+U] < 128;
+                    const auto Near = Next.box_.adjusted(-3,-3,3,3).intersected(Out.rect());
+                    auto Own = Plane(Near.size());
+                    for (const auto P : Next.parts_) Own.scanLine(P.y()-Near.y())[P.x()-Near.x()] = 255;
+                    const auto Ring = Expand(Own,3,3);
+                    // 견본과 장의 밝기를 획 위[0]와 그 둘레[1]에서 따로 더한다.
+                    std::array<double,2> Print{}, Shown{};
+                    std::array<int,2> Used{};
+                    int Edge = 0, Cut = 0;
+                    for (int Y = Near.top(); Y <= Near.bottom(); ++Y)
+                        for (int X = Near.left(); X <= Near.right(); ++X) {
+                            const auto P = At+QPoint(X,Y);
+                            if (!Gray.rect().contains(P)) continue;
+                            const double Value = Gray.constScanLine(P.y())[P.x()], Alone = Printed(X,Y,Dark);
+                            const int To = Own.constScanLine(Y-Near.y())[X-Near.x()] ? 0 : 1;
+                            Print[To] += Alone;
+                            Shown[To] += Value;
+                            ++Used[To];
+                            if (Taken.constScanLine(Y)[X] || !Ring.constScanLine(Y-Near.y())[X-Near.x()]) continue;
+                            // 획 바로 바깥이 종이에 로고만 찍은 것보다 획 쪽으로 치우쳤으면, 획은 거기서 끝난 것이 아니라 로고에 덮여 옅어졌다.
+                            ++Edge;
+                            Cut += Dark ? Value < Alone-45 : Value > Alone+45;
+                        }
+                    if (!Used[0] || !Used[1] || Cut*8 > Edge) continue;
+                    // 견본에도 그 자리에 같은 모양의 무늬가 있으면 진하게 찍힌 로고의 일부다. 원화의 획은 견본과 상관이 없어 0에 가깝다.
+                    Next.same_ = (Print[0]/Used[0]-Print[1]/Used[1])/(Shown[0]/Used[0]-Shown[1]/Used[1]);
+                    if (Next.same_ >= .1) { ++Logo; continue; }
+                    if (Size <= 64) Letters.push_back(std::move(Next));
+                    else if (std::max(Next.ends_.width(),Next.ends_.height()) > 32)
+                        for (const auto P : Next.parts_) Found.joined_.scanLine(P.y())[P.x()] = 255;
+                }
+            // 로고의 획이 절반을 넘는 장에서는 로고의 작은 조각도 섞여 있으므로 더 엄하게 가른다.
+            if (Logo > int(Letters.size())) std::erase_if(Letters,[](const Letter& L) { return L.same_ >= .05; });
+            for (const auto& Own : Letters) {
+                const int Size = std::max(Own.box_.width(),Own.box_.height());
+                // 홀로 있는 획은 글자인지 그림인지 알 수 없다. 대사와 쪽 번호는 비슷한 크기의 이웃이 곁에 있다.
+                // 마침표처럼 작은 획은 곁에 있는 글자의 크기만큼 떨어져 있다. 그 글자는 구멍의 가장자리에서 잘려 작게 재지기도 한다.
+                if (std::none_of(Letters.cbegin(),Letters.cend(),[&](const Letter& Other) {
+                        const int There = std::max(Other.box_.width(),Other.box_.height()), Reach = std::max(Size,There)*3/2;
+                        return &Other != &Own && There*5 >= Size*2 && There*2 <= Size*5
+                            && Own.box_.adjusted(-Reach,-Reach,Reach,Reach).intersects(Other.box_);
+                    })) continue;
+                auto& To = Own.ends_.isNull() ? Found.inside_ : Found.joined_;
+                for (const auto P : Own.parts_) To.scanLine(P.y())[P.x()] = 255;
+            }
+            return {Expand(Found.inside_,1,1),Expand(Found.joined_,1,1)};
+        }
+
+        // 구멍에 닿은 글자를 지킨다. 구멍을 통째로 남기면 로고가 다 남으므로, 글자 곁(Near)에서 로고의 잉크가 없는 화소만 구멍에서 뺀다.
+        // 그런 화소는 원화 그대로이다. 잉크에 가린 획은 어차피 보이지 않으니 둘레에 남은 글자를 보고 잇게 둔다.
+        // Corner 는 구멍의 왼쪽 위에서 본 견본의 자리.
+        void SpareText(QImage& Holes, const QImage& Contacts, const QImage& Pattern, QPoint Corner, int Near, std::stop_token Stop)
+        {
+            // 견본의 빈 곳에도 불투명도 5% 안팎의 잡티가 있다. 압축이 번진 자국은 잉크에서 두 화소까지 본다.
+            constexpr int Faint = 20, Stain = 2;
+            if (auto Whole = Holes.copy(); ProtectText(Whole,Contacts,Stop).isNull()) return;
+            auto Ink = Plane(Holes.size());
+            for (int Y = 0; Y < Pattern.height(); ++Y) {
+                const auto* Row = Pattern.constScanLine(Y);
+                for (int X = 0; X < Pattern.width(); ++X)
+                    if (const auto At = QPoint(X,Y)+Corner; Row[4*X+3] > Faint && Ink.rect().contains(At)) Ink.scanLine(At.y())[At.x()] = 255;
+            }
+            Ink = Expand(Ink,Stain,Stain);
+            const auto Close = Expand(Contacts,Near,Near);
+            for (int Y = 0; Y < Holes.height(); ++Y)
+                for (int X = 0; X < Holes.width(); ++X)
+                    if (Close.constScanLine(Y)[X] && !Ink.constScanLine(Y)[X]) Holes.scanLine(Y)[X] = 0;
+        }
+
+        // 사이트 로고로 알아본 표식만 글자 곁까지 지운다. 되풀이되는 자리에서 배웠을 뿐 무엇인지 모르는 표식은 잡지가 쪽마다 싣는 작품 제목일 수 있다.
+        // 그런 표식의 짙은 획에 글자가 걸리면 통째로 남긴다. 남긴 자리를 돌려준다.
+        QImage Sheltered(const Mark& M, QImage& Holes, const QImage& Contacts, const QImage& Pattern, QPoint Corner, int Near, std::stop_token Stop)
+        {
+            if (!M.id_.startsWith(QLatin1String("logo:"))) return ProtectText(Holes,Contacts,Stop);
+            SpareText(Holes,Contacts,Pattern,Corner,Near,Stop);
+            return {};
+        }
+
+        // 표식 바깥이 흑백인가. 색 잡음이 심한 JPEG 은 화소마다 채도가 있어도 이웃과 합치면 잿빛이다. 고르게 물든 종이는 그대로 색이 남는다.
+        bool Colorless(const QImage& RGB, const QImage& Hole)
+        {
+            constexpr int Side = 8;
+            qint64 Chroma = 0;
+            int Outside = 0, Used = 0;
+            double Steady = 0;
+            for (int V = 0; V < RGB.height(); V += Side)
+                for (int U = 0; U < RGB.width(); U += Side) {
+                    int Red = 0, Blue = 0, Count = 0;
+                    for (int Y = V; Y < std::min(V+Side,RGB.height()); ++Y)
+                        for (int X = U; X < std::min(U+Side,RGB.width()); ++X) {
+                            if (Hole.constScanLine(Y)[X]) continue;
+                            const auto* P = RGB.constScanLine(Y)+4*X;
+                            Chroma += std::max({P[0],P[1],P[2]})-std::min({P[0],P[1],P[2]});
+                            Red += P[0]-P[1];
+                            Blue += P[2]-P[1];
+                            ++Count;
+                        }
+                    Outside += Count;
+                    if (Count < Side*Side/3) continue;
+                    Steady += std::max(std::abs(Red),std::abs(Blue));
+                    Used += Count;
+                }
+            if (Outside <= 50) return false;
+            return Chroma < 3*qint64(Outside) || (Used >= 300 && Chroma < 6*qint64(Outside) && Steady < 3.2*Used);
+        }
+
+        // 둘레가 모두 고른 종이인 구멍은 그 종이색으로 메운다. 흰 여백에서도 모형은 연필 자국 같은 결을 그려 넣는다. Whole 은 획이 아니라 판을 통째로 뺀 구멍이다.
+        void Blank(const Match& F, QRect Area, QImage& Missing, const QImage& Page, MarkRepair& Result, bool Whole, std::stop_token Stop)
+        {
+            constexpr int Margin = 20;
+            const auto Wide = Area.adjusted(-Margin,-Margin,Margin,Margin).intersected(Page.rect());
+            auto Canvas = (Result.image_.isNull() ? Page : Result.image_).copy(Wide).convertToFormat(QImage::Format_RGBA8888);
+            if (Canvas.isNull()) throw std::bad_alloc();
+            const auto Step = Area.topLeft()-Wide.topLeft(), Drawn = F.area_.topLeft()-Wide.topLeft();
+            Layer Ink{Wide.size(),std::vector<std::array<float,4>>(size_t(Wide.width())*Wide.height())};
+            for (int Y = 0; Y < F.pattern_.height(); ++Y) {
+                const auto* P = F.pattern_.constScanLine(Y);
+                for (int X = 0; X < F.pattern_.width(); ++X, P += 4) {
+                    const auto At = QPoint(X,Y)+Drawn;
+                    const float A = P[3]/255.f;
+                    if (Canvas.rect().contains(At)) Ink.data_[size_t(At.y())*Wide.width()+At.x()] = {A,A*P[0],A*P[1],A*P[2]};
+                }
+            }
+            auto Holes = Plane(Wide.size()), Strokes = Plane(Wide.size()), Lines = Plane(Wide.size());
+            for (int Y = 0; Y < Missing.height(); ++Y)
+                for (int X = 0; X < Missing.width(); ++X)
+                    if (const auto At = QPoint(X,Y)+Step; Missing.constScanLine(Y)[X] && Holes.rect().contains(At)) Holes.scanLine(At.y())[At.x()] = 255;
+            // 판을 통째로 뺐어도 획 사이로는 원화가 보인다. 바닥선이 판을 따라 길게 지나면 판의 둘레에는 드러나지 않으므로 여기서 찾는다.
+            std::array<int,256> Counts{};
+            int Total = 0;
+            for (int Y = 0; Y < Wide.height(); ++Y) {
+                const auto* P = Canvas.constScanLine(Y);
+                for (int X = 0; X < Wide.width(); ++X, P += 4) {
+                    if (Ink.data_[size_t(Y)*Wide.width()+X][0] > .1f) Strokes.scanLine(Y)[X] = 255;
+                    else if (!Holes.constScanLine(Y)[X]) { ++Counts[qGray(P[0],P[1],P[2])]; ++Total; }
+                }
+            }
+            int Paper = 0;
+            for (int Sum = Counts[0]; Sum*2 < Total && Paper < 255; Sum += Counts[Paper]) ++Paper;
+            Strokes = Expand(Strokes,2,2);
+            auto Art = Plane(Wide.size());
+            for (int Y = 0; Y < Wide.height(); ++Y) {
+                const auto* P = Canvas.constScanLine(Y);
+                for (int X = 0; X < Wide.width(); ++X, P += 4)
+                    if (!Strokes.constScanLine(Y)[X] && std::abs(qGray(P[0],P[1],P[2])-Paper) > 60) Art.scanLine(Y)[X] = 255;
+            }
+            // 원판 밑을 지나는 선은 획 사이로 드러나지 않는다. 종이에 찍은 견본보다 뚜렷이 어두운 화소도 원화다.
+            // 한 화소 어긋난 획의 가장자리를 원화로 세지 않게 둘레에서 가장 어두운 값과 견준다. 그런 화소가 많으면 선이 아니라 더 진한 판이다.
+            auto Dark = Plane(Wide.size());
+            int Body = 0, Deep = 0;
+            for (int Y = 0; Y < Wide.height(); ++Y) {
+                const auto* P = Canvas.constScanLine(Y);
+                for (int X = 0; X < Wide.width(); ++X, P += 4) {
+                    if (!Strokes.constScanLine(Y)[X]) continue;
+                    float Least = 255;
+                    for (int V = std::max(0,Y-2); V <= std::min(Wide.height()-1,Y+2); ++V)
+                        for (int U = std::max(0,X-2); U <= std::min(Wide.width()-1,X+2); ++U) {
+                            const auto& [A,R,G,B] = Ink.data_[size_t(V)*Wide.width()+U];
+                            Least = std::min(Least,(R*11+G*16+B*5)/32+(1-A)*Paper);
+                        }
+                    ++Body;
+                    if (qGray(P[0],P[1],P[2]) < Least-60) { Dark.scanLine(Y)[X] = 255; ++Deep; }
+                }
+            }
+            // 글자에 가려 띄엄띄엄 보이는 선도 한 줄이다. 같은 높이의 얇은 조각은 처음부터 끝까지 이어진 것으로 본다.
+            constexpr int Thick = 4;
+            for (int Y = Step.y(); Y < Step.y()+Area.height() && Whole; ++Y) {
+                int First = -1, Last = -1;
+                for (int X = 0; X < Wide.width(); ++X) {
+                    int Top = Y, Bottom = Y;
+                    if (!Art.constScanLine(Y)[X]) continue;
+                    while (Top > 0 && Y-Top <= Thick && Art.constScanLine(Top-1)[X]) --Top;
+                    while (Bottom+1 < Wide.height() && Bottom-Y <= Thick && Art.constScanLine(Bottom+1)[X]) ++Bottom;
+                    if (Bottom-Top >= Thick) continue;
+                    if (First < 0) First = X;
+                    Last = X;
+                }
+                for (int X = First; X >= 0 && X <= Last; ++X) if (Holes.constScanLine(Y)[X]) Lines.scanLine(Y)[X] = 255;
+            }
+            for (int Y = 0; Y < Wide.height(); ++Y)
+                for (int X = 0; X < Wide.width(); ++X) if (Lines.constScanLine(Y)[X]) Art.scanLine(Y)[X] = 255;
+            // 획의 가장자리에서 한두 화소가 튄 것은 선이 아니다. 뭉친 것만 더하고, 위에서처럼 옆으로 잇지 않는다.
+            for (int Y = 0; Y < Wide.height() && Deep*4 < Body; ++Y)
+                for (int X = 0; X < Wide.width(); ++X) {
+                    if (!Dark.constScanLine(Y)[X]) continue;
+                    int Near = 0;
+                    for (int V = std::max(0,Y-3); V <= std::min(Wide.height()-1,Y+3); ++V)
+                        for (int U = std::max(0,X-3); U <= std::min(Wide.width()-1,X+3); ++U) Near += Dark.constScanLine(V)[U] != 0;
+                    if (Near >= 12) Art.scanLine(Y)[X] = 255;
+                }
+            if (!FillFlat(Canvas,Ink,Art,Holes,Stop) || Stop.stop_requested()) return;
+            // 넓은 판에 그림이 걸쳐 있으면 가운데만 메우지 않는다. 그 그림이 판 밑에서 끊긴다.
+            // 가로로 긴 판은 세로로 자른 토막마다 따로 본다. 한쪽 끝에 그림이 걸쳐도 빈 종이 위의 글자는 메운다.
+            const bool Long = Area.width() >= 3*Area.height();
+            std::vector<uchar> Shut(size_t(Holes.width()));
+            for (int Y = 0; Y < Holes.height() && Whole; ++Y)
+                for (int X = 0; X < Holes.width(); ++X) if (Holes.constScanLine(Y)[X]) Shut[Long ? X : 0] = 1;
+            if (Result.image_.isNull()) Result.image_ = Page.copy();
+            if (Result.image_.isNull()) throw std::bad_alloc();
+            for (int Y = 0; Y < Missing.height(); ++Y)
+                for (int X = 0; X < Missing.width(); ++X) {
+                    const auto At = QPoint(X,Y)+Step;
+                    if (!Missing.constScanLine(Y)[X] || !Holes.rect().contains(At) || Holes.constScanLine(At.y())[At.x()] || Shut[Long ? At.x() : 0]) continue;
+                    const auto* P = Canvas.constScanLine(At.y())+4*At.x();
+                    const auto Pos = Area.topLeft()+QPoint(X,Y);
+                    auto Color = Result.image_.pixelColor(Pos);
+                    Color.setRed(P[0]);
+                    Color.setGreen(P[1]);
+                    Color.setBlue(P[2]);
+                    Result.image_.setPixelColor(Pos,Color);
+                    Missing.scanLine(Y)[X] = 0;
+                }
+        }
+
+        // First 는 배운 견본을 그대로 뺐을 때의 어긋남. 다시 맞춘 것이 그보다 뚜렷이 나쁘면 아무것도 고치지 않고 false 를 돌려준다.
+        bool Restore(const Match& Seen, const Mark& M, const QImage& Page, MarkRepair& Result, std::stop_token Stop, std::optional<double> First = {})
+        {
+            auto F = Seen;
             auto& Item = Result.items_[F.index_];
+            // 배우는 동안에는 배운 견본 그대로 풀어 본다. 견본의 흠이 거기서 드러나야 고칠 수 있다.
+            const bool Fresh = M.source_ && !F.strong_ && !M.solid_;
+            // 학습 때 정해진 한 가지 역함수를 실루엣 전체에 쓴다. 화소마다 후보를
+            // 바꾸면 원래 한 색이던 원판이 조각조각 남는다.
+            const double K = Fresh && !M.exact_ ? Realign(F,M,Page,Stop) : M.strength_;
+            if (Stop.stop_requested()) return true;
             const auto RGB = Page.copy(F.area_).convertToFormat(QImage::Format_RGBA8888);
             if (RGB.isNull()) throw std::bad_alloc();
             const auto Level = M.pattern_.text(QStringLiteral("paper")).toUInt();
+            const int Near = qRound(.04*Page.width()); // 글자 하나의 크기쯤
             if (F.strong_ || M.solid_) {
                 // 두어 장뿐인 진한 판에 옅은 판의 역함수를 쓰면 윤곽이 두 겹으로 남는다.
                 auto Area = F.area_;
@@ -848,57 +1310,67 @@ namespace hc::document::watermark
                 const auto Gray = RepairWindow(Page,F.area_,RGB,Window);
                 const bool Strokes = M.solid_ && Sparse(F.hole_);
                 if (!F.strong_ && !Strokes) Halo(Gray,Window,F.pattern_,Level ? QRgb(Level) : qRgb(255,255,255),Area,Missing,Stop);
-                if (Stop.stop_requested()) return;
-                // 획만 메울 때는 밑의 글자가 거의 그대로 남으므로 보호하느라 표식을 남기지 않는다.
-                const auto Contacts = Strokes ? QImage() : TextContacts(Gray,Page.width(),Area.topLeft()-Window.topLeft(),Missing,Stop);
+                if (Stop.stop_requested()) return true;
+                QImage Letters;
+                bool Kept = false, Drawn = false;
+                if (M.source_ && F.strong_) {
+                    const auto Found = Written(Gray,F.pattern_,Area.topLeft()-Window.topLeft(),Area,Stop);
+                    Letters = Found.inside_;
+                    // 바깥과 이어지는 획은 구멍에서 빼서 모형이 그 선을 따라 잇게 한다. 안에 홀로 있는 글자를 그렇게 보여 주면
+                    // 모형이 그 획을 씨앗 삼아 벽돌 같은 무늬를 지어내므로, 가려서 보여 주고 결과에서만 남긴다.
+                    for (int Y = 0; Y < Missing.height(); ++Y)
+                        for (int X = 0; X < Missing.width(); ++X) {
+                            auto& Open = Missing.scanLine(Y)[X];
+                            if (!Open) continue;
+                            if (Found.joined_.constScanLine(Y)[X]) { Open = 0; Drawn = true; }
+                            else Kept |= Letters.constScanLine(Y)[X] != 0;
+                        }
+                }
+                // 획만 메울 때는 밑의 글자가 거의 그대로 남으므로 보호하느라 표식을 남기지 않는다. 글자의 획을 이미 뺐을 때도 같다.
+                const auto Contacts = Strokes || Kept || Drawn ? QImage() : TextContacts(Gray,Page.width(),Area.topLeft()-Window.topLeft(),Missing,Stop);
                 if (Strokes) Unstain(F,Page,Result,Stop);
-                const auto Keep = ProtectText(Missing,Contacts,Stop);
+                const auto Keep = Sheltered(M,Missing,Contacts,F.pattern_,F.area_.topLeft()-Area.topLeft(),Near,Stop);
+                if (!Kept && !Drawn && Keep.isNull()) Blank(F,Area,Missing,Page,Result,!Strokes,Stop);
                 Item.area_ = Area;
                 Item.state_ = Keep.isNull() ? State::Covered : State::Text;
                 for (int Y = 0; Y < Missing.height(); ++Y) {
                     const auto* Row = Missing.constScanLine(Y);
                     if (std::any_of(Row,Row+Missing.width(),[](uchar V) { return V != 0; })) {
-                        Result.holes_.append({Area,Missing});
+                        Result.holes_.append({Area,Missing,Kept ? Letters : QImage()});
                         break;
                     }
                 }
-                return;
+                return true;
             }
             double Noise = 0;
             const auto Background = Median(RGB,F.hole_,&Noise);
             const auto PlaneFit = Noise > 4 ? PaperPlane(RGB,F.hole_) : std::optional<Surface>{};
             const int Base[] = {qRed(Background), qGreen(Background), qBlue(Background)};
-            // 학습 때 정해진 한 가지 역함수를 실루엣 전체에 쓴다. 화소마다 후보를
-            // 바꾸면 원래 한 색이던 원판이 조각조각 남는다.
-            const double K = M.strength_;
             auto Changed = RGB.copy();
             if (Changed.isNull()) throw std::bad_alloc();
             auto Missing = Plane(RGB.size());
             const int W = RGB.width(), H = RGB.height();
             Projection All;
             int Count = 0, Lost = 0, Flat = 0;
-            int Chroma = 0, Outside = 0;
             for (int Y = 0; Y < H; ++Y) {
-                if (Stop.stop_requested()) return;
+                if (Stop.stop_requested()) return true;
                 const auto* Row = RGB.constScanLine(Y);
                 const auto* Pattern = F.pattern_.constScanLine(Y);
                 auto* Out = Changed.scanLine(Y);
                 auto* Holes = Missing.scanLine(Y);
                 for (int X = 0; X < W; ++X) {
-                    if (!F.hole_.constScanLine(Y)[X]) {
-                        const auto* V = Row+4*X;
-                        Chroma += std::max({V[0],V[1],V[2]})-std::min({V[0],V[1],V[2]});
-                        ++Outside;
-                    }
                     if (!F.mask_.constScanLine(Y)[X]) continue;
                     const auto* P = Pattern+4*X;
                     const double A = P[3]*K/255;
                     ++Count;
-                    const bool Failed = A > HoleAlpha;
+                    // 짙기를 크게 낮춰 맞추면 밑을 모르는 화소도 HoleAlpha 아래로 내려온다. 끝까지 불투명한 견본은 그래도 구멍이다.
+                    const bool Failed = A > HoleAlpha || (K < 1 && P[3] == 255);
+                    // 짙기를 올려 맞추면 불투명도가 끝에 닿는다. 잉크도 같은 비율에서 멈추지 않으면 획이 희게 뒤집힌다.
+                    const double Part = Fresh ? std::min(A,.86) : A;
                     int Error = 0;
                     for (int C = 0; C < 3; ++C) {
                         const int I = 4*X+C;
-                        const double V = (Row[I]-A*P[C])/std::max(.14,1-A);
+                        const double V = (Row[I]-Part*P[C])/std::max(.14,1-A);
                         Out[I] = Byte(V);
                         Error += std::abs(Out[I]-(PlaneFit ? PlaneFit->At(X,Y,C) : Base[C]));
                     }
@@ -917,7 +1389,8 @@ namespace hc::document::watermark
                     }
                 }
             }
-            if (!Count) return;
+            if (!Count) return true;
+            if (Lost) Lost -= FillSiteNumbers(F,M,RGB,Changed,Missing);
             const bool Opaque = M.kind_ == Mark::Kind::Opaque || Lost*4 > Count*3;
             QRect HoleArea = F.area_;
             QImage Contacts;
@@ -927,27 +1400,257 @@ namespace hc::document::watermark
                 QRect Window;
                 const auto Gray = RepairWindow(Page,F.area_,Changed,Window);
                 Border = Halo(Gray,Window,F.pattern_,Level ? QRgb(Level) : qRgb(255,255,255),HoleArea,Missing,Stop);
-                if (Stop.stop_requested()) return;
+                if (Stop.stop_requested()) return true;
                 Contacts = TextContacts(Gray,Page.width(),HoleArea.topLeft()-Window.topLeft(),Missing,Stop);
             }
             const auto Shift = F.area_.topLeft()-HoleArea.topLeft();
-            const auto Keep = ProtectText(Missing,Contacts,Stop);
+            const auto Keep = Sheltered(M,Missing,Contacts,F.pattern_,Shift,Near,Stop);
             const bool Text = !Keep.isNull();
             // 얕은 구멍은 채우더라도, 글자 무리가 걸린 곳을 한 색으로 덮지는 않는다.
             // 테두리가 발견되면 원래 상자 안에서 잰 바탕색도 그 테두리에 오염될 수 있다.
             const bool Paper = !Border && Contacts.isNull() && (Lost || M.samples_ < 4) && (Noise <= (Opaque ? 8 : 5) || PlaneFit) &&
                 (Opaque || Flat*100 >= Count*98);
-            if (!Paper) Clean(Changed,F.pattern_,F.mask_,K,Level ? QRgb(Level) : Background,Stop);
+            if (!Paper && !Fresh) Clean(Changed,F.pattern_,F.mask_,K,Level ? QRgb(Level) : Background,Stop);
             // 흑백 원화에 첫 장의 색 글자가 비치지 않도록 표식 바깥의 채도로만 판단한다.
-            const bool Plain = Outside > 50 && Chroma < 3*Outside;
+            const bool Plain = Colorless(RGB,F.hole_);
             const double Residual = All.Ratio();
+            // 장에 맞추고도 견본만큼의 획이 도로 남으면 그림은 닮았어도 다른 판이다. 뺄수록 없던 획이 생기므로 진한 판처럼 통째로 다시 그린다.
+            const auto Redraw = [&] {
+                auto Whole = Seen;
+                Whole.strong_ = true;
+                Whole.hole_ = ReadBody(M).scaled(Whole.area_.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+                return Restore(Whole,M,Page,Result,Stop);
+            };
+            // 그림이 촘촘한 장에서는 짙기를 다시 재다가 크게 틀리기도 한다. 짙기는 많이 바뀌었는데 획은 더 남았으면 틀린 것이다.
+            // 다시 맞춰서 남은 획이 뚜렷이 줄지 않으면 배운 그대로가 낫다. 결이 촘촘한 장에서는 맞추는 자리가 원화에 끌려간다.
+            if (First && std::abs(Residual) > .8* *First) return false;
+            QImage Kept;
             bool Holes = false;
             for (int Y = 0; !Paper && Lost && !Holes && Y < Missing.height(); ++Y) {
                 const auto* Row = Missing.constScanLine(Y);
                 Holes = std::any_of(Row,Row+Missing.width(),[](uchar V) { return V != 0; });
             }
-            for (int Y = 0; Y < H; ++Y) {
-                if (Stop.stop_requested()) return;
+            if (Fresh) {
+                // 표식의 테두리 밖 둘레까지 한 창에서 본다. 다른 표식을 먼저 지웠으면 그 결과 위에서 이어 한다.
+                constexpr int Margin = 20;
+                const auto Wide = F.area_.adjusted(-Margin,-Margin,Margin,Margin).intersected(Page.rect());
+                const auto Old = (Result.image_.isNull() ? Page : Result.image_).copy(Wide).convertToFormat(QImage::Format_RGBA8888);
+                auto Canvas = Old.copy();
+                if (Canvas.isNull()) throw std::bad_alloc();
+                const auto Step = F.area_.topLeft()-Wide.topLeft(), Turn = HoleArea.topLeft()-Wide.topLeft();
+                const int Span = Wide.width();
+                Layer Ink{Wide.size(),std::vector<std::array<float,4>>(size_t(Span)*Wide.height())};
+                auto Skip = Plane(Wide.size()), Strokes = Plane(Wide.size());
+                for (int V = 0; V < H; ++V)
+                    for (int U = 0; U < W; ++U) {
+                        if (!F.mask_.constScanLine(V)[U]) continue;
+                        const auto *P = F.pattern_.constScanLine(V)+4*U, *After = Changed.constScanLine(V)+4*U;
+                        std::copy_n(After,3,Canvas.scanLine(V+Step.y())+4*(U+Step.x()));
+                        const float A = float(std::min(P[3]*K/255,.86));
+                        Ink.data_[size_t(V+Step.y())*Span+U+Step.x()] = {A,A*P[0],A*P[1],A*P[2]};
+                        if (A > .02f) Strokes.scanLine(V+Step.y())[U+Step.x()] = 255;
+                    }
+                for (int V = 0; V < Missing.height(); ++V)
+                    for (int U = 0; U < Missing.width(); ++U)
+                        if (Missing.constScanLine(V)[U] && Skip.rect().contains(QPoint(U,V)+Turn)) Skip.scanLine(V+Turn.y())[U+Turn.x()] = 255;
+                // 번호 자리는 밑을 몰라 구멍으로 두지만, 번호도 둘레의 글자와 같은 잉크로 찍힌다. 우선 그 짙기로 풀어 둔다.
+                const bool Buried = Solid(Ink);
+                const auto Drawn = Buried ? Plane(Old.size()) : Inked(Old,Ink,Stop);
+                std::vector<std::pair<QPoint,std::array<float,4>>> Guessed;
+                for (int V = 0; V < Drawn.height(); ++V)
+                    for (int U = 0; U < Span; ++U) {
+                        if (!Skip.constScanLine(V)[U]) continue;
+                        std::array<float,4> Sum{};
+                        int Count = 0;
+                        for (int Y = std::max(0,V-6); Y <= std::min(Drawn.height()-1,V+6); ++Y)
+                            for (int X = std::max(0,U-6); X <= std::min(Span-1,U+6); ++X) {
+                                const auto& Cell = Ink.data_[size_t(Y)*Span+X];
+                                if (Cell[0] <= .05f || Cell[0] >= .8f) continue;
+                                for (int C = 0; C < 4; ++C) Sum[C] += Cell[C];
+                                ++Count;
+                            }
+                        for (auto& Value : Sum) Value /= std::max(1,Count);
+                        const auto* From = Old.constScanLine(V)+4*U;
+                        for (int C = 0; C < 3; ++C) Canvas.scanLine(V)[4*U+C] = Byte((From[C]-Sum[C+1])/(1-Sum[0]));
+                        Guessed.push_back({{U,V},Sum});
+                    }
+                // 결이 있는 바탕은 고른 바탕으로 칠하지 않는다. 배운 견본은 화소까지 맞으므로 그런 곳에서는 되살린 값을 그대로 둔다.
+                constexpr int Beside = 80;
+                const auto Broad = Wide.adjusted(-Beside,-Beside,Beside,Beside).intersected(Page.rect());
+                const auto Weave = Buried ? Plane(Old.size()) : Woven((Result.image_.isNull() ? Page : Result.image_).copy(Broad).convertToFormat(QImage::Format_RGBA8888),
+                    Wide.topLeft()-Broad.topLeft(),Canvas,Ink,Skip,M.exact_,Stop);
+                // 표식만으로는 나올 수 없게 어두운 화소는 원화의 획이다. 구멍에서 빼서 푼 값을 남긴다.
+                for (const auto& [At,Cell] : Guessed) {
+                    if (!Drawn.constScanLine(At.y())[At.x()]) continue;
+                    Ink.data_[size_t(At.y())*Span+At.x()] = Cell;
+                    Skip.scanLine(At.y())[At.x()] = 0;
+                    if (const auto In = At-Turn; Missing.rect().contains(In)) Missing.scanLine(In.y())[In.x()] = 0;
+                }
+                const auto Lines = Threads(Canvas,Ink,Skip,Stop,!M.exact_);
+                // 이 책에서 배운 견본은 다시 맞추더라도 획 밑을 되살릴 수 있다. 획을 통째로 구멍으로 넘기면 밑의 대사와 쪽수가 사라진다.
+                // 짙은 글자는 배운 견본이 조금만 틀려도 결 위에 흰 획이 남는다. 그런 자리의 획은 배운 뒤에도 다시 그린다.
+                if (!First && Bold(M.pattern_)) {
+                    // 불투명한 글자 로고처럼 획만 골라 다시 그린다. 자리는 이 장에 맞춘 것을 쓰고, 고른 종이 위의 획은 종이색으로 덮는다.
+                    // 획 아래로 지나는 원화의 선은 위에서 먼저 찾아 두었다. 획을 구멍으로 넘긴 뒤에는 선의 끊긴 자리가 넓어 이어진 줄 모른다.
+                    auto Letters = Plane(Wide.size());
+                    for (int V = 0; V < H; ++V)
+                        for (int U = 0; U < W; ++U) if (F.pattern_.constScanLine(V)[4*U+3] > 30) Letters.scanLine(V+Step.y())[U+Step.x()] = 255;
+                    Letters = Expand(Letters,1,1);
+                    for (int V = 0; M.exact_ && V < Letters.height(); ++V)
+                        for (int U = 0; U < Span; ++U)
+                            if (Weave.constScanLine(V)[U] != 255) Letters.scanLine(V)[U] = 0;
+                    for (int V = 0; V < Missing.height(); ++V)
+                        for (int U = 0; U < Missing.width(); ++U)
+                            if (const auto At = QPoint(U,V)+Turn; Letters.rect().contains(At) && Letters.constScanLine(At.y())[At.x()])
+                                Missing.scanLine(V)[U] = Skip.scanLine(At.y())[At.x()] = 255;
+                    Holes = true;
+                }
+                const auto Raw = Canvas.copy();
+                const auto Return = [&](bool Texture) {
+                    for (int V = 0; V < Weave.height(); ++V)
+                        for (int U = 0; U < Span; ++U)
+                            if (((Texture && Weave.constScanLine(V)[U]) || Drawn.constScanLine(V)[U]) && !Skip.constScanLine(V)[U]) std::copy_n(Raw.constScanLine(V)+4*U,4,Canvas.scanLine(V)+4*U);
+                };
+                Flatten(Canvas,Ink,Skip,Stop,!M.exact_);
+                Return(true);
+                // 고른 종이로 칠한 자리 가운데 원화의 선이 지나는 곳은 되돌린다.
+                for (int V = 0; V < Lines.height(); ++V)
+                    for (int U = 0; U < Span; ++U)
+                        if (Lines.constScanLine(V)[U] && !Skip.constScanLine(V)[U]) std::copy_n(Raw.constScanLine(V)+4*U,4,Canvas.scanLine(V)+4*U);
+                if (!M.exact_) Seam(Canvas,Ink,Skip,Stop);
+                Grain(Canvas,Ink,Skip,Stop);
+                Return(M.exact_);
+                auto Art = Firm(Canvas,Ink,Skip,Stop);
+                // 선 몇 줄이 지난다고 그림이 많은 장은 아니다. 선을 더하기 전에 본다.
+                const bool Quiet = !M.exact_ && std::abs(Residual) > .6 && Plain && Uncrowded(Ink,Art);
+                // 구멍 안에서는 건너편으로 이어지는 선만 원화로 친다.
+                for (int V = 0; V < Lines.height(); ++V)
+                    for (int U = 0; U < Span; ++U)
+                        if (Lines.constScanLine(V)[U] || Skip.constScanLine(V)[U]) Art.scanLine(V)[U] = Lines.constScanLine(V)[U];
+                // 로고 밑에 그림이 많으면 다시 그리는 동안 그 그림이 사라진다. 윤곽이 남더라도 원화가 있는 편이 낫다.
+                // 견본보다 두 배 넘게 진한 판은 빼고 남은 획이 로고 그대로 읽히므로 처음부터 진한 판으로 본 장과 같게 다룬다.
+                const auto Bare = [&] {
+                    const auto Body = ReadBody(M).scaled(F.area_.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(QImage::Format_Grayscale8);
+                    auto Under = Plane(Old.size());
+                    for (int V = 0; V < H; ++V) std::copy_n(Body.constScanLine(V),W,Under.scanLine(V+Step.y())+Step.x());
+                    return !Occupied(Old,Ink,Under,Stop);
+                };
+                if ((Quiet || (!M.exact_ && std::abs(Residual) > 1.2)) && Bare()) return Redraw();
+                if (Holes) {
+                    // 되살리지 못한 번호나 짙은 획도 둘레가 고른 종이면 그 색이 맞다. 남은 구멍만 AI 에 맡긴다.
+                    // 망점의 점들도 종이 위의 획처럼 보이지만 결이 분명한 곳은 고른 종이가 아니다.
+                    for (int V = 0; V < Weave.height(); ++V)
+                        for (int U = 0; U < Span; ++U) if (Skip.constScanLine(V)[U] && Weave.constScanLine(V)[U] == 255) Art.scanLine(V)[U] = 255;
+                    FillFlat(Canvas,Ink,Art,Skip,Stop,Drawn);
+                    // 짙은 획의 둘레에 번진 자국까지 다시 그리게 한 겹 넓힌다. 로고가 덮지 않은 화소는 넘지 않는다.
+                    const auto Wider = Expand(Skip,2,2);
+                    Holes = false;
+                    for (int V = 0; V < Missing.height(); ++V) {
+                        auto* Row = Missing.scanLine(V);
+                        for (int U = 0; U < Missing.width(); ++U) {
+                            const auto At = QPoint(U,V)+Turn;
+                            if (!Skip.rect().contains(At)) { Holes |= Row[U] != 0; continue; }
+                            const bool Left = Skip.constScanLine(At.y())[At.x()] ||
+                                (Wider.constScanLine(At.y())[At.x()] && Ink.data_[size_t(At.y())*Span+At.x()][0] > .02f && !Art.constScanLine(At.y())[At.x()] &&
+                                !Drawn.constScanLine(At.y())[At.x()]);
+                            Row[U] = Left ? 255 : 0;
+                            Holes |= Left;
+                        }
+                    }
+                }
+                if (Stop.stop_requested()) return true;
+                // 되살린 값이 고르다고 자국이 없는 것은 아니다. 획의 윤곽이 아직 보이면 견본을 이 장에 다시 맞춰 보고,
+                // 그래도 남는 획만 AI 에 맡긴다.
+                auto Left = Visible(Canvas,Ink,Skip,Art,Stop);
+                // 앞 화에서 배운 표식은 번호나 화소 자리가 달라 그대로 빼면 다른 획이 남는다. 제 화에서 배운 표식의 비율은 0.07 을 넘지 않았다.
+                const auto Wrong = Misfit(Canvas,Ink,Skip,Stop);
+                // 촘촘한 결 위에서는 원화의 경사가 우연히 견본과 겹쳐 비율이 커진다. 결이 거의 없을 때만 비율을 믿는다.
+                const auto Fine = [&] {
+                    int All = 0, Hidden = 0;
+                    for (int V = 0; V < Weave.height(); ++V)
+                        for (int U = 0; U < Span; ++U) if (Strokes.constScanLine(V)[U]) { ++All; Hidden += Weave.constScanLine(V)[U] != 0; }
+                    return 2*Hidden > All;
+                };
+                // 획이 몇 군데 보이는 것만으로는 다시 맞추지 않는다. 그 획만 아래에서 다시 그린다.
+                if (M.exact_ && (!Wrong.isNull() || (!Left.isNull() && std::abs(Residual) > .07) || (std::abs(Residual) > .12 && !Fine()))) {
+                    auto Again = M;
+                    Again.exact_ = false;
+                    if (Restore(Seen,Again,Page,Result,Stop,std::abs(Residual))) return true;
+                }
+                if (!Left.isNull() || !Wrong.isNull()) {
+                    if (Left.isNull()) Left = Plane(Wide.size());
+                    auto More = Expand(Left,2,2);
+                    auto Thin = Left.copy();
+                    for (int V = 0; V < Thin.height(); ++V)
+                        for (int U = 0; U < Span; ++U) if (Thin.constScanLine(V)[U] != 255) Thin.scanLine(V)[U] = 0;
+                    Thin = Expand(Thin,2,2);
+                    for (int V = 0; V < More.height(); ++V)
+                        for (int U = 0; U < Span; ++U)
+                            if ((Ink.data_[size_t(V)*Span+U][0] <= .02f && !Thin.constScanLine(V)[U]) || Skip.constScanLine(V)[U] || Art.constScanLine(V)[U]) More.scanLine(V)[U] = 0;
+                    // 획이 다른 칸에는 거꾸로 찍힌 글자가 원화처럼 뚜렷하므로 원화로 본 화소도 함께 다시 그린다.
+                    for (int V = 0; !Wrong.isNull() && V < More.height(); ++V)
+                        for (int U = 0; U < Span; ++U) if (!Skip.constScanLine(V)[U]) More.scanLine(V)[U] |= Wrong.constScanLine(V)[U];
+                    // 원화가 분명한 획과, 바깥으로 이어지는 결은 다시 그리지 않는다. AI 는 촘촘한 빗금과 망점을 되살리지 못한다.
+                    for (int V = 0; V < More.height(); ++V)
+                        for (int U = 0; U < Span; ++U) if (Drawn.constScanLine(V)[U] || Weave.constScanLine(V)[U]) More.scanLine(V)[U] = 0;
+                    QRect Window;
+                    const auto Gray = RepairWindow(Page,Wide,Canvas,Window);
+                    const auto Letters = TextContacts(Gray,Page.width(),Wide.topLeft()-Window.topLeft(),More,Stop);
+                    ProtectText(More,Letters,Stop);
+                    for (int V = 0; V < H; ++V)
+                        for (int U = 0; U < W; ++U) {
+                            if (!More.constScanLine(V+Step.y())[U+Step.x()]) continue;
+                            const auto At = QPoint(U,V)+Shift;
+                            Missing.scanLine(At.y())[At.x()] = 255;
+                            Holes = true;
+                        }
+                }
+                // 구멍 안에 남긴 획을 그대로 보여 주면 모형이 그것을 씨앗 삼아 얼룩을 지어낸다. 가려서 보여 주고 결과에서만 남긴다.
+                if (Holes) {
+                    const auto Reach = Expand(Missing,2,2);
+                    for (const auto& [At,Cell] : Guessed) {
+                        const auto In = At-Turn;
+                        if (!Drawn.constScanLine(At.y())[At.x()] || !Missing.rect().contains(In) || !Reach.constScanLine(In.y())[In.x()]) continue;
+                        if (Kept.isNull()) Kept = Plane(Missing.size());
+                        Missing.scanLine(In.y())[In.x()] = Kept.scanLine(In.y())[In.x()] = 255;
+                    }
+                }
+                if (Stop.stop_requested()) return true;
+                const auto Tinted = Plain ? Colored(Canvas,Ink,Strokes) : QImage();
+                // 어두운 한 색 위에서는 JPEG 의 색 잡음이 되살리면서 커져 로고 자리가 얼룩진다. 밝은 종이의 옅은 결과 달리 원화로 볼 것이 없다.
+                const bool Night = Paper && qGray(Background) < 64;
+                for (int V = 0; V < Wide.height(); ++V)
+                    for (int U = 0; U < Span; ++U) {
+                        const QPoint In = QPoint(U,V)-Step;
+                        if (Text && Keep.rect().contains(In+Shift) && Keep.constScanLine(In.y()+Shift.y())[In.x()+Shift.x()]) continue;
+                        const bool Inside = RGB.rect().contains(In);
+                        const auto *Before = Old.constScanLine(V)+4*U, *After = Canvas.constScanLine(V)+4*U;
+                        const auto Alike = [&] {
+                            int Sum = 0;
+                            for (int C = 0; C < 3; ++C) Sum += std::abs(After[C]-(PlaneFit ? PlaneFit->At(In.x(),In.y(),C) : Base[C]));
+                            return Sum <= 45;
+                        };
+                        const bool Fill = Paper && Inside && (Skip.constScanLine(V)[U] ||
+                            (Night && F.mask_.constScanLine(In.y())[In.x()] && !Art.constScanLine(V)[U] && Alike()));
+                        const auto Value = [&](int C) { return !Fill ? int(After[C]) : PlaneFit ? PlaneFit->At(In.x(),In.y(),C) : Base[C]; };
+                        int R = Value(0), G = Value(1), B = Value(2);
+                        if (Plain && Strokes.constScanLine(V)[U] && (Tinted.isNull() || !Tinted.constScanLine(V)[U]))
+                            R = G = B = Byte(.299*R+.587*G+.114*B);
+                        if (Before[0] == R && Before[1] == G && Before[2] == B) continue;
+                        if (Result.image_.isNull()) {
+                            Result.image_ = Page.copy();
+                            if (Result.image_.isNull()) throw std::bad_alloc();
+                        }
+                        const auto Pos = Wide.topLeft()+QPoint(U,V);
+                        auto Color = Result.image_.pixelColor(Pos);
+                        Color.setRed(R);
+                        Color.setGreen(G);
+                        Color.setBlue(B);
+                        Result.image_.setPixelColor(Pos,Color);
+                    }
+            }
+            else for (int Y = 0; Y < H; ++Y) {
+                if (Stop.stop_requested()) return true;
                 const auto* Before = RGB.constScanLine(Y);
                 const auto* After = Changed.constScanLine(Y);
                 for (int X = 0; X < W; ++X) {
@@ -978,12 +1681,163 @@ namespace hc::document::watermark
                     Result.image_.setPixelColor(Pos,Color);
                 }
             }
+            if (Text) {
+                // 지키기로 한 글자는 뒤의 다듬기가 다시 구멍으로 넘겼더라도 원래대로 둔다.
+                Holes = false;
+                for (int Y = 0; Y < Missing.height(); ++Y) {
+                    auto* Row = Missing.scanLine(Y);
+                    for (int X = 0; X < Missing.width(); ++X) {
+                        if (Keep.constScanLine(Y)[X]) Row[X] = 0;
+                        Holes |= !Paper && Row[X];
+                    }
+                }
+            }
             Item.area_ = HoleArea;
             Item.residual_ = Paper ? 0 : std::abs(Residual);
             Item.state_ = Text ? State::Text : !Holes ? State::Restored : Opaque ? State::Covered : State::Partial;
-            if (Holes) Result.holes_.append({HoleArea,Missing});
+            if (Holes) Result.holes_.append({HoleArea,Missing,Kept});
+            return true;
         }
     }
+
+    namespace
+    {
+        // 잉크가 놓인 범위. 배운 표식의 가장자리에는 잡티가 섞이므로 양 끝의 얼마 안 되는 잉크는 뺀다.
+        QRectF Extent(const Mark& M)
+        {
+            const int W = M.pattern_.width(), H = M.pattern_.height();
+            std::vector<double> Columns(W), Rows(H);
+            for (int Y = 0; Y < H; ++Y) {
+                const auto* P = M.pattern_.constScanLine(Y);
+                for (int X = 0; X < W; ++X, P += 4) { Columns[X] += P[3]; Rows[Y] += P[3]; }
+            }
+            const auto Ends = [](const std::vector<double>& V) {
+                double All = 0, Sum = 0, First = 0, Last = double(V.size());
+                for (const double A : V) All += A;
+                for (size_t I = 0; I < V.size(); Sum += V[I++]) {
+                    if (V[I] <= 0) continue;
+                    if (Sum <= .02*All && Sum+V[I] > .02*All) First = I+(.02*All-Sum)/V[I];
+                    if (Sum <= .98*All && Sum+V[I] > .98*All) Last = I+(.98*All-Sum)/V[I];
+                }
+                return std::pair{First,Last};
+            };
+            const auto [Left,Right] = Ends(Columns);
+            const auto [Top,Bottom] = Ends(Rows);
+            return {QPointF(Left,Top),QPointF(Right,Bottom)};
+        }
+    }
+
+    // 배운 표식을 이 장에서 맞춘 자리 · 크기로 옮겨 놓는다. 되살릴 때는 원래 견본에서 한 번에 다시 놓는다.
+    static Mark Settle(const Mark& M, const detail::Placement& Fit, const QImage& Page, QSize Original)
+    {
+        const double Rx = double(Page.width())/Original.width(), Ry = double(Page.height())/Original.height();
+        const QRectF Placed(Fit.area_.x()/Rx,Fit.area_.y()/Ry,Fit.area_.width()/Rx,Fit.area_.height()/Ry);
+        const auto Inside = Placed.toAlignedRect().intersected(QRect({},Original));
+        auto Next = M;
+        Next.source_ = std::make_shared<Mark>(M);
+        Next.fitted_ = Fit.area_;
+        Next.frame_ = Placed.translated(-Inside.topLeft());
+        Next.strength_ = Fit.strength_;
+        Next.sharp_ = Fit.sharp_;
+        Next.page_ = Original;
+        Next.center_ = QPointF(Inside.topLeft())+QRectF(QPointF(),Inside.size()).center();
+        Next.samples_ = Next.pages_ = 1;
+        // 알아보는 데 쓰는 견본은 장 안에 들어오는 만큼만 잘라 화소 격자에 놓는다.
+        const auto Cut = Next.frame_.toAlignedRect().size();
+        const QRect Part(-Next.frame_.topLeft().toPoint(),Inside.size());
+        for (auto* Image : {&Next.pattern_,&Next.mask_,&Next.hole_})
+            *Image = Image->scaled(Cut,Qt::IgnoreAspectRatio,Qt::SmoothTransformation).convertToFormat(Image->format()).copy(Part);
+        Next.pattern_.setText(QStringLiteral("paper"),M.pattern_.text(QStringLiteral("paper")));
+        CacheBody(Next,Body(Next.pattern_,Next.pattern_.text(QStringLiteral("paper")).toUInt(),Next.mask_));
+        return Next;
+    }
+
+    QList<Mark> RoamMarks(const QImage& Page, QSize Original, const QList<Mark>& Learned, std::stop_token Stop)
+    try {
+        if (Original.isEmpty()) Original = Page.size();
+        if (!Fits(Page.size()) || !Fits(Original)) return {};
+        QList<const Mark*> Able;
+        for (const auto& M : Learned)
+            if (!M.solid_ && !M.printed_ && M.samples_ >= 4 && M.kind_ == Mark::Kind::Translucent && Valid(M) &&
+                (M.page_.width() > M.page_.height()) == (Original.width() > Original.height())) Able.append(&M);
+        std::stable_sort(Able.begin(),Able.end(),[](const Mark* A, const Mark* B) { return A->samples_ > B->samples_; });
+        if (Able.size() > 3) Able.resize(3);
+        const double Rx = double(Page.width())/Original.width(), Ry = double(Page.height())/Original.height();
+        for (const bool Whole : {false,true}) {
+            QList<Mark> Out;
+            double Least = 0;
+            for (const auto* M : std::as_const(Able)) {
+                if (Stop.stop_requested()) return {};
+                // 같은 책의 같은 로고는 장 너비에 맞춰 커지고 작아진다.
+                const double S = Scale(Original,M->page_,M->scaling_);
+                const QSizeF Size(M->pattern_.width()*S*Rx,M->pattern_.height()*S*Ry);
+                const auto Center = Map(M->center_,Original,M->page_,M->anchor_,M->scaling_);
+                const QPointF Home(Center.x()*Rx-Size.width()/2,Center.y()*Ry-Size.height()/2);
+                // 제자리에서는 견주는 곳이 몇 군데뿐이라 우연히 닮는 일이 거의 없다. 그래서 조금만 닮아도 맞춰 본다.
+                for (const auto& Spot : Seek(Page,M->pattern_,Size,Whole ? std::optional<QPointF>{} : Home,Whole ? .5 : .25,Stop)) {
+                    if (Spot.score_ <= Least) continue;
+                    const QRectF Area(Spot.pos_,Size);
+                    const auto Fit = Refit(Page,M->pattern_,Area,M->strength_,true,Stop);
+                    if (!Settled(Fit,Area)) continue;
+                    auto Next = Settle(*M,Fit,Page,Original);
+                    if (!Valid(Next)) continue;
+                    Least = Spot.score_;
+                    Out = {std::move(Next)};
+                }
+                // 장 전체를 훑는 일은 오래 걸리므로 이 책에서 가장 많이 본 표식 하나로만 한다.
+                if (Whole) break;
+            }
+            if (!Out.isEmpty()) return Out;
+        }
+        return {};
+    } catch (...) { return {}; }
+
+    Mark BorrowMark(const QImage& Page, QSize Original, const QList<Mark>& Learned, const Mark& Site, std::stop_token Stop)
+    try {
+        if (Original.isEmpty()) Original = Page.size();
+        if (Site.solid_ || !Valid(Site) || Site.page_ != Original || !Fits(Page.size())) return Site;
+        const double Rx = double(Page.width())/Original.width(), Ry = double(Page.height())/Original.height();
+        const auto Corner = Site.center_-QRectF(Site.pattern_.rect()).center();
+        const auto Frame = Site.source_ ? Site.frame_ : QRectF(Site.pattern_.rect());
+        const auto OnPage = [&](QRectF Area) { return QRectF(Area.x()*Rx,Area.y()*Ry,Area.width()*Rx,Area.height()*Ry); };
+        auto Best = Site;
+        const auto Own = Refit(Page,(Site.source_ ? *Site.source_ : Site).pattern_,OnPage(Frame.translated(Corner)),Site.strength_,true,Stop);
+        // 지워도 매끄러워지지 않거나 훨씬 진하면 옅은 견본으로 풀 판이 아니다. 진한 판은 구멍으로 채우는 길이 따로 있다.
+        if (Own.rest_ < 0 || Own.rest_ >= Own.plain_ || Own.strength_ > 1.5 || Stop.stop_requested()) return Site;
+        if (!Best.source_) { Best.source_ = std::make_shared<Mark>(Site); Best.frame_ = Site.pattern_.rect(); }
+        Best.fitted_ = Own.area_;
+        Best.strength_ = Own.strength_;
+        Best.sharp_ = Own.sharp_;
+        double Least = Own.rest_/Own.plain_;
+        // 크기가 가까운 것일수록 늘리거나 줄이며 흐려지는 것이 적다.
+        const auto Target = Extent(Site);
+        QList<const Mark*> Near;
+        for (const auto& M : Learned)
+            if (!M.solid_ && !M.printed_ && M.samples_ >= 4 && M.kind_ == Mark::Kind::Translucent && Valid(M)) Near.append(&M);
+        const auto Ratio = [&](const Mark* M) { return Target.width()/std::max(1.,Extent(*M).width()); };
+        std::stable_sort(Near.begin(),Near.end(),[&](const Mark* A, const Mark* B) {
+            if ((A->id_ == Site.id_) != (B->id_ == Site.id_)) return A->id_ == Site.id_;
+            return std::abs(std::log(Ratio(A))) < std::abs(std::log(Ratio(B)));
+        });
+        int Tried = 0;
+        for (const auto* M : std::as_const(Near)) {
+            if (Stop.stop_requested()) return Site;
+            const auto Ink = Extent(*M);
+            const double Wide = Target.width()/std::max(1.,Ink.width()), High = Target.height()/std::max(1.,Ink.height());
+            if (Wide < .5 || Wide > 2 || std::abs(std::log(Wide/High)) > .08) continue;
+            const double S = std::sqrt(Wide*High);
+            const auto Center = Corner+Target.center()+(QRectF(M->pattern_.rect()).center()-Ink.center())*S;
+            QRectF Area(QPointF(),QSizeF(M->pattern_.size())*S);
+            Area.moveCenter(Center);
+            const auto Fit = Refit(Page,M->pattern_,OnPage(Area),M->strength_,true,Stop);
+            if (Fit.rest_ >= 0 && Fit.plain_ > 0 && Fit.strength_ < 1.5 && Fit.rest_/Fit.plain_ < Least) {
+                auto Next = Settle(*M,Fit,Page,Original);
+                if (Valid(Next)) { Least = Fit.rest_/Fit.plain_; Best = std::move(Next); }
+            }
+            if (++Tried == 2) break;
+        }
+        return Best;
+    } catch (...) { return Site; }
 
     MarkRepair RepairMarks(const QImage& Page, QSize Original, const QList<Mark>& Marks, std::stop_token Stop)
     try {
