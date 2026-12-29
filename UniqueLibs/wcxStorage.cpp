@@ -442,6 +442,7 @@ namespace hc::storage
                 entries_.clear(); unpackedBytes_.reset(); std::uint64_t Ordinal=0, Unpacked=0; bool SizeKnown=true;
                 std::string VirtualSource, VirtualRoot;
                 const auto Scanned = scan(Context, [&](const hc::plugins::ArchiveHeader& Header, const std::string& ListedPath) -> Result<bool> {
+                    if (ListedPath == "/") { ++Ordinal; return false; }
                     auto Path = ListedPath;
                     if (Header.virtualRoot_) {
                         // Keep the display token out of storage locators: generic
@@ -518,7 +519,8 @@ namespace hc::storage
                     if (Page.Value().entries_.empty() && !Page.Value().end_) return Error{ErrorCategory::InvalidRequest, "archive-cursor-no-progress"};
                     for (const auto& Header : Page.Value().entries_)
                     {
-                        auto Name = EntryPath(Header.name_); if (!Name.HasValue()) return Name.Failure();
+                        // TAR can list the archive root itself. It still occupies an SDK ordinal.
+                        auto Name = Header.directory_ && Header.name_ == "./" ? Result<std::string>(std::string("/")) : EntryPath(Header.name_); if (!Name.HasValue()) return Name.Failure();
                         auto Done = Visit(Header, Name.Value()); if (!Done.HasValue()) return Done.Failure();
                         if (Done.Value()) return Unit{};
                     }

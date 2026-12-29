@@ -238,6 +238,20 @@ public:
         if (Origin > 2 || (Offset < 0 ? uint64_t(-(Offset + 1)) + 1 > Base : uint64_t(Offset) > INT64_MAX - Base)) return E_INVALIDARG;
         position_ = Base + Offset; if (Position) *Position = position_; return S_OK;
     }
+    // The TAR reader seeks. Keep one private handle, also deleted if the isolated host is stopped.
+    bool AppendTemporary(std::span<const std::byte> Bytes) {
+        if (parts_.empty()) {
+            const auto Path = QDir::temp().filePath("hc-tar-" + QUuid::createUuid().toString(QUuid::Id128));
+            const auto Handle = CreateFileW(reinterpret_cast<LPCWSTR>(storage::native::FilePath(Path).utf16()),
+                GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE | FILE_ATTRIBUTE_TEMPORARY, nullptr);
+            if (Handle == INVALID_HANDLE_VALUE) return false;
+            parts_.push_back({Handle, 0, 0});
+        }
+        DWORD Written = 0;
+        if (!WriteFile(parts_.front().handle_, Bytes.data(), DWORD(Bytes.size()), &Written, nullptr) || Written != Bytes.size()) return false;
+        parts_.front().size_ = size_ += Written;
+        return true;
+    }
     bool TryCaptureVerificationBytes() {
         try { captured_.resizeForOverwrite(qsizetype(size_)); return true; }
         catch (const std::bad_alloc&) { return false; }
@@ -382,7 +396,8 @@ struct Archive {
     Com<IInArchive> archive_;
     UInt32 count_ = 0;
     std::map<UInt32, QString> nsisNames_;
-    std::map<UInt32, uint64_t> nsisSizes_;
+    std::map<UInt32, uint64_t> decodedSizes_;
+    bool singleStream_ = false;
     ~Archive() { if (archive_.value_) archive_->Close(); }
     Result<ArchiveHeader> Header(UInt32 Index) {
         ArchiveHeader Header;
@@ -392,13 +407,24 @@ struct Archive {
             || !Read(kpidEncrypted, Encrypted) || !Read(kpidAttrib, Attr) || !Read(kpidCRC, Crc) || !Read(kpidMTime, Time)
             || !Read(kpidSymLink, Link) || !Read(kpidHardLink, Hard) || !Read(kpidIsAnti, Anti)) return Failure("7zip-entry-properties");
         auto Name = Path.Text(); Name.replace('\\', '/');
+        if (singleStream_ && Name.isEmpty()) {
+            Name = QFileInfo(QString::fromStdString(state_->archive_)).completeBaseName();
+            if (Name.isEmpty()) Name = "content";
+        }
+        if (format_ == "tar") {
+            while (Name.startsWith("./")) Name.remove(0, 2);
+            if (Dir.Boolean() && (Name.isEmpty() || Name == ".")) {
+                Header.name_ = "./"; Header.directory_ = true;
+                return Header;
+            }
+        }
         if (Name.isEmpty() || Name.startsWith('/') || Name.contains(':') || Name.contains(QChar::Null)) return Failure("7zip-entry-path", ErrorCategory::InvalidRequest);
         for (const auto& Part : Name.split('/')) if (Part == ".." || Part == ".") return Failure("7zip-entry-path", ErrorCategory::InvalidRequest);
         if (const auto Found = nsisNames_.find(Index); Found != nsisNames_.end()) Name = Found->second;
         if (Anti.Boolean())
             return Failure("7zip-special-entry", ErrorCategory::Unsupported);
         Header.name_ = Name.toStdString(); Header.size_ = Size.Number(); Header.packedSize_ = Packed.Number(); Header.directory_ = Dir.Boolean();
-        if (const auto Found = nsisSizes_.find(Index); Found != nsisSizes_.end()) Header.size_ = Found->second;
+        if (const auto Found = decodedSizes_.find(Index); Found != decodedSizes_.end()) Header.size_ = Found->second;
         Header.metadataRename_ = (format_ == "7z" || format_ == "zip") && (!state_->volumeSet_ || (format_ == "zip" && IsZipx(QString::fromStdString(state_->archive_))));
         Header.encrypted_ = Encrypted.Boolean(); Header.attributes_ = uint32_t(Attr.Number()); Header.crc_ = uint32_t(Crc.Number());
         Property Posix; if (!Read(kpidPosixAttrib, Posix)) return Failure("7zip-entry-properties");
@@ -563,6 +589,62 @@ Result<Unit> Extract(Archive& Archive, UInt32 Index, const ArchiveHeader& Header
     if (!Test && Output->written_ != Header.size_) return Failure("7zip-extracted-size");
     return Unit{};
 }
+uint64_t DecodeLimit(const Archive& Value) {
+    auto Limit = UINT64_MAX;
+    const auto& Work = Value.state_->context_.workload_;
+    if (Work.IsAutomatic()) {
+        Limit = Work.automaticFileBytes_;
+        if (Work.automaticExpansionRatio_ && Value.input_->Size() <= UINT64_MAX / Work.automaticExpansionRatio_)
+            Limit = std::min<uint64_t>(Limit, Value.input_->Size() * Work.automaticExpansionRatio_);
+    }
+    return Limit;
+}
+
+// A gzip footer describes only the final member modulo 2^32. Count the actual
+// stream and use the SDK's TAR probe on the decoded data, regardless of suffix.
+Result<Unit> PrepareStream(std::unique_ptr<Archive>& Value, Func_CreateObject Create, Func_IsArc IsTar, const GUID& TarClass) {
+    auto Inner = std::make_unique<Archive>();
+    Inner->format_ = "tar";
+    Inner->state_->context_ = Value->state_->context_;
+    Inner->state_->archive_ = Value->state_->archive_ + ".tar";
+    std::array<std::byte, 512> Block{};
+    size_t Filled = 0;
+    bool Tar = false;
+    const auto Sink = [&](std::span<const std::byte> Bytes) -> Result<Unit> {
+        if (Filled < Block.size()) {
+            const auto Count = std::min(Block.size() - Filled, Bytes.size());
+            std::memcpy(Block.data() + Filled, Bytes.data(), Count);
+            Filled += Count;
+            Bytes = Bytes.subspan(Count);
+            if (Filled == Block.size() && IsTar && IsTar(reinterpret_cast<const Byte*>(Block.data()), Filled) == k_IsArc_Res_YES) {
+                Tar = true;
+                if (!Inner->input_->AppendTemporary(Block)) return Failure("7zip-tar-staging");
+            }
+        }
+        if (Tar && !Bytes.empty() && !Inner->input_->AppendTemporary(Bytes)) return Failure("7zip-tar-staging");
+        return Unit{};
+    };
+    Com<Output> Counter{new Output(nullptr, DecodeLimit(*Value), Value->state_, false, Sink)};
+    Com<ExtractCallback> Callback{new ExtractCallback(Value->state_, Counter.value_, 0)};
+    const UInt32 First = 0;
+    const auto Code = Value->archive_->Extract(&First, 1, 0, Callback.value_);
+    if (Code != S_OK || Value->state_->error_) return Value->state_->Result(Code);
+    Value->decodedSizes_.emplace(0, Counter->written_);
+    if (!Tar) return Unit{};
+    if (Create(&TarClass, &IID_IInArchive, reinterpret_cast<void**>(&Inner->archive_.value_)) != S_OK) return Failure("7zip-tar-handler");
+    const UInt64 StartOnly = 0;
+    const auto Opened = Inner->archive_->Open(Inner->input_.value_, &StartOnly, Inner->callback_.value_);
+    if (Inner->state_->error_) return *Inner->state_->error_;
+    if (Opened == S_FALSE) return Unit{};
+    if (Opened != S_OK) return Inner->state_->Result(Opened);
+    Property Errors;
+    if (Inner->archive_->GetArchiveProperty(kpidErrorFlags, &Errors) != S_OK || Errors.Number()) return Failure("7zip-tar-errors");
+    if (Inner->archive_->GetNumberOfItems(&Inner->count_) != S_OK) return Failure("7zip-item-count");
+    if (Inner->count_ > Inner->state_->context_.EnumerationLimit()) return Failure("7zip-enumeration-budget", ErrorCategory::BudgetExceeded);
+    Value = std::move(Inner);
+    return Unit{};
+}
+
 Result<Unit> PrepareNsisSizes(Archive& Value) {
     if (Value.format_ != "nsis") return Unit{};
     // Non-solid compressed NSIS members can omit unpacked sizes. A missing
@@ -573,18 +655,12 @@ Result<Unit> PrepareNsisSizes(Archive& Value) {
         Property Size;
         if (Value.archive_->GetProperty(Index, kpidSize, &Size) != S_OK) return Failure("7zip-entry-properties");
         if (Size.vt == VT_UI4 || Size.vt == VT_UI8) continue;
-        auto Limit = UINT64_MAX;
-        const auto& Work = Value.state_->context_.workload_;
-        if (Work.IsAutomatic()) {
-            Limit = Work.automaticFileBytes_;
-            if (Work.automaticExpansionRatio_ && Value.input_->Size() <= UINT64_MAX / Work.automaticExpansionRatio_)
-                Limit = std::min<uint64_t>(Limit, Value.input_->Size() * Work.automaticExpansionRatio_);
-        }
+        const auto Limit = DecodeLimit(Value);
         Com<Output> Counter{new Output(nullptr, Limit, Value.state_)};
         Com<ExtractCallback> Callback{new ExtractCallback(Value.state_, Counter.value_, Index)};
         const auto Code = Value.archive_->Extract(&Index, 1, 0, Callback.value_);
         if (Code != S_OK || Value.state_->error_) return Value.state_->Result(Code);
-        Value.nsisSizes_.emplace(Index, Counter->written_);
+        Value.decodedSizes_.emplace(Index, Counter->written_);
     }
     return Unit{};
 }
@@ -615,28 +691,64 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
     const auto Get = reinterpret_cast<HRESULT(WINAPI*)(UInt32, PROPID, PROPVARIANT*)>(GetProcAddress(Module, "GetHandlerProperty2"));
     if (!Create || !Formats || !Get) return Failure("7zip-exports", ErrorCategory::Unsupported);
     UInt32 Count = 0; if (Formats(&Count) != S_OK) return Failure("7zip-formats");
-    // Probe signatures at offset zero before allowing SFX scanning. Otherwise a
-    // stored RAR/7z member inside a ZIP can be mistaken for the outer archive.
-    // Then recognize the outer NSIS installer before scanning generic SFX
-    // payloads: NSIS may itself contain an uncompressed 7z/ZIP member.
-    Com<Input> PinnedInput;
-    const UInt64 StartOnly = 0;
-    for (unsigned Scan = 0; Scan < (GeneratedFormat.isEmpty() ? 3u : 1u); ++Scan) for (UInt32 Index = 0; Index < Count; ++Index) {
-        Property Name, Id; if (Get(Index, NArchive::NHandlerPropID::kName, &Name) != S_OK || Get(Index, NArchive::NHandlerPropID::kClassID, &Id) != S_OK) return Failure("7zip-format-property");
-        if (!GeneratedFormat.isEmpty() && Name.Text().compare(GeneratedFormat, Qt::CaseInsensitive)) continue;
-        if (!QStringList{"7z", "zip", "Rar", "Rar5", "Compound", "Cab", "Nsis"}.contains(Name.Text(), Qt::CaseInsensitive)) continue;
-        if (Scan && ((Scan == 1) != (Name.Text().compare("Nsis", Qt::CaseInsensitive) == 0))) continue;
+    const auto GetIsArc = reinterpret_cast<Func_GetIsArc>(GetProcAddress(Module, "GetIsArc"));
+    if (!GetIsArc) return Failure("7zip-exports", ErrorCategory::Unsupported);
+    auto Initial = std::make_shared<State>(); Initial->context_ = Context; Initial->archive_ = Path;
+    Com<Input> PinnedInput{new Input(Initial)};
+    if (!PinnedInput->Open(FilePath, Volume.kind_ == ArchiveVolumeKind::Numbered, Volume.number_))
+        return Initial->error_.value_or(Failure("7zip-volume-unavailable:" + QFileInfo(FilePath).fileName().toStdString(), ErrorCategory::NotFound));
+    std::array<Byte, 4096> Prefix{};
+    UInt32 Read = 0;
+    if (PinnedInput->Read(Prefix.data(), UInt32(Prefix.size()), &Read) != S_OK) return Initial->Result(E_FAIL);
+
+    // Discover readers from the loaded SDK. A signature is a ranking hint, not
+    // proof: the reader must still accept the pinned stream. Try SFX only after
+    // whole archives, and PE-like stubs only after their embedded payloads.
+    enum class Pass { Signature, Probe, Installer, Sfx, Stub };
+    struct Candidate { QString name_; GUID id_; UInt32 flags_; Pass pass_; };
+    std::vector<Candidate> Candidates;
+    Func_IsArc IsTar = nullptr;
+    GUID TarClass{};
+    for (UInt32 Index = 0; Index < Count; ++Index) {
+        using namespace NArchive::NHandlerPropID;
+        Property Name, Id, Flags, Signature, Offset;
+        Func_IsArc Probe = nullptr;
+        if (Get(Index, kName, &Name) != S_OK || Get(Index, kClassID, &Id) != S_OK || Get(Index, kFlags, &Flags) != S_OK
+            || Get(Index, kSignature, &Signature) != S_OK || Get(Index, kSignatureOffset, &Offset) != S_OK
+            || GetIsArc(Index, &Probe) != S_OK) return Failure("7zip-format-property");
         if (Id.vt != VT_BSTR || SysStringByteLen(Id.bstrVal) != sizeof(GUID)) return Failure("7zip-format-guid");
-        auto Value = std::make_unique<Archive>(); Value->format_ = Name.Text().toLower(); Value->state_->context_ = Context; Value->state_->archive_ = Path;
+        Candidate Handler{Name.Text().toLower(), {}, UInt32(Flags.Number()), Pass::Probe};
+        memcpy(&Handler.id_, Id.bstrVal, sizeof(GUID));
+        if (Handler.name_ == "tar") { IsTar = Probe; TarClass = Handler.id_; }
+        if (!GeneratedFormat.isEmpty()) {
+            if (!Handler.name_.compare(GeneratedFormat, Qt::CaseInsensitive)) Candidates.push_back(Handler);
+            continue;
+        }
+        // Split concatenates siblings by filename alone. Volume assembly is handled above.
+        if ((Handler.flags_ & (NArcInfoFlags::kByExtOnlyOpen | NArcInfoFlags::kHashHandler)) || Handler.name_ == "split") continue;
+        const auto Bytes = Signature.vt == VT_BSTR ? SysStringByteLen(Signature.bstrVal) : 0;
+        const bool Match = Bytes && Offset.Number() + Bytes <= Read && !memcmp(Prefix.data() + Offset.Number(), Signature.bstrVal, Bytes);
+        const auto Verdict = Probe ? Probe(Prefix.data(), Read) : k_IsArc_Res_NEED_MORE;
+        if (Handler.flags_ & NArcInfoFlags::kPreArc) Handler.pass_ = Pass::Stub;
+        else if (Match || Verdict == k_IsArc_Res_YES) Handler.pass_ = Pass::Signature;
+        if (Handler.pass_ == Pass::Signature || Verdict != k_IsArc_Res_NO || Handler.name_ == "tar") Candidates.push_back(Handler);
+        if (Handler.flags_ & NArcInfoFlags::kFindSignature) {
+            Handler.pass_ = Handler.name_ == "nsis" ? Pass::Installer : Pass::Sfx;
+            Candidates.push_back(Handler);
+        }
+    }
+    std::stable_sort(Candidates.begin(), Candidates.end(), [](const auto& A, const auto& B) { return A.pass_ < B.pass_; });
+    const UInt64 StartOnly = 0;
+    for (const auto& Handler : Candidates) {
+        const bool Scan = Handler.pass_ == Pass::Installer || Handler.pass_ == Pass::Sfx;
+        auto Value = std::make_unique<Archive>(); Value->format_ = Handler.name_; Value->state_->context_ = Context; Value->state_->archive_ = Path;
         Value->state_->volumeSet_ = Volume.kind_ != ArchiveVolumeKind::None; Value->state_->attempts_ = FirstAttempt;
         if (Redirected && Volume.kind_ != ArchiveVolumeKind::Numbered) Value->state_->selectedVolume_ = QFileInfo(SelectedPath).fileName();
         Value->callback_->SetFormat(Value->format_, Value->format_ == "zip" && IsZipx(FilePath));
-        if (PinnedInput.value_) {
-            Value->input_.value_->Release();
-            Value->input_.value_ = std::exchange(PinnedInput.value_, nullptr);
-            Value->input_->RestartProbe(Value->state_);
-        } else if (!Value->input_->Open(FilePath, Volume.kind_ == ArchiveVolumeKind::Numbered, Volume.number_))
-            return Value->state_->error_.value_or(Failure("7zip-volume-unavailable:" + QFileInfo(FilePath).fileName().toStdString(), ErrorCategory::NotFound));
+        Value->input_.value_->Release();
+        Value->input_.value_ = PinnedInput.value_;
+        PinnedInput->AddRef();
+        PinnedInput->RestartProbe(Value->state_);
         if (IsZipx(FilePath) && Value->format_ == "zip") {
             BYTE Header[8]{}; UInt32 Read = 0;
             if (Value->input_->Seek(0, 0, nullptr) != S_OK || Value->input_->Read(Header, sizeof(Header), &Read) != S_OK
@@ -644,8 +756,7 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
             if (Read == sizeof(Header) && qFromLittleEndian<quint32>(Header) == 0x04034b50 && (Header[7] & 0x20))
                 return Failure("zipx-encrypted-directory-unsupported", ErrorCategory::Unsupported);
         }
-        GUID Class{}; memcpy(&Class, Id.bstrVal, sizeof(Class));
-        if (Create(&Class, &IID_IInArchive, reinterpret_cast<void**>(&Value->archive_.value_)) != S_OK) continue;
+        if (Create(&Handler.id_, &IID_IInArchive, reinterpret_cast<void**>(&Value->archive_.value_)) != S_OK) continue;
         Value->input_->ReadsDirectory();
         const auto Code = Value->archive_->Open(Value->input_.value_, Scan ? nullptr : &StartOnly, Value->callback_.value_);
         if (Code != S_OK && Value->state_->attempts_ > FirstAttempt && Value->state_->attempts_ < 104
@@ -655,13 +766,7 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
         }
         if (Value->state_->error_) return Value->state_->Result(Code);
         if (Code != S_OK && Value->state_->attempts_ > FirstAttempt) return Failure("7zip-password-or-header-error", ErrorCategory::AccessDenied);
-        if (Code == S_FALSE) {
-            // Only the rejecting handler is discarded. Preserve the pinned input
-            // and its remote read buffer for the next candidate in the same Open.
-            PinnedInput.value_ = Value->input_.value_;
-            PinnedInput->AddRef();
-            continue;
-        }
+        if (Code == S_FALSE) continue;
         if (Code != S_OK) return Value->state_->volumeError_.value_or(Value->state_->Result(Code));
         // The ZIP handler can return S_OK and a central-directory listing even
         // when a data volume is missing. Do not expose such a partial ZIPX set.
@@ -686,6 +791,11 @@ Result<std::unique_ptr<Archive>> Open(HMODULE Module, std::string Path, Operatio
                 return Failure("7zip-volume-not-in-set", ErrorCategory::InvalidRequest);
         }
         if (Value->count_ > Context.EnumerationLimit()) return Failure("7zip-enumeration-budget", ErrorCategory::BudgetExceeded);
+        if ((Handler.flags_ & NArcInfoFlags::kKeepName) && Value->count_ == 1) {
+            Value->singleStream_ = true;
+            auto Prepared = PrepareStream(Value, Create, IsTar, TarClass);
+            if (!Prepared.HasValue()) return Prepared.Failure();
+        }
         auto Sizes = PrepareNsisSizes(*Value); if (!Sizes.HasValue()) return Sizes.Failure();
         auto Names = Value->PrepareNsisNames(); if (!Names.HasValue()) return Names.Failure();
         return Value;

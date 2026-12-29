@@ -132,7 +132,6 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
     // widget/model pointers in its worker. Failed roots remain explicit tabs.
     const auto Ticket = QUuid::createUuid().toString();
     Model->setProperty("hc.workspaceProvider", Tab.provider_); Model->setProperty("hc.workspaceNativeRoot", Tab.nativeRoot_);
-    Model->setProperty("hc.restoreTicket", Ticket);
     const auto& Location = Tab.location_;
     if (hc::remote::panel::IsRemote(Location)) {
         const auto Uri = hc::remote::panel::Path(Location);
@@ -159,6 +158,8 @@ void RestoreWorkspaceLocation(CFSModel* Model, const hc::workspace::TabState& Ta
         }
     }
     Model->SetPlaceholder(Tab.location_, QObject::tr("위치 연결 중…"), true);
+    // SetPlaceholder cancels the previous navigation and clears its ticket.
+    Model->setProperty("hc.restoreTicket", Ticket);
     if (Location.kind_ == LocatorKind::Local || Location.kind_ == LocatorKind::Smb) {
         const auto Path = QString::fromStdString(Location.root_);
         if (!QDir::isAbsolutePath(Path)) { Model->SetPlaceholder(Location, QObject::tr("전체 경로가 필요합니다.")); return; }
