@@ -84,7 +84,8 @@ public:
     // The caller shows a failure of this job itself.
     void ReportElsewhere(const std::string& Id) { reported_.insert(Id); }
     void Show();
-    void Background();
+    // Quiet: 백그라운드에 자리가 없으면 알리지 않고 진행 창을 그대로 둔다.
+    void Background(bool Quiet = false);
     void ApplyDefaults();
     std::function<void(const std::string&, const hc::operations::FileOperationRequest&)> onResubmitted_;
     std::function<void(const hc::operations::JobResult&)> onFinished_;
@@ -100,7 +101,7 @@ private:
         hc::operations::FileOperation Operation, const std::string& Label, bool ShowForeground = true,
         MutationSubmitted* Bind = nullptr);
     void controlAll(hc::operations::JobControl Control);
-    bool backgroundJob(const std::string& Id);
+    bool backgroundJob(const std::string& Id, bool Quiet = false);
     void reorderSelected(int Direction);
     void retrySelected();
     // 실패 항목 재시도 — 작업 관리자의 '실패 항목 재시도'와 실패 대화상자(오류 화면 er-06)의 '다시 시도'가 같이 쓴다.

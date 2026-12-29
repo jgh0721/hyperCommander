@@ -22,6 +22,7 @@ class CmpPanel;
 class CommandUiBridge;
 class CWorkspaceManager;
 class CWorkspacePage;
+class QDialog;
 class QMainUI;
 namespace hc::ui::workspace
 {
@@ -60,6 +61,8 @@ class CWorkspaceUi : public QObject
     static bool       Handles( const QString& Id ) { return Id.startsWith( u"hc.workspace." ); }
     bool              CanInvoke( const QString& Id ) const;
     void              Invoke( const QString& Id );
+    // 파일 작업 창처럼 메인 창과 함께 쓰는 창에서도 전환 단축키를 받는다. 같은 창에 여러 번 불러도 된다.
+    void              ShareKeys( QDialog* Dialog );
 
     // 카드와 메뉴, 보낼 곳 목록이 그리는 자료. 아직 열지 않은 워크스페이스는 저장한 값으로 만든다.
     QList<Entry>      Entries() const;
@@ -122,6 +125,9 @@ class CWorkspaceUi : public QObject
     const Visit*      visit( std::chrono::steady_clock::time_point When ) const;
     void              remember();
     void              rebuild();
+    // 함께 쓰는 창에서 눌렀다. 메인 창으로 옮겨 간 뒤에 전환한다.
+    void              leaveDialog( const QString& Id );
+    void              invokeActive( const QString& Id, int Tries );
     void              go( const QString& Id );
     void              openTab( const QString& Workspace, const QString& Panel, const QString& Tab );
     void              openFolder( const QString& Place );
@@ -146,5 +152,5 @@ class CWorkspaceUi : public QObject
     Visit                                          audio_;
     // 전환 화면에 보인 최근 폴더의 원래 위치.
     QHash<QString, hc::storage::Locator>           places_;
-    bool                                           asking_ = false;
+    bool                                           asking_ = false, leavingDialog_ = false;
 };

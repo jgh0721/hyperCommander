@@ -40,7 +40,9 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
+#include <QDialog>
 #include <QMimeData>
+#include <QShortcut>
 #include <QStatusBar>
 
 DECLARE_CMNLIBSV2_NAMESPACE
@@ -54,6 +56,8 @@ namespace RemotePanel = hc::remote::panel;
 namespace
 {
 constexpr int RefreshDelay = 150, ProgressTick = 1000, FolderLimit = 200, RecentLimit = 12;
+// 메인 창이 활성이 되기를 기다리는 간격(ms)과 횟수.
+constexpr int ActivePoll = 10, ActiveTries = 30;
 // 탭을 끌 때 쓰는 이름(tabManager.cpp).
 const auto TabMime = QStringLiteral( "application/x-hypercommander-tab" );
 
@@ -354,6 +358,49 @@ void CWorkspaceUi::Invoke( const QString& Id )
     else if( Id == "hc.workspace.rename" ) Rename( manager_->Current()->Id() );
     else if( Id == "hc.workspace.delete" ) Delete( manager_->Current()->Id() );
     else if( Id == "hc.workspace.manage" ) Manage();
+}
+
+void CWorkspaceUi::ShareKeys( QDialog* Dialog )
+{
+    // 도구 창과 팝업에서는 Qt 가 메인 창의 단축키를 그대로 받는다. 답을 기다리며 메인 창을 막는 창에서는 전환하지 않는다.
+    static const auto Name = QStringLiteral( "hc.workspaceShortcut" );
+    if( Dialog->windowType() != Qt::Dialog || Dialog->isModal() || Dialog->findChild<QShortcut*>( Name, Qt::FindDirectChildrenOnly ) ) return;
+    // 만들기 · 이름 바꾸기 · 삭제는 묻는 창을 띄우므로 메인 창에서만 받는다.
+    QStringList Ids{ "hc.workspace.switcher", "hc.workspace.previous", "hc.workspace.next", "hc.workspace.prev" };
+    for( int Number = 1; Number <= 9; ++Number ) Ids.append( QString( "hc.workspace.go.%1" ).arg( Number ) );
+    auto* Commands = TyStCommandMgr::GetInstance();
+    for( const auto& Id : std::as_const( Ids ) )
+    {
+        auto* Key = new QShortcut( Dialog );
+        Key->setObjectName( Name );
+        Key->setAutoRepeat( false );
+        const auto Update = [Key, Id] { Key->setKeys( hc::ui::CommandKeys( TyStCommandMgr::GetInstance()->Retrieve(), Id ) ); };
+        Update();
+        connect( Commands, &CCommandMgr::ShortcutsChanged, Key, Update );
+        connect( Key, &QShortcut::activated, this, [this, Id] { leaveDialog( Id ); } );
+    }
+}
+
+void CWorkspaceUi::leaveDialog( const QString& Id )
+{
+    if( leavingDialog_ || QApplication::activeModalWidget() || !main_->isVisible() || !CanInvoke( Id ) ) return;
+    leavingDialog_ = true;
+    // 패널을 누를 때와 같다. 진행 창은 숨고 작업은 백그라운드로 이어지며, 다른 창은 그대로 떠 있다.
+    if( auto* Jobs = bridge_->FileJobs() ) Jobs->Background( true );
+    main_->activateWindow();
+    invokeActive( Id, ActiveTries );
+}
+
+void CWorkspaceUi::invokeActive( const QString& Id, int Tries )
+{
+    // 전환 화면은 팝업이다. Qt 는 팝업이 떠 있는 동안 온 활성 변경을 버리므로 메인 창이 활성이 된 뒤에 연다.
+    if( QApplication::activeWindow() != main_ && Tries > 0 )
+    {
+        QTimer::singleShot( ActivePoll, this, [this, Id, Tries] { invokeActive( Id, Tries - 1 ); } );
+        return;
+    }
+    leavingDialog_ = false;
+    Invoke( Id );
 }
 
 void CWorkspaceUi::notice( const QString& Text ) const { main_->statusBar()->showMessage( Text, 5000 ); }

@@ -1245,7 +1245,7 @@ FileJobUi::FileJobUi(QWidget* Main, std::shared_ptr<hc::commands::EventHub> Even
             return Result;
         }));
     });
-    connect(Hide, &QPushButton::clicked, this, &FileJobUi::Background);
+    connect(Hide, &QPushButton::clicked, this, [this] { Background(); });
     connect(pause_, &QPushButton::clicked, this, [this] { controlSelected(true); });
     connect(cancel_, &QPushButton::clicked, this, [this] { controlSelected(false); });
     connect(jobs_, &QComboBox::currentIndexChanged, this, [this] { resultOffset_ = 0; updateSelection(); });
@@ -1801,12 +1801,12 @@ void FileJobUi::ApplyDefaults()
     }
 }
 
-void FileJobUi::Background()
+void FileJobUi::Background(bool Quiet)
 {
-    if (dialog_->isVisible()) backgroundJob(selectedId());
+    if (dialog_->isVisible()) backgroundJob(selectedId(), Quiet);
 }
 
-bool FileJobUi::backgroundJob(const std::string& Id)
+bool FileJobUi::backgroundJob(const std::string& Id, bool Quiet)
 {
     const auto Snapshot = scheduler_.Snapshot(Id);
     if (Snapshot.HasValue() && !IsTerminal(Snapshot.Value().state_)) {
@@ -1814,6 +1814,7 @@ bool FileJobUi::backgroundJob(const std::string& Id)
         if (!Changed.HasValue()) {
             const auto Current = scheduler_.Snapshot(Id);
             if (Current.HasValue() && !IsTerminal(Current.Value().state_)) {
+                if (Quiet) return false;
                 if (auto* Existing = dialog_->findChild<QMessageBox*>("hc.jobs.backgroundLimit")) { Existing->raise(); return false; }
                 auto* Message = new hc::ui::MessageDialog(QMessageBox::Information, tr("백그라운드 실행 한도"),
                     tr("백그라운드 작업이 최대 %1개 실행 중입니다. 전경 작업을 유지합니다. 다른 작업이 끝난 뒤 다시 전환하세요.").arg(scheduler_.ConcurrencyLimit()), QMessageBox::Ok, dialog_);

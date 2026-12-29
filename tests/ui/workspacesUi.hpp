@@ -14,6 +14,7 @@
 #include "HyperCommander/UIs/Components/terminalPage.hpp"
 #include "UniqueLibs/comic/comicUi.hpp"
 #include "UniqueLibs/nativeWritableStorage.hpp"
+#include "UniqueLibs/qtMessageDialog.hpp"
 #include "UniqueLibs/registry/registryModels.hpp"
 #include "UniqueLibs/system/environmentApplication.hpp"
 #include "tests/registry/fakeRegistryBackend.hpp"
@@ -35,6 +36,8 @@
 #include <QLoggingCategory>
 #include <QProcess>
 #include <psapi.h>
+#include <atomic>
+#include <thread>
 
 namespace hc::tests
 {
@@ -576,6 +579,149 @@ inline void WorkspaceSwitchUi( QMainUI* Main )
     QCOMPARE( Manager->Count(), 1 );
     QTRY_VERIFY( !Button->isVisible() );
     CheckDetails( Main, H );
+}
+
+// 끝내라고 할 때까지 도는 파일 작업.
+class HeldJob final : public operations::IJobTask
+{
+  public:
+    explicit HeldJob( std::shared_ptr<std::atomic_bool> Finish ) : finish_( std::move( Finish ) ) {}
+    operations::JobStep Advance( operations::JobStepContext ) override
+    {
+        std::this_thread::sleep_for( std::chrono::milliseconds( 10 ) );
+        operations::JobStep Step{ *finish_ ? operations::JobState::Completed : operations::JobState::Running };
+        Step.progress_ = operations::JobProgress{ 512, 1024, "sample.bin", 256, 512, 10 };
+        return Step;
+    }
+    std::vector<storage::Error> Finalize( operations::JobState ) override { return {}; }
+
+  private:
+    std::shared_ptr<std::atomic_bool> finish_;
+};
+
+// 메인 창과 함께 떠 있는 창(진행 창, 작업 관리자, 알림)에서 누른 전환 단축키.
+inline void WorkspaceDialogKeysUi( QMainUI* Main )
+{
+    WorkspaceHarness H( Main );
+    H.GuardDialogs();
+    QVERIFY( H.Prepare() );
+    const auto Second = H.Add( "둘째", PanelLayout::Preset::SideBySide, { "keys-a", "keys-b" } );
+    const auto Third = H.Add( "셋째", PanelLayout::Preset::SideBySide, { "keys-c", "keys-d" } );
+    QVERIFY( !Second.isEmpty() && !Third.isEmpty() );
+    auto* Jobs = TyStCommandMgr::GetInstance()->Bridge()->FileJobs();
+    auto* Progress = Main->findChild<QDialog*>( "hc.fileJobs" );
+    auto* Manager = Main->findChild<QDialog*>( "hc.jobManager" );
+    QVERIFY( Jobs && Progress && Manager );
+    const auto Finish = std::make_shared<std::atomic_bool>( false );
+    const auto Limit = Jobs->Scheduler().ConcurrencyLimit();
+    const auto Cleanup = qScopeGuard( [&] {
+        *Finish = true;
+        QTest::qWait( 300 );
+        Jobs->Scheduler().SetConcurrencyLimit( Limit );
+        Progress->hide();
+        Manager->hide();
+    } );
+    const auto Start = [&]( const char* Name ) {
+        operations::PreparedJob Work;
+        Work.request_.metadata_ = { "test", "D:/source/sample.bin", "E:/destination/sample.bin", {}, {}, operations::JobKind::Copy };
+        Work.task_ = std::make_unique<HeldJob>( Finish );
+        const auto Started = Jobs->Submit( std::move( Work ), Name );
+        return Started.HasValue() ? Started.Value().id_ : std::string{};
+    };
+    const auto Job = [&]( const std::string& Id ) { return Jobs->Scheduler().Snapshot( Id ).Value(); };
+    // 실제 키 입력과 같은 길로 보낸다. 창이 활성이고 그 안의 위젯이 포커스를 가져야 한다.
+    const auto Press = [&]( QWidget* Window, Qt::Key Code ) {
+        if( !QTest::qWaitFor( [&] { return QApplication::activeWindow() == Window && QApplication::focusWidget() && QApplication::focusWidget()->window() == Window; }, 5000 ) ) return false;
+        QTest::keyClick( QApplication::focusWidget(), Code, Qt::ControlModifier | Qt::ShiftModifier );
+        return true;
+    };
+    const auto Settled = [&]( const QString& Id ) {
+        return QTest::qWaitFor( [&] {
+            const auto* Focus = QApplication::focusWidget();
+            return H.Current() == Id && QApplication::activeWindow() == Main && Focus && H.Set()->Active()->isAncestorOf( Focus );
+        }, 5000 );
+    };
+    const auto State = [&] {
+        const auto Name = []( const QWidget* Any ) { return Any ? QString( "%1(%2)" ).arg( Any->metaObject()->className(), Any->objectName() ) : QString( "없음" ); };
+        return QString( "지금 %1, 활성 창 %2, 포커스 %3" ).arg( H.Manager()->Current()->Name(), Name( QApplication::activeWindow() ), Name( QApplication::focusWidget() ) );
+    };
+
+    // 진행 창: 패널을 누를 때처럼 창은 숨고 작업은 백그라운드로 이어진다.
+    QVERIFY( H.Focus( 0, "second.txt" ) );
+    const auto First = Start( "first" );
+    QVERIFY( !First.empty() );
+    QTRY_VERIFY( Progress->isVisible() && Job( First ).state_ == operations::JobState::Running );
+    H.Capture( "keys-progress" );
+    QVERIFY2( Press( Progress, Qt::Key_2 ), qPrintable( State() ) );
+    QVERIFY2( Settled( Second ), qPrintable( State() ) );
+    QVERIFY( !Progress->isVisible() );
+    QCOMPARE( Job( First ).state_, operations::JobState::Running );
+    QVERIFY( !Job( First ).foreground_ );
+    H.Capture( "keys-switched" );
+
+    // 돌아오면 떠날 때 고른 파일에 그대로 있다.
+    QVERIFY2( Press( Main, Qt::Key_1 ), qPrintable( State() ) );
+    QVERIFY2( Settled( H.home_ ), qPrintable( State() ) );
+    QVERIFY( H.At( 0 )->isAncestorOf( QApplication::focusWidget() ) );
+    QCOMPARE( H.SoloHarness::Current( 0 ), QString( "second.txt" ) );
+
+    // 백그라운드에 자리가 없으면 진행 창은 남고, 묻거나 알리는 창 없이 전환만 한다.
+    QVERIFY( Jobs->Scheduler().SetConcurrencyLimit( 1 ).HasValue() );
+    const auto Held = Start( "held" );
+    QVERIFY( !Held.empty() );
+    QTRY_VERIFY( Progress->isVisible() && Job( Held ).state_ == operations::JobState::Running );
+    QVERIFY2( Press( Progress, Qt::Key_3 ), qPrintable( State() ) );
+    QVERIFY2( Settled( Third ), qPrintable( State() ) );
+    QVERIFY( Progress->isVisible() && Job( Held ).foreground_ );
+    QVERIFY( !Main->findChild<QDialog*>( "hc.jobs.backgroundLimit" ) );
+    H.Capture( "keys-limit" );
+    QVERIFY( Jobs->Scheduler().SetConcurrencyLimit( Limit ).HasValue() );
+    Jobs->Background();
+    QTRY_VERIFY( !Progress->isVisible() );
+
+    // 작업 관리자는 떠 있는 채로 전환한다. 다시 띄워도 단축키를 겹쳐 걸지 않는다.
+    for( const auto& [Code, Id] : { std::pair{ Qt::Key_1, H.home_ }, std::pair{ Qt::Key_2, Second }, std::pair{ Qt::Key_2, Second } } )
+    {
+        Jobs->Show();
+        QVERIFY2( Press( Manager, Code ), qPrintable( State() ) );
+        QVERIFY2( Settled( Id ), qPrintable( State() ) );
+        QVERIFY( Manager->isVisible() );
+    }
+
+    // 전환 화면도 연다. 열린 채로 있고 Enter 로 바로 전 것에 간다.
+    Jobs->Show();
+    QVERIFY2( Press( Manager, Qt::Key_QuoteLeft ), qPrintable( State() ) );
+    QPointer<ui::workspace::CWorkspaceSwitcher> Switcher;
+    QTRY_VERIFY( ( Switcher = Main->findChild<ui::workspace::CWorkspaceSwitcher*>( "hc.workspace.switcher" ) ) && Switcher->isVisible() );
+    QTest::qWait( 300 );
+    QVERIFY( Switcher && Switcher->isVisible() );
+    QCOMPARE( Switcher->Selected(), H.home_ );
+    QTRY_VERIFY( QApplication::focusWidget() && Switcher->isAncestorOf( QApplication::focusWidget() ) );
+    H.Capture( "keys-switcher" );
+    QTest::keyClick( QApplication::focusWidget(), Qt::Key_Return );
+    QVERIFY2( Settled( H.home_ ), qPrintable( State() ) );
+    Manager->hide();
+
+    // 막지 않는 알림에서도 듣고, 답을 기다리며 메인 창을 막는 창에서는 듣지 않는다.
+    for( const bool Blocks : { false, true } )
+    {
+        ui::MessageDialog Box( QMessageBox::Information, "알림", "시험", QMessageBox::Ok, Main );
+        Box.setWindowModality( Blocks ? Qt::WindowModal : Qt::NonModal );
+        Box.show();
+        QVERIFY2( Press( &Box, Qt::Key_2 ), qPrintable( State() ) );
+        if( Blocks )
+        {
+            QTest::qWait( 500 );
+            QCOMPARE( H.Current(), H.home_ );
+            QCOMPARE( QApplication::activeWindow(), static_cast<QWidget*>( &Box ) );
+        }
+        else
+        {
+            QVERIFY2( Settled( Second ), qPrintable( State() ) );
+            QVERIFY( Box.isVisible() );
+            QVERIFY( H.Manager()->Switch( H.home_ ) );
+        }
+    }
 }
 
 // Work 를 하는 동안 뜨는 창에 답하고 그 글을 돌려준다. 버릴지 묻는 창은 글 앞에 '[물음]'을, 만화 정보를 저장할지 묻는 창은 '[만화]'를 붙이고

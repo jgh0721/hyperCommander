@@ -1224,6 +1224,9 @@ bool QMainUI::eventFilter( QObject* Object, QEvent* Event )
         auto* Owner = Widget->parentWidget();
         while (Owner && Owner != this) Owner = Owner->parentWidget();
         OwnedWindow = Owner == this;
+        if (OwnedWindow && Event->type() == QEvent::Show && !Event->spontaneous())
+            if (auto* Dialog = qobject_cast<QDialog*>(Widget))
+                if (auto* Bridge = TyStCommandMgr::GetInstance()->Bridge(); Bridge && Bridge->Workspaces()) Bridge->Workspaces()->ShareKeys(Dialog);
         if (Event->type() == QEvent::Show && !Event->spontaneous() && !fileInputWindow_ && OwnedWindow
             && (qobject_cast<QDialog*>(Widget) || Widget->windowType() == Qt::Popup)) {
             auto* Source = retrieveSrcPanel();
