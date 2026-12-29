@@ -7,11 +7,14 @@
 #include "comicInfo.hpp"
 /// 공통 라이브러리
 #include "commonLibs/plugins/archiveBackend.hpp"
+#include "commonLibs/plugins/archiveVolumeNames.hpp"
 #include "commonLibs/storage/storage.hpp"
 /// 외부 라이브러리
 /// 선언 헤더파일들
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QByteArrayView>
+#include <QFileInfo>
+#include <QStringList>
 #include <functional>
 #include <memory>
 
@@ -56,7 +59,12 @@ namespace hc::comic
         bool Writable() const { return kind_ == BookKind::Zip || kind_ == BookKind::SevenZip || kind_ == BookKind::Folder; }
     };
     // By name only: no volumes of a split archive.
-    bool MayHoldBook(const QString& Path);
+    inline bool MayHoldBook(const QString& Path)
+    {
+        static const QStringList Suffixes{"cbz", "cb7", "cbr", "zip", "zipx", "7z", "rar"};
+        const QFileInfo Info(Path);
+        return Suffixes.contains(Info.suffix().toLower()) && !plugins::IsArchiveVolumeName(Info.fileName());
+    }
     // By content: a .cbz can hold RAR data.
     BookKind KindOf(const QString& Path);
     BookRevision RevisionOf(const QString& Path);

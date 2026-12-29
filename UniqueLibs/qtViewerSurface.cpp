@@ -1,5 +1,8 @@
 ﻿#include "qtViewerSurface.hpp"
 #include "document/officePosition.hpp"
+#include "comic/comicStore.hpp"
+#include "folderSize.hpp"
+#include "remote/panelLocation.hpp"
 #include <fmstyle/StylePaint.h>
 #include "productFont.hpp"
 #include <fmstyle/ThemeManager.h>
@@ -35,6 +38,14 @@
 using namespace hc::viewer;
 namespace
 {
+    bool IsNetworkComic(const hc::storage::EntrySnapshot& Entry)
+    {
+        if (Entry.directory_ || !Entry.locator_.nesting_.empty()) return false;
+        if (!hc::comic::MayHoldBook(QString::fromStdString(Entry.name_))) return false;
+        return hc::folders::IsNetwork(Entry.locator_)
+            || (Entry.locator_.kind_ == hc::storage::LocatorKind::Plugin && hc::remote::panel::IsRemote(Entry.locator_));
+    }
+
     // QPlainTextEdit shapes an entire paragraph synchronously, even with
     // NoWrap. Keep normal documents unchanged and bound the visible window of
     // pathological paragraphs; search and whole-document copy use the source.
@@ -487,8 +498,11 @@ void QtViewerSurface::OpenPreview(std::shared_ptr<hc::storage::IContentSource> S
     for (auto& Choice : Choices)
         Choice.options_.compactPreview_ = Display == PreviewMode::Compact && Choice.id_ == "builtin.hyperviewer";
     const auto Mode = state_->pluginSelection_ ? state_->pluginSelection_() : PluginViewerSelectionMode::Manual;
+    // 외부 플러그인이 형식을 확인하려고 네트워크 원본 전체를 복사할 수 있다.
+    // 내장 뷰어가 먼저 열고, 형식을 거부하면 기존 플러그인 순서로 이어 간다.
     const bool BuiltinFirst = !Choices.empty() && Choices.front().id_ == "builtin.hyperviewer"
-        && (Mode == PluginViewerSelectionMode::Manual || Choices.size() == 1);
+        && (Mode == PluginViewerSelectionMode::Manual || Choices.size() == 1
+            || (Mode == PluginViewerSelectionMode::Automatic && Source && IsNetworkComic(Source->Describe())));
     // A following preview keeps its own helper; replace only its clean document.
     // Full-view windows never enter this path.
     if (BuiltinFirst && state_->request_.purpose_ == ViewerPurpose::QuickPreview && state_->pluginViewer_

@@ -13,7 +13,6 @@
 #include "commonLibs/cmnIncludeLibrary.hpp"
 #include "commonLibs/document/documentFormatSupport.hpp"
 #include "commonLibs/document/imageVolume.hpp"
-#include "commonLibs/plugins/archiveVolumeNames.hpp"
 #include "commonLibs/storage/materializedContent.hpp"
 /// 외부 라이브러리
 /// 선언 헤더파일들
@@ -137,12 +136,6 @@ namespace hc::comic
         }
     }
 
-    bool MayHoldBook(const QString& Path)
-    {
-        static const QStringList Suffixes{"cbz", "cb7", "cbr", "zip", "zipx", "7z", "rar"};
-        const QFileInfo Info(Path);
-        return Suffixes.contains(Info.suffix().toLower()) && !plugins::IsArchiveVolumeName(Info.fileName());
-    }
     BookKind KindOf(const QString& Path)
     {
         if (QFileInfo(Path).isDir()) return BookKind::Folder;

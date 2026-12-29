@@ -804,8 +804,9 @@ private slots:
 
         QTemporaryDir Temp;
         hc::settings::Repository Settings(Temp.path());
-        DocumentHandlerTarget Generic;
+        DocumentHandlerTarget Generic, Reject;
         QVERIFY(wlxTarget(Temp.filePath("generic"), {}, Generic));
+        QVERIFY(wlxTarget(Temp.filePath("reject"), {}, Reject, "reject"));
         const auto Catalog = BuildDocumentHandlerCatalog(Settings, QCoreApplication::applicationDirPath(), {Generic});
         QWidget Window;
         Window.show();
@@ -837,14 +838,51 @@ private slots:
             QVERIFY(Entry != Entries.end());
             auto Input = std::make_shared<ProviderContentSource>(Reader, *Entry);
             const auto Path = QString::fromUtf8(Entry->locator_.root_);
+            QElapsedTimer Clock;
+            Clock.start();
             const auto ViewStart = QFileInfo(TracePath).size();
             Finished.clear();
             QVERIFY(Controller.Open(Controller.Capture({DocumentIntent::View, {{Input, {}}}, [] { return true; }})));
             QTRY_VERIFY_WITH_TIMEOUT(!Finished.isEmpty() && Finished.back()[1].toString() != "preparing", 30000);
             QVERIFY2(Finished.back()[1].toString() == "ready", qPrintable(Finished.back()[2].toString()));
             QTRY_VERIFY_WITH_TIMEOUT(Painted(Path, ViewStart), 15000);
+            qInfo() << Name << "F3 ready and painted (ms)" << Clock.elapsed();
             Host.CloseAll();
             QTRY_VERIFY_WITH_TIMEOUT(Host.IsIdle(), 15000);
+
+            // A generic WLX without a detection expression needs a private copy just to try ListLoad.
+            std::atomic<int> Materializers{0};
+            auto Mode = QtViewerSurface::PluginViewerSelectionMode::Automatic;
+            QtViewerHost PreviewHost(&Window, [&] {
+                ++Materializers;
+                return MakeNativeMaterializer(QDir::tempPath().toStdString());
+            }, {}, [&] { return Mode; });
+            std::unique_ptr<QtViewerSurface> Preview(PreviewHost.CreateSurface(&Window));
+            Preview->resize(Window.size());
+            Preview->show();
+            const auto PreviewStart = QFileInfo(TracePath).size();
+            Clock.restart();
+            Preview->OpenPreview(Input, {
+                {"builtin.hyperviewer", "HyperViewer", Catalog.targets_.at("builtin.hyperviewer").plugin_, {}},
+                {"reject", "Reject", Reject.plugin_, {}}
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(Preview->IsReady(), 30000);
+            QCOMPARE(Materializers.load(), 0);
+            QCOMPARE(QDir::fromNativeSeparators(Preview->CurrentDocument().path_), QDir::fromNativeSeparators(Path));
+            QTRY_VERIFY_WITH_TIMEOUT(Painted(Path, PreviewStart), 15000);
+            qInfo() << Name << "Ctrl+Q ready and painted (ms)" << Clock.elapsed();
+
+            // 플러그인 우선은 자동 선택과 구분한다.
+            Mode = QtViewerSurface::PluginViewerSelectionMode::Force;
+            Preview->OpenPreview(Input, {
+                {"builtin.hyperviewer", "HyperViewer", Catalog.targets_.at("builtin.hyperviewer").plugin_, {}},
+                {"generic", "Generic", Generic.plugin_, {}}
+            });
+            QTRY_VERIFY_WITH_TIMEOUT(Preview->IsReady(), 30000);
+            QCOMPARE(Preview->SelectedPluginName(), QString("Generic"));
+            QCOMPARE(Materializers.load(), 1);
+            PreviewHost.CloseAll();
+            QTRY_VERIFY_WITH_TIMEOUT(PreviewHost.IsIdle(), 15000);
 
             const auto EditStart = QFileInfo(TracePath).size();
             Finished.clear();
