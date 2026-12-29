@@ -64,7 +64,8 @@ namespace hc::recycle
         // 복사 · 이동 · 삭제 명령이 휴지통에 걸리면 여기서 끝낸다. 그대로 진행해도 되면 false 다.
         bool Intercept(const QString& Id, const QModelIndex& Index);
         // 휴지통을 보고 있는 Panel 에 놓은 파일을 휴지통으로 보낸다.
-        void Drop(CmpPanel* Panel, const QStringList& Paths);
+        using Recheck = std::function<void(std::function<void()>)>;
+        void Drop(CmpPanel* Panel, const QStringList& Paths, std::function<void()> Completed = {}, Recheck Check = {});
 
     private:
         struct Batch;
@@ -84,7 +85,7 @@ namespace hc::recycle
         void elevate();
         void openOriginal(const QModelIndex& Index);
         // Paths 가 있으면 끌어다 놓은 파일, 없으면 활성 패널의 선택이다. Bin 은 휴지통을 보고 있는 패널이다.
-        void send(CmpPanel* Bin, const QModelIndex& Index, const QStringList& Paths);
+        void send(CmpPanel* Bin, const QModelIndex& Index, const QStringList& Paths, std::function<void()> Completed = {}, Recheck Check = {});
         void start(std::vector<hc::operations::FileOperationRequest> Requests, std::shared_ptr<Batch> Work);
         void finish(const std::shared_ptr<Batch>& Work);
         std::vector<hc::storage::Locator> affected(const hc::operations::FileOperationRequest& Request) const;

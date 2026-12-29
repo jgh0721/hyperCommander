@@ -1,5 +1,7 @@
 ﻿#include "stdafx.h"
 #include "imageReadingView.hpp"
+#include "bookChannel.hpp"
+#include "bookColors.hpp"
 #include "imageWatermarkController.hpp"
 #include "imageResolution.hpp"
 #include "documentShortcutRegistry.hpp"
@@ -82,6 +84,7 @@ void ComicDirection::Select(bool Enabled)
 ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent)
 {
     connect(&ComicDirection::Instance(), &ComicDirection::Changed, this, [this](bool Enabled) {
+        if (library_) return;
         rtl_ = Enabled;
         if (book_ && !suspended_ && mode_ != Webtoon) rebuild();
     });
@@ -154,6 +157,7 @@ ImageReadingView::ImageReadingView(QWidget *Parent) : QAbstractScrollArea(Parent
                     resetAnimation();
                     currentSource_ = {};
                 }
+                if (library_) libraryPresented_ = false;
                 saveTimer_.start();
                 viewport()->update();
                 emit Changed();
@@ -270,7 +274,7 @@ void ImageReadingView::Load(std::shared_ptr<ImageBook> Book, const QImage &First
     }
     QFile File(historyFile());
     QJsonObject Root;
-    if (File.exists() && File.open(QIODevice::ReadOnly))
+    if (!libraryPrivate_ && File.exists() && File.open(QIODevice::ReadOnly))
     {
         const auto Doc = QJsonDocument::fromJson(File.readAll());
         if (Doc.isObject())
@@ -443,11 +447,12 @@ void ImageReadingView::SetBackdrop(Backdrop Value)
     if (backdrop_ == Value) return;
     backdrop_ = Value;
     // 전체 화면에서는 아래 탐색 막대가 위치를 보여 준다. 밝은 스크롤 막대는 어두운 바탕에서 도드라진다.
-    setVerticalScrollBarPolicy(Value == Backdrop::Dark ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    setVerticalScrollBarPolicy(library_ || Value == Backdrop::Dark ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
     viewport()->update();
 }
 QBrush ImageReadingView::surroundBrush() const
 {
+    if (library_ && backdrop_ != Backdrop::Dark) return book::Stage(this);
     return darkSurround() ? QBrush(QColor(QImageView::DarkSurround)) : palette().brush(QPalette::Base);
 }
 QColor ImageReadingView::surroundText() const
@@ -472,7 +477,64 @@ void ImageReadingView::SetFilter(const QString &Id)
 }
 void ImageReadingView::SetRightToLeft(bool Enabled)
 {
-    ComicDirection::Instance().Select(Enabled);
+    if (!library_) { ComicDirection::Instance().Select(Enabled); return; }
+    if (rtl_ == Enabled) return;
+    rtl_ = Enabled;
+    rebuild();
+    changed();
+    emit LibraryDirection(Enabled);
+}
+void ImageReadingView::BindLibrary(bool Rtl, bool WebtoonMode, const QJsonObject& Position, bool Private, int Readable)
+{
+    library_ = true;
+    setFrameShape(QFrame::NoFrame);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    libraryPrivate_ = Private;
+    libraryLimit_ = Readable;
+    if (book_) book_->private_ = readsPrivately();
+    if (readsPrivately()) bookmark_ = {};
+    saveTimer_.stop();
+    rtl_ = Rtl;
+    listingNoticePage_ = -1;
+    if (!book_ || book_->pages_.isEmpty()) return;
+    const auto& Pages = book_->pages_;
+    const auto Start = readsPrivately() ? QJsonObject{} : Position;
+    const auto Id = Start[book::PageId].toString(), Name = Start[book::PageName].toString();
+    int Target = qBound(0, Start[book::Page].toInt(), int(Pages.size()) - 1);
+    int Named = -1;
+    for (int I = 0; I < Pages.size(); ++I) {
+        if (!Id.isEmpty() && Pages[I].id_ == Id) { Target = I; Named = -1; break; }
+        if (!Name.isEmpty() && Pages[I].name_ == Name) Named = Named == -1 ? I : -2;
+    }
+    if (Named >= 0) Target = Named;
+    if (libraryLimit_ && Target >= libraryLimit_) Target = 0;
+    gap_ = 0;
+    split_ = Start[book::Part].toInt() == 1;
+    splitPart_ = 0;
+    spreadStarts_.clear();
+    cover_ = true;
+    SetMode(WebtoonMode ? Webtoon : Comic);
+    SetFit(WebtoonMode ? 2 : 1);
+    GoTo(Target, Start[book::Relative].toDouble());
+    if (split_) { splitPart_ = 1; rebuild(); }
+    changed();
+}
+bool ImageReadingView::LibraryReady() const
+{
+    return libraryPresented_ && !transitionPending_ && presentedPage_ == index_ && book_ && !book_->subpagesPending_
+        && !pageErrors_.contains(index_) && error_.isEmpty();
+}
+bool ImageReadingView::LibraryEnd() const
+{
+    if (!LibraryReady() || verticalScrollBar()->value() < verticalScrollBar()->maximum()) return false;
+    if (mode_ == Webtoon) return true;
+    if (split_ && splitPart_ == 0 && sizes_[index_].width() >= sizes_[index_].height()) return false;
+    return presentedLastPage_ == book_->pages_.size() - 1;
+}
+void ImageReadingView::ToggleBookmark()
+{
+    if (bookmark_.isEmpty() || bookmark_["page"].toInt() != index_) Bookmark();
+    else { bookmark_ = {}; changed(); }
 }
 void ImageReadingView::SetCover(bool Enabled)
 {
@@ -679,7 +741,7 @@ void ImageReadingView::setScrollPosition(qreal Value)
 }
 bool ImageReadingView::canPairWithNext(int Index) const
 {
-    return mode_ == Comic && !split_ && !(cover_ && Index == 0) && viewport()->width() >= viewport()->height()
+    return (!libraryLimit_ || Index + 1 < libraryLimit_) && mode_ == Comic && !split_ && !(cover_ && Index == 0) && viewport()->width() >= viewport()->height()
         && Index >= 0 && Index + 1 < sizes_.size() && !spreadStarts_.contains(Index + 1)
         && !std::binary_search(book_->chapterStarts_.cbegin(), book_->chapterStarts_.cend(), Index + 1);
 }
@@ -710,7 +772,7 @@ void ImageReadingView::rememberSize(int Page, QSize Size)
 }
 QSizeF ImageReadingView::webtoonPageSize(const QSize &SourceSize) const
 {
-    const qreal WidthScale = qreal(viewport()->width()) / qMax(1, SourceSize.width());
+    const qreal WidthScale = qreal(library_ ? qMin(560, viewport()->width()) : viewport()->width()) / qMax(1, SourceSize.width());
     qreal Scale = 1.;
     if (webtoonFit_ == 1)
         Scale = qMin(WidthScale, qreal(viewport()->height()) / qMax(1, SourceSize.height()));
@@ -787,6 +849,8 @@ QList<ImageReadingView::Placement> ImageReadingView::placements(int Index, bool 
                   : fit_ == 0 ? 1.
                   : fit_ == 3 ? H / MaxHeight
                               : qMin(W / TotalWidth, H / MaxHeight);
+    if (library_ && fit_ == 1 && !FullWidth)
+        Scale = qMin(qMax(1., W - 32) / TotalWidth, qMax(1., H - 32) / MaxHeight);
     Scale *= zoom_;
     qreal X = qMax(qreal(0), (W - TotalWidth * Scale) / 2) - XScroll;
     for (int N = 0; N < Count; ++N)
@@ -822,6 +886,7 @@ void ImageReadingView::rebuild(bool KeepAnchor)
         {
             webtoonTops_.reserve(sizes_.size());
             for (const auto &S : sizes_) {
+                if (libraryLimit_ && webtoonTops_.size() >= libraryLimit_) break;
                 webtoonTops_.append(extent_);
                 const auto Size = webtoonPageSize(S);
                 extent_ += Size.height() + std::round(gap_ * devicePixelRatioF()) / devicePixelRatioF();
@@ -1178,6 +1243,26 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
         for (const auto& P : std::as_const(Parts)) if (P.upscale_ && requestUpscale(*P.place_, P.tile_)) break;
         trackUpscale(Waiting);
     }
+    if (library_ && Ready && backdrop_ != Backdrop::Dark) {
+        Painter.save();
+        Painter.setPen(Qt::NoPen);
+        auto Shadow = fm::style::themeColorsFor(this)[fm::style::Token::Shadow];
+        for (const auto& Page : Places) {
+            for (int Margin = 5; Margin > 0; --Margin) {
+                Shadow.setAlpha(5 * (6 - Margin));
+                Painter.setBrush(Shadow);
+                // 펼침의 안쪽 가장자리에는 바깥 그림자를 겹쳐 칠하지 않는다.
+                const auto Edge = Places.front().rect_.right();
+                auto Bounds = Page.rect_.adjusted(-Margin, 1 - Margin, Margin, 1 + Margin);
+                if (Places.size() == 2) {
+                    if (Page.rect_.right() == Edge) Bounds.setRight(Edge);
+                    else Bounds.setLeft(Edge);
+                }
+                Painter.drawRect(Bounds);
+            }
+        }
+        Painter.restore();
+    }
     bool PreviewShown = false;
     if (!Ready && adjustment_.IsNeutral() && layoutReady(index_) && (presentedTiles_.isEmpty() || presentedPage_ != index_)) {
         // Switch the whole spread together as soon as all its source previews are available.
@@ -1201,6 +1286,19 @@ bool ImageReadingView::paintGroup(QPainter &Painter)
         }
     }
     if (!PreviewShown) paintTiles(Painter);
+    if (library_ && Ready && Places.size() == 2 && backdrop_ != Backdrop::Dark) {
+        const auto& Page = Places.front().rect_;
+        const qreal Edge = Page.right();
+        // 시안에서 나중에 그린 오른쪽 종이의 그림자는 왼쪽 종이 위에만 남는다.
+        QLinearGradient Fold(Edge - 8, 0, Edge, 0);
+        auto Crease = fm::style::themeColorsFor(this)[fm::style::Token::Shadow];
+        for (int I = 0; I <= 8; ++I) {
+            const qreal T = I / 8.;
+            Crease.setAlphaF(.17 * T * T);
+            Fold.setColorAt(T, Crease);
+        }
+        Painter.fillRect(QRectF(Edge - 8, Page.top(), 8, Page.height()), Fold);
+    }
     if (!Error.isEmpty()) {
         transitionPending_=false;
         const QRect Banner(0,0,viewport()->width(),64);Painter.fillRect(Banner,surroundBrush());
@@ -1378,9 +1476,13 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         return;
     }
     if (mode_ != Webtoon) {
-        paintGroup(Painter);
+        const bool Ready = paintGroup(Painter);
+        if (library_ && Ready && !libraryPresented_) {
+            libraryPresented_ = true;
+            QTimer::singleShot(0, this, &ImageReadingView::Changed);
+        }
         if (presentedPage_ == index_) watermarks_->PaintFills(Painter);
-        if (index_ == listingNoticePage_) {
+        if (!library_ && index_ == listingNoticePage_) {
             // Said once, on the page the book opens at. It must not follow the pointer over every page.
             // The navigation bar covers the lower edge just after opening.
             const auto Text = tr("압축 파일의 일부가 손상되어 읽을 수 있는 쪽만 표시합니다.");
@@ -1444,6 +1546,10 @@ void ImageReadingView::paintEvent(QPaintEvent *)
         if (Ready) { presentedPage_ = index_; transitionPending_ = false; }
     }
     paintTiles(Painter);
+    if (library_ && Ready && !libraryPresented_ && Errors.isEmpty() && !presentedTiles_.isEmpty()) {
+        libraryPresented_ = true;
+        QTimer::singleShot(0, this, &ImageReadingView::Changed);
+    }
     if (Ready) watermarks_->PaintFills(Painter);
     if (Ready) for (const auto &P : Errors) {
         Painter.setPen(surroundText());
@@ -1456,7 +1562,7 @@ void ImageReadingView::paintEvent(QPaintEvent *)
     }
     // Per-page previews are normal while scrolling; a transient top banner
     // would itself flash each time a nearby source starts or completes.
-    if(!book_->listingWarning_.isEmpty() || !pageWarnings_.value(index_).isEmpty()){
+    if((!library_ && !book_->listingWarning_.isEmpty()) || !pageWarnings_.value(index_).isEmpty()){
         const QRect Banner(0,0,viewport()->width(),44);Painter.fillRect(Banner,surroundBrush());
         Painter.setPen(surroundText());Painter.drawText(Banner.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextWordWrap,
             tr("손상되거나 불완전한 파일에서 읽을 수 있는 내용만 표시하고 있습니다."));
@@ -1481,7 +1587,7 @@ void ImageReadingView::GoTo(int Index, double Relative)
 }
 void ImageReadingView::navigateTo(int Index, double Relative, bool Turn)
 {
-    if (!book_ || Index < 0 || Index >= book_->pages_.size())
+    if (!book_ || Index < 0 || Index >= book_->pages_.size() || (libraryLimit_ && Index >= libraryLimit_))
         return;
     if (index_ != Index)
     {
@@ -1537,6 +1643,7 @@ QStringList ImageReadingView::PageNames() const
 }
 void ImageReadingView::Move(int Direction, bool OnePage)
 {
+    if (Direction < 0 && libraryBack_ && libraryBack_()) return;
     if (volumePending_) {
         pendingMoves_.append({Direction, OnePage});
         return;
@@ -1546,7 +1653,7 @@ void ImageReadingView::Move(int Direction, bool OnePage)
     {
         const auto Before = verticalScrollBar()->value();
         setScrollPosition(scrollPosition() + Direction * viewport()->height() * .9);
-        if (Before == verticalScrollBar()->value() && Direction > 0 && automaticNext_)
+        if (Before == verticalScrollBar()->value() && Direction > 0 && (automaticNext_ || library_))
             openSiblingBook(1);
         return;
     }
@@ -1579,7 +1686,7 @@ void ImageReadingView::Move(int Direction, bool OnePage)
         Next = Direction > 0 ? index_ + groupCount(index_) : previousGroup();
     if (Next >= book_->pages_.size())
     {
-        if (automaticNext_)
+        if (automaticNext_ || library_)
             openSiblingBook(1);
         return;
     }
@@ -1592,20 +1699,27 @@ void ImageReadingView::Move(int Direction, bool OnePage)
 void ImageReadingView::OpenVolume(int Direction)
 {
     if (!book_ || volumePending_ || (Direction != 1 && Direction != -1)) return;
+    const int Page = AdjacentChapter(Direction);
+    if (Page >= 0) GoTo(Page);
+    else if (library_) emit LibraryStep(Direction);
+    else openSiblingBook(Direction);
+}
+int ImageReadingView::AdjacentChapter(int Direction) const
+{
+    if (!book_) return -1;
+    if (library_ && property("hc.book.episodic").toBool()) {
+        const int Page = index_ + Direction;
+        return Page >= 0 && Page < book_->pages_.size() && (!libraryLimit_ || Page < libraryLimit_) ? Page : -1;
+    }
     const auto& Starts = book_->chapterStarts_;
     const auto Next = std::upper_bound(Starts.cbegin(), Starts.cend(), index_);
-    if (Direction > 0 && Next != Starts.cend()) {
-        GoTo(*Next);
-        return;
-    }
-    if (Direction < 0 && Next - Starts.cbegin() >= 2) {
-        GoTo(*(Next - 2));
-        return;
-    }
-    openSiblingBook(Direction);
+    if (Direction > 0 && Next != Starts.cend() && (!libraryLimit_ || *Next < libraryLimit_)) return *Next;
+    if (Direction < 0 && Next - Starts.cbegin() >= 2) return *(Next - 2);
+    return -1;
 }
 void ImageReadingView::openSiblingBook(int Direction)
 {
+    if (library_) { if (LibraryEnd()) emit LibraryEndRequested(); return; }
     if (!book_ || volumePending_)
         return;
     if (volumeNavigator_ && volumeNavigator_(Direction)) return;
@@ -1697,7 +1811,7 @@ void ImageReadingView::wheelEvent(QWheelEvent *Event)
     {
         const auto Before = scrollPosition();
         setScrollPosition(Before - Delta.y());
-        if (Before == scrollPosition() && Delta.y() < 0 && automaticNext_)
+        if (Before == scrollPosition() && Delta.y() < 0 && (automaticNext_ || library_))
             openSiblingBook(1);
         if (Delta.x())
             horizontalScrollBar()->setValue(horizontalScrollBar()->value() - Delta.x());
@@ -1718,14 +1832,17 @@ bool ImageReadingView::RunCommand(const QString& Id)
         SetMode(Comic);
     }
     else if (Id == "image.fitWidth") SetFit(2);
-    else if (Id == "image.scrollDown") setScrollPosition(scrollPosition() + 40);
+    else if (Id == "image.scrollDown") {
+        if (library_ && mode_ == Webtoon && LibraryEnd()) emit LibraryEndRequested();
+        else setScrollPosition(scrollPosition() + 40);
+    }
     else if (Id == "image.scrollUp") setScrollPosition(scrollPosition() - 40);
     else if (Id == "image.next" || Id == "image.pageNext") Move(1);
     else if (Id == "image.previous" || Id == "image.previousSpace" || Id == "image.pagePrevious") Move(-1);
     else if (Id == "image.pageNextSingle") Move(1, true);
     else if (Id == "image.pagePreviousSingle") Move(-1, true);
     else if (Id == "image.first") GoTo(0);
-    else if (Id == "image.last" && book_) GoTo(book_->pages_.size() - 1);
+    else if (Id == "image.last" && book_) GoTo(libraryLimit_ ? libraryLimit_ - 1 : book_->pages_.size() - 1);
     else if (Id == "image.volumeNext") OpenVolume(1);
     else if (Id == "image.volumePrevious") OpenVolume(-1);
     else if (Id == "image.right") Move(mode_ == Webtoon || !rtl_ ? 1 : -1, mode_ == Webtoon);
@@ -1736,7 +1853,7 @@ bool ImageReadingView::RunCommand(const QString& Id)
 void ImageReadingView::keyPressEvent(QKeyEvent *E)
 {
     if (E->key() == Qt::Key_Down)
-        setScrollPosition(scrollPosition() + 40);
+        RunCommand("image.scrollDown");
     else if (E->key() == Qt::Key_Up)
         setScrollPosition(scrollPosition() - 40);
     else if (E->key() == Qt::Key_Space)
@@ -1859,16 +1976,17 @@ QJsonObject ImageReadingView::State() const
             {"adjustment", adjustment_.Json()},
             {"upscaling", upscaleWork_.has_value()},
             {"bookmark", bookmark_},
-            {"private", private_},
+            {"private", private_ || libraryPrivate_},
             {"rendering", IsBusy()},
             {"error", error_}};
 }
 bool ImageReadingView::readsPrivately() const
 {
-    return private_ || QCoreApplication::instance()->property("privateReading").toBool();
+    return private_ || libraryPrivate_ || QCoreApplication::instance()->property("privateReading").toBool();
 }
 void ImageReadingView::persist()
 {
+    if (property("hc.book.preview").toBool()) return;
     if (!book_ || book_->pages_.isEmpty() || readsPrivately())
         return;
     // No blocking GUI wait: retry a contended interprocess merge on the next timer tick.
@@ -1961,8 +2079,10 @@ void ImageReadingView::SetPrivate(bool Enabled)
     if (private_!=Enabled) { watermarks_->Reset(); invalidateRenders(); }
     private_ = Enabled;
     if (book_) book_->private_ = readsPrivately();
-    if (Enabled)
+    if (Enabled) {
         saveTimer_.stop();
+        if (library_) emit Changed();
+    }
     else
         changed();
 }
@@ -2094,7 +2214,7 @@ void ImageReadingView::mousePressEvent(QMouseEvent *E)
     if (E->button() == Qt::LeftButton)
     {
         dragging_ = true;
-        dragPoint_ = E->pos();
+        pressPoint_ = dragPoint_ = E->pos();
         viewport()->setCursor(Qt::ClosedHandCursor);
         E->accept();
     }
@@ -2120,6 +2240,10 @@ void ImageReadingView::mouseReleaseEvent(QMouseEvent *E)
     {
         dragging_ = false;
         viewport()->unsetCursor();
+        if (library_ && mode_ != Webtoon && (pressPoint_ - E->pos()).manhattanLength() < QApplication::startDragDistance()) {
+            const auto Fraction = E->position().x() / qMax(1, viewport()->width());
+            if (Fraction < .26 || Fraction > .74) Move((Fraction < .26) == rtl_ ? 1 : -1);
+        }
         E->accept();
     }
     else
@@ -2133,6 +2257,7 @@ void ImageReadingView::SavePosition()
 void ImageReadingView::changed()
 {
     suspended_ = false;
+    if (library_) libraryPresented_ = false;
     viewport()->update();
     saveTimer_.start();
     emit Changed();

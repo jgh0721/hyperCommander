@@ -1,4 +1,5 @@
 ﻿#include "UniqueLibs/workspace/layoutTree.hpp"
+#include "UniqueLibs/workspace/ui/workspaceBooks.hpp"
 #include "UniqueLibs/workspace/workspaceState.hpp"
 #include "UniqueLibs/remote/panelLocation.hpp"
 #include "UniqueLibs/workspace/workspaceMenu.hpp"
@@ -16,6 +17,37 @@ using Preset = PanelLayout::Preset;
 class CoreTests : public QObject {
     Q_OBJECT
 private slots:
+    void bookWorkspaceRoundTrip()
+    {
+        using namespace hc::ui::workspace;
+        auto S = DefaultSession();
+        auto& Space = S.workspaces_[0];
+        Space.name_ = "서적";
+        Space.icon_ = "book";
+        SizeBookPanels(Space.layout_);
+        auto& Left = Space.panels_[0].tabs_;
+        auto Files = Left[0];
+        Files.id_ = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        Left[0].view_["system"] = BookSystem(true, true);
+        Left.append(Files);
+        Space.panels_[1].tabs_[0].view_["system"] = BookSystem(false, false);
+        const auto Saved = EncodeSession(S);
+        const auto Read = DecodeSession(Saved);
+        QVERIFY(Read.error_.isEmpty());
+        QCOMPARE(EncodeSession(Read.state_), Saved);
+        const auto& Value = Read.state_.workspaces_.first();
+        QCOMPARE(Value.layout_.Root().ratio_, (QList<double>{.57, .43}));
+        QCOMPARE(Value.icon_, "book");
+        QCOMPARE(Value.panels_[0].tabs_.size(), 2);
+        const auto Shelf = Value.panels_[0].tabs_[0].view_["system"].toObject();
+        QCOMPARE(Shelf["kind"].toString(), "books.shelf");
+        QVERIFY(Shelf["resumeLast"].toBool());
+        QVERIFY(!Value.panels_[0].tabs_[1].view_.contains("system"));
+        QCOMPARE(Value.panels_[1].tabs_[0].view_["system"].toObject()["kind"].toString(), "books.info");
+        Space.icon_ = "unknown-next-version";
+        QCOMPARE(DecodeSession(EncodeSession(S)).state_.workspaces_.first().icon_, Space.icon_);
+    }
+
     void partialCommonFields() {
         auto S = DefaultSession();
         S.workspaces_.append(DefaultSession().workspaces_.first());

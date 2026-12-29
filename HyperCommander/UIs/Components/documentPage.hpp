@@ -6,6 +6,7 @@
 /// 고유 라이브러리
 #include "UniqueLibs/documentTabs.hpp"
 
+namespace hc::books { class BookBinding; }
 namespace hc::workspace { struct TabState; }
 
 class CDocumentPage final : public CViewT
@@ -25,7 +26,10 @@ public:
     void Capture( hc::workspace::TabState& Tab ) const;
     hc::document::DocumentTab* Document() const { return document_; }
     QString Title() const { return document_->Title(); }
-    QString Header() const { return document_->Header(); }
+    QString Header() const;
+    QString bookTitle_;
+    hc::books::BookBinding* book_ = nullptr;
+    std::function<bool()> nextBook_;
     QString StatusLeft() const { return document_->StatusLeft(); }
     QString StatusRight() const { return document_->StatusRight(); }
     State CurrentState() const { return document_->CurrentState(); }

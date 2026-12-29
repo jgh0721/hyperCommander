@@ -37,6 +37,7 @@ struct Entry {
     QString           badgeText_;          // '복사 64%', '터미널 3개'
     QPixmap           picture_;            // 떠날 때 찍은 창 그림. 없으면 배치 그림을 그린다
     QRectF            pictureArea_{0, 0, 1, 1};  // 그 그림 안에서 패널들이 차지하는 자리(0..1). 찾은 탭의 패널을 표시할 때 쓴다
+    QString           bookSummary_;
     int               TabCount() const { int Sum = 0; for (const auto& Panel : panels_) Sum += int(Panel.tabs_.size()); return Sum; }
 };
 // 최근 폴더. 전환 화면의 찾기에만 쓴다.

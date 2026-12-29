@@ -62,6 +62,12 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     enum class Backdrop { Theme, DarkBooks, Dark };
     void SetBackdrop(Backdrop Value);
     void SetRightToLeft(bool Enabled);
+    void BindLibrary(bool Rtl, bool WebtoonMode, const QJsonObject& Position, bool Private, int Readable);
+    bool LibraryReady() const;
+    bool LibraryEnd() const;
+    int AdjacentChapter(int Direction) const;
+    void SetLibraryBack(std::function<bool()> Back) { libraryBack_ = std::move(Back); }
+    void ToggleBookmark();
     void SetCover(bool Enabled);
     void SetSplit(bool Enabled);
     bool IsBook() const override { return true; }
@@ -125,6 +131,9 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
   signals:
     void Changed();
     void VolumeChanged(const QString &Path);
+    void LibraryStep(int Direction);
+    void LibraryEndRequested();
+    void LibraryDirection(bool Rtl);
     void FramePresented(int Page);
     // Requests the host owns: the page/image picker (Ctrl+G) and toggling full screen (F11).
     void WorkspaceCommandRequested(const QString &Id);
@@ -291,6 +300,7 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     bool automaticNext_ = hc::defaults::edit::ImageReading()["automaticNext"].toBool();
     QList<QPair<int, bool>> pendingMoves_;
     std::function<bool(int)> volumeNavigator_;
+    std::function<bool()> libraryBack_;
     bool volumePending_ = false, rebuilding_ = false;
     double zoom_ = hc::defaults::edit::ImageReading()["zoom"].toDouble();
     ImageAdjustment adjustment_;
@@ -305,6 +315,9 @@ class ImageReadingView final : public QAbstractScrollArea, public ImageQualityTa
     int animationPage_ = -1;
     bool animationPending_ = false;
     std::uint64_t animationGeneration_ = 0;
+    bool library_ = false, libraryPresented_ = false, libraryPrivate_ = false;
+    int libraryLimit_ = 0;
+    QPoint pressPoint_;
     bool dragging_ = false, private_ = false, suspended_ = false;
     QPoint dragPoint_;
     QJsonObject bookmark_;

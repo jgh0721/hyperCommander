@@ -4,6 +4,8 @@
 /// 모듈
 
 /// UIs
+#include "bookFolders.hpp"
+#include "bookService.hpp"
 #include "cmpPanel.hpp"
 #include "dlgMain.hpp"
 #include "panelSet.hpp"
@@ -30,6 +32,7 @@
 #include "UniqueLibs/remote/profiles/profiles.hpp"
 #include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/workspace/ui/workspaceBar.hpp"
+#include "UniqueLibs/workspace/ui/workspaceBooks.hpp"
 #include "UniqueLibs/workspace/ui/workspaceSwitcher.hpp"
 #include "UniqueLibs/workspace/workspaceSettings.hpp"
 
@@ -212,6 +215,7 @@ Entry CWorkspaceUi::describe( const CWorkspacePage* Page, int Number ) const
     Result.current_ = Page == manager_->Current();
     Result.opened_ = Page->IsOpened();
     Result.picture_ = Page->Picture();
+    BookSummary Books;
     const auto Saved = Result.opened_ ? hc::workspace::Workspace{} : Page->Capture();
     const auto& Layout = Result.opened_ ? Page->Tree()->Layout() : Saved.layout_;
     // 배치만 필요하다. 넓게 잡아 반올림이 보이지 않게 한다.
@@ -238,6 +242,7 @@ Entry CWorkspaceUi::describe( const CWorkspacePage* Page, int Number ) const
             for( int Index = 0; Index < Panel->TabCount(); ++Index )
             {
                 const auto Info = Panel->DescribeTab( Index );
+                Books.Add( Info.bookView_, Index == Item.active_, Item.current_ );
                 Item.tabs_.append( { Info.id_, Info.title_, Info.place_, Info.icon_, Info.color_, Info.tool_ || Info.preview_, Panel->DescribeWork( Index ).unsaved_, {} } );
             }
             Result.panels_.append( Item );
@@ -263,6 +268,7 @@ Entry CWorkspaceUi::describe( const CWorkspacePage* Page, int Number ) const
                 const bool Edited = Over != Kept.end() || ( Tab.provider_ == "hc.document" && hc::workspace::HoldsDocument( Tab ) );
                 auto Title = !Tab.name_.isEmpty() ? Tab.name_ : Over != Kept.end() && !Over->title_.isEmpty() ? Over->title_ : CmpPanel::PlaceTitle( Tab );
                 if( Edited ) Title += QStringLiteral( " •" );
+                Books.Add( Tab.view_, Item.tabs_.size() == Item.active_, Item.current_ );
                 Item.tabs_.append( { Tab.id_, Title, CmpPanel::PlaceText( Tab ),
                     CmpPanel::PlaceIcon( Tab, main_ ), Tab.color_, !CmpPanel::ToolTitle( Tab ).isEmpty(), Edited, {} } );
             }
@@ -270,6 +276,7 @@ Entry CWorkspaceUi::describe( const CWorkspacePage* Page, int Number ) const
         }
     }
     const auto Sign = mark( Page );
+    Result.bookSummary_ = Books.Text();
     Result.badge_ = Sign.kind_;
     Result.badgeText_ = Sign.text_;
     return Result;
@@ -504,6 +511,7 @@ CreateOptions CWorkspaceUi::Options() const
     for( const auto& Known : hc::git::RepositoryRegistry::Shared().Repositories() )
         if( Result.recentRepositories_.size() < RecentLimit ) Result.recentRepositories_.append( Known.path_ );
     Result.gitAvailable_ = true;
+    for( const auto& Book : hc::books::BookService::Read().folders_ ) Result.bookFolders_.append( Book.path_ );
     for( const auto& Panel : manager_->Current()->Capture().panels_ )
         for( const auto& Tab : Panel.tabs_ )
             for( auto It = Tab.history_.crbegin(); It != Tab.history_.crend(); ++It )
@@ -521,6 +529,16 @@ CreateOptions CWorkspaceUi::Options() const
 
 QString CWorkspaceUi::Make( const CreateRequest& Request )
 {
+    if( Request.kind_ == Template::Books )
+    {
+        auto Settings = hc::books::BookService::Read();
+        QString Error;
+        if( hc::books::AppendFolders( Settings, Request.bookFolders_ ) && !hc::books::BookService::Instance().Save( Settings, Error ) )
+        {
+            hc::ui::MessageDialog::warning( main_, tr( "서적" ), Error );
+            return {};
+        }
+    }
     const auto Value = Fill( Request );
     if( Value.panels_.isEmpty() ) return {};
     const auto* Page = manager_->Add( Value, Request.kind_ == Template::Duplicate ? manager_->IndexOf( Request.source_ ) + 1 : -1 );
@@ -536,10 +554,10 @@ hc::workspace::Workspace CWorkspaceUi::Fill( const CreateRequest& Request ) cons
         if( !Request.icon_.isEmpty() ) Copy.icon_ = Request.icon_;
         return Copy;
     }
-    const auto Kind = Request.kind_ == Template::Files ? Preset::SideBySide : Request.kind_ == Template::Terminal ? Preset::OneAndTwo
+    const auto Kind = Request.kind_ == Template::Files || Request.kind_ == Template::Books ? Preset::SideBySide : Request.kind_ == Template::Terminal ? Preset::OneAndTwo
         : Request.kind_ == Template::Document ? Preset::NarrowWide : Preset::One;
     auto Value = CWorkspaceManager::Blank( Request.name_, Request.icon_, Kind );
-    const auto Folder = LocalPlace( Request.folder_.isEmpty() ? QDir::homePath() : Request.folder_ );
+    const auto Folder = LocalPlace( Request.folder_.isEmpty() || Request.kind_ == Template::Books ? QDir::homePath() : Request.folder_ );
     if( Request.kind_ == Template::Terminal )
     {
         const auto Profile = RemotePanel::Profile( ConnectionProfiles(), Request.connection_ );
@@ -554,6 +572,19 @@ hc::workspace::Workspace CWorkspaceUi::Fill( const CreateRequest& Request ) cons
     }
     else
         for( auto& Panel : Value.panels_ ) Panel.tabs_ = { TabAt( Folder ) };
+    if( Request.kind_ == Template::Books )
+    {
+        SizeBookPanels( Value.layout_ );
+        auto& Left = Value.panels_[0].tabs_;
+        Left[0].view_["system"] = BookSystem( true, Request.resumeLast_ );
+        Value.panels_[1].tabs_[0].view_["system"] = BookSystem( false, false );
+        if( Request.withFiles_ && !Request.folder_.isEmpty() )
+        {
+            auto Files = LocalPlace( Request.folder_ );
+            if( Request.folder_.startsWith( "//" ) ) Files.kind_ = LocatorKind::Smb;
+            Left.append( TabAt( Files ) );
+        }
+    }
     if( Request.kind_ == Template::Git )
     {
         auto& Tabs = Value.panels_[0].tabs_;

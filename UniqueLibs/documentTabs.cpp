@@ -1,10 +1,13 @@
 ﻿#include "documentTabs.hpp"
+#include "document/bookSession.hpp"
+#include "commonLibs/document/documentHostProtocol.hpp"
 #include "storageProviders.hpp"
 #include "errorPresentation.hpp"
 #include "commonLibs/Qt/sha256.hpp"
 
 #include <fmwidgets/StatusBand.h>
 #include <fmwidgets/Button.h>
+#include <QApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -297,6 +300,8 @@ namespace hc::document
         });
         connect(surface_, &QtPluginViewerSurface::Ready, this, [this] {
             refresh();
+            if (focus_ && !bookConfig_.isEmpty() && (!window()->isActiveWindow() ||
+                (!surface_->hasFocus() && !surface_->isAncestorOf(QApplication::focusWidget())))) focus_ = false;
             if (focus_ && isVisible()) Focus();
         }, Qt::QueuedConnection);
         connect(surface_, &QtPluginViewerSurface::Failed, this, &DocumentTab::failure, Qt::QueuedConnection);
@@ -327,7 +332,7 @@ namespace hc::document
     {
         switch (state_) {
         case State::Dormant: case State::Opening: return tr("여는 중…");
-        case State::ReadOnly: return tr("읽기 전용");
+        case State::ReadOnly: if (bookState_.isEmpty()) return tr("읽기 전용"); break;
         case State::ExternalChange: return tr("원본 파일이 바뀌었습니다.");
         case State::SaveFailed: return tr("저장 실패");
         case State::Disconnected: return tr("뷰어 연결이 끊겼습니다.");
@@ -335,6 +340,23 @@ namespace hc::document
         case State::Parked: return tr("보관됨");
         case State::Closed: return {};
         default: break;
+        }
+        if (!bookState_.isEmpty()) {
+            const auto Position = bookState_[book::Position].toObject();
+            if (Position.isEmpty()) return bookConfig_[book::Title].toString();
+            const auto Page = Position[book::Page].toInt() + 1;
+            const auto Last = Position[book::LastPage].toInt(Page - 1) + 1;
+            const auto Count = Position[book::PageCount].toInt();
+            const auto Kind = bookConfig_[book::Kind].toString();
+            if (Kind == "epub") {
+                const auto Chapter = Position[book::PageName].toString();
+                return tr("%1 · 책 약 %2 %").arg(Chapter.isEmpty() ? tr("%1장").arg(Page) : Chapter)
+                    .arg(qRound(Position[book::Progress].toDouble() * 100));
+            }
+            if (Kind == "webtoon") return book::WebtoonStatus(bookConfig_, Page, Count);
+            const auto Range = Last > Page ? tr("%1–%2").arg(Page).arg(Last) : QString::number(Page);
+            const auto Text = tr("쪽 %1 / %2").arg(Range).arg(Count);
+            return Kind == "comic" && Count ? Text + tr(" · %1 %").arg(qRound(100. * Page / Count)) : Text;
         }
         const auto View = record_["view"].toObject();
         if (View["viewId"] == "text") {
@@ -351,6 +373,28 @@ namespace hc::document
         if (operation_) return tr("보관 중…");
         if (record_["saving"].toBool()) return tr("저장 중…");
         if (dirty_ && !parkable_) return tr("세션으로 보관할 수 없습니다. 닫기 전에 저장해 주세요.");
+        if (!dirty_ && !bookState_.isEmpty()) {
+            const auto View = record_["view"].toObject();
+            QStringList Parts;
+            const auto Extension = QFileInfo(name_).suffix().toUpper();
+            if (!Extension.isEmpty()) Parts << Extension;
+            const auto Size = View["bookBytes"].toInteger();
+            const auto Formatted = property("hc.book.size").toString();
+            if (!Formatted.isEmpty()) Parts << Formatted;
+            else if (Size > 0) Parts << QLocale().formattedDataSize(Size, 0, QLocale::DataSizeTraditionalFormat);
+            const auto Kind = bookConfig_[book::Kind].toString();
+            if (Kind == "epub") Parts << (View["epub"].toObject()["readingProfile"].toObject()["layout"] == "paginated"
+                ? tr("가로 페이지") : tr("세로 스크롤"));
+            else if (Kind == "pdf") Parts << View["bookLayout"].toString();
+            else if (Kind == "webtoon") Parts << tr("세로 이어 보기");
+            else {
+                const auto Reading = View["reading"].toObject();
+                const auto Filter = Reading["filter"].toString();
+                Parts << tr("보기 품질 %1").arg(Filter == "auto" ? tr("자동") : Filter)
+                      << (View["bookUpscale"].toBool() ? tr("AI 업스케일 켬") : tr("AI 업스케일 끔"));
+            }
+            return Parts.join(tr(" · "));
+        }
         return dirty_ ? tr("저장 Ctrl+S") : QString{};
     }
 
@@ -533,7 +577,11 @@ namespace hc::document
         running_ = parkable_ = closing_ = evicting_ = discard_ = onlyClean_ = false;
         operation_ = lastCommand_ = 0;
         state_ = Next;
-        if (Next == State::Closed) { dirty_ = false; session_.clear(); }
+        if (!bookConfig_.isEmpty()) emit bookReleased(Next == State::Closed);
+        if (Next == State::Closed) { dirty_ = false; session_.clear(); bookConfig_ = {}; }
+        bookState_ = {};
+        bookAck_ = 0;
+        configurePending_ = !bookConfig_.isEmpty();
         retiring_ = false;
         surface_->Close();
         surface_->hide();
@@ -555,6 +603,11 @@ namespace hc::document
     void DocumentTab::Focus()
     {
         focus_ = true;
+        // 준비 중에는 Qt 화면에 먼저 초점을 둔다. 사용자가 옮겼으면 Ready에서 가져오지 않는다.
+        if (!bookConfig_.isEmpty() && !surface_->IsReady() && isVisible()) {
+            if (state_ == State::Dormant) surface_->show();
+            surface_->setFocus(Qt::OtherFocusReason);
+        }
         if (!isVisible() || !surface_->IsReady()) return;
         focus_ = false;
         surface_->setFocus(Qt::OtherFocusReason);
@@ -580,6 +633,88 @@ namespace hc::document
         if (!Result.HasValue()) { error_ = QString::fromStdString(Result.Failure().code_); notify(); return 0; }
         lastCommand_ = Result.Value();
         return lastCommand_;
+    }
+
+    void DocumentTab::ConfigureBook(QJsonObject Config)
+    {
+        using namespace book;
+        if (state_ == State::Closed || retired_ || !Valid(Config)
+            || retiredBindings_.contains(Config.value(Binding).toString())) return;
+        // 자료 경로나 암호 등 호출자가 함께 보낸 부가 자료는 호스트에 넘기지 않는다.
+        const auto Pick = [](const QJsonObject& Source, std::initializer_list<QLatin1StringView> Keys) {
+            QJsonObject Result;
+            for (auto Key : Keys) if (!Source[Key].isObject() && !Source[Key].isArray()) Result.insert(Key, Source[Key]);
+            return Result;
+        };
+        auto Wire = Pick(Config, {Version, Binding, VolumeId, Kind, Episodic, book::Title, Rtl, Rating, FinishOnLastPage,
+            AskNext, PrivateReading, book::Preview, ReadablePages, Cover});
+        Wire.insert(HostShortcuts, Config.value(HostShortcuts).toObject());
+        Wire.insert(Position, Pick(Config.value(Position).toObject(), {Page, PageCount, PageId, PageName, Part, Relative, Progress, book::Locator}));
+        for (auto Key : {Previous, Next}) {
+            auto Item = Pick(Config.value(Key).toObject(), {VolumeId, book::Title, Cover});
+            if (!Item[VolumeId].toString().isEmpty()) Wire.insert(Key, Item);
+        }
+        constexpr auto Limit = HostPayloadLimit / 2 - 1024;
+        if (QJsonDocument(Wire).toJson(QJsonDocument::Compact).size() > Limit) {
+            Wire.remove(Cover);
+            for (auto Key : {Previous, Next}) if (Wire.contains(Key)) {
+                auto Item = Wire.value(Key).toObject();
+                Item.remove(Cover);
+                Wire.insert(Key, Item);
+            }
+            if (QJsonDocument(Wire).toJson(QJsonDocument::Compact).size() > Limit) return;
+        }
+        if (bookConfig_.value(Binding) == Wire.value(Binding)) {
+            if (!Matches(bookConfig_, Wire) || bookConfig_.value(Kind) != Wire.value(Kind)) return;
+            auto Updated = bookConfig_;
+            for (auto Key : {book::Title, Previous, Next, Rating, Cover, HostShortcuts}) Updated.insert(Key, Wire.value(Key));
+            Wire = std::move(Updated);
+        } else {
+            if (!bookConfig_.isEmpty()) retiredBindings_.insert(bookConfig_.value(Binding).toString());
+            bookState_ = {};
+            bookAck_ = 0;
+        }
+        // EPUB의 임시 주석 모드는 해당 렌더러가 끝날 때까지 유지된다.
+        // 확정할 때 같은 탭에서 렌더러만 다시 열어 책갈피와 위치를 저장할 수 있게 한다.
+        if (bookConfig_[book::Preview].toBool() && !Wire[book::Preview].toBool() &&
+            Wire[Kind] == "epub" && running_ && !HasChanges()) {
+            const QSignalBlocker Block(this);
+            session_.clear();
+            release(State::Dormant);
+        }
+        bookConfig_ = std::move(Wire);
+        configurePending_ = true;
+        syncBook();
+    }
+
+    void DocumentTab::AcknowledgeBook(QString Binding, int Seq)
+    {
+        if (Seq <= 0 || bookState_.value(book::Binding) != Binding
+            || bookState_.value(book::Event).toObject().value(book::Seq).toInt() != Seq) return;
+        bookAck_ = Seq;
+        syncBook();
+    }
+
+    void DocumentTab::syncBook()
+    {
+        if (bookConfig_.isEmpty() || !active() || closing_ || retired_ || operation_) return;
+        if (configurePending_) {
+            if (!Send({{"action", book::ConfigureAction}, {book::Book, bookConfig_}, {"generation", record_["generation"]}})) return;
+            configurePending_ = false;
+        }
+        const auto State = record_["view"].toObject().value(book::Book).toObject();
+        if (!book::Matches(bookConfig_, State) || State[book::Version].toInt() != book::ProtocolVersion) return;
+        if (bookAck_ && State[book::Event].toObject()[book::Seq].toInt() == bookAck_) {
+            const QJsonObject Ack{{book::Binding, State[book::Binding]}, {book::VolumeId, State[book::VolumeId]}, {book::Ack, bookAck_}};
+            if (Send({{"action", book::AckAction}, {book::Book, Ack}, {"generation", record_["generation"]}})) bookAck_ = 0;
+        }
+        if (State[book::Seq].toInt() <= bookState_.value(book::Seq).toInt()) return;
+        bookState_ = State;
+        if (!State[book::PrivateReading].toBool() && State[book::Ready].toBool()) {
+            bookConfig_.insert(book::Position, State[book::Position]);
+            bookConfig_.insert(book::Rtl, State[book::Rtl]);
+        }
+        emit bookChanged(State);
     }
 
     bool DocumentTab::Save()
@@ -625,6 +760,14 @@ namespace hc::document
         if (!running_ && session_.isEmpty() && !dirty_) { release(State::Closed); return true; }
         if (!active()) return false;
         return Send({{"action", "requestViewerClose"}});
+    }
+
+    bool DocumentTab::DiscardBookPreview()
+    {
+        // 읽기 전용 임시 탭은 원본을 여는 중에도 중단할 수 있다.
+        if (!bookConfig_[book::Preview].toBool() || HasChanges() || operation_) return false;
+        release(State::Closed);
+        return true;
     }
 
     bool DocumentTab::CloseIfClean()
@@ -729,6 +872,18 @@ namespace hc::document
 
     void DocumentTab::settle(const plugins::PluginViewerDetails& Details)
     {
+        // 닫기·보관 명령 처리 중에는 syncBook이 멈춘다. 빈 문서 응답이 오기 전에 마지막 통지를 받는다.
+        if (!bookConfig_.isEmpty()) {
+            const auto Records = Details.documentState_["documents"].toArray();
+            if (Records.size() == 1) {
+                const auto State = Records.first()["view"].toObject()[book::Book].toObject();
+                if (book::Matches(bookConfig_,State) && State[book::Version].toInt() == book::ProtocolVersion &&
+                    State[book::Seq].toInt() > bookState_.value(book::Seq).toInt()) {
+                    bookState_ = State;
+                    emit bookChanged(State);
+                }
+            }
+        }
         if (Details.idle_) { failure("host-exited"); return; }
         if (!Details.HasDocumentState(operation_)) return;
         if (closing_ && !Details.commandError_ && Details.documentState_["documents"].toArray().isEmpty()) {
@@ -796,6 +951,13 @@ namespace hc::document
             return;
         }
         if (!Info.documentChannel_) return;
+        if (!bookConfig_.isEmpty()) {
+            const auto Request = Info.documentState_["hostRequest"].toObject();
+            if (Request != property("hc.book.hostRequest").toJsonObject()) {
+                setProperty("hc.book.hostRequest",Request);
+                notify();
+            }
+        }
         if (!Info.documentState_["recoveryRoot"].toString().isEmpty()) recoveryRoot_ = Info.documentState_["recoveryRoot"].toString();
         if (discard_) {
             if (!surface_->IsReady()) return;
@@ -853,11 +1015,12 @@ namespace hc::document
             if (!owner_ || !owner_->Parking()) blocked_ = false;
             if (parkable_) checkpoint_.start(350);
         }
-        if (First && !Native(at_)) {
+        if (First && !Native(at_) && bookConfig_.isEmpty()) {
             notice_->action("retry")->hide();
             notice_->setText(tr("세션 보관 불가"), tr("압축 파일 안이나 원격 서버의 문서는 닫기 전에 저장해야 합니다."));
             notice_->show();
         }
+        syncBook();
         if (First || Old != Record || LastError != error_ || Previous != state_) notify();
         const auto Gesture = Record["view"].toObject()["panelKey"].toObject();
         if (!Gesture.isEmpty() && Gesture != Old["view"].toObject()["panelKey"].toObject() && isVisible()) {

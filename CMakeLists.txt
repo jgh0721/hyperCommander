@@ -148,6 +148,7 @@ add_subdirectory(UniqueLibs/remote/peer)
 add_subdirectory(UniqueLibs/remote/peer/compare)
 add_subdirectory(UniqueLibs/passwords)
 add_subdirectory(UniqueLibs/git)
+add_subdirectory(UniqueLibs/books)
 
 qt_add_library(hc_viewer_core STATIC
     commonLibs/viewer/viewer.cpp
@@ -367,6 +368,7 @@ if(BUILD_TESTING)
     add_subdirectory(tests)
     add_subdirectory(tests/remote)
     add_subdirectory(tests/git)
+    add_subdirectory(tests/books)
 elseif(HC_BUILD_CONTENT_BENCH)
     add_subdirectory(tests/contentBench)
 endif()

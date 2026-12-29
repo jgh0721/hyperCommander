@@ -272,9 +272,12 @@ namespace hc::recycle
         return true;
     }
 
-    void RecycleUi::Drop(CmpPanel* Panel, const QStringList& Paths) { if (Panel && !Paths.isEmpty()) send(Panel, {}, Paths); }
+    void RecycleUi::Drop(CmpPanel* Panel, const QStringList& Paths, std::function<void()> Completed, Recheck Check)
+    {
+        if (Panel && !Paths.isEmpty()) send(Panel, {}, Paths, std::move(Completed), std::move(Check));
+    }
 
-    void RecycleUi::send(CmpPanel* Bin, const QModelIndex& Index, const QStringList& Paths)
+    void RecycleUi::send(CmpPanel* Bin, const QModelIndex& Index, const QStringList& Paths, std::function<void()> Completed, Recheck Check)
     {
         const QPersistentModelIndex At(Index);
         const auto Target = Bin->RecycleView();
@@ -298,7 +301,6 @@ namespace hc::recycle
             for (const auto& Path : Paths) {
                 const auto Text = QDir::toNativeSeparators(Path);
                 Add(Text, Text.startsWith(QStringLiteral("\\\\")) ? LocatorKind::Smb : LocatorKind::Local);
-                if (Dialog.entries_.size() < hc::ui::FileOperationSummaryRows) Dialog.entries_.append({LeafName(Text), {}, {}, QFileInfo(Text).isDir()});
             }
             Dialog.count_ = int(Paths.size());
         }
@@ -321,6 +323,12 @@ namespace hc::recycle
                 Paths.isEmpty() ? std::vector<RecycleNotice::Action>{{"hc.recycle.promptDelete", tr("삭제…"), 'N'}} : std::vector<RecycleNotice::Action>{}});
             return;
         }
+        // 네트워크 경로를 모두 제외한 뒤에만 폴더 여부를 확인한다. 확인 절차가 있는 파일은 별도로 검사한다.
+        for (const auto& Path : Paths) {
+            if (Dialog.entries_.size() >= hc::ui::FileOperationSummaryRows) break;
+            const auto Text = QDir::toNativeSeparators(Path);
+            Dialog.entries_.append({LeafName(Text), {}, {}, !Check && QFileInfo(Text).isDir()});
+        }
         QStringList Drives; for (const auto& Volume : std::as_const(Volumes)) Drives.append(driveText(Volume));
         Dialog.source_ = Folders.size() == 1 ? Folders.front() : tr("폴더 %1곳").arg(Folders.size());
         Dialog.drive_ = Drives.join(QStringLiteral(", ")); Dialog.shown_ = Target.title_;
@@ -328,7 +336,8 @@ namespace hc::recycle
             || (Target.kind_ == PanelView::Kind::Drive && Volumes.size() == 1 && Volumes.front().compare(Target.volume_, Qt::CaseInsensitive) == 0);
         hc::ui::RecycleSendDialog Box(Dialog, host_->Window());
         if (Box.exec() != QDialog::Accepted) return;
-        const auto Done = [this, Guard = QPointer<CmpPanel>(Bin), Dialog, Volumes](const JobResult& Result) {
+        const auto Done = [this, Guard = QPointer<CmpPanel>(Bin), Dialog, Volumes, Completed = std::move(Completed)](const JobResult& Result) {
+            if (Completed && Result.snapshot_.state_ == JobState::Completed && Result.snapshot_.completedItems_ == Dialog.count_) Completed();
             if (Dialog.visible_ || !Guard || Result.snapshot_.state_ != JobState::Completed || !Result.snapshot_.completedItems_) return;
             sent_ = Volumes.front();
             notice(Guard, {"sent", Tone::Done, tr("%1개를 %2 휴지통으로 보냈습니다.").arg(Dialog.count_).arg(Dialog.drive_),
@@ -336,6 +345,9 @@ namespace hc::recycle
                 {{"hc.recycle.openSent", tr("%1 휴지통 열기").arg(driveText(sent_)), 'W'}}});
         };
         if (Paths.isEmpty()) host_->Send(At, Box.AllowReadOnly(), Done);
+        else if (Check) Check([Guard=QPointer<RecycleUi>(this),Paths,Allow=Box.AllowReadOnly(),Done] {
+            if (Guard) Guard->host_->SendPaths(Paths, Allow, Done);
+        });
         else host_->SendPaths(Paths, Box.AllowReadOnly(), Done);
     }
 

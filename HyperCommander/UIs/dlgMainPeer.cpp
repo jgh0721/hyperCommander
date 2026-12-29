@@ -3,9 +3,14 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "cmpPanelBooks.hpp"
+#include "bookService.hpp"
+#include "panelSet.hpp"
 #include "soloMode.hpp"
 
 /// 고유 라이브러리
+#include "UniqueLibs/productDefaults.hpp"
+#include "UniqueLibs/settings/appSettings.hpp"
 #include "UniqueLibs/remote/linkFailure.hpp"
 #include "UniqueLibs/remote/panelSessions.hpp"
 
@@ -51,9 +56,63 @@ void QMainUI::syncPeerCommandLine()
 void QMainUI::syncWindowTitle()
 {
     const auto* Panel = retrieveSrcPanel();
+    // 탭을 교체하는 동안 잠깐 드러난 파일 보기는 건너뛰고 마지막 배치만 한 번 반영한다.
+    if (commandLine_ && (hc::books::BookService::Existing() || commandLine_->property("hc.booksOnly").toBool()) &&
+        !commandLine_->property("hc.booksLayoutPending").toBool()) {
+        commandLine_->setProperty("hc.booksLayoutPending",true);
+        QTimer::singleShot(0,commandLine_,[this] {
+            commandLine_->setProperty("hc.booksLayoutPending",{});
+            if (!panels_) return;
+            auto Shown = panels_->Shown();
+            Shown.removeIf([this](CmpPanel* P) { return !P || (solo_ && solo_->IsHidden(P)) || !P->isVisibleTo(this); });
+            if (Shown.isEmpty()) return;
+            const bool Only = std::all_of(Shown.cbegin(),Shown.cend(),BookPanel::Active);
+            // 같은 배치에서 단축키로 직접 연 명령줄은 유지한다.
+            if (commandLine_->property("hc.booksOnly").toBool() == Only) return;
+            commandLine_->setProperty("hc.booksOnly",Only);
+            const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
+            commandLine_->setVisible(!Only && General["showCommandLine"].toBool(hc::defaults::DefaultValue("general/showCommandLine").toBool()));
+        });
+    }
     // 미리 보기가 창을 모두 쓰면 보는 파일이 제목이다.
     const auto Preview = solo_ ? solo_->PreviewTitle() : QString();
-    const auto Place = !Preview.isEmpty() ? Preview : Panel ? Panel->TitleText() : QString();
+    auto Place = !Preview.isEmpty() ? Preview : Panel ? Panel->TitleText() : QString();
+    if (Preview.isEmpty() && BookPanel::Active(Panel)) {
+        if (auto* View = BookPanel::Current(Panel)) Place = View->Category();
+        const auto Current = Panel->DescribeTab(Panel->CurrentTabIndex()).bookView_.value("hc.book.title").toString();
+        if (!Current.isEmpty()) Place = Current;
+        const auto* Set = CPanelSet::Owner(Panel);
+        auto* Reader = Set ? Set->Target(Panel) : nullptr;
+        if (Current.isEmpty() && Reader && Reader->isVisible() && BookPanel::Active(Reader)) {
+            const auto Title = Reader->DescribeTab(Reader->CurrentTabIndex()).bookView_.value("hc.book.title").toString();
+            if (!Title.isEmpty()) Place = Title;
+        }
+    }
+    if (soloState_ && solo_) {
+        auto* Service = hc::books::BookService::Existing();
+        const bool Books = Service && BookPanel::Active(Panel);
+        if (Books) {
+            auto* Note = statusBar()->findChild<QLabel*>("hc.books.folderStatus");
+            if (!Note) {
+                Note = new QLabel(statusBar());
+                Note->setObjectName("hc.books.folderStatus");
+                statusBar()->addPermanentWidget(Note);
+                connect(Service,&QObject::destroyed,Note,&QObject::deleteLater);
+                connect(Service,&hc::books::BookService::settingsChanged,Note,[this] { syncWindowTitle(); });
+                connect(Service,&hc::books::BookService::scansChanged,Note,[this] { syncWindowTitle(); });
+            }
+            const auto Count = Service->Current().folders_.size();
+            Note->setText(Service->FolderStatus());
+            Note->show();
+            soloState_->setProperty("hc.books",true);
+            soloState_->setText(!Count ? tr("서적 워크스페이스") : Service->Locations().privateReading_ ? tr("서적 워크스페이스 · 개인 읽기")
+                : tr("서적 워크스페이스 · 읽던 위치는 자동으로 저장됩니다"));
+        } else if (soloState_->property("hc.books").toBool()) {
+            soloState_->setProperty("hc.books",{});
+            soloState_->setText(solo_->StatusText());
+            if (auto* Note = statusBar()->findChild<QLabel*>("hc.books.folderStatus")) Note->hide();
+        }
+    }
     const auto Name = QCoreApplication::applicationName();
     setWindowTitle(Place.isEmpty() ? Name : Place + " — " + Name);
 }

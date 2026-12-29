@@ -21,7 +21,7 @@ class KeyLabel;
 class TemplateCard;
 class TextLabel;
 
-enum class Template { Files, Git, Terminal, Document, Empty, Duplicate };
+enum class Template { Files, Git, Terminal, Document, Empty, Duplicate, Books };
 
 struct ConnectionChoice { QString id_, title_, icon_; };
 
@@ -31,6 +31,7 @@ struct CreateOptions {
     QString                  homeFolder_;
     QStringList              usedNames_, recentRepositories_, recentFolders_;
     QList<ConnectionChoice>  connections_;                  // 이 PC 는 빼고
+    QStringList              bookFolders_;
     std::optional<Entry>     current_;                      // '지금 것 복제'의 바탕. 없으면 그 틀을 보이지 않는다
 };
 
@@ -41,6 +42,8 @@ struct CreateRequest {
     QString  folder_;                 // Files: 두 패널의 폴더, Git: 저장소, Document: 폴더, Empty: 홈
     QString  connection_;             // Terminal: ConnectionChoice::id_
     bool     withFiles_ = false;      // Git: 저장소 폴더의 파일 목록을 둘째 탭으로 함께 연다
+    QStringList bookFolders_;
+    bool     resumeLast_ = false;
     QString  source_;                 // Duplicate: 바탕 워크스페이스의 id
 };
 
@@ -51,6 +54,7 @@ public:
     explicit CWorkspaceCreateDialog(const CreateOptions& Options, QWidget* Parent = nullptr);
     void           Choose(Template Kind);
     CreateRequest  Result() const;
+    void           accept() override;
 
 private:
     void           fill(Template Kind);
@@ -74,6 +78,12 @@ private:
     QComboBox*            connection_ = nullptr;
     QWidget*              withRow_ = nullptr;
     QCheckBox*            with_ = nullptr;
+    QCheckBox*            resume_ = nullptr;
+    QCheckBox*            bookFiles_ = nullptr;
+    TextLabel*            hint_ = nullptr;
+    QString               defaultHint_;
+    quint64               validation_ = 0;
+    bool                  checking_ = false;
     QPushButton*          accept_ = nullptr;
     QHash<int, QString>   folders_;                         // 틀마다 적어 둔 폴더. 틀을 오가도 남는다
 };

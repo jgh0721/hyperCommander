@@ -4,6 +4,7 @@
 /// 모듈
 
 /// UIs
+#include "workspaceBooks.hpp"
 #include "workspaceMarks.hpp"
 #include "workspacePicture.hpp"
 #include "workspaceWidgets.hpp"
@@ -766,7 +767,7 @@ void CWorkspaceSettingsPage::Add(const CreateRequest& Request)
         return;
     }
     // 틀의 배치와 탭 수. 패널과 탭은 적용할 때 받는 쪽이 만든다.
-    const auto Kind = Request.kind_ == Template::Files ? Preset::SideBySide : Request.kind_ == Template::Terminal ? Preset::OneAndTwo
+    const auto Kind = Request.kind_ == Template::Files || Request.kind_ == Template::Books ? Preset::SideBySide : Request.kind_ == Template::Terminal ? Preset::OneAndTwo
         : Request.kind_ == Template::Document ? Preset::NarrowWide : Preset::One;
     WorkspaceSetup Item;
     Item.id_ = NewId();
@@ -777,9 +778,10 @@ void CWorkspaceSettingsPage::Add(const CreateRequest& Request)
     QStringList Ids;
     for (int At = 0; At < PanelLayout::PresetCount(Kind); ++At) {
         Ids.append(NewId());
-        Item.panels_.append({Ids.last(), {}, Request.withFiles_ ? 2 : 1, true});
+        Item.panels_.append({Ids.last(), {}, Request.withFiles_ && (Request.kind_ != Template::Books || At == 0) ? 2 : 1, true});
     }
     Item.layout_ = PanelLayout::Make(Kind, Ids);
+    if (Request.kind_ == Template::Books) SizeBookPanels(Item.layout_);
     Item.made_ = Ids;
     items_.append(Item);
     fillList(int(items_.size()) - 1);

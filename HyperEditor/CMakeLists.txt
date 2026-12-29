@@ -192,6 +192,8 @@ qt_add_library(hc_document_widgets STATIC
     ../UniqueLibs/document/textDocumentMetrics.cpp ../UniqueLibs/document/textDocumentMetrics.hpp
     ../UniqueLibs/document/search/documentSearchPanel.cpp ../UniqueLibs/document/search/documentSearchPanel.hpp
     ../UniqueLibs/document/documentViewPane.cpp ../UniqueLibs/document/documentViewPane.hpp
+    ../UniqueLibs/document/bookReader.cpp ../UniqueLibs/document/bookControls.cpp
+    ../UniqueLibs/document/bookReader.hpp ../UniqueLibs/document/bookSession.hpp ../UniqueLibs/document/bookColors.hpp
     ../UniqueLibs/document/documentViewKind.hpp
     ../UniqueLibs/document/documentViewMenus.cpp
     ../UniqueLibs/document/documentViewQuality.cpp

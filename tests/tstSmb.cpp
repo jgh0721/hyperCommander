@@ -9298,9 +9298,9 @@ private slots:
                 QCOMPARE(Nav->currentItem(), Before);
             } else { ++Pages; QVERIFY(selectSettingsPage(Dialog, Item->text())); }
         }
-        // Git 과 워크스페이스 화면이 더해져 스물넷이다.
-        QCOMPARE(Groups, 7); QCOMPARE(Pages, 24);
-        // 작은 화면에서는 머리글까지 포함한 31행을 스크롤하여 탐색한다.
+        // 도구 묶음에는 서적 화면도 있다.
+        QCOMPARE(Groups, 7); QCOMPARE(Pages, 25);
+        // 작은 화면에서는 머리글까지 포함한 32행을 스크롤하여 탐색한다.
         if (Dialog.height() < Dialog.screen()->availableGeometry().height() - 48)
             QCOMPARE(Nav->verticalScrollBar()->maximum(), 0);
         Nav->scrollToBottom();
@@ -36365,8 +36365,14 @@ private:
     QString unc_;
 };
 
+#include "books/desktop/desktopLaunch.hpp"
+int RunBookDesktop(int Argc, char** Argv);
+int RunBookIntegration(int Argc, char** Argv);
 int main(int Argc, char** Argv)
 {
+    const bool BookDesktop = qEnvironmentVariable("HC_BOOK_DESKTOP") == "1";
+    if (BookDesktop && qEnvironmentVariableIsEmpty("HC_BOOK_DESKTOP_ROOT"))
+        return hc::tests::desktop::Launch(Argc, Argv);
     if (Argc == 2 && QByteArray(Argv[1]) == "--focus-peer") {
         QApplication App(Argc, Argv); QWidget Window; QLineEdit Editor(&Window);
         struct ActivationPeer : QAbstractNativeEventFilter {
@@ -36413,7 +36419,16 @@ int main(int Argc, char** Argv)
     QTemporaryDir Config; if (!Config.isValid()) return 91;
     qputenv("HC_AUDIO_LOUDNESS_DIR", Config.filePath("loudness").toUtf8());
     qputenv("HC_GIT_RUNTIME_DIR", Config.filePath("git").toUtf8());
-    QTemporaryFile PanelScreen("git-panel-screen-XXXXXX.json");
+    const bool BookIntegration = qEnvironmentVariableIsSet("HC_BOOK_INTEGRATION");
+    if (BookIntegration) {
+        qunsetenv("HC_TEST_CONFIG_DIR");
+        qputenv("HC_BOOK_COVERS_DIR", Config.filePath("covers").toUtf8());
+        qputenv("HC_COMIC_CACHE_DIR", Config.filePath("comic").toUtf8());
+        qputenv("HC_GIT_PANEL_OFFSCREEN", "1");
+        qputenv("HC_GIT_PANEL_IMAGES", Config.path().toUtf8());
+    }
+    QTemporaryFile PanelScreen(Config.filePath("git-panel-screen-XXXXXX.json"));
+    const auto OriginalFolder = QDir::currentPath();
     if ((Argc > 1 && QByteArray(Argv[1]).startsWith("gitPanel")) || qEnvironmentVariableIsSet("HC_GIT_PANEL_OFFSCREEN")) {
         hc::test::IsolateGit();
         if (Argc > 1 && QByteArray(Argv[1]) == "gitPanelTimingUi") qputenv("QTEST_FUNCTION_TIMEOUT", "1800000");
@@ -36422,7 +36437,13 @@ int main(int Argc, char** Argv)
         if (qEnvironmentVariableIsSet("HC_GIT_PANEL_IMAGES") && PanelScreen.open()) {
             PanelScreen.write(R"({"screens":[{"name":"GitPanels","x":0,"y":0,"width":1920,"height":1080,"logicalDpi":96,"logicalBaseDpi":96,"dpr":1}]})");
             PanelScreen.close();
-            qputenv("QT_QPA_PLATFORM", "offscreen:configfile=" + QFileInfo(PanelScreen).fileName().toUtf8());
+            // Qt가 ':'로 플랫폼 인수를 나눈다. 임시 폴더가 다른 드라이브에 있으면 초기화 동안만 그 폴더를 쓴다.
+            auto ScreenPath = QDir::current().relativeFilePath(PanelScreen.fileName());
+            if (QDir::isAbsolutePath(ScreenPath)) {
+                if (!QDir::setCurrent(Config.path())) return 91;
+                ScreenPath = QFileInfo(PanelScreen).fileName();
+            }
+            qputenv("QT_QPA_PLATFORM", "offscreen:configfile=" + ScreenPath.toUtf8());
         }
         qputenv("QT_QPA_FONTDIR", "C:/Windows/Fonts");
     }
@@ -36462,8 +36483,10 @@ int main(int Argc, char** Argv)
         }
     };
     int AppArgc = Arguments.size(); InputTraceApplication App(AppArgc, Pointers.data());
+    if (QDir::currentPath() != OriginalFolder) QDir::setCurrent(OriginalFolder);
     SmbTests Tests;
-    const auto Result = QTest::qExec(&Tests, Argc, Argv);
+    const auto Result = BookDesktop ? RunBookDesktop(Argc, Argv)
+                      : BookIntegration ? RunBookIntegration(Argc, Argv) : QTest::qExec(&Tests, Argc, Argv);
     QThreadPool::globalInstance()->waitForDone();
     if (SUCCEEDED(ComResult))
         CoUninitialize();

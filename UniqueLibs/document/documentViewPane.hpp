@@ -37,6 +37,7 @@ namespace hc::document
     class RstDocumentView;
     class EpubSourceEditor;
     class ImageReadingView;
+    class BookReader;
     class ImageQualityPanel;
     class ImageQualityTarget;
     class ImageUpscalerKeeper;
@@ -179,6 +180,8 @@ namespace hc::document
         void SetReadOnly(bool Enabled);
         void SetClipboardBroker(bool Enabled);
         QJsonObject ViewState() const;
+        bool HasBook() const { return bookReader_ != nullptr; }
+        void SetBookFullscreen(bool On);
         QList<DocumentStatusField> StatusFields() const;
         void RunStatusCommand(const QString& Id);
         QJsonObject CaptureSelection() const;
@@ -250,6 +253,8 @@ namespace hc::document
         void showEvent(QShowEvent* Event) override;
         bool eventFilter(QObject* Watched, QEvent* Event) override;
     private:
+        friend class BookReader;
+        BookReader* bookReader_ = nullptr;
         QWidget* loadingPreview_ = nullptr;
         QWidget* textLoadingPreview_ = nullptr;
         fm::ui::ErrorPanel* openError_ = nullptr;

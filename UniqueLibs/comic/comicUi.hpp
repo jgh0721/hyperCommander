@@ -46,6 +46,7 @@ namespace hc::comic
         void Undo(const QStringList& Paths);
         // Asks about unsaved changes before the window closes.
         bool RequestClose();
+        void EditBook(CGridView* Grid, const QString& Path, std::function<void()> Saved);
         ComicPopup* Popup() const;
         ComicBar* Bar() const;
         ComicDetailView* View() const;

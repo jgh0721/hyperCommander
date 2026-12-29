@@ -399,7 +399,8 @@ void QMainUI::OnColorSchemeChanged( const TyColorScheme& ColorScheme )
 
     const auto General = hc::settings::AppSettings().Read(hc::settings::Section::General).toObject();
     if (auto* Toolbar = findChild<QToolBar*>("hc.navigationToolbar")) Toolbar->setVisible(General["showMainToolbar"].toBool(hc::defaults::DefaultValue("general/showMainToolbar").toBool()));
-    commandLine_->setVisible(General["showCommandLine"].toBool(hc::defaults::DefaultValue("general/showCommandLine").toBool()));
+    if (!commandLine_->property("hc.booksOnly").toBool())
+        commandLine_->setVisible(General["showCommandLine"].toBool(hc::defaults::DefaultValue("general/showCommandLine").toBool()));
     if (auto* Bar = findChild<QWidget*>("hc.functionBar")) Bar->setVisible(General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool()));
     for (auto* Panel : CPanelSet::All(this)) Panel->OnColorSchemeChanged( ColorScheme );
 }

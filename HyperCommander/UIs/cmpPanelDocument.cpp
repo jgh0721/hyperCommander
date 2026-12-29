@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
+#include "cmpPanelBooks.hpp"
 
 /// UIs
 #include "Components/cmpView.hpp"
@@ -329,10 +330,15 @@ bool CmpPanel::OpenDocument( QModelIndex Index )
     return true;
 }
 
+hc::document::DocumentTabs* CmpPanel::bookDocuments() { return Documents(qobject_cast<QMainUI*>(window())); }
+
 void CmpPanel::bindDocument( CDocumentPage* Page )
 {
     const int At = ToolTab( Page );
-    if( At >= 0 ) Page->Capture( vecTabStates[At]->workspace_ );
+    if( At >= 0 ) {
+        BookPanel::BindDocument(this,Page,vecTabStates[At]->workspace_.view_);
+        Page->Capture( vecTabStates[At]->workspace_ );
+    }
     connect( Page, &CDocumentPage::tabKeyRequested, this, [this, Page]( int Step ) {
         if( Document() != Page ) return;
         if( Step == 2 ) RequestCloseTab( CurrentTabIndex() );
@@ -343,6 +349,7 @@ void CmpPanel::bindDocument( CDocumentPage* Page )
         const int Index = ToolTab( Page );
         if( Index < 0 ) return;
         const auto State = vecTabStates[Index];
+        if (Page->nextBook_ && Page->Document()->CloseRefused()) Page->nextBook_ = {};
         const auto Previous = hc::workspace::ViewerSessionOf( State->workspace_ );
         const bool Renamed = State->workspace_.location_ != Page->Document()->Location();
         if( Renamed ) QTimer::singleShot( 0, Page, [Owner = QPointer<CmpPanel>( this ), Page] {
@@ -360,7 +367,10 @@ void CmpPanel::bindDocument( CDocumentPage* Page )
         }
         if( Index == CurrentTabIndex() ) syncDocument();
     } );
-    connect( Page, &CDocumentPage::closeRequested, this, [this, Page] { CloseToolTab( Page ); } );
+    connect( Page, &CDocumentPage::closeRequested, this, [this, Page] {
+        auto Next = std::move(Page->nextBook_);
+        if (!Next || !Next()) CloseToolTab(Page);
+    } );
     connect( Page, &CDocumentPage::returnFocusRequested, this, [this, Page] {
         if( Document() != Page ) return;
         auto* Set = CPanelSet::Owner( this );
@@ -427,7 +437,8 @@ bool CmpPanel::syncDocument()
     if( status_ )
     {
         status_->setLeftText( Page->StatusLeft() );
-        status_->setRightText( Page->StatusRight() );
+        const auto Notice = Page->property( "hc.book.notice" ).toString();
+        status_->setRightText( Notice.isEmpty() ? Page->StatusRight() : Notice );
         status_->setToolTip( {} );
     }
     return true;

@@ -6,6 +6,8 @@
 /// UIs
 #include "cmpPanel.hpp"
 #include "cmpPanelGit.hpp"
+#include "cmpPanelBooks.hpp"
+#include "Components/documentPage.hpp"
 #include "panelTree.hpp"
 #include "previewFullscreen.hpp"
 #include "soloTabBar.hpp"
@@ -187,7 +189,8 @@ void CSoloMode::syncTabBars()
             // 미리 보기 옆의 목록에는 단추를 두지 않는다. 미리 보기 쪽의 전체 화면 단추 하나로 충분하다.
             Look.fullscreen_ = Quick;
             Look.fullscreenKey_ = KeyText( "hc.viewer.fullscreen" );
-            Look.wide_ = !previewOpen() && set_->Count() > 1;
+            Look.wide_ = !previewOpen() && set_->Count() > 1 &&
+                !(BookPanel::Active(Panel) && BookPanel::Active(other(Panel)));
             Look.wideKey_ = KeyText( "hc.panel.toggleSolo" );
         }
         else if( plan_.shape_ == Shape::Preview )
@@ -197,7 +200,7 @@ void CSoloMode::syncTabBars()
             Look.fullscreenKey_ = PreviewFullscreenKey();
             Look.bothKey_ = KeyText( "hc.panel.toggleSolo", true );
         }
-        else if( Panel == plan_.main_ )
+        else if( Panel == plan_.main_ && !(BookPanel::Current(Panel) && BookPanel::Current(Panel)->Wide()) )
         {
             const auto* Next = other( Panel );
             Look.swap_ = Next && Next != set_->Temporary();
@@ -205,8 +208,11 @@ void CSoloMode::syncTabBars()
             Look.hiddenRight_ = set_->IndexOf( Panel ) < set_->IndexOf( Next );
             // 셋 이상이면 복사가 받는 폴더를 보인다. 터미널이나 미리 보기가 그 폴더를 덮고 있을 수 있다.
             Look.hiddenPath_ = !Next ? QString{} : set_->Count() > 2 ? Next->TargetText() : Next->PlaceText();
+            if (const auto* Books = BookPanel::Current(Next)) Look.hiddenPath_ = BookPanel::Label(Books->Kind());
+            else if (Next && Next->Document() && !Next->Document()->bookTitle_.isEmpty()) Look.hiddenPath_ = Next->Document()->bookTitle_;
             Look.swapKey_ = KeyText( Panel->Terminal() ? "hc.terminal.toggle" : "hc.panel.switch" );
-            Look.bothKey_ = Panel->Terminal() ? KeyText( "hc.panel.toggleSolo", true ) : KeyText( "hc.panel.toggleSolo" );
+            // 터미널과 서적 화면에서는 F11을 다른 일에 쓴다.
+            Look.bothKey_ = KeyText( "hc.panel.toggleSolo", Panel->Terminal() || BookPanel::Active( Panel ) );
         }
         else if( Quick )
         {

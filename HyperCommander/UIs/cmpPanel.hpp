@@ -24,7 +24,7 @@ class CViewT;
 class CSystemView;
 class CTerminalPage;
 class CDocumentPage;
-namespace hc::document { class DocumentTab; }
+namespace hc::document { class DocumentTab; class DocumentTabs; }
 namespace hc::workspace { struct Draft; }
 class CWorkspacePage;
 class QMainWindow;
@@ -69,6 +69,7 @@ class CmpPanel : public QWidget
     Q_OBJECT
 
     friend class GitPanel;
+    friend class BookPanel;
     friend class CTabTransfer;
     GitPanel* git_ = nullptr;
     struct TyTabState
@@ -163,6 +164,7 @@ public:
     {
         QString                     id_, title_, note_, place_;
         QIcon                       icon_;
+        QJsonObject                 bookView_;
         int                         color_ = 0;
         hc::workspace::TabLockKind  lock_ = hc::workspace::TabLockKind::None;
         // tool_: 폴더가 아닌 화면(프로세스, 터미널, 태그 …), preview_: 빠른 보기, away_: 잠근 폴더를 떠나 있다.
@@ -545,6 +547,7 @@ private:
     static void                     returnDocument( QMainUI* Main, const Place& From, hc::document::DocumentTab* Tab );
     static inline int               settling_ = 0;
     void                            mergeSavedDocument( CDocumentPage* Page );
+    hc::document::DocumentTabs*     bookDocuments();
     void                            bindDocument( CDocumentPage* Page );
     void                            prepareDocument( const TySpTabState& State );
     void                            restoreDocument( int Index );

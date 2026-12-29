@@ -59,7 +59,7 @@ struct ConfigPaths {
     }
 };
 
-enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options, Connections, TabGroups };
+enum class Section { General, Appearance, Shortcuts, Favorites, FileSets, Editors, Plugins, Columns, Automation, Options, Connections, TabGroups, Books };
 inline QString SectionName(Section Value)
 {
     switch (Value) {
@@ -75,6 +75,7 @@ inline QString SectionName(Section Value)
     case Section::Options: return "options";
     case Section::Connections: return "connections";
     case Section::TabGroups: return "tabGroups";
+    case Section::Books: return "books";
     }
     return {};
 }

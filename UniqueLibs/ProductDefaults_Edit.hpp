@@ -441,6 +441,12 @@ namespace hc::defaults::edit
     }
     // Edited copies of files inside an archive that are not yet written back into it.
     inline QString ArchiveDraftDirectory(const QString& ConfigDirectory) { return RecoveryDirectory(ConfigDirectory) + "/archive-drafts"; }
+    inline QString BookCoversDirectory()
+    {
+        const auto Override = qEnvironmentVariable("HC_BOOK_COVERS_DIR");
+        if (!Override.isEmpty() && QDir::isAbsolutePath(Override)) return QDir::cleanPath(Override);
+        return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/HyperCommander/BookCovers";
+    }
     // Copies of comic books on file servers. Shared by every program and installation of this user.
     inline QString ComicCacheDirectory()
     {

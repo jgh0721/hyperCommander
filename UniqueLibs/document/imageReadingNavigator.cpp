@@ -536,7 +536,7 @@ void ImageReadingNavigator::Sync()
         previewImages_.clear();
     }
     const bool WasEligible = eligible_;
-    eligible_ = reader_->isVisible() && Count > 0 && Mode != ImageReadingView::Single;
+    eligible_ = !reader_->library_ && reader_->isVisible() && Count > 0 && Mode != ImageReadingView::Single;
     if (!eligible_) { idle_.stop(); hide(); return; }
     const bool Webtoon = Mode == ImageReadingView::Webtoon;
     { const QSignalBlocker Block(mode_); mode_->setCurrentIndex(Mode - 1); }

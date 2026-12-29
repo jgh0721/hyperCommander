@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentViewPane.hpp"
+#include "bookReader.hpp"
 #include "videoDocument.hpp"
 #include "remoteViewport.hpp"
 #include "peerCanvas.hpp"
@@ -149,7 +150,7 @@ namespace hc::document
     }
     // 창 밖에 있던 뷰가 창에 들어오면 그 창에서 열어 둔 화질 패널을 따른다.
     void DocumentViewPane::showEvent(QShowEvent* Event){QWidget::showEvent(Event);restoreQualityPanel();}
-    void DocumentViewPane::resizeEvent(QResizeEvent* Event){QWidget::resizeEvent(Event);if(loadingPreview_)loadingPreview_->setGeometry(rect());if(textLoadingPreview_)textLoadingPreview_->setGeometry(rect());if(openError_)openError_->setGeometry(rect());}
+    void DocumentViewPane::resizeEvent(QResizeEvent* Event){QWidget::resizeEvent(Event);if(bookReader_)bookReader_->Arrange();if(loadingPreview_)loadingPreview_->setGeometry(rect());if(textLoadingPreview_)textLoadingPreview_->setGeometry(rect());if(openError_)openError_->setGeometry(rect());}
     fm::ui::ErrorPanel* DocumentViewPane::ShowOpenError(const hc::ui::ErrorScreen& Screen)
     {
         if(!openError_){
@@ -197,6 +198,7 @@ namespace hc::document
     }
     bool DocumentViewPane::Load(const TextInput& Input,bool Traverse,bool ImageEditing,const sqlite::ProtectedKey* SqliteKey)
     {
+        delete std::exchange(bookReader_, nullptr);
         textSnapshot_.reset();
         pendingTextScroll_.reset();
         auto* Prefix = HasTextLoadingPreview() ? static_cast<QPlainTextEdit*>(textLoadingPreview_) : nullptr;
@@ -290,7 +292,7 @@ namespace hc::document
                 auto* Restore=new QTimer(epub_);Restore->setInterval(150);auto Attempts=std::make_shared<int>(0);
                 connect(Restore,&QTimer::timeout,epub_,[this,Restore,Attempts,RetryLocator]{
                     const auto State=epub_->ViewState();if(++*Attempts>400 || State["status"]=="error"){Restore->deleteLater();return;}
-                    if(State["readingProfile"].toObject()["privateReading"].toBool() || !State["readingProfile"].toObject()["resume"].toBool(hc::defaults::edit::EpubReading()["resume"].toBool())){Restore->deleteLater();return;}
+                    if(bookReader_ || State["readingProfile"].toObject()["privateReading"].toBool() || !State["readingProfile"].toObject()["resume"].toBool(hc::defaults::edit::EpubReading()["resume"].toBool())){Restore->deleteLater();return;}
                     if(State["status"]=="ready" && State["readingStateLoaded"].toBool() && !State["readingStateRestoring"].toBool() && epub_->ReaderAction("locate",RetryLocator))Restore->deleteLater();
                 });Restore->start();
             }
@@ -957,6 +959,7 @@ namespace hc::document
         return DocumentViewKind::Text;
     }
     bool DocumentViewPane::CanRunViewCommand(const QString& Id)const {
+        if (bookReader_ && (Id == "image.volumeNext" || Id == "image.volumePrevious")) return true;
         if (video_) return Id.startsWith("hc.video.");
         if (canvas_) return canvas_->CanRun(Id);
         if(Id=="text.goToLine")return text_ && text_->findChild<QAction*>("text.goToLine");
@@ -1004,6 +1007,10 @@ namespace hc::document
         return true;
     }
     bool DocumentViewPane::RunViewCommand(const QString& Id) {
+        if (bookReader_ && (Id == "image.volumeNext" || Id == "image.volumePrevious")) {
+            bookReader_->Step(Id == "image.volumeNext" ? 1 : -1);
+            return true;
+        }
         if (video_) return video_->Execute(Id);
         if (canvas_) return canvas_->Run(Id);
         if(!CanRunViewCommand(Id))return false;
@@ -1023,7 +1030,11 @@ namespace hc::document
         if(Id=="pdf.find"){pdf_->FocusSearchField();return true;}
         if(Id=="pdf.findNext"){pdf_->searchNext();return true;}
         if(Id=="pdf.findPrev"){pdf_->searchPrev();return true;}
-        if(Id=="image.bookmarkSave"){reading_->Bookmark();return true;}
+        if(Id=="image.bookmarkSave"){if (bookReader_) reading_->ToggleBookmark(); else reading_->Bookmark();return true;}
+        if (bookReader_ && Id == "pdf.pagePrevious" && bookReader_->DismissEnd()) return true;
+        if (bookReader_ && Id == "pdf.pageNext" && pdf_->LastVisiblePage() + 1 == pdf_->totalPageCount()) {
+            bookReader_->TurnEnd(); return true;
+        }
         if(Id=="image.bookmarkOpen"){reading_->OpenBookmark();return true;}
         if(Id.startsWith("sqlite."))return sqlite_->RunCommand(Id);
         if(Id=="edit.copy" && sqlite_) {
@@ -1064,7 +1075,7 @@ namespace hc::document
         auto* Restore=new QTimer(epub_);Restore->setInterval(150);auto Attempts=std::make_shared<int>(0);
         connect(Restore,&QTimer::timeout,epub_,[this,Restore,Attempts,Locator]{
             const auto State=epub_->ViewState();
-            if(++*Attempts>400 || State["status"]=="error" || State["readingProfile"].toObject()["privateReading"].toBool()){Restore->stop();Restore->deleteLater();return;}
+            if(bookReader_ || ++*Attempts>400 || State["status"]=="error" || State["readingProfile"].toObject()["privateReading"].toBool()){Restore->stop();Restore->deleteLater();return;}
             if(State["status"]=="ready" && State["readingStateLoaded"].toBool() && !State["readingStateRestoring"].toBool() && epub_->ReaderAction("locate",Locator)){Restore->stop();Restore->deleteLater();}
         });Restore->start();
     }
@@ -1758,16 +1769,42 @@ namespace hc::document
                 State["officePosition"] = Document->OfficePosition();
             if(Document&&Document->Snapshot().error_)State["error"]=QString::fromStdString(Document->Snapshot().error_->code_);
         }
+        if (bookReader_) {
+            State.insert(book::Book, bookReader_->Snapshot());
+            if (pdf_) State["bookLayout"] = bookReader_->LayoutText();
+            if (reading_) State["bookUpscale"] = reading_->QualityStatus().upscale_ != ImageUpscaleState::Off;
+        }
         return State;
+    }
+    void DocumentViewPane::SetBookFullscreen(bool On)
+    {
+        if (bookReader_) bookReader_->SetFullscreen(On);
     }
     QJsonObject DocumentViewPane::Execute(const QJsonObject& Request)
     {
         const auto Action=Request["action"].toString();
         auto Error=[](const char* Code){return QJsonObject{{"error",Code}};};
+        if (bookReader_ && Action == "escape") return {{"accepted", bookReader_->DismissEnd()}};
+        if (Action == book::ConfigureAction || Action == book::AckAction) {
+            if (!property("hc.documentTab").toBool()) return Error("book-tab-required");
+            const auto Config = Request[book::Book].toObject();
+            if (Action == book::AckAction) {
+                if (bookReader_) bookReader_->Acknowledge(Config);
+                return {{"accepted", true}};
+            }
+            const auto Kind = Config[book::Kind].toString();
+            if (!book::Valid(Config) || (Kind == "epub" ? !epub_ || IsEpubEditing() :
+                Kind == "pdf" ? !pdf_ : !reading_ || reading_->isHidden() || !reading_->Book()))
+                return Error("book-format");
+            if (!bookReader_) bookReader_ = new BookReader(this);
+            return bookReader_->Configure(Config) ? QJsonObject{{"accepted", true}} : Error("book-binding");
+        }
         if(epub_) {
             if(Action=="epub.edit.begin")return editEpub(Request["locator"].toString(),Request["chapter"].toInt(-1))?QJsonObject{{"accepted",true}}:Error("epub-edit-unavailable");
             if(Action=="epub.edit.source-visible" && epubEditor_){if(auto* Edit=Part<QAction>("epubEdit"))Edit->setChecked(Request["visible"].toBool(true));return {{"accepted",true}};}
             if(Action.startsWith("epub.edit."))return !IsEpubEditing()?Error("epub-reader-mode"):epubEditor_?epubEditor_->Execute(Request):Error("epub-edit-not-open");
+            if (bookReader_ && Action == "epub.reader.previous" && bookReader_->DismissEnd()) return {{"accepted", true}};
+            if (bookReader_ && Action == "epub.reader.next" && bookReader_->TurnEnd()) return {{"accepted", true}};
             if(Action.startsWith("epub.reader."))return currentEpub()->ReaderAction(Action.mid(12),Request["value"])
                 ? QJsonObject{{"accepted",true}} : Error("epub-reader-not-ready");
             if(Action.startsWith("epub.settings.")) return currentEpub()->ChangeReadingSettings(Action.mid(14),Request["profile"].toObject(),Request["global"].toBool())
@@ -1972,6 +2009,7 @@ namespace hc::document {void DocumentViewPane::Cancel(){if(canvas_)canvas_->Canc
 
 namespace hc::document {
 DocumentViewPane::~DocumentViewPane(){
+    delete std::exchange(bookReader_, nullptr);
     ReturnToolbar();
     delete canvas_; canvas_ = nullptr;
     if(reading_)reading_->Cancel();

@@ -37,6 +37,7 @@
 #include "navigationError.hpp"
 #include "HyperCommander/UIs/dlgMain.hpp"
 #include "HyperCommander/UIs/soloMode.hpp"
+#include "HyperCommander/UIs/panelCommands.hpp"
 #include "HyperCommander/UIs/tabManager.hpp"
 #include "HyperCommander/UIs/workspaceManager.hpp"
 #include "HyperCommander/UIs/workspacePage.hpp"
@@ -84,6 +85,7 @@
 #include "UniqueLibs/tag/tagLookupDialog.hpp"
 #include "UniqueLibs/comic/comicProbe.hpp"
 #include "UniqueLibs/comic/comicUi.hpp"
+#include "HyperCommander/UIs/cmpPanelBooks.hpp"
 #include "HyperCommander/UIs/dlgRecycle.hpp"
 #include "HyperCommander/UIs/recycleBar.hpp"
 #include "UniqueLibs/recycle/recycleCommands.hpp"
@@ -629,7 +631,7 @@ CommandUiBridge::CommandUiBridge(QWidget* Main) : QObject(Main), main_(Main), ex
     auto Commands = hc::defaults::BusCommands();
     for (const auto& Command : GlobalBuiltInCMDs) {
         const auto Id = hc::ui::CommandId(Command.Name);
-        if (Id.startsWith("hc.git.")) Commands.push_back({Id.toStdString()});
+        if (Id.startsWith("hc.git.") || Id.startsWith("hc.book.")) Commands.push_back({Id.toStdString()});
     }
     for (auto& Descriptor : Commands) if (Descriptor.id_ == "hc.file.copy") {
         Descriptor.parameters_["gitDate"] = {hc::commands::ParameterType::String, false};
@@ -994,6 +996,10 @@ CommandContext CommandUiBridge::Capture(const QModelIndex& Index)
 
 Task<CommandOutcome> CommandUiBridge::Dispatch(const QString& Id, const QVariantMap& Parameters, const QString& Source, const QModelIndex& Index)
 {
+    if (Id.startsWith("hc.book.") || (!Index.isValid() && Source == "ui")) {
+        if (executeBook(Id)) return Ready<CommandOutcome>(CommandOutcome{});
+        if (BookPanel::Blocked(bookTarget(),Id)) return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported,"book-command-unavailable"});
+    }
     if (activePanel_ && activePanel_->Git()->Blocked(Id)) {
         activePanel_->Git()->Execute(Id, Index);
         return Ready<CommandOutcome>(Error{ErrorCategory::Unsupported, "git-read-only"});
@@ -1308,9 +1314,26 @@ CFSModel* CommandUiBridge::findModel(const std::string& TabId) const
     return nullptr;
 }
 
+CmpPanel* CommandUiBridge::bookTarget() const
+{
+    auto* Set = panels();
+    return Set ? Set->Active() : nullptr;
+}
+
+bool CommandUiBridge::executeBook(const QString& Id)
+{
+    return BookPanel::Execute(bookTarget(),Id);
+}
+
 Result<CommandOutcome> CommandUiBridge::execute(const CommandInvocation& Invocation)
 {
     Q_ASSERT(QThread::currentThread() == thread());
+    // 확인 창이나 바로 이름 바꾸기를 마칠 때는 이미 다른 패널이 활성일 수 있다.
+    if (Invocation.id_.starts_with("hc.book.") || (Invocation.context_.tabId_.empty() && Invocation.source_ == "ui")) {
+        const auto Name = QString::fromStdString(Invocation.id_);
+        if (executeBook(Name)) return CommandOutcome{};
+        if (BookPanel::Blocked(bookTarget(),Name)) return Error{ErrorCategory::Unsupported,"book-command-unavailable"};
+    }
     if (Invocation.id_ == "hc.viewer.returnFocus") {
         returnQuickFocus();
         return CommandOutcome{};
@@ -2050,6 +2073,9 @@ bool CommandUiBridge::PressSoloKey(bool Modified)
     if (!Mode) return false;
     // The main window's QShortcut can consume the key before the separate
     // player receives KeyPress, particularly while activation is in flight.
+    // 서적 화면에서는 F11이 전체 화면, 조합 키가 뷰어만 보기다. 열린 책이 없으면 넓힐 것이 없다.
+    if (BookPanel::Active(bookTarget())
+        && (executeBook(Modified ? "hc.panel.toggleSolo" : "hc.viewer.fullscreen") || !Mode->Active())) return true;
     if (Modified && video_ && video_->LeaveFullscreen()) Mode->ShowBoth();
     else Mode->PressKey(Modified);
     return true;
@@ -2057,6 +2083,14 @@ bool CommandUiBridge::PressSoloKey(bool Modified)
 
 bool CommandUiBridge::ExecuteCommand(const QString& Id, const QModelIndex& Index)
 {
+    if (!Index.isValid() || Id.startsWith("hc.book.")) {
+        if (executeBook(Id)) return true;
+        if (BookPanel::Blocked(bookTarget(), Id)) return false;
+    } else if (BookPanel::Active(bookTarget()) && (Id == "hc.file.copy" || Id == "hc.file.move" ||
+        Id == "hc.file.rename" || Id == "hc.file.delete" || Id == "hc.file.mkdir" || Id == "hc.file.new")) {
+        PromptFileOperation(Id, "ui", Index);
+        return true;
+    }
     const QScopedValueRollback<QPersistentModelIndex> Context(commandIndex_, Index);
     // 탭 전환 직후 명령 상태가 갱신되기 전에도 가려진 목록에 적용하지 않는다.
     if (activePanel_ && activePanel_->Document() && (Id.startsWith("hc.file.") || Id.startsWith("hc.clipboard.") || Id.startsWith("hc.selection."))) return true;
@@ -2610,11 +2644,25 @@ void CommandUiBridge::computeHashes(const QModelIndex& Index)
 
 bool CommandUiBridge::terminalActive() const { return activePanel_ && activePanel_->Terminal(); }
 
+namespace
+{
+    void retireFunctionBar(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old)
+    {
+        if (!Old) return;
+        // 활성 창을 바꾸는 도중에도 패널이 바뀐다. Qt가 아직 참조하는 기능 키 창은 이벤트가 끝난 뒤 없앤다.
+        Old->setObjectName({});
+        for (auto* Button : Old->buttons()) Button->setObjectName({});
+        Layout->removeWidget(Old);
+        Old->hide();
+        Old->deleteLater();
+    }
+}
+
 // 셸로 보내지 않는 키는 이 일곱 개뿐이다. 사용자가 바꾼 기능 키 막대와 섞지 않는다.
 void CommandUiBridge::showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, bool Visible)
 {
     if (Old && Old->property("hc.terminal").toBool() && (!solo() || Old->property("hc.solo").toBool() == solo()->Active())) { Old->setVisible(Visible); return; }
-    if (Old) { Layout->removeWidget(Old); delete Old; }
+    retireFunctionBar(Layout, Old);
     auto* Bar = new fm::ui::FunctionKeyBar(Layout->parentWidget());
     Bar->setObjectName("hc.functionBar");
     Bar->setProperty("hc.terminal", true);
@@ -2649,6 +2697,12 @@ void CommandUiBridge::showTerminalKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyB
 
 QList<hc::ui::DocumentKey> CommandUiBridge::documentKeys() const
 {
+    if (BookPanel::Active(bookTarget())) return {
+        {"hc.book.resume",tr("이어 읽기"),"Enter"},{"hc.book.follow",tr("선택 따라가기"),"Ctrl+Q"},
+        {"hc.book.separate",tr("따로 보기"),"F3"},{"hc.book.edit",tr("책 정보 편집"),"F4"},
+        {"hc.book.bookmark",tr("책갈피"),"Ctrl+D"},{"hc.book.previous",tr("이전 권"),"["},
+        {"hc.book.next",tr("다음 권"),"]"},{"hc.viewer.fullscreen",tr("전체 화면"),"F11"},
+        {"hc.panel.toggleSolo",tr("뷰어만"),"Ctrl+Alt+F9"}};
     const auto* Mode = solo();
     const auto* View = Mode ? Mode->InsidePreview() : nullptr;
     return View ? View->DocumentKeys() : QList<hc::ui::DocumentKey>{};
@@ -2657,7 +2711,7 @@ QList<hc::ui::DocumentKey> CommandUiBridge::documentKeys() const
 // 단독 모드로 문서를 보고 키 입력이 문서 안에 있을 때의 막대. 앞은 그 문서의 키, 뒤는 화면을 바꾸는 키다.
 void CommandUiBridge::showDocumentKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyBar* Old, const QList<hc::ui::DocumentKey>& Keys, bool Visible)
 {
-    if (Old) { Layout->removeWidget(Old); delete Old; }
+    retireFunctionBar(Layout, Old);
     functionBarKeys_ = Keys;
     auto* Bar = new fm::ui::FunctionKeyBar(Layout->parentWidget());
     Bar->setObjectName("hc.functionBar");
@@ -2671,8 +2725,15 @@ void CommandUiBridge::showDocumentKeys(QVBoxLayout* Layout, fm::ui::FunctionKeyB
     };
     for (const auto& Item : Keys)
         Add(Item.key_, Item.label_, "hc.document." + Item.id_, [this, Id = Item.id_] {
+            if (Id.startsWith("hc.")) { ExecuteCommand(Id); return; }
             if (auto* View = solo() ? solo()->InsidePreview() : nullptr) View->RunDocumentKey(Id);
         });
+    if (BookPanel::Active(bookTarget())) {
+        Layout->addWidget(Bar);
+        BookPanel::UpdateKeys(bookTarget(),Bar);
+        Bar->setVisible(Visible);
+        return;
+    }
     const auto KeyOf = [this](const char* Id) { const auto* Command = Action(Id); return Command ? Command->property("hc.keyLabel").toString() : QString{}; };
     Add(KeyOf("hc.viewer.quick"), tr("미리 보기 닫기"), "hc.document.close", [this] { ExecuteCommand("hc.viewer.quick", {}); });
     if (solo()->Fullscreen().CanToggle())
@@ -2731,7 +2792,7 @@ void CommandUiBridge::RefreshFunctionBar() {
         }
         Old->setVisible(General["showFunctionBar"].toBool(hc::defaults::DefaultValue("general/showFunctionBar").toBool())); return;
     }
-    if (Old) { Layout->removeWidget(Old); delete Old; }
+    retireFunctionBar(Layout, Old);
     auto* Bar = new fm::ui::FunctionKeyBar(Window->centralWidget()); Bar->setObjectName("hc.functionBar");
     for (int Slot = 0; Slot < Desired.size(); ++Slot) {
         const auto& Id = Desired[Slot];
@@ -2880,6 +2941,9 @@ void CommandUiBridge::refreshTabCommands()
 
 void CommandUiBridge::refreshActionState()
 {
+    auto* Books = bookTarget();
+    BookPanel::RestoreCommands(this,Books);
+    const bool Reading = BookPanel::Active(Books);
     const bool Tags=hc::tag::TagView::Enabled();
     if (auto* Root=main_->findChild<QMenu*>("hc.userMenu.tag")) Root->menuAction()->setVisible(Tags);
     for (const auto& C : hc::tag::Commands) {
@@ -2902,7 +2966,7 @@ void CommandUiBridge::refreshActionState()
     if (const auto* Mode = solo()) {
         if (auto* Toggle = Action("hc.panel.toggleSolo")) Toggle->setChecked(Mode->Active());
         if (auto* Both = Action("hc.panel.showBoth")) Both->setEnabled(Mode->Active());
-        if (auto* Full = Action("hc.viewer.fullscreen")) Full->setEnabled(Mode->Fullscreen().CanToggle());
+        if (auto* Full = Action("hc.viewer.fullscreen"); Full && !Reading) Full->setEnabled(Mode->Fullscreen().CanToggle());
         if (auto* Swap = Action("hc.panel.swapPosition")) Swap->setEnabled(Mode->CanExchange());
     }
     refreshTabCommands();
@@ -2914,6 +2978,7 @@ void CommandUiBridge::refreshActionState()
     const bool Ready = Model && Model->GetRoot() && !Model->HasNavigationFallback() && Model->CanUseSnapshot();
     const auto Here = Ready ? Model->WorkspaceLocation() : Locator{};
     const auto Enable = [&](const QString& Id, bool Enabled) {
+        if (Reading && (BookPanel::Redirected(Id) || BookPanel::Blocked(Books,Id))) return;
         hc::remote::panel::EnableCommand(Action(Id), Id, Enabled, hc::remote::panel::BlockedReason(Here, Id));
     };
     for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
@@ -2962,7 +3027,8 @@ void CommandUiBridge::refreshActionState()
     if (auto* Command = Action("hc.view.flat.toggle")) {
         const bool Flat = Model && Model->IsFlatListing();
         if (Command->isChecked() != Flat) Command->setChecked(Flat);
-        const bool Enabled = Flat || (activePanel_ && activePanel_->CanStartFlatView());
+        const bool Enabled = !(Reading && BookPanel::Blocked(Books, "hc.view.flat.toggle"))
+            && (Flat || (activePanel_ && activePanel_->CanStartFlatView()));
         if (Command->isEnabled() != Enabled) Command->setEnabled(Enabled);
         const auto Tip = Enabled ? QString{} : tr("로컬 · 네트워크 드라이브 폴더에서만 사용할 수 있습니다.");
         if (Command->toolTip() != Tip) Command->setToolTip(Tip);
@@ -3007,13 +3073,16 @@ void CommandUiBridge::refreshActionState()
     if (environmentCommands_) environmentCommands_->RefreshState();
     const int Kind = SystemKind;
     // Ctrl+Q는 시스템 보기에서 반대 패널 상세 보기를 연다. 열린 미리 보기는 문서 안에 있을 때(활성 패널이 목록이 아닐 때)도 닫는다.
-    if (auto* Command = Action("hc.viewer.quick")) Command->setEnabled(Ready || quick().view_ || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
+    if (auto* Command = Action("hc.viewer.quick"); Command && !Reading) Command->setEnabled(Ready || quick().view_ || Kind >= 0 || system_->DetailOpen() || (registryCommands_ && (registryCommands_->ActiveView() || registryCommands_->DetailOpen())));
     if (Kind >= 0) {
         // 덮인 파일 목록에 닿는 명령은 메뉴·도구 모음에서도 끈다.
         for (auto It = actions_.cbegin(); It != actions_.cend(); ++It)
             if (It.value() && It.value()->isEnabled() && !hc::ui::IsSystemViewGlobalCommand(It.key())) { It.value()->setEnabled(false); systemDisabled_.insert(It.key()); }
     }
-    if (activePanel_ && activePanel_->Git()) activePanel_->Git()->UpdateCommands(this);
+    // 책장에서는 Git 명령을 끈 채로 둔다. 매번 켰다가 끄면 메뉴와 기능 키를 계속 다시 그린다.
+    if (activePanel_ && activePanel_->Git() && !(Reading && BookPanel::Blocked(Books, "hc.git.history")))
+        activePanel_->Git()->UpdateCommands(this);
+    BookPanel::UpdateCommands(bookTarget(),this);
     if (terminalActive()) SyncTerminalKeys();
     else if (const auto Keys = documentKeys(); !Keys.isEmpty() ? functionBarKind_ != 5 || Keys != functionBarKeys_ : Kind != functionBarKind_ || recycleCaptions() != functionBarRecycle_)
         RefreshFunctionBar();
@@ -3165,6 +3234,8 @@ void CommandUiBridge::createCommandUi()
         const auto Id = hc::ui::CommandId(Command.Name);
         if (actions_.contains(Id)) continue;
         Add(Id, Command.Desc, [this, Id] {
+            if ((Id.startsWith("hc.book.") || !commandIndex().isValid()) &&
+                (executeBook(Id) || BookPanel::Blocked(bookTarget(),Id))) return;
             if (activePanel_ && activePanel_->Git()->Execute(Id, commandIndex())) return;
             if (Id == "hc.navigate.systemEnvironment" || Id == "hc.navigate.systemProcesses" || Id == "hc.navigate.systemServices" || Id == "hc.navigate.systemRegistry") { Dispatch(Id, {}, "ui"); return; }
             if (environmentCommands_ && hc::environment::EnvironmentCommands::Handles(Id)) { environmentCommands_->Execute(Id); return; }
@@ -3199,6 +3270,9 @@ void CommandUiBridge::createCommandUi()
             if (Id.startsWith("hc.navigate.gotoDrive")) { Dispatch(Id, {}, "ui"); return; }
             if (CTabManager::Handles(Id)) { if (auto* Manager = tabs()) Manager->Invoke(Id, commandIndex()); return; }
             if (CWorkspaceUi::Handles(Id)) { if (workspaces_) workspaces_->Invoke(Id); return; }
+            // 패널 이동 · 나누기 · 이름 명령은 보고 있는 워크스페이스의 패널 명령이 실행한다.
+            if (auto* Manager = Id.startsWith("hc.panel.") ? tabs() : nullptr)
+                if (auto* Commands = Manager->Commands(); Commands && Commands->Query(Id).known_) { Commands->Execute(Id); return; }
             if (Id.startsWith("hc.tab.")) { Dispatch(Id, {}, "ui"); return; }
             if (Id == "hc.viewer.quick" || Id == "hc.viewer.open") { Dispatch(Id, {}, "ui"); return; }
             // These operations retain their list-local context and are
@@ -4383,6 +4457,7 @@ CommandContext CommandUiBridge::captureFiles(const QModelIndex& Index, bool Sing
 void CommandUiBridge::PromptFileOperation(const QString& Id, const QString& Source, const QModelIndex& Index)
 {
     if (activePanel_ && activePanel_->TagEditor()) return;
+    if (!Index.isValid() && (executeBook(Id) || BookPanel::Blocked(bookTarget(),Id))) return;
     if (activePanel_ && activePanel_->Git()->Blocked(Id)) { activePanel_->Git()->Execute(Id, Index); return; }
     if (Source == "cell-click" && recycle_->Blocks(Id)) return;
     if (recycle_->Intercept(Id, Index)) return;

@@ -214,6 +214,17 @@ namespace hc::comic
         show(Place == OpenPlace::Popup && Paths.size() > 1 ? OpenPlace::Opposite : Place, Panel, Paths, std::move(Session), Xml);
     }
 
+    void ComicUi::EditBook(CGridView* Grid, const QString& Path, std::function<void()> Saved)
+    {
+        if (!Grid || Path.isEmpty()) return;
+        auto Session = begin();
+        connect(Session.get(), &ComicSession::saved, this, [Path, Saved = std::move(Saved)](const QStringList& Done) {
+            for (const auto& Name : Done)
+                if (!QDir::fromNativeSeparators(Name).compare(QDir::fromNativeSeparators(Path), Qt::CaseInsensitive)) { Saved(); break; }
+        });
+        openPopup(Grid, Path, std::move(Session));
+    }
+
     void ComicUi::Find(const QStringList& Paths)
     {
         auto* Window = new ComicBatchWindow(host_, ComicSettings::Load(), Paths, main_); window_ = Window; Window->setAttribute(Qt::WA_DeleteOnClose);

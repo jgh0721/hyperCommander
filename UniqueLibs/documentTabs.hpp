@@ -3,6 +3,7 @@
 #include "previewDocumentKey.hpp"
 #include "qtPluginViewerSurface.hpp"
 #include <QTimer>
+#include <QSet>
 #include <stop_token>
 
 namespace fm::ui { class StatusBand; }
@@ -82,6 +83,7 @@ namespace hc::document
         bool Discard(const std::optional<ui::UnsavedItem>& Approved);
         void Retire(bool Value = true) { retired_ = Value; refused_ = false; }
         bool CloseIfClean();
+        bool DiscardBookPreview();
         bool CloseRefused() const { return refused_; }
         bool Parkable() const { return parkable_; }
         bool Busy() const;
@@ -100,9 +102,13 @@ namespace hc::document
         bool CanFind() const;
         bool SearchFor(const QString& Text);
         quint64 Send(QJsonObject Request);
+        void ConfigureBook(QJsonObject Config);
+        void AcknowledgeBook(QString Binding, int Seq);
         plugins::PluginViewerDetails Details() const;
 
     signals:
+        void bookChanged(QJsonObject State);
+        void bookReleased(bool Closed);
         void changed();
         void activated();
         void closeRequested();
@@ -115,6 +121,7 @@ namespace hc::document
 
     private:
         friend class DocumentTabs;
+        friend struct BookTestSurface;
         friend struct DocumentTabProbe;
         DocumentTab(DocumentTabs* Owner, storage::Locator At, QString SessionId, QWidget* Parent, TabResolver Resolve);
         void start();
@@ -138,7 +145,11 @@ namespace hc::document
         QtPluginViewerSurface* surface_ = nullptr;
         fm::ui::StatusBand* notice_ = nullptr;
         QString session_, error_, document_, name_, recoveryRoot_, reason_;
-        QJsonObject record_;
+        void syncBook();
+        QJsonObject record_, bookConfig_, bookState_;
+        bool configurePending_ = false;
+        int bookAck_ = 0;
+        QSet<QString> retiredBindings_;
         State state_ = State::Dormant;
         quint64 hidden_ = 0, request_ = 0, operation_ = 0, lastCommand_ = 0;
         bool dirty_ = false, parkable_ = false, running_ = false, focus_ = false;

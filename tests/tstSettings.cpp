@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "UniqueLibs/settings/appSettings.hpp"
+#include "HyperCommander/UIs/bookFolders.hpp"
 #include "UniqueLibs/audio/audioMenuMigration.hpp"
 #include "UniqueLibs/ProductContants.hpp"
 #include "UniqueLibs/ProductDefaults_Compare.hpp"
@@ -18,6 +19,67 @@ private:
     static QByteArray Bytes(const QString& Path) { QFile File(Path); if (!File.open(QIODevice::ReadOnly)) return {}; return File.readAll(); }
     static bool Write(const QString& Path, const QByteArray& Data) { QFile File(Path); return File.open(QIODevice::WriteOnly) && File.write(Data) == Data.size(); }
 private slots:
+    void bookSettingsDraft()
+    {
+        QTemporaryDir Dir;
+        QVERIFY(Dir.isValid());
+        Repository Repo(Dir.path());
+        Repo.BeginEdit();
+        auto Value = Repo.Read(Section::Books).toObject();
+        QCOMPARE(Value["folders"].toArray().size(), 0);
+        QVERIFY(QDir(Dir.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+        Value["newDays"] = 30;
+        QVERIFY(Repo.Put(Section::Books, Value));
+        Repo.DiscardEdit();
+        QCOMPARE(Repo.Read(Section::Books).toObject()["newDays"].toInt(), 14);
+        QVERIFY(!QFileInfo::exists(Repo.FileName()));
+        Repo.BeginEdit();
+        QVERIFY(Repo.Put(Section::Books, Value));
+        QVERIFY(Repo.Commit());
+        QCOMPARE(Repository(Dir.path()).Read(Section::Books).toObject()["newDays"].toInt(), 30);
+
+        // 2번째 프로세스가 폴더를 먼저 저장하면 기존 Commit의 충돌 검사가 파일을 지킨다.
+        Repository Other(Dir.path());
+        const QJsonArray Folders{QJsonObject{{"path", Dir.filePath("shelf")}}};
+        Value["folders"] = Folders;
+        QVERIFY(Other.Put(Section::Books, Value));
+        auto Draft = Repo.Read(Section::Books).toObject();
+        Draft["initialView"] = "list";
+        QVERIFY(Repo.Put(Section::Books, Draft));
+        QVERIFY(!Repo.Commit());
+        QVERIFY(!Repo.Error().isEmpty());
+        QVERIFY(Repo.Editing());
+        QCOMPARE(Repo.Read(Section::Books).toObject()["initialView"].toString(), "list");
+        QCOMPARE(Repository(Dir.path()).Read(Section::Books).toObject()["folders"].toArray(), Folders);
+        Repo.DiscardEdit();
+        QCOMPARE(Repo.Read(Section::Books).toObject()["folders"].toArray(), Folders);
+        QVERIFY(!QFileInfo::exists(Dir.filePath("meta/library.db")));
+    }
+
+    void bookSettingsMerge()
+    {
+        using namespace hc::books;
+        Settings Base;
+        QVERIFY(AppendFolders(Base, {"C:/one", "C:/two"}));
+        auto Latest = Base, Edited = Base;
+        Latest.resume_ = false;
+        Latest.folders_[0].automatic_ = false;
+        QVERIFY(AppendFolders(Latest, {"C:/added"}));
+        QVERIFY(!AppendFolders(Latest, {"c:\\ADDED\\"}));
+        Edited.folders_[0].kinds_.append(Kind::Pdf);
+        Edited.folders_.removeLast();
+        Edited.initialView_ = View::Spine;
+        QVERIFY(AppendFolders(Edited, {"C:/new"}));
+        const auto Merged = MergeSettings(Base, Edited, Latest);
+        QCOMPARE(Merged.folders_.size(), 3);
+        QCOMPARE(Merged.folders_[1].path_, "C:/added");
+        QCOMPARE(Merged.folders_[2].path_, "C:/new");
+        QVERIFY(!Merged.folders_[0].automatic_);
+        QVERIFY(Merged.folders_[0].kinds_.contains(Kind::Pdf));
+        QVERIFY(!Merged.resume_);
+        QCOMPARE(Merged.initialView_, View::Spine);
+    }
+
     void productDefaultLocationsAndTypedReaders()
     {
         QTemporaryDir Temp;

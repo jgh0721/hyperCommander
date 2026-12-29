@@ -77,6 +77,7 @@ constexpr int RowRole = Qt::UserRole + 1;
 
 QString Summary(const Entry& Value)
 {
+    if (!Value.bookSummary_.isEmpty()) return Value.bookSummary_;
     return QCoreApplication::translate("hc::ui::workspace::CWorkspaceSwitcher", "패널 %1 · 탭 %2").arg(Value.panels_.size()).arg(Value.TabCount());
 }
 

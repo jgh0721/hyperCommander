@@ -75,5 +75,7 @@ namespace hc::passwords
         const hc::storage::OperationContext& Context);
     void RememberArchivePasswordForJob(const std::string& Archive, const QString& Password,
         const hc::storage::OperationContext& Context);
+    // 임시 암호는 이 문서가 열린 동안만 유효하다.
+    bool UseArchivePassword(const QString& Archive, const QString& Password, bool Save, QWidget* Parent, QObject* Owner);
     void ForgetSessionPasswords();
 }

@@ -14,6 +14,7 @@
 #include <QScrollArea>
 #include <QLabel>
 #include <QPrinter>
+#include <QPdfWriter>
 #include "image/QImageView.h"
 #include <iostream>
 #include <Windows.h>
@@ -41,6 +42,15 @@
 #include "pdf/PDFRenderSession.h"
 #include "pdf/QPDFView.h"
 #include <QScrollBar>
+#include <QSlider>
+#include <QAbstractButton>
+#include <fmstyle/ThemeManager.h>
+#include "UniqueLibs/productTheme.hpp"
+#include "UniqueLibs/document/bookSession.hpp"
+#include "UniqueLibs/document/bookReader.hpp"
+#include "UniqueLibs/document/documentShortcutRouter.hpp"
+#include "UniqueLibs/document/bookShortcuts.hpp"
+#include "UniqueLibs/document/imageReadingView.hpp"
 void InitializeDocumentPdfium();
 using namespace hc::document;
 namespace {
@@ -762,6 +772,441 @@ void nativeDllMixedTabsAndCopyOnlySave(){
     QTRY_VERIFY(QFile::exists(Output));QTRY_VERIFY(Native(Viewer,Module,{{"action","state"}})["idle"].toBool());
     auto Bytes=Read(Output);PdfiumLock Hold;auto Document=FPDF_LoadMemDocument64(Bytes.constData(),Bytes.size(),nullptr);QVERIFY(Document);
     auto Page=FPDF_LoadPage(Document,1);QCOMPARE(FPDFPage_GetRotation(Page),2);FPDF_ClosePage(Page);FPDF_CloseDocument(Document);
+}
+void bookSessionState()
+{
+    using namespace hc::document::book;
+    QCOMPARE(WebtoonStatus({},12,30), "쪽 12 / 30");
+    QCOMPARE(WebtoonStatus({{Episodic,true}},23,84), "23 / 84화");
+    Session Channel;
+    QJsonObject Config{{Version,1},{Kind,"epub"},{Binding,"a"},{VolumeId,"v"}};
+    QVERIFY(Channel.Configure(Config));
+    auto State = QJsonObject{{"chapterIndex",2},{"chapterCount",9},{"chapterTitle","3. 등 하나"},
+        {"locator","epubcfi(/6/2)"},{"progress",.24},{"status","ready"},{"readingStateLoaded",true}};
+    QCOMPARE(EpubPosition(State)[Page].toInt(), 2);
+    QCOMPARE(EpubPosition(State)[Progress].toDouble(), .24);
+    State["readingStateRestoring"] = true;
+    QVERIFY(EpubPosition(State).isEmpty());
+    State["readingStateRestoring"] = false;
+    State["readerAction"] = QJsonObject{{"busy",true}};
+    QVERIFY(EpubPosition(State).isEmpty());
+    State.remove("readerAction");
+    State["annotationsTransient"] = true;
+    QVERIFY(EpubPosition(State).isEmpty());
+    State.remove("annotationsTransient");
+    State["readingProfile"] = QJsonObject{{PrivateReading,true}};
+    QVERIFY(EpubPosition(State).isEmpty());
+    Channel.Push(StepAction,{{Direction,1}});
+    Channel.Push(RateAction,{{Rating,5}});
+    const auto Before = Channel.Publish({{book::Ready,true}});
+    QCOMPARE(Before, Channel.Publish({{book::Ready,true}}));
+    auto AckData = QJsonObject{{Binding,"b"},{VolumeId,"v"},{Ack,Before[Event].toObject()[Seq]}};
+    QVERIFY(!Channel.Acknowledge(AckData));
+    AckData.insert(Binding,"a");
+    QVERIFY(Channel.Acknowledge(AckData));
+    QVERIFY(!Channel.Acknowledge(AckData));
+    QCOMPARE(Channel.Publish({})[Event].toObject()["action"].toString(), "book.rate");
+    const auto Old = Config;
+    Config.insert(Binding,"b");
+    QVERIFY(Channel.Configure(Config));
+    QVERIFY(!Channel.Configure(Old));
+    QVERIFY(!Channel.Publish({}).contains(Event));
+    // 렌더러가 없는 빌드에서도 같은 도구 줄과 채널을 검증한다.
+    DocumentViewPane Pane;
+    Pane.resize(810,790);
+    Pane.show();
+    BookReader Reader(&Pane);
+    QVERIFY(Reader.Configure(Config));
+    QCoreApplication::processEvents();
+    auto* Bar = Pane.findChild<QWidget*>("book.toolbar");
+    QVERIFY(Bar && Bar->isVisible());
+    QVERIFY(Bar->findChild<QAbstractButton*>("book.notes"));
+    QVERIFY(!Reader.Snapshot()["ready"].toBool());
+}
+
+void bookReader_data()
+{
+    QTest::addColumn<QString>("Board");
+    for (const auto* Id : {"Main","MainDark","Webtoon","ReadWide","ReadWideComic","VolEnd","Damaged","Pdf","Private","Last","Auto","Manual","Spread","Epub",
+             "FinishKey","FinishWheel","FinishEdge","ManualKey","ManualWheel","ManualEdge",
+             "Chapters","ChaptersOnly","WebPieces","WebEnd","WebSingle","WebSeries","Keys"})
+        QTest::newRow(Id) << QString::fromLatin1(Id);
+}
+void bookReader()
+{
+    QFETCH(QString, Board);
+    QTemporaryDir Root;
+    QVERIFY(Root.isValid());
+    const auto Assets = qEnvironmentVariable("HC_BOOK_ART");
+    const auto Shots = qEnvironmentVariable("HC_BOOK_SHOTS");
+    const bool Web = Board.startsWith("Web"), Pdf = Board == "Pdf", Damage = Board == "Damaged";
+    const bool Chapters = Board.startsWith("Chapters");
+    const bool Auto = Board == "Auto", Manual = Board.startsWith("Manual"), Last = Board == "Last";
+    const bool End = Board == "VolEnd" || Last || Auto || Manual || Board.startsWith("Finish");
+    const bool Private = Board == "Private";
+    const int Count = Damage ? 142 : Web ? 84 : Pdf ? 32 : 186;
+    const int Start = Web ? 22 : Pdf ? 23 : End ? Count - 1 : Board == "Spread" ? Count - 2 : 35;
+    auto& Theme = fm::style::ThemeManager::instance();
+    if (!Shots.isEmpty()) {
+        // 실제 데스크톱 포인터는 건드리지 않고 offscreen 플랫폼의 가상 포인터만 옮긴다.
+        if (QGuiApplication::platformName() == "offscreen") QCursor::setPos(-100, -100);
+        Theme.setDesign(hc::theme::ProductDesign);
+        Theme.install(*qApp);
+        Theme.setUiFontPx(15);
+        Theme.setScheme(Board == "MainDark" ? fm::style::ThemeManager::Scheme::Dark : fm::style::ThemeManager::Scheme::Light);
+        QFont Font("Malgun Gothic");
+        Font.setPixelSize(15);
+        qApp->setFont(Font);
+    }
+    if (Board == "Epub" || Board == "ReadWide") {
+        DocumentViewPane Pane;
+        Pane.resize(Board == "ReadWide" ? 1574 : 810,790);
+        Pane.show();
+        BookReader Reader(&Pane);
+        QVERIFY(Reader.Configure({{"version",1},{"volumeId","epub1"},{"binding","test"},{"kind","epub"}}));
+        QCoreApplication::processEvents();
+        auto* Bar = Pane.findChild<QWidget*>("book.toolbar");
+        QVERIFY(Bar);
+        QCOMPARE(Bar->height(),40);
+        Pane.setFocus(Qt::OtherFocusReason);
+        if (!Shots.isEmpty()) QVERIFY(Bar->grab().save(Shots + "/" + Board + "-viewer.png"));
+        return;
+    }
+    TextInput Input;
+    Input.viewId_ = Pdf ? "pdf" : "image";
+    Input.path_ = Pdf ? Root.filePath("sample.pdf") : Root.path();
+    if (Pdf) {
+        if (Assets.isEmpty()) {
+            Input.bytes_ = PdfFixture(Count);
+            QVERIFY(Put(Input.path_,Input.bytes_));
+        } else {
+            const QImage Page(Assets + "/g-d24.png");
+            QVERIFY(!Page.isNull());
+            QPdfWriter Writer(Input.path_);
+            Writer.setResolution(72);
+            Writer.setPageSize(QPageSize(Page.size()));
+            Writer.setPageMargins(QMarginsF());
+            QPainter Painter(&Writer);
+            for (int I = 0; I < Count; ++I) {
+                if (I > 0) QVERIFY(Writer.newPage());
+                if (I == Start || I == Start + 1) Painter.drawImage(QRect(0,0,Writer.width(),Writer.height()),
+                    I == Start ? Page : QImage(Assets + "/g-d25.png"));
+            }
+            Painter.end();
+        }
+        if (!Assets.isEmpty()) Input.bytes_ = Read(Input.path_);
+    } else {
+        QImage Sample(480, Web ? 2000 : 680, QImage::Format_RGB32);
+        Sample.fill(Qt::white);
+        const auto Plain = Png(Sample);
+        for (int I = 0; I < Count; ++I) {
+            const auto Path = Root.filePath(QString("%1.png").arg(I + 1,3,10,QChar('0')));
+            if (!Assets.isEmpty() && !Web && (I == Start || I == Start + 1 || I == 0)) {
+                const auto Name = I == 0 ? "c-moon3.png" : QString("g-p%1.png").arg(35 + ((I+1-35)%6+6)%6);
+                QVERIFY(QFile::copy(Assets + "/" + Name,Path));
+            } else if (!Assets.isEmpty() && Web && (I == Start || I == Start + 1)) {
+                QVERIFY(QImage(Assets + (I == Start ? "/w1.jpg" : "/g-w2.png")).save(Path));
+            } else QVERIFY(Put(Path,Plain));
+        }
+        auto Source = OpenImageBook(Root.path());
+        QVERIFY(Source.HasValue());
+        Input.book_ = Source.Value();
+        if (Chapters) Input.book_->chapterStarts_ = {0,30,60,90};
+        if (Damage) Input.book_->listingWarning_ = "image-recovery-partial-directory";
+        Input.image_ = QImage(Input.book_->pages_[0].file_);
+    }
+    const bool Default = ComicDirection::Instance().RightToLeft();
+    const auto Rtl = Private ? !Default : true;
+    DocumentViewPane Pane;
+    Pane.setProperty("hc.compactPreview",true);
+    Pane.setProperty("hc.documentTab",true);
+    Pane.resize(Board == "ReadWideComic" ? 1574 : 810, Damage ? 446 : 790);
+    QVERIFY(Pane.Load(Input,false,false));
+    Pane.show();
+    QJsonObject Position{{"page",Start},{"pageCount",Damage ? 190 : Count},{"relative",Web && Assets.isEmpty() ? .2 : 0.}};
+    if (!Web && !Pdf && !Damage) {
+        Position["pageId"] = "old";
+        Position["pageName"] = Input.book_->pages_[Start].name_;
+        Position["page"] = 0;
+    }
+    QJsonObject Next{{"volumeId","v4"},{"title","달빛 식당 4권"}};
+    if (!Assets.isEmpty()) Next["cover"] = QString::fromLatin1(Read(Assets+"/c-moon4.png").toBase64());
+    QJsonObject Config{{"kind",Pdf ? "pdf" : Web ? "webtoon" : "comic"},{"binding","b1"},{"version",1},
+        {"title","달빛 식당 3권"},{"volumeId","v3"},{"position",Position},{"rtl",Rtl},{"rating",5},
+        {"previous",QJsonObject{{"volumeId","v2"}}},{"askNext",!Auto},{"finishOnLastPage",!Manual},{"privateReading",Private}};
+    if (Web && Board != "WebPieces") Config["episodic"] = true;
+    if (!Last) Config["next"] = Next;
+    if (Board == "ChaptersOnly" || Board == "WebSingle") {
+        Config.remove("previous");
+        Config.remove("next");
+    }
+    const auto Configure = [&] { return Pane.Execute({{"action","book.configure"},{"book",Config}})["accepted"].toBool(); };
+    const auto State = [&] { return Pane.ViewState()["book"].toObject(); };
+    const auto Find = [&](QString Name) { return Pane.findChild<QAbstractButton*>("book." + Name); };
+    QVERIFY(State().isEmpty());
+    Pane.setProperty("hc.documentTab",false);
+    QVERIFY(!Configure());
+    QVERIFY(!Pane.findChild<QWidget*>("book.toolbar"));
+    Pane.setProperty("hc.documentTab",true);
+    Config["version"] = 2;
+    QVERIFY(!Configure());
+    Config["version"] = 1;
+    const auto Kind = Config.value("kind");
+    Config["kind"] = "epub";
+    QVERIFY(!Configure());
+    QVERIFY(State().isEmpty());
+    Config["kind"] = Kind;
+    QVERIFY(Configure());
+    if (Private) {
+        QTRY_COMPARE(Pane.ViewState()["reading"].toObject()["presentedPage"].toInt(-1),0);
+        QVERIFY(!State().contains("position"));
+        QVERIFY(State()["privateReading"].toBool());
+        QCOMPARE(ComicDirection::Instance().RightToLeft(), Default);
+        return;
+    }
+    if (Damage) {
+        QVERIFY(!State()["ready"].toBool());
+        QVERIFY(Find("readPartial"));
+        auto* Message = Pane.findChild<QLabel*>("book.damageMessage");
+        QVERIFY(Message && Message->text().contains("1–142쪽"));
+        QTRY_VERIFY(Message->height() >= Message->heightForWidth(Message->width()));
+    } else {
+        QTRY_VERIFY_WITH_TIMEOUT(State()["ready"].toBool(),15000);
+        QCOMPARE(State()["position"].toObject()["page"].toInt(-1),Start);
+        if (!Web && !Pdf && !End) QCOMPARE(State()["position"].toObject()["lastPage"].toInt(),Start+1);
+        if (Web && Assets.isEmpty()) QVERIFY(qAbs(State()["position"].toObject()["relative"].toDouble()-.2)<.01);
+        if (Pdf) QCOMPARE(State()["position"].toObject()["progress"].toDouble(),.75);
+        QVERIFY(Find("fullscreen"));
+        QVERIFY(Find("fullscreen")->geometry().right() < Pane.width());
+    }
+    auto* View = Pane.findChild<ImageReadingView*>();
+    const auto WheelDown = [&] {
+        const QPointF At(100,100);
+        QWheelEvent Wheel(At, View->viewport()->mapToGlobal(At), {}, {0,-120},
+            Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(View->viewport(), &Wheel);
+    };
+    if (Board == "Keys") {
+        using namespace hc::document;
+        DocumentShortcutRouter Router(&Pane);
+        Router.SetFallback([&](QWidget* Focus, QKeyEvent* Key) { return BookReader::From(&Pane)->HostKey(Focus, Key); });
+        Router.SetEligibility([](const QString& Id,QWidget*) { return Id == "epub.next-chapter"; });
+        QAction Chapter(&Pane);
+        Router.Register("epub.next-chapter",&Chapter);
+        QSignalSpy Trigger(&Chapter,&QAction::triggered);
+        QVERIFY(Router.Apply({}).isEmpty());
+        const auto Mods = Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier;
+        Config["hostShortcuts"] = QJsonObject{{"Ctrl+Alt+Shift+Right","hc.panel.focusRight"},
+            {"Ctrl+Alt+Right","hc.panel.focusLeft"},{"F4","hc.file.edit"}};
+        QVERIFY(Configure());
+        QTest::keyClick(View,Qt::Key_Right,Qt::ControlModifier | Qt::AltModifier);
+        QCOMPARE(Trigger.count(),1);
+        QLineEdit Entry(&Pane);
+        Entry.show();
+        Entry.setFocus();
+        QTest::keyClick(&Entry,Qt::Key_F4);
+        View->setFocus();
+        QKeyEvent Repeat(QEvent::KeyPress,Qt::Key_Right,Mods,{},true);
+        QCoreApplication::sendEvent(View,&Repeat);
+        QVERIFY(!State().contains("event"));
+        QTest::keyClick(View,Qt::Key_Right,Mods);
+        const auto First = State()["event"].toObject();
+        QCOMPARE(First["action"].toString(),"book.command");
+        QCOMPARE(First["commandId"].toString(),"hc.panel.focusRight");
+        QCoreApplication::sendEvent(View,&Repeat);
+        Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",First["seq"]}}}});
+        QVERIFY(!State().contains("event"));
+        Config["hostShortcuts"] = QJsonObject{};
+        QVERIFY(Configure());
+        QTest::keyClick(View,Qt::Key_Right,Mods);
+        QVERIFY(!State().contains("event"));
+        return;
+    }
+    if (Board == "WebSingle" || Board == "WebSeries") {
+        const auto At = [&] { return State()["position"].toObject()["page"].toInt(-1); };
+        QTest::keyClick(View,Qt::Key_BracketRight);
+        QTRY_COMPARE(At(),Start+1);
+        Find("next")->click();
+        QTRY_COMPARE(At(),Start+2);
+        QTest::keyClick(View,Qt::Key_BracketLeft);
+        QTRY_COMPARE(At(),Start+1);
+        Find("previous")->click();
+        QTRY_COMPARE(At(),Start);
+        QVERIFY(!State().contains("event"));
+        for (int Sign : {-1,1}) {
+            View->GoTo(Sign < 0 ? 0 : Count-1);
+            QTRY_COMPARE(At(),Sign < 0 ? 0 : Count-1);
+            const auto Series = Board == "WebSeries";
+            QCOMPARE(Find(Sign < 0 ? "previous" : "next")->isEnabled(),Series);
+            QTest::keyClick(View,Sign < 0 ? Qt::Key_BracketLeft : Qt::Key_BracketRight);
+            QCOMPARE(State().contains("event"),Series);
+            if (Series) {
+                const auto Event = State()["event"].toObject();
+                QCOMPARE(Event["direction"].toInt(),Sign);
+                Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",Event["seq"]}}}});
+            }
+        }
+        return;
+    }
+    if (Chapters) {
+        QVERIFY(Find("volumeLeft")->isEnabled());
+        QVERIFY(Find("volumeRight")->isEnabled());
+        QTest::keyClick(View,Qt::Key_BracketRight);
+        QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),60);
+        Find("volumeRight")->click();
+        QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),30);
+        QTest::keyClick(View,Qt::Key_BracketLeft);
+        QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),0);
+        QCOMPARE(Find("volumeRight")->isEnabled(), Board != "ChaptersOnly");
+        View->GoTo(60);
+        QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),60);
+        Find("volumeLeft")->click();
+        QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),90);
+        QVERIFY(!State().contains("event"));
+        QCOMPARE(Find("volumeLeft")->isEnabled(), Board != "ChaptersOnly");
+        QTest::keyClick(View,Qt::Key_BracketRight);
+        if (Board == "ChaptersOnly") QVERIFY(!State().contains("event"));
+        else QCOMPARE(State()["event"].toObject()["direction"].toInt(),1);
+        return;
+    }
+    if (Web) {
+        QCOMPARE(Find("previous")->accessibleName(),Board == "WebPieces" ? "이전 쪽" : "이전 화");
+        QCOMPARE(Find("next")->accessibleName(),Board == "WebPieces" ? "다음 쪽" : "다음 화");
+        if (Board == "WebEnd") {
+            View->GoTo(Count - 1,1.);
+            QTRY_VERIFY(State()["finished"].toBool());
+            QVERIFY(!Find("shelf"));
+            WheelDown();
+            QVERIFY(Find("shelf"));
+            return;
+        }
+    }
+    if (Board == "Spread") {
+        QCOMPARE(State()["position"].toObject()["lastPage"].toInt(), Count - 1);
+        QVERIFY(State()["finished"].toBool());
+        QCOMPARE(State()["event"].toObject()["action"].toString(), "book.end");
+        QVERIFY(!Find("shelf"));
+        Find("previous")->click(); // RTL에서 왼쪽이 다음 쪽
+        QVERIFY(Find("shelf"));
+        QVERIFY(Pane.Execute({{"action","escape"}})["accepted"].toBool());
+        QCOMPARE(State()["position"].toObject()["page"].toInt(), Start);
+        QVERIFY(!Pane.Execute({{"action","escape"}})["accepted"].toBool());
+        return;
+    }
+    if (End) {
+        QCOMPARE(State()["finished"].toBool(), !Manual);
+        QVERIFY(!Find("shelf"));
+        if (Manual) QVERIFY(!State().contains("event"));
+        else QCOMPARE(State()["event"].toObject()["action"].toString(),"book.end");
+        if (Auto) {
+            const auto Before = State()["event"].toObject();
+            Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",Before["seq"]}}}});
+            QVERIFY(!State().contains("event"));
+        }
+        if (Board.endsWith("Wheel")) WheelDown();
+        else if (Board.endsWith("Edge")) QTest::mouseClick(View->viewport(),Qt::LeftButton,Qt::NoModifier,QPoint(10,180));
+        else if (Board.endsWith("Key")) QTest::keyClick(View,Qt::Key_PageDown);
+        else Pane.Execute({{"action","reading.next"}});
+        QVERIFY(State()["finished"].toBool());
+        if (Auto) {
+            QVERIFY(!Find("shelf"));
+            QCOMPARE(State()["event"].toObject()["action"].toString(),"book.step");
+            return;
+        }
+        auto* Card = Pane.findChild<QWidget*>("book.end");
+        QVERIFY(Card);
+        QTRY_VERIFY(Card->hasFocus());
+        if (Board.endsWith("Key") || Board.endsWith("Wheel") || Board.endsWith("Edge") || Last) {
+            const auto Event = State()["event"].toObject();
+            QCOMPARE(Event["action"].toString(),"book.end");
+            Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",Event["seq"]}}}});
+            if (Board.endsWith("Edge")) Find("next")->click();
+            else QTest::keyClick(Card,Board.endsWith("Key") ? Qt::Key_Escape : Qt::Key_PageUp);
+            QVERIFY(Card->isHidden());
+            QTRY_VERIFY(View->hasFocus());
+            QCOMPARE(State()["position"].toObject()["page"].toInt(-1),Count - 1);
+            QVERIFY(State()["finished"].toBool());
+            QTest::keyClick(View,Qt::Key_Space);
+            QVERIFY(!State().contains("event"));
+            auto* Current = QApplication::focusWidget();
+            QVERIFY(Current && Current->objectName() == "book.end");
+            QTest::keyClick(Current,Qt::Key_Return);
+            QCOMPARE(State()["event"].toObject()["action"].toString(),Last ? "book.shelf" : "book.step");
+            return;
+        }
+    }
+    if (!Shots.isEmpty() && !Manual && Board != "WebPieces") {
+        if (!End) Pane.Focus();
+        QTest::qWait(200);
+        QVERIFY(Pane.grab().save(Shots + "/" + Board + "-viewer.png"));
+    }
+    if (Damage) {
+        auto* Card = Pane.findChild<QWidget*>("book.damaged");
+        QVERIFY(Card);
+        auto Buttons = Card->findChildren<QAbstractButton*>();
+        const auto Request = [&](const QString& Name, const QString& Action) {
+            for (auto* Button : Buttons) if (Button->text() == Name) Button->click();
+            const auto Event = State()["event"].toObject();
+            QCOMPARE(Event["action"].toString(),Action);
+            Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"binding","b1"},{"volumeId","v3"},{"ack",Event["seq"]}}}});
+        };
+        Request("다시 읽기","book.retry");
+        Request("책이 있는 폴더 열기","book.folder");
+        Find("readPartial")->click();
+        QTRY_VERIFY(State()["ready"].toBool());
+        QVERIFY(!State()["finished"].toBool());
+    } else if (End) {
+        QVERIFY(State()["finished"].toBool());
+        const auto Event = State()["event"].toObject();
+        QCOMPARE(Event["action"].toString(), "book.end");
+        QVERIFY(Find("shelf"));
+        QVERIFY(Find("readNext"));
+        Find("rate3")->setFocus();
+        QTRY_VERIFY(Find("rate3")->hasFocus());
+        QTest::keyClick(Find("rate3"),Qt::Key_Return);
+        Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",Event["seq"]}}}});
+        QCOMPARE(State()["event"].toObject()["action"].toString(),"book.rate");
+        const auto RateSeq = State()["event"].toObject()["seq"];
+        Pane.Execute({{"action","book.ack"},{"book",QJsonObject{{"volumeId","v3"},{"binding","b1"},{"ack",RateSeq}}}});
+        Find("shelf")->setFocus();
+        QTRY_VERIFY(Find("shelf")->hasFocus());
+        QTest::keyClick(Find("shelf"),Qt::Key_Return);
+        QCOMPARE(State()["event"].toObject()["action"].toString(),"book.shelf");
+    } else if (Pdf || Web) {
+        QVERIFY(Pane.findChild<QWidget*>("book.bottom")->isHidden());
+        if (Pdf) Find("next")->click();
+        else Pane.findChild<ImageReadingView*>()->GoTo(Start + 1,.1);
+        QTRY_COMPARE_WITH_TIMEOUT(State()["position"].toObject()["page"].toInt(-1),Start+1,15000);
+        QVERIFY(State()["position"].toObject()["progress"].toDouble() > double(Start+1) / Count);
+        QVERIFY(Pane.CanRunViewCommand("image.volumePrevious"));
+        QVERIFY(Pane.RunViewCommand("image.volumePrevious"));
+        if (Config["episodic"].toBool()) {
+            QTRY_COMPARE(State()["position"].toObject()["page"].toInt(-1),Start);
+            QVERIFY(!State().contains("event"));
+        } else QCOMPARE(State()["event"].toObject()["direction"].toInt(),-1);
+    } else {
+        auto* Slider = Pane.findChild<QSlider*>("book.slider");
+        QVERIFY(Slider && Slider->isRightToLeft());
+        QCOMPARE(Find("volumeLeft")->text(), "다음 권");
+        Find("direction")->click();
+        QTRY_VERIFY(!Slider->isRightToLeft());
+        QCOMPARE(Find("volumeLeft")->text(), "이전 권");
+        QCOMPARE(ComicDirection::Instance().RightToLeft(),Default);
+        QCOMPARE(State()["event"].toObject()["action"].toString(),"book.direction");
+        Config["position"] = QJsonObject{{"page",3}};
+        QVERIFY(Configure());
+        QCOMPARE(Pane.ViewState()["reading"].toObject()["page"].toInt(),Start);
+        Config["binding"] = "b2";
+        QVERIFY(Configure());
+        QTRY_VERIFY(State()["ready"].toBool());
+        QCOMPARE(State()["position"].toObject()["page"].toInt(),3);
+        QVERIFY(!State().contains("event"));
+        QVERIFY(View);
+        QTest::keyClick(View,Qt::Key_BracketRight);
+        QCOMPARE(State()["event"].toObject()["direction"].toInt(),1);
+        Config["binding"] = "b1";
+        QVERIFY(!Configure());
+    }
 }
 };
 int main(int Argc,char** Argv){

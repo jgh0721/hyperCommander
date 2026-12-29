@@ -67,6 +67,7 @@ class CPreviewFullscreen : public QObject
     QMainWindow*               window_;
     CPanelSet*                 set_;
     QPointer<CQuickView>       view_;
+    QPointer<QWidget>          book_;
     bool                       active_ = false, inside_ = false;
     QString                    path_;
     QByteArray                 geometry_;

@@ -43,6 +43,7 @@ const char* Body(Mark Which)
     case Mark::Branch: return R"(<circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 1.5-7 4.5"/>)";
     case Mark::Terminal: return R"(<rect x="1.5" y="2.5" width="13" height="11" rx="1"/><path d="M4 6l2.5 2L4 10M8 10.5h4"/>)";
     case Mark::Document: return R"(<path d="M4 1.5h5.5l3 3v10H4zM9.5 1.5v3h3M6 8h5M6 10.5h5"/>)";
+    case Mark::Book: return R"(<path d="M3.5 12V4a1.5 1.5 0 0 1 1.5-1.5h7.5v11H5a1.5 1.5 0 0 1-1.5-1.5 1.5 1.5 0 0 1 1.5-1.5h7.5"/>)";
     case Mark::Image: return R"(<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2.5 11l3.5-3.5 2.5 2.5 2-2 3 3"/><circle cx="10.5" cy="6" r="1" fill="%1" stroke="none"/>)";
     case Mark::Music: return R"(<path d="M6 12V4l6-1.5v8"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="10.5" cy="10.5" r="1.5"/>)";
     case Mark::Video: return R"(<rect x="2" y="3" width="12" height="10" rx="1"/><path d="M5 3v10M11 3v10M2 6.5h3M2 9.5h3M11 6.5h3M11 9.5h3"/>)";

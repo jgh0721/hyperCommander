@@ -175,6 +175,10 @@ set(PROJECT_UI_SRC
         UIs/cmnUiUtils.cpp
         UIs/cmnUiUtils.hpp
         UIs/cmpPanel.cpp
+        UIs/bookService.hpp
+        UIs/bookService.cpp
+        UIs/bookBinding.cpp
+        UIs/cmpPanelBooks.cpp
         UIs/cmpPanelGit.cpp
         UIs/cmpPanelRemote.cpp
         UIs/cmpPanelTabs.cpp
@@ -563,6 +567,11 @@ hc_add_bundled_fonts(HyperCommander)
 
 target_precompile_headers( HyperCommander PRIVATE stdafx.h )
 target_link_libraries(HyperCommander PRIVATE hc_workspace_ui)
+# 메인 프로그램도 표지 작업자가 쓰는 PDFium 잠금을 공유한다. 통합 시험에서는 문서 모듈이 이미 제공한다.
+target_sources(HyperCommander PRIVATE ../HyperEditor/src/pdf/PDFRenderSession.cpp)
+set_source_files_properties(../HyperEditor/src/pdf/PDFRenderSession.cpp PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/HyperEditor/src;${HC_PDFIUM_ROOT}/include")
+hc_deploy_document_engine(HyperCommander)
 include("${PROJECT_SOURCE_DIR}/cmake/ScriptEditor.cmake")
 target_link_libraries(HyperCommander PRIVATE hc_script_editor_core hc_peer_receiver hc_peer_ui hc_peer_index hc_peer_archive
     hc_peer_view hc_peer_edit hc_peer_compare hc_conpty hc_admin_runtime)
@@ -618,7 +627,7 @@ set_target_properties(HyperCommander
 target_link_libraries(HyperCommander
         PRIVATE
         hc_script_runtime
-        hc_git_ui hc_git
+        hc_git_ui hc_git hc_books_ui
         hc_remote_ui hc_remote_shell hc_remote_client
         hc_terminal_view
         hc_registry_models
@@ -681,13 +690,27 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
     set_target_properties(hc_wcx_fixture PROPERTIES SUFFIX ".wcx64")
     set(HC_SMB_SOURCES ${PROJECT_SOURCES})
     list(REMOVE_ITEM HC_SMB_SOURCES main.cpp)
+    # 책 화면 시험은 HyperViewer와 같은 문서 위젯을 쓴다. 편집기와 마크다운의 QObject를 두 번 링크하지 않는다.
+    set(HC_SMB_LIB_SOURCES ${UNIQUELIBS_SRC})
+    list(FILTER HC_SMB_LIB_SOURCES EXCLUDE REGEX "markdownProcessView[.](cpp|hpp)$")
+    qt_add_library(hc_book_test_script STATIC
+        "${HC_SCRIPT_DIR}/scriptEditor.cpp" "${HC_SCRIPT_DIR}/scriptEditor.hpp"
+        "${HC_SCRIPT_DIR}/luaLanguageService.cpp" "${HC_SCRIPT_DIR}/luaLanguageService.hpp")
+    target_include_directories(hc_book_test_script PRIVATE "${PROJECT_SOURCE_DIR}/HyperEditor"
+        "${HC_EDIT_ROOT}" "${PROJECT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/commonLibs")
+    target_link_libraries(hc_book_test_script PRIVATE hc_script_runtime hc_scintilla hc_lexilla
+        hc_document_completion hc_hypereditor Fm::widgets Qt6::Widgets Qt6::Concurrent)
+    target_compile_options(hc_book_test_script PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
+    target_compile_definitions(hc_book_test_script PRIVATE MV_DIRECT_SCINTILLA_HAS_LEXILLA_LEXERS=1)
     qt_add_executable(hc_smb_tests
         ../tests/tstSmb.cpp
+        ../tests/books/tstBookIntegration.cpp
+        ../tests/books/desktop/tstBookDesktop.cpp
         ../tests/git/gitFixture.cpp
         ../tests/driveProbeFixture.hpp
         ${HC_SMB_SOURCES}
         ${COMMONLIBS_SRC} ${EXTERNAL_SRC}
-        ${PROJECT_MODULE_SRC} ${PROJECT_UI_SRC} ${UNIQUELIBS_SRC}
+        ${PROJECT_MODULE_SRC} ${PROJECT_UI_SRC} ${HC_SMB_LIB_SOURCES}
     )
     target_precompile_headers(hc_smb_tests PRIVATE stdafx.h)
     if(HC_TAG_TMDB)
@@ -711,7 +734,8 @@ if(BUILD_TESTING AND HC_BUILD_SMB_TESTS)
             add_dependencies(hc_smb_tests hc_remote_10b_tests)
         endif()
     endif()
-    target_link_libraries(hc_smb_tests PRIVATE ${HC_PRODUCT_LIBRARIES} Qt6::Test hc_tag_fingerprint)
+    list(REMOVE_ITEM HC_PRODUCT_LIBRARIES hc_script_editor_core)
+    target_link_libraries(hc_smb_tests PRIVATE hc_book_test_script ${HC_PRODUCT_LIBRARIES} Qt6::Test hc_tag_fingerprint hc_document_widgets)
     # Invoke-LocalUiTests는 테스트 종류에 관계없이 인덱서와 두 비교 실행 파일을 복사한다.
     add_dependencies(hc_smb_tests hc_tag_translation hc_wcx_fixture hc-plugin-host-x64 hc-indexd HyperCompare HyperCompareCli)
     hc_enable_qt_deployment(hc_smb_tests TEST PLUGINS)

@@ -206,6 +206,8 @@ private:
     void submitOnPeer(hc::remote::panel::PeerWork Work, const hc::storage::CommandContext& Context, const QString& Title, std::vector<hc::storage::Locator> Affected);
     void openSearch();
     CFSModel* findModel(const std::string& TabId) const;
+    bool executeBook(const QString& Id);
+    CmpPanel* bookTarget() const;
     CPanelSet* panels() const;
     // 보이는 워크스페이스의 열린 빠른 보기.
     CPanelSet::QuickState& quick() const;

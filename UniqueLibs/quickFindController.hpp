@@ -136,6 +136,8 @@ public:
             find_->setPlaceholderText(find_->property("hc.folderHint").toString());
         }
         const auto Path = Panel ? Panel->CurrentPath() : QString{};
+        // 조합을 확정하기 전의 본문은 검색 질의와 다르다. 같은 화면의 목록 갱신은 입력기에 맡긴다.
+        if (View == source_ && Path == sourcePath_ && (composing_ || !preedit_.isEmpty())) return;
         if (quick_ && View == source_ && Path == sourcePath_ &&
             (scope_ == "everything" || (cursor_ && Panel->Search().isEmpty()))) return;
         if (auto* OldView = qobject_cast<CGridView*>(source_.data()); OldView && View != source_)
@@ -153,7 +155,8 @@ public:
             scope_ = "panel";
             source_ = Page;
             const QSignalBlocker Block(find_);
-            find_->setText(Page->property("hc.quickFind.withinText").toString());
+            const auto Text = Page->property("hc.quickFind.withinText").toString();
+            if (find_->text() != Text) find_->setText(Text);
             updateModeHint();
             updateDocument(Page);
             documentChanged_ = connect(Page, &CDocumentPage::changed, this, [this, Page] {
@@ -168,16 +171,26 @@ public:
             baseQuery_ = View->property("hc.quickFind.withinBase").toString();
             within_ = !baseQuery_.isEmpty() && baseQuery_.normalized(QString::NormalizationForm_C) == Model->EverythingQuery();
             if (within_) cursor_ = View->property("hc.quickFind.withinCursor").toBool();
-            const QSignalBlocker Block(find_); find_->setText(within_ ? View->property("hc.quickFind.withinText").toString() : Model->EverythingQuery());
+            const QSignalBlocker Block(find_);
+            const auto Text = within_ ? View->property("hc.quickFind.withinText").toString() : Model->EverythingQuery();
+            if (find_->text() != Text) find_->setText(Text);
             updateModeHint(); updateHighlight(qobject_cast<CGridView*>(View), find_->text()); updateSearchProgress(); return;
         }
         quick_ = Panel && !Panel->SearchMatch().isEmpty(); scope_ = "panel"; cursor_ = false;
-        const QSignalBlocker Block(find_); find_->setText(Panel ? Panel->Search() : QString{});
+        const QSignalBlocker Block(find_);
+        const auto Text = Panel ? Panel->Search() : QString{};
+        if (find_->text() != Text) find_->setText(Text);
         updateModeHint();
+        if (bookPage()) {
+            if (!find_->property("hc.folderHint").isValid()) find_->setProperty("hc.folderHint",find_->placeholderText());
+            find_->setPlaceholderText(tr("책장에서 제목 · 작가 찾기  Ctrl+F"));
+        } else if (find_->placeholderText() == tr("책장에서 제목 · 작가 찾기  Ctrl+F"))
+            find_->setPlaceholderText(find_->property("hc.folderHint").toString());
     }
+    bool bookPage() const { return source_ && (source_->objectName() == "books.shelf" || source_->objectName() == "books.info"); }
     void FocusEverything()
     {
-        if (documentMode_) { FocusStandard(); return; }
+        if (documentMode_ || bookPage()) { FocusStandard(); return; }
         if (quick_ && scope_ == "everything" && within_) {
             within_ = false; cursor_ = false;
             { const QSignalBlocker Block(find_); find_->setText(baseQuery_); }
@@ -193,10 +206,10 @@ public:
             if (find_->isEnabled()) { find_->setFocus(Qt::ShortcutFocusReason); find_->selectAll(); }
             return;
         }
-        if (configuration().scope_ == "everything") { FocusEverything(); return; }
+        if (!bookPage() && configuration().scope_ == "everything") { FocusEverything(); return; }
         if (auto* Panel = panel_()) { applying_ = true; Panel->StopEverythingSearch(); applying_ = false; }
         quick_ = false; cursor_ = false; within_ = false; scope_ = "panel"; composing_ = false; preedit_.clear(); cancel();
-        find_->setPlaceholderText(tr("현재 폴더에서 찾기  Ctrl+F"));
+        find_->setPlaceholderText(bookPage() ? tr("책장에서 제목 · 작가 찾기  Ctrl+F") : tr("현재 폴더에서 찾기  Ctrl+F"));
         updateModeHint();
         if (auto* Panel = panel_()) Panel->SetSearch(find_->text());
         find_->setFocus(Qt::ShortcutFocusReason); find_->selectAll();

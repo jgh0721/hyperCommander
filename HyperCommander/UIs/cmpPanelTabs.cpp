@@ -1,6 +1,8 @@
 ﻿#include "stdafx.h"
 #include "cmpPanel.hpp"
 #include "cmpPanelGit.hpp"
+#include "cmpPanelBooks.hpp"
+#include "UniqueLibs/workspace/ui/workspaceMarks.hpp"
 #include "panelSet.hpp"
 #include "tabTransfer.hpp"
 
@@ -81,6 +83,7 @@ QString ToolIconKey( const QString& Kind )
 {
     const char* Id = Kind == "registry" ? "hc.system.registry.open" : Kind == "environment" ? "hc.navigate.systemEnvironment"
         : Kind == "services" ? "hc.system.services.open" : Kind == "processes" ? "hc.system.processes.open" : nullptr;
+    if( BookPanel::IsBook(Kind) ) return Kind == "books.info" ? "info" : "book";
     if( Kind == "git" ) return QStringLiteral( "branch" );
     return Id ? hc::ui::MenuIconKey( QString::fromLatin1( Id ) ) : QString{};
 }
@@ -166,6 +169,7 @@ private:
 
 QString CmpPanel::ToolTitle( const TabState& Tab )
 {
+    if (Tab.provider_ == "hc.document" && !Tab.view_["hc.book.title"].toString().isEmpty()) return Tab.view_["hc.book.caption"].toString(Tab.view_["hc.book.title"].toString());
     if( Tab.provider_ == "hc.document" ) return QFileInfo( QString::fromStdString( Tab.location_.root_ ) ).fileName();
     if( const auto Shell = hc::workspace::TerminalOf( Tab ) )
     {
@@ -175,7 +179,7 @@ QString CmpPanel::ToolTitle( const TabState& Tab )
     }
     const auto Kind = SystemKind( Tab );
     return Kind == "processes" ? tr( "프로세스" ) : Kind == "services" ? tr( "서비스" ) : Kind == "environment" ? tr( "환경 변수" )
-        : Kind == "registry" ? tr( "레지스트리" ) : Kind == "git" ? Tab.view_.value( "system" ).toObject()["title"].toString( tr( "Git 이력" ) ) : QString{};
+        : BookPanel::IsBook(Kind) ? BookPanel::Label(Kind) : Kind == "registry" ? tr( "레지스트리" ) : Kind == "git" ? Tab.view_.value( "system" ).toObject()["title"].toString( tr( "Git 이력" ) ) : QString{};
 }
 
 QString CmpPanel::PlaceTitle( const TabState& Tab )
@@ -296,16 +300,19 @@ fm::style::Glyph CmpPanel::PlaceGlyph( const TabState& Tab )
 QIcon CmpPanel::PlaceIcon( const TabState& Tab, const QWidget* Widget )
 {
     const auto Key = hc::git::IsGit( Tab.location_ ) && SystemKind( Tab ).isEmpty() ? QStringLiteral( "commit" ) : ToolIconKey( SystemKind( Tab ) );
+    if (Key == "book" || Tab.view_.contains("hc.book.volumeId")) return BookPanel::Icon(Tab.view_,Widget);
     return Key.isEmpty() ? fm::style::tabGlyphIcon( PlaceGlyph( Tab ), Widget ) : fm::style::menuIcon( Key, Widget );
 }
 
 QString CmpPanel::toolIcon( int Index ) const
 {
     const auto& State = *vecTabStates[Index];
+    if (State.workspace_.view_.contains("hc.book.volumeId")) return "book";
     if( qobject_cast<const CQuickView*>( State.QuickView ) ) return {};
     if( const auto Pending = ToolIconKey( pendingSystemKind( Index ) ); !Pending.isEmpty() ) return Pending;
     if( qobject_cast<const CRegistryView*>( State.SystemView ) || qobject_cast<const CRegistryDetailView*>( State.QuickView ) ) return ToolIconKey( "registry" );
     if( qobject_cast<const CEnvironmentView*>( State.SystemView ) || qobject_cast<const CEnvironmentDetailView*>( State.QuickView ) ) return ToolIconKey( "environment" );
+    if (auto* Books = BookPanel::Page(State.SystemView); Books && !State.QuickView) return ToolIconKey(Books->Kind());
     if( GitPanel::Page( State.SystemView ) && !State.QuickView ) return ToolIconKey( "git" );
     if( hc::git::IsGit( State.workspace_.location_ ) && !State.SystemView && !State.QuickView && !State.tool_ && pendingSystemKind( Index ).isEmpty() ) return QStringLiteral( "commit" );
     const auto* System = qobject_cast<const CSystemView*>( State.SystemView );
@@ -339,7 +346,12 @@ QString CmpPanel::tabCaption( int Index, QString* Note ) const
 {
     const auto State = vecTabStates.value( Index );
     if( !State ) return {};
-    if( const auto* Page = Document( Index ) ) return Page->Header();
+    if( const auto* Page = Document( Index ) ) {
+        if (!Page->book_ && !Page->bookTitle_.isEmpty()) return ToolTitle(State->workspace_);
+        return Page->Header();
+    }
+    if (State->QuickView && State->QuickView->objectName() == "books.error")
+        return State->workspace_.view_["hc.book.caption"].toString(ui.tabWidget->tabText(Index));
     if( State->workspace_.provider_ == "hc.document" ) return ToolTitle( State->workspace_ );
     const auto Folder = ui.tabWidget->tabText( Index );
     const auto& Tab = State->workspace_;
@@ -392,12 +404,14 @@ CmpPanel::TabInfo CmpPanel::DescribeTab( int Index ) const
     if( !State ) return Info;
     const auto* Quick = qobject_cast<const CQuickView*>( State->QuickView );
     Info.id_ = State->workspace_.id_;
+    for (const auto& Key : {"hc.book.volumeId","hc.book.title","hc.book.page","hc.book.kind"})
+        if (State->workspace_.view_.contains(Key)) Info.bookView_[Key] = State->workspace_.view_.value(Key);
     // 두 버전의 차이도 빠른 보기 자리에 뜬다. 닫으면 원래 탭이 나온다.
     Info.preview_ = Quick || ( State->QuickView && State->QuickView->objectName() == QLatin1String( "hc.git.preview" ) );
     Info.tool_ = !Info.preview_ && ( State->tool_ || State->SystemView || !pendingSystemKind( Index ).isEmpty() || State->QuickView );
     Info.title_ = Quick && !Quick->Title().isEmpty() ? Quick->Title() : tabCaption( Index, &Info.note_ );
     const auto Tool = toolIcon( Index );
-    Info.icon_ = Tool.isEmpty() ? fm::style::tabGlyphIcon( tabGlyph( Index ), this ) : fm::style::menuIcon( Tool, this );
+    Info.icon_ = Tool == "book" ? BookPanel::Icon(Info.bookView_,this) : Tool.isEmpty() ? fm::style::tabGlyphIcon( tabGlyph( Index ), this ) : fm::style::menuIcon( Tool, this );
     Info.color_ = State->workspace_.color_;
     Info.lock_ = State->workspace_.lock_.kind_;
     Info.away_ = !Info.tool_ && !Info.preview_ && awayFromLock( State );
@@ -509,7 +523,9 @@ void CmpPanel::showLockNotice( int Index )
     lockNotice_ = new LockNotice( tr( "‘%1’ 탭은 잠겨 있습니다" ).arg( tabCaption( Index ) ), [this, Id] {
         if( const int Now = FindTab( Id ); Now >= 0 ) closeTabAt( Now );
     }, this );
-    ui.verticalLayout->insertWidget( ui.verticalLayout->indexOf( tabs_ ) + 1, lockNotice_ );
+    auto* Row = ui.verticalLayout->findChild<QHBoxLayout*>("hc.books.row",Qt::FindDirectChildrenOnly);
+    const int Tabs = Row ? ui.verticalLayout->indexOf(Row) : ui.verticalLayout->indexOf(tabs_);
+    ui.verticalLayout->insertWidget(Tabs + 1, lockNotice_);
 }
 
 void CmpPanel::ClearLockNotice()

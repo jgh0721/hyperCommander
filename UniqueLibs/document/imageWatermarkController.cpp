@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "imageWatermarkController.hpp"
+#include "imageWatermarkWorkers.hpp"
 
 /// 모듈
 #include "imageReadingView.hpp"
@@ -470,9 +471,7 @@ void ImageWatermarkController::learn()
     const int Count = Read ? 20 : learnedCount_ < 6 ? 6 : learnedCount_ < 12 ? 12 : 20;
     if (learning_) return;
     // 학습이 전역 풀의 읽기 작업을 밀어내지 않도록 한 책씩 처리한다.
-    static QThreadPool Pool;
-    Pool.setMaxThreadCount(1);
-    Pool.setThreadPriority(QThread::LowPriority);
+    auto& Pool = WatermarkWorkers(WatermarkQueue::Learn);
     const auto Token = learningStop_.get_token();
     if (Again ? unmatched_ < interval_ || recent_.size() < 12 : !Read && samples_.size() < Count)
     {
@@ -581,9 +580,7 @@ void ImageWatermarkController::survey()
     if (surveyed_ || !whole_ || learning_ || learnedCount_ < 20 || private_ || policy_ < 2 || draftPage_ >= 0) return;
     surveyed_ = true;
     if (surveyedBefore()) return;
-    static QThreadPool Pool;
-    Pool.setMaxThreadCount(1);
-    Pool.setThreadPriority(QThread::LowPriority);
+    auto& Pool = WatermarkWorkers(WatermarkQueue::Group);
     surveying_ = true;
     const auto Token = learningStop_.get_token();
     auto *Watcher = new QFutureWatcher<MarkSurvey>(this);
@@ -646,9 +643,7 @@ void ImageWatermarkController::study()
         stopLearning();
     }
     if (First < 0) return;
-    static QThreadPool Pool;
-    Pool.setMaxThreadCount(1);
-    Pool.setThreadPriority(QThread::LowPriority);
+    auto& Pool = WatermarkWorkers(WatermarkQueue::Range);
     learning_ = true;
     lesson_ = First;
     const auto Token = learningStop_.get_token();

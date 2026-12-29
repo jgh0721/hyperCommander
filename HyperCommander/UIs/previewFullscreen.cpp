@@ -5,6 +5,8 @@
 
 /// UIs
 #include "cmpPanel.hpp"
+#include "cmpPanelBooks.hpp"
+#include "Components/documentPage.hpp"
 #include "panelSet.hpp"
 #include "panelTree.hpp"
 #include "Components/cmpView.hpp"
@@ -38,6 +40,11 @@ CPreviewFullscreen::CPreviewFullscreen( QMainWindow* Window, CPanelSet* Set )
 
 CmpPanel* CPreviewFullscreen::PreviewPanel() const
 {
+    if (book_) {
+        for (auto* Panel : set_->Panels()) if (Panel->Document() == book_) return Panel;
+        return nullptr;
+    }
+    if (auto* Reader = BookPanel::Reader(set_->Active())) return Reader;
     for( auto* Panel : set_->Shown() )
         if( qobject_cast<CQuickView*>( Panel->GetFocusView( Panel->CurrentTabIndex() ) ) ) return Panel;
     return nullptr;
@@ -51,7 +58,7 @@ CQuickView* CPreviewFullscreen::Preview() const
 
 bool CPreviewFullscreen::CanToggle() const
 {
-    if( active_ ) return true;
+    if( active_ || BookPanel::Reader(set_->Active()) ) return true;
     const auto* View = Preview();
     return View && View->CanFullscreen();
 }
@@ -59,10 +66,12 @@ bool CPreviewFullscreen::CanToggle() const
 bool CPreviewFullscreen::Enter()
 {
     auto* View = Preview();
-    if( active_ || !View || View->HasVideo() || !View->CanFullscreen() || !window_->isVisible() ) return false;
+    auto* Reader = BookPanel::Reader(set_->Active());
+    if( active_ || !window_->isVisible() || (!Reader && (!View || View->HasVideo() || !View->CanFullscreen())) ) return false;
+    book_ = Reader ? Reader->Document() : nullptr;
     view_ = View;
-    inside_ = View->HasKeyboard();
-    path_ = View->DocumentPath();
+    inside_ = View && View->HasKeyboard();
+    path_ = View ? View->DocumentPath() : QString{};
     geometry_ = window_->saveGeometry();
     state_ = window_->windowState() & ~Qt::WindowMinimized;
     // 화면 반쪽에 붙인 창도 그 자리로 돌아오게 지금 자리를 그대로 기억한다.
@@ -71,10 +80,12 @@ bool CPreviewFullscreen::Enter()
     hideChrome();
     const auto Keys = hc::ui::CommandKeys( TyStCommandMgr::GetInstance()->Retrieve(), "hc.panel.toggleSolo" );
     const auto Plain = std::find_if( Keys.cbegin(), Keys.cend(), []( const QKeySequence& Key ) { return Key[0].keyboardModifiers() == Qt::NoModifier; } );
-    View->SetFullscreen( true, Plain != Keys.cend() ? Plain->toString( QKeySequence::NativeText ) : QString{} );
+    if (Reader) Reader->Document()->Document()->Send({{"action","hostFullscreen"},{"active",true}});
+    else View->SetFullscreen( true, Plain != Keys.cend() ? Plain->toString( QKeySequence::NativeText ) : QString{} );
     emit activeChanged( true );
     window_->showFullScreen();
     if( view_ ) view_->EnsureKeyboardFocusOnView();
+    if (book_) static_cast<CDocumentPage*>(book_.data())->EnsureKeyboardFocusOnView();
     return true;
 }
 
@@ -85,6 +96,9 @@ void CPreviewFullscreen::Leave( Keyboard Where )
     const QPointer<CQuickView> View = std::exchange( view_, nullptr );
     const auto Path = View ? View->DocumentPath() : QString{};
     if( View ) View->SetFullscreen( false );
+    if (auto* Page = qobject_cast<CDocumentPage*>(book_.data()))
+        Page->Document()->Send({{"action","hostFullscreen"},{"active",false}});
+    book_.clear();
     showChrome();
     window_->setWindowState( state_ );
     if( !( state_ & Qt::WindowMaximized ) ) hc::ui::SetWindowGeometryInWorkArea( *window_, normal_ );
@@ -98,7 +112,7 @@ void CPreviewFullscreen::Leave( Keyboard Where )
 
 void CPreviewFullscreen::ContentChanged()
 {
-    if( active_ && ( !view_ || view_ != Preview() ) ) Leave();
+    if( active_ && (book_ ? !PreviewPanel() : !view_ || view_ != Preview()) ) Leave();
 }
 
 void CPreviewFullscreen::hideChrome()

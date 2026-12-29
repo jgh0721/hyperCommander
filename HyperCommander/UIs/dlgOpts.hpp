@@ -7,6 +7,7 @@ namespace hc::index { class IndexOptions; }
 #include "ui_dlgOpts.h"
 
 struct TyColorScheme;
+namespace hc::books { class BookOptions; }
 namespace hc::git::ui { class SettingsPage; }
 class QPluginManagementPage;
 class CGridView;
@@ -94,6 +95,7 @@ private:
 
     hc::ui::MenuBarSettingsPage* menuSettings_ = nullptr;
     hc::ui::ThumbnailSettingsPage* thumbnailSettings_ = nullptr;
+    hc::books::BookOptions* books_ = nullptr;
     hc::git::ui::SettingsPage* gitSettings_ = nullptr;
     hc::ui::AudioSettingsPage* audioSettings_ = nullptr;
     hc::video::VideoSettingsPage* videoSettings_ = nullptr;

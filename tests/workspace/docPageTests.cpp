@@ -114,6 +114,60 @@ private slots:
 
     void cleanup() { QVERIFY(Wait([&] { return controller_->IsIdle(); })); }
 
+    void libraryPdfBinding()
+    {
+        const auto Path = data_.filePath("library.pdf");
+        {
+            QPdfWriter Writer(Path);
+            QPainter Painter(&Writer);
+            for (int I = 0; I < 5; ++I) {
+                if (I) QVERIFY(Writer.newPage());
+                Painter.drawText(200,400,QString::number(I + 1));
+            }
+        }
+        DocumentTabs Tabs(controller_.get(),viewer_);
+        QStackedWidget Pane;
+        auto* Tab = Tabs.Open(Location(Path),{},&Pane);
+        QVERIFY(Tab);
+        Pane.addWidget(Tab);
+        QSignalSpy Updates(Tab,&DocumentTab::bookChanged);
+        QJsonObject Config{{"kind","pdf"},{"version",1},{"binding","old"},{"volumeId","v1"},
+            {"next",QJsonObject{{"volumeId","v2"},{"cover",QString(410000,'x')}}}};
+        Tab->ConfigureBook(Config);
+        Config["binding"] = "new";
+        Config["position"] = QJsonObject{{"page",2}};
+        Tab->ConfigureBook(Config);
+        Pane.resize(810,790);
+        Pane.show();
+        QVERIFY(Opened(Tab));
+        const auto Last = [&] { return Updates.isEmpty() ? QJsonObject{} : Updates.last().first().toJsonObject(); };
+        QVERIFY(Wait([&] { return Last()["ready"].toBool(); }));
+        QCOMPARE(Last()["position"].toObject()["page"].toInt(),2);
+        for (const auto& Arguments : Updates) QCOMPARE(Arguments.first().toJsonObject()["binding"].toString(), "new");
+        QVERIFY(Tab->StatusLeft().contains("3 / 5"));
+        QVERIFY(Tab->Send({{"action","hostKey"},{"id","image.volumeNext"}}));
+        QVERIFY(Wait([&] { return Last()["event"].toObject()["action"] == "book.step"; }));
+        const auto Event = Last()["event"].toObject();
+        Tab->AcknowledgeBook("old",Event["seq"].toInt());
+        Tab->AcknowledgeBook("new",Event["seq"].toInt()+1);
+        QVERIFY(Wait([&] { return !Tab->Busy(); }));
+        QCOMPARE(Last()["event"].toObject(),Event);
+        Tab->AcknowledgeBook("new",Event["seq"].toInt());
+        QVERIFY(Wait([&] { return Last()["event"].toObject().isEmpty(); }));
+        auto* Surface = Tab->findChild<QtPluginViewerSurface*>();
+        QVERIFY(Surface);
+        Surface->ForceStop();
+        QVERIFY(Wait([&] { return Tab->CurrentState() == State::Disconnected; }));
+        Config["binding"] = "retry";
+        Tab->ConfigureBook(Config);
+        Tab->Retry();
+        // 복구 사본을 확인하는 동안에는 다시 열기를 미룬다.
+        QVERIFY(Wait([&] { return Tab->CurrentState() != State::Disconnected; }));
+        QVERIFY(Opened(Tab));
+        QVERIFY(Wait([&] { return Last()["ready"].toBool() && Last()["binding"] == "retry"; }));
+        Shot(Pane,"book-pdf");
+    }
+
     void editAndSave()
     {
         const auto Path = data_.filePath("original.txt");

@@ -1,6 +1,7 @@
 ﻿#include "stdafx.h"
 #include "cmpPanelGit.hpp"
 #include "dlgOpts.hpp"
+#include "bookOptions.hpp"
 #include "UniqueLibs/areaFontBinding.hpp"
 #include "UniqueLibs/qtWorkspaceRestore.hpp"
 #include "UniqueLibs/tag/tagSettingsPage.hpp"
@@ -492,6 +493,7 @@ void QMainOpts::LoadSettings()
         workspaceSettings_->SetWorkspaces(Bridge->Workspaces()->Setups());
         workspaceSettings_->SetDraftCount(Bridge->Workspaces()->DraftCount());
     }
+    books_->Applied();
     gitSettings_->Load(General);
     const auto Panel = General.value("filePanel").toObject();
     const auto Presentation = hc::ui::ReadFilePanelSettings(Panel);
@@ -637,7 +639,8 @@ void QMainOpts::ShowComicSettings()
 
 void QMainOpts::ShowSearchPage(const QString& Page)
 {
-    if (Page == "git") search_->SelectPage(gitSettings_);
+    if (Page == "books") search_->SelectPage(books_->Page());
+    else if (Page == "git") search_->SelectPage(gitSettings_);
     else if (Page == "workspaces") search_->SelectPage(findChild<QWidget*>("hc.settings.workspaces"));
     else if (Page == "fileIndex") search_->SelectPage(findChild<QWidget*>("hc.settings.fileIndex"));
     else if (Page == "connections") search_->SelectPage(connections_);
@@ -664,6 +667,19 @@ bool QMainOpts::SaveSettings()
 {
     if (gitSettings_->DeferSave(false)) return false;
     if (pluginManagement_ && !pluginManagement_->Validate()) return false;
+    // 설정 안의 워크스페이스 관리에서 만든 책장도 같은 적용/취소 경계를 따른다.
+    QStringList BookFolders;
+    if (workspaceSettings_->IsChanged()) {
+        for (const auto& Item : workspaceSettings_->Workspaces())
+            if (Item.isNew_ && Item.create_ && Item.create_->kind_ == hc::ui::workspace::Template::Books)
+                BookFolders.append(Item.create_->bookFolders_);
+    }
+    QString BookError;
+    if (!books_->Stage(BookFolders, BookError)) {
+        search_->SelectPage(books_->Page());
+        hc::ui::MessageDialog::warning(this, tr("서적 설정 저장 실패"), BookError);
+        return false;
+    }
     auto& ProfileStore = hc::settings::AppSettings();
     if (connections_->isEnabled() && !connections_->Draft().isEmpty()
         && connections_->Draft() != ProfileStore.Read(hc::settings::Section::Connections).toObject()) {
@@ -927,6 +943,7 @@ bool QMainOpts::SaveSettings()
             tr("파일과 종속 DLL을 다시 검토하세요. 이전 설정을 복원했습니다.") : tr("승인 실패 후 기존 설정을 복구하지 못했습니다."));
         return false;
     }
+    books_->Applied();
     hc::columns::ValueCache::Shared().Configure(Options);
     TyStPlugInMgr::GetInstance()->Refresh();
     TyStCommandMgr::GetInstance()->Refresh();
@@ -1999,6 +2016,16 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     keyboardSettings_ = new hc::ui::KeyboardSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(keyboardSettings_);
     // Resolve page indices from widgets so removing a page cannot retarget navigation.
     menuSettings_ = new hc::ui::MenuBarSettingsPage(ui.stkOpts); ui.stkOpts->addWidget(menuSettings_);
+    books_ = new hc::books::BookOptions(ui.stkOpts);
+    ui.stkOpts->addWidget(books_->Page());
+    connect(books_->Page(), &hc::books::ui::SettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
+    connect(ui.stkOpts, &QStackedWidget::currentChanged, this, [this](int Index) {
+        const bool ShowBooks = ui.stkOpts->widget(Index) == books_->Page();
+        // 서적은 스크롤 영역 안에 이미 32 · 24 여백이 있다.
+        if (auto* Area = findChild<QWidget*>("hc.settings.pageArea"))
+            Area->layout()->setContentsMargins(ShowBooks ? QMargins{} : QMargins(23, 15, 23, 15));
+        if (ShowBooks) books_->Open(hc::books::BookService::Instance());
+    });
     gitSettings_ = hc::git::ui::MakeSettingsPage(ui.stkOpts);
     ui.stkOpts->addWidget(gitSettings_);
     connect(gitSettings_, &hc::git::ui::SettingsPage::edited, this, [this] { ui.btnApply->setEnabled(true); });
@@ -2115,7 +2142,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
         {tr("워크스페이스"), WorkspacePage}, {tr("파일 패널"), ui.pgDisplay}, {tr("열 · 사용자 정의 열"), ui.pgCustomColumns}, {tr("썸네일 보기"), Thumbnails},
         {tr("파일 작업 · 찾기"), nullptr},
         {tr("파일 작업"), Jobs}, {tr("탐색"), findChild<QWidget*>("hc.settings.navigation")}, {tr("파일 색인"), IndexPage},
-        {tr("도구"), nullptr}, {tr("Git"), gitSettings_}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
+        {tr("도구"), nullptr}, {tr("서적"), books_->Page()}, {tr("Git"), gitSettings_}, {tr("연결 관리"), connections_}, {tr("접속 허용"), AcceptPage}, {tr("태그 관리"), TagPage},
         {tr("오디오 도구"), audioSettings_}, {tr("동영상"), VideoScroll}, {tr("프로세스 · 서비스"), processServiceSettings_},
         {tr("보안"), nullptr},
         {tr("관리자 권한"), Permissions}, {tr("비밀번호 관리"), passwordSettings_},
@@ -2239,6 +2266,7 @@ void QMainOpts::initializeDesignPages(hc::ui::AliasBackend* Backend)
     SidebarLayout->addWidget(Count);
     search_ = new hc::ui::SettingsSearch(ui.stkOpts, ui.lstOptCate, Search, Count);
     if (Paper) for (int Page = 0; Page < ui.stkOpts->count(); ++Page) {
+        if (ui.stkOpts->widget(Page) == books_->Page()) continue;
         StyleSettingsHelpLabels(ui.stkOpts->widget(Page));
         SpaceSettingsHeader(ui.stkOpts->widget(Page));
     }

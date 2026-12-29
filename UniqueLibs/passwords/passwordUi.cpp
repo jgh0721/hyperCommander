@@ -91,6 +91,7 @@ namespace hc::passwords
             QByteArray protectedValue_;
             std::stop_token stop_;
             bool session_ = false;
+            QPointer<QObject> document_;
         };
         QVector<Remembered>& memory() { static QVector<Remembered> Values; return Values; }
         QVector<QByteArray> candidates(const std::string& Archive, const hc::storage::OperationContext& Context)
@@ -100,7 +101,7 @@ namespace hc::passwords
             QVector<QByteArray> Result;
             if (!elsewhere(QString::fromStdString(Archive)) && QFileInfo(QString::fromStdString(Archive)).size() <= 0) return Result;
             const auto Path = cacheKey(Archive);
-            for (const auto& Value : Cache) if (Value.archive_ == Path && (Value.session_ || Value.stop_ == Context.stopToken_)) Result.append(Value.protectedValue_);
+            for (const auto& Value : Cache) if (Value.archive_ == Path && (Value.session_ || Value.document_ || Value.stop_ == Context.stopToken_)) Result.append(Value.protectedValue_);
             // Saved passwords never go to another computer unless the user picks one.
             if (Context.passwordLeaves_) return Result;
             const auto& Store = RuntimeStore();
@@ -565,6 +566,25 @@ namespace hc::passwords
         if (Context.Check({"passwords"}) || Context.workload_.IsAutomatic()) return {};
         return candidateValue(candidates(Archive, Context), Attempt);
     }
+    bool UseArchivePassword(const QString& Archive, const QString& Password, bool Save, QWidget* Parent, QObject* Owner)
+    {
+        if (!Owner || Password.isEmpty()) return false;
+        if (Save) {
+            auto& Vault = RuntimeStore();
+            if (!UnlockStore(Vault, Parent)) return false;
+            auto Draft = Vault;
+            if (!Draft.Add(QFileInfo(Archive).completeBaseName(), Password) || !Draft.Save()) { showError(Parent,Draft); return false; }
+            Vault = Draft;
+        }
+        std::stop_source Stop;
+        hc::storage::OperationContext Context;
+        Context.stopToken_ = Stop.get_token();
+        RememberArchivePasswordForJob(Archive.toStdString(), Password, Context);
+        if (!memory().isEmpty() && memory().last().stop_ == Context.stopToken_) memory().last().document_ = Owner;
+        QObject::connect(Owner,&QObject::destroyed,[Stop]() mutable { Stop.request_stop(); });
+        return true;
+    }
+
     void RememberArchivePasswordForJob(const std::string& Archive, const QString& Password,
         const hc::storage::OperationContext& Context)
     {

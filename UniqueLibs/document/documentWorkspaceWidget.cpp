@@ -81,6 +81,7 @@
 #include <fmwidgets/ToolTip.h>
 #include <fmwidgets/WindowChrome.h>
 #include "documentShortcutRouter.hpp"
+#include "bookReader.hpp"
 #include "epubProcessView.hpp"
 #include "epubSourceEditor.hpp"
 #include "markdownDocumentView.hpp"
@@ -892,6 +893,13 @@ namespace hc::document
             if (Scope == "sqlite" || Scope.startsWith(QLatin1String("sqlite."))) return Tab && !Tab->loading_ && Tab->pane_->OwnsSqliteScope(Scope, Focus) && Tab->pane_->CanRunViewCommand(Id);
             return true;
         });
+        shortcutRouter_->SetFallback([this](QWidget* Focus, QKeyEvent* Key) {
+            if (!panelBar_ || (preferences_ && preferences_->isVisible())) return false;
+            const auto Tab = active();
+            if (!Tab || Tab->closed_ || Tab->loading_ || !Tab->pane_ || !Tab->pane_->HasBook()
+                || (Focus != this && !isAncestorOf(Focus)) || Focus->window() != window()) return false;
+            return BookReader::From(Tab->pane_)->HostKey(Focus, Key);
+        });
         ActionsTrace.End(); hc::document::startup::Scope WatchersTrace("editor.watchers");
         const auto Override = qApp->property("documentViewsConfigDir");
         settingsPath_ = hc::settings::UnifiedConfig::FileName(Override.isValid() ? Override.toString() : hc::settings::DocumentPaths().directory_);
@@ -1631,12 +1639,19 @@ namespace hc::document
         using Keys = QList<QPair<QString, QString>>;
         // Markdown 과 reST 도 텍스트로 읽은 문서라 보기 이름만으로는 갈리지 않는다.
         const auto View = Tab->pane_->IsRst() ? QStringLiteral("rst") : Tab->pane_->IsMarkdown() ? QStringLiteral("markdown") : Tab->pane_->ViewId();
-        const Keys Items = View == "text" ? Keys{{"file.save", tr("저장")}, {"text.find", tr("찾기")}, {"text.replace", tr("바꾸기")}, {"text.goToLine", tr("줄 이동")}, {"text.wordWrap", tr("줄바꿈")}}
+        Keys Items = View == "text" ? Keys{{"file.save", tr("저장")}, {"text.find", tr("찾기")}, {"text.replace", tr("바꾸기")}, {"text.goToLine", tr("줄 이동")}, {"text.wordWrap", tr("줄바꿈")}}
             : View == "markdown" ? Keys{{"file.save", tr("저장")}, {"markdown.toggleSource", tr("소스 ↔ 미리보기")}, {"markdown.focusOtherPane", tr("반대쪽으로")}, {"markdown.toggleToc", tr("개요")}, {"text.find", tr("찾기")}}
             : View == "rst" ? Keys{{"file.save", tr("저장")}, {"rst.toggleSource", tr("소스 ↔ 미리보기")}, {"rst.focusOtherPane", tr("반대쪽으로")}, {"rst.toggleProblems", tr("진단")}, {"rst.rebuild", tr("다시 빌드")}}
             : View == "epub" ? Keys{{"epub.previous", tr("이전 화면")}, {"epub.next", tr("다음 화면")}, {"epub.next-chapter", tr("다음 장")}, {"epub.focus-toc", tr("목차")}, {"epub.bookmark-add", tr("책갈피")}}
             : View == "pdf" ? Keys{{"pdf.pagePrevious", tr("이전 쪽")}, {"pdf.pageNext", tr("다음 쪽")}, {"pdf.goToPage", tr("쪽으로 이동")}, {"pdf.find", tr("찾기")}, {"pdf.findNext", tr("다음 결과")}}
             : View == "image" ? Keys{{"image.previous", tr("이전")}, {"image.next", tr("다음")}} : Keys{};
+        if (Tab->pane_->HasBook()) {
+            Items.append(QPair<QString, QString>{"image.volumePrevious", tr("이전 권")});
+            Items.append(QPair<QString, QString>{"image.volumeNext", tr("다음 권")});
+            if (View == "image") Items += Keys{{"image.bookmarkSave", tr("책갈피")}, {"image.singlePage", tr("한 쪽")},
+                {"image.webtoon", tr("웹툰")}, {"image.comicRTL", tr("두 쪽 오른쪽부터")}, {"image.comicLTR", tr("두 쪽 왼쪽부터")},
+                {"image.left", tr("왼쪽으로 넘기기")}, {"image.right", tr("오른쪽으로 넘기기")}, {"image.fullscreen", tr("전체 화면")}};
+        }
         const auto Bindings = shortcutRouter_->Bindings();
         QJsonArray Result;
         for (const auto& [Id, Label] : Items)
@@ -2087,6 +2102,12 @@ namespace hc::document
     }
     void DocumentWorkspaceWidget::runHostCommand(const std::shared_ptr<Tab>& Tab, const QString& Id)
     {
+        if (Id.startsWith("hc.")) {
+            if (active() == Tab && !Tab->closed_ && !Tab->loading_ && Tab->pane_ && Tab->pane_->HasBook()
+                && !QApplication::activeModalWidget() && !QApplication::activePopupWidget() && !(preferences_ && preferences_->isVisible()))
+                BookReader::From(Tab->pane_)->HostCommand(Id);
+            return;
+        }
         // The reader process reports only window shortcuts; anything else from it is ignored.
         if (active() != Tab || Tab->closed_ || DocumentShortcutRegistry::ScopeOf(Id) != QLatin1String("common")
             || QApplication::activeModalWidget() || QApplication::activePopupWidget()) return;
@@ -2327,7 +2348,7 @@ namespace hc::document
             if(auto Target=find(Reply["documentId"].toString())){if(Target->loading_)Target->openLine_=Line;else Target->pane_->GoToLine(Line);}
         });
         // Images (and comic/webtoon books) use the image full screen overlay; EPUB has its own.
-        connect(Pane,&DocumentViewPane::FullscreenRequested,this,[this,Tab]{if(active()!=Tab || Tab->closed_)return;if(Tab->pane_->ViewId()=="image")findChild<ImageFullscreen*>("imageFullscreen")->Toggle();else toggleEpubFullscreen();});
+        connect(Pane,&DocumentViewPane::FullscreenRequested,this,[this,Tab]{if(active()!=Tab || Tab->closed_)return;if(Tab->pane_->HasBook() && inHostPreview()){requestHostFullscreen(!hostFullscreen_);return;}if(Tab->pane_->ViewId()=="image")findChild<ImageFullscreen*>("imageFullscreen")->Toggle();else toggleEpubFullscreen();});
         connect(Pane,&DocumentViewPane::RetryRequested,this,[this,Tab]{if(!Tab->closed_){activate(Tab);findChild<QAction*>("reloadDocument")->trigger();}});
         connect(Pane,&DocumentViewPane::OpenOtherRequested,this,[this]{if(auto* Open=findChild<QAction*>("openDocument"))Open->trigger();});
         connect(Pane,&DocumentViewPane::ReadingVolumeChanged,this,[this,Tab](const QString& Path){
@@ -3822,7 +3843,8 @@ namespace hc::document
                 }
                 View["visibleChrome"] = Visible;
                 if (panelBar_) {
-                    View["panelControls"] = panelBar_->Controls();
+                    if (Tab->pane_->HasBook()) View["bookBytes"] = qint64(Tab->input_.source_.size_);
+                    else View["panelControls"] = panelBar_->Controls();
                     View["checkpointCurrent"] = Tab->viewer_.published_ && Tab->checkpointedRevision_ == Tab->Revision();
                     if (panelKeySerial_) View["panelKey"] = QJsonObject{{"serial", panelKeySerial_}, {"step", panelKeyStep_}};
                     if (!panelExitToken_.isEmpty() && !closingWorkspace_ && !viewerCloseRequested_)
@@ -4014,9 +4036,13 @@ namespace hc::document
             return {{"accepted", true}};
         }
         if (Action == "hostKey") {
+            const auto Tab = active();
+            if (!Tab || (Tab->pane_->HasBook() && Request.contains("documentId") && Request["documentId"] != Tab->id_))
+                return Error("document-host-key");
             const auto Id = Request["id"].toString();
             for (const auto& Item : hostKeys()) if (Item.toObject()["id"] == Id) {
-                if (auto* Command = shortcutRouter_->Find(Id); Command && Command->isEnabled()) Command->trigger();
+                if (Tab->pane_->HasBook() && (Id == "image.volumeNext" || Id == "image.volumePrevious")) Tab->pane_->RunViewCommand(Id);
+                else if (auto* Command = shortcutRouter_->Find(Id); Command && Command->isEnabled()) Command->trigger();
                 return {{"accepted", true}};
             }
             return Error("document-host-key");
@@ -4039,7 +4065,14 @@ namespace hc::document
             return {{"accepted", true}};
         }
         if (Action == "present" || Action == "conceal") return {{"accepted", hosted_}};
-        if (Action == "escape") { escapeViewer(); return {{"accepted", hosted_ && closeViewerOnEscape_}}; }
+        if (Action == "escape") {
+            if (auto Tab = active(); Tab && Tab->pane_->HasBook()) {
+                if (Request.contains("documentId") && Request["documentId"] != Tab->id_) return Error("document-host-key");
+                if (Tab->pane_->Execute(Request)["accepted"].toBool()) return {{"accepted", true}};
+            }
+            escapeViewer();
+            return {{"accepted", hosted_ && closeViewerOnEscape_}};
+        }
         if (Action == "preferences") { findChild<QAction*>("documentPreferences")->trigger(); return {{"accepted", true}}; }
         // Automation keeps "new" = a text document; "kind" picks markdown · image · epub without the popup.
         if (Action == "new") return newDocument(NewDocumentKindFrom(Request["kind"].toString()));
@@ -4703,7 +4736,8 @@ namespace hc::document
     void DocumentWorkspaceWidget::syncPanelBar()
     {
         const auto Tab = active();
-        const bool Shown = Tab && !Tab->loading_ && !hostFullscreen_ && !Tab->pane_->IsVideo();
+        if (Tab && Tab->pane_->HasBook()) Tab->pane_->SetBookFullscreen(hostFullscreen_);
+        const bool Shown = Tab && !Tab->loading_ && !hostFullscreen_ && !Tab->pane_->IsVideo() && !Tab->pane_->HasBook();
         panelBar_->setVisible(Shown);
         if (!Shown) return;
         if (Tab->editorAfterSave_ && !Tab->saving_ && !Tab->composingSave_ && !Tab->choosingSavePath_
@@ -5103,6 +5137,30 @@ namespace hc::document
         // 편집기나 웹 자식 창이 단축키를 먼저 쓰면 Qt 키 이벤트까지 오지 않는다.
         if (!panelBar_ || (Type != "windows_generic_MSG" && Type != "windows_dispatcher_MSG")) return false;
         const auto* Key = static_cast<MSG*>(Message);
+        // Qt 창은 단축키 라우터가 처리한다. 네이티브 자식이 메시지를 소비할 때만 여기서 본다.
+        if ((Key->message == WM_KEYDOWN || Key->message == WM_SYSKEYDOWN) && Key->hwnd == GetFocus()
+            && !QWidget::find(WId(Key->hwnd)) && Key->wParam != VK_TAB && Key->wParam != VK_ESCAPE) {
+            auto* Focus = QApplication::focusWidget();
+            const auto Tab = active();
+            if (Tab && Tab->pane_ && Tab->pane_->HasBook() && Focus && IsChild(HWND(winId()), Key->hwnd)) {
+                Qt::KeyboardModifiers Mods;
+                if (GetKeyState(VK_CONTROL) & 0x8000) Mods |= Qt::ControlModifier;
+                if (GetKeyState(VK_MENU) & 0x8000) Mods |= Qt::AltModifier;
+                if (GetKeyState(VK_SHIFT) & 0x8000) Mods |= Qt::ShiftModifier;
+                if ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) Mods |= Qt::MetaModifier;
+                const int Vk = int(Key->wParam);
+                int Code = 0;
+                if (Vk >= VK_LEFT && Vk <= VK_DOWN) Code = Qt::Key_Left + Vk - VK_LEFT;
+                else if (Vk >= VK_F1 && Vk <= VK_F24) Code = Qt::Key_F1 + Vk - VK_F1;
+                else if (Vk == VK_OEM_3) Code = Qt::Key_QuoteLeft;
+                else if ((Vk >= '0' && Vk <= '9') || (Vk >= 'A' && Vk <= 'Z')) Code = Vk;
+                QKeyEvent Press(QEvent::KeyPress, Code, Mods, {}, (Key->lParam & (1LL << 30)) != 0);
+                if (Code && !(Vk == 'W' && Mods == Qt::ControlModifier) && shortcutRouter_->NativeFallback(Focus, &Press)) {
+                    if (Result) *Result = 0;
+                    return true;
+                }
+            }
+        }
         if (Key->message != WM_KEYDOWN || (Key->wParam != VK_TAB && Key->wParam != 'W')
             || !(GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000)
             || ((GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000)) return false;

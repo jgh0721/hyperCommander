@@ -26,6 +26,7 @@
 #include <QtConcurrentRun>
 #include "UniqueLibs/document/documentWebPeer.hpp"
 #include "UniqueLibs/document/documentShortcutRouter.hpp"
+#include "UniqueLibs/document/bookShortcuts.hpp"
 #include "UniqueLibs/document/documentStallTrace.hpp"
 #include <QAbstractSpinBox>
 #include <QAbstractItemView>
@@ -464,8 +465,7 @@ namespace
             for(const auto& Entry:hc::document::DocumentShortcutRegistry::Commands())if(Entry.scope_=="common") {
                 auto* Action=new QAction(Entry.label_,this);addAction(Action);shortcuts_->Register(Entry.id_,Action);
                 connect(Action,&QAction::triggered,this,[this,Id=Entry.id_]{
-                    hostCommands_.append(QJsonObject{{"serial",++hostCommandSerial_},{"id",Id}});
-                    while(hostCommands_.size()>8)hostCommands_.removeFirst();
+                    postHostCommand(Id);
                 });
             }
             shortcuts_->SetEligibility([this](const QString& Id,QWidget* Focus){
@@ -474,6 +474,14 @@ namespace
                 && (latest_["popup"].isNull() || latest_["popup"].isUndefined() || Id=="epub.fullscreen")
                 && ((!qobject_cast<QLineEdit*>(Focus) && !qobject_cast<QPlainTextEdit*>(Focus) && !qobject_cast<QAbstractSpinBox*>(Focus) && !qobject_cast<QComboBox*>(Focus) && !qobject_cast<QAbstractItemView*>(Focus))
                     || Id=="epub.cycle-focus" || Id.startsWith("epub.focus-"));});
+            shortcuts_->SetFallback([this](QWidget* Focus, QKeyEvent* Key) {
+                if (!interactive_ || composing_ || editingPreview_ || qobject_cast<QAbstractItemView*>(Focus)
+                    || (!latest_["popup"].isNull() && !latest_["popup"].isUndefined())) return false;
+                const auto Id = hc::document::book::HostShortcut(bookShortcuts_, Focus, *Key);
+                if (Id.isEmpty()) return false;
+                if (Key->type() == QEvent::KeyPress && !Key->isAutoRepeat()) postHostCommand(Id);
+                return true;
+            });
             shortcuts_->Apply({});
             auto* PanelKey=new QShortcut(QKeySequence(hc::defaults::edit::AuxiliaryShortcut("reading.panel")),this);connect(PanelKey,&QShortcut::activated,this,[this]{if(!composing_){if(navigationScroll_->isVisible()){navigationScroll_->hide();focusReading();}else readAction("focus-toc",{});}});
             qApp->installEventFilter(this);
@@ -619,7 +627,13 @@ namespace
             page_->runJavaScript("window.hcSourceScroll && window.hcSourceScroll("+QString::fromUtf8(QJsonDocument(Request).toJson(QJsonDocument::Compact))+")");
             scrollActive_.restart();if(poll_.interval()>33)poll_.start(33);return true;
         }
+        void postHostCommand(const QString& Id)
+        {
+            hostCommands_.append(QJsonObject{{"serial",++hostCommandSerial_},{"id",Id}});
+            while (hostCommands_.size()>8) hostCommands_.removeFirst();
+        }
         bool readAction(const QString& Action,const QJsonValue& Value) {
+            if (Action=="book-shortcuts" && Value.isObject()) { bookShortcuts_=Value.toObject(); return true; }
             if(Action=="preview-chapter" || Action=="preview-edit")return previewSource(Action,Value.toObject());
             if(Action=="enable-input"){if(!Value.isBool() || !windowHandle())return false;interactive_=Value.toBool();view_->setFocusPolicy(interactive_?Qt::StrongFocus:Qt::NoFocus);windowHandle()->setFlag(Qt::WindowDoesNotAcceptFocus,!interactive_);return true;}
             if(Action=="fullscreen"){++fullscreenRequests_;return true;}
@@ -831,6 +845,7 @@ namespace
         int escapeRequests_=0;
         int fullscreenRequests_=0;
         // Window shortcuts for the host: the last few {serial, id}, serials growing across reader replacement.
+        QJsonObject bookShortcuts_;
         qint64 hostCommandSerial_=0;QJsonArray hostCommands_;
         hc::epub::poc::ReadingSettings* settings_ = nullptr;
         QWebEngineView* view_ = nullptr;
@@ -991,7 +1006,7 @@ namespace
                 const bool Accepted = Reply["accepted"].toBool();
                 // A reload replays the editing preview's reader settings into the new reader.
                 if(Accepted && Kind == "appearance") appearance_ = Request["appearance"].toObject();
-                if(Accepted && Kind == "reader-action" && QStringList{"bindings", "annotations-transient", "context-menu", "preview-width", "enable-input"}.contains(Request["action"].toString()))
+                if(Accepted && Kind == "reader-action" && QStringList{"bindings", "book-shortcuts", "annotations-transient", "context-menu", "preview-width", "enable-input"}.contains(Request["action"].toString()))
                     sticky_[Request["action"].toString()] = Request["value"];
                 if(Kind == "snapshot" || Kind == "snapshot-delta") Reply["reload"] = QJsonObject{{"serial", reload_.serial_}, {"status", reload_.status_}, {"error", reload_.error_}};
                 return Reply;
@@ -1085,7 +1100,7 @@ namespace
             // Input is enabled here, below the shown reader: changing a visible window's focus flag can
             // lay out and display the frame again, which must happen before the position is restored.
             if(reload_.stage_ == 0) {
-                for(const auto* Name : {"bindings", "annotations-transient", "context-menu", "preview-width", "enable-input"})
+                for(const auto* Name : {"bindings", "book-shortcuts", "annotations-transient", "context-menu", "preview-width", "enable-input"})
                     if(sticky_.contains(QLatin1String(Name))) candidateAction(QLatin1String(Name), sticky_[QLatin1String(Name)]);
                 reload_.stage_ = 1; return;
             }

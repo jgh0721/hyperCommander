@@ -21,6 +21,17 @@ public:
     void Register(const QString& Id, QAction* Action)
     { actions_[Id] = Action; Action->setShortcutContext(Qt::WidgetShortcut); }
     void SetEligibility(std::function<bool(const QString&, QWidget*)> Predicate) { eligible_ = std::move(Predicate); }
+    // 본체에 넘길 수 있는 키라도 뷰어의 단축키와 연속 키가 먼저다.
+    using Fallback = std::function<bool(QWidget*, QKeyEvent*)>;
+    void SetFallback(Fallback Handler) { fallback_ = std::move(Handler); }
+    bool NativeFallback(QWidget* Widget, QKeyEvent* Key)
+    {
+        if (!fallback_ || !pending_.isEmpty()) return false;
+        const auto Candidates = candidates_.constFind(DocumentShortcutRegistry::NormalizeKey(Key->keyCombination()).toCombined());
+        if (Candidates != candidates_.cend()) for (const auto& Item : *Candidates)
+            if (!eligible_ || eligible_(Item.id_, Widget)) return false;
+        return fallback_(Widget, Key);
+    }
     void AddScope(QWidget* Scope) { extraScopes_.append(Scope); }
     QString Apply(const QJsonObject& Stored)
     {
@@ -75,13 +86,18 @@ protected:
                     Exact = actions_.value(Item.id_);
             } else if (Item.executes_) Partial = true;
         }
-        if (!Owned && !Partial && pending_.isEmpty()) return false;
+        if (!Owned && !Partial && pending_.isEmpty()) {
+            if (!fallback_ || !fallback_(Widget, Key)) return false;
+            Event->accept();
+            return true;
+        }
         if (Event->type() == QEvent::ShortcutOverride) { Event->accept(); return true; }
         if (Partial && !Exact) { pending_ = Sequence; timeout_.start(); }
         else { pending_ = {}; timeout_.stop(); if (Exact && Exact->isEnabled()) Exact->trigger(); }
         Event->accept(); return true;
     }
 private:
+    Fallback fallback_;
     QWidget* scope_;
     QList<QPointer<QWidget>> extraScopes_;
     QMap<QString, QPointer<QAction>> actions_;

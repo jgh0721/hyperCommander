@@ -38,6 +38,7 @@ constexpr Named Icons[] = {
     {"list", Mark::List, QT_TRANSLATE_NOOP("hc::ui::workspace", "목록")},
     {"bolt", Mark::Bolt, QT_TRANSLATE_NOOP("hc::ui::workspace", "번개")},
     {"workspace", Mark::Workspace, QT_TRANSLATE_NOOP("hc::ui::workspace", "창")},
+    {"book", Mark::Book, QT_TRANSLATE_NOOP("hc::ui::workspace", "책")},
 };
 const Named& Find(const QString& Name)
 {

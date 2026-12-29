@@ -1,5 +1,7 @@
 ﻿/// UIs
 #include "managerSample.hpp"
+#include "UniqueLibs/workspace/ui/workspaceBooks.hpp"
+#include "UniqueLibs/workspace/ui/workspaceWidgets.hpp"
 
 /// 기타 헤더파일
 #include "tests/nativeTestInput.hpp"
@@ -1009,6 +1011,139 @@ private slots:
 
     // ------------------------------------------------------------ 새로 만들기 · 이름 바꾸기
 
+    void bookTemplate()
+    {
+        QTemporaryDir Temporary;
+        QVERIFY(Temporary.isValid());
+        CreateOptions Options;
+        Options.gitAvailable_ = true;
+        Options.current_ = FiveEntries().first();
+        Options.bookFolders_ = {Temporary.path()};
+        CWorkspaceCreateDialog Dialog(Options);
+        Dialog.Choose(Template::Books);
+        Dialog.show();
+        auto* Edit = Dialog.findChild<QLineEdit*>("hc.workspace.create.folder");
+        auto* Accept = Dialog.findChild<QPushButton*>("hc.workspace.create.accept");
+        auto* Files = Dialog.findChild<QCheckBox*>("hc.workspace.create.bookFiles");
+        auto* Resume = Dialog.findChild<QCheckBox*>("hc.workspace.create.resume");
+        QCOMPARE(Dialog.Result().name_, "서적");
+        QCOMPARE(Dialog.Result().icon_, "book");
+        QCOMPARE(Dialog.Result().bookFolders_, Options.bookFolders_);
+        QVERIFY(Resume->isChecked() && !Files->isChecked());
+        Files->click();
+        Resume->click();
+        for (const auto& Bad : QStringList{"relative", Temporary.filePath("absent")}) {
+            Edit->setText(Bad);
+            Accept->click();
+            QTRY_VERIFY(Accept->isEnabled());
+            QVERIFY(Dialog.isVisible());
+            QVERIFY(Edit->hasFocus());
+            auto* Hint = Dialog.findChild<QLabel*>("hc.workspace.create.hint");
+            QVERIFY(Hint && Hint->text().contains(Bad == "relative" ? "전체 경로" : "찾을 수 없습니다"));
+        }
+        Edit->setText(Temporary.path() + "; " + Temporary.path() + "/.");
+        Dialog.Choose(Template::Git);
+        Dialog.Choose(Template::Books);
+        QCOMPARE(Dialog.Result().bookFolders_, Options.bookFolders_);
+        QVERIFY(!Dialog.Result().resumeLast_ && Dialog.Result().withFiles_);
+        Accept->click();
+        QTRY_COMPARE(Dialog.result(), int(QDialog::Accepted));
+        CWorkspaceSettingsPage Page;
+        Page.Add(Dialog.Result());
+        const auto& Item = Page.Workspaces().last();
+        QCOMPARE(Item.panels_.size(), 2);
+        QCOMPARE(Item.panels_[0].tabs_, 2);
+        QCOMPARE(Item.panels_[1].tabs_, 1);
+        QCOMPARE(Item.layout_.Root().ratio_, (QList<double>{.57, .43}));
+
+        CWorkspaceCreateDialog Empty(Options);
+        Empty.Choose(Template::Books);
+        Empty.findChild<QLineEdit*>("hc.workspace.create.folder")->clear();
+        Empty.findChild<QPushButton*>("hc.workspace.create.accept")->click();
+        QCOMPARE(Empty.result(), int(QDialog::Accepted));
+        QVERIFY(Empty.Result().bookFolders_.isEmpty());
+        QVERIFY(!Empty.Result().withFiles_);
+        QVERIFY(IconNames().contains("book"));
+        QCOMPARE(IconTitle("book"), "책");
+        QCOMPARE(MarkOf("unknown-next-version"), Mark::Folder);
+        CIconButton Picker;
+        Picker.SetIcon("future");
+        QCOMPARE(Picker.Icon(), "folder");
+        Picker.SetIcon("book");
+        QCOMPARE(Picker.Icon(), "book");
+    }
+
+    void bookSwitcher()
+    {
+        BookSummary Books;
+        Books.Add({{"system", BookSystem(true, false)}}, true, true);
+        QVERIFY(Books.Text().isEmpty());
+        Books.Add({{"hc.book.volumeId", "a"}, {"hc.book.title", "골목 끝 책방"}}, false, false);
+        QCOMPARE(Books.Text(), "골목 끝 책방 · 연 책 1권");
+        Books.Add({{"hc.book.volumeId", "b"}, {"hc.book.title", "달빛 식당 3권"}, {"hc.book.page", 35}}, true, false);
+        QCOMPARE(Books.Text(), "달빛 식당 3권 36쪽 · 연 책 2권");
+        auto Entries = FiveEntries();
+        for (auto& Item : Entries) {
+            Item.badge_ = Badge::None;
+            Item.badgeText_.clear();
+            Item.current_ = false;
+        }
+        Entries.last() = MakeEntry(5, "서적", "book", Preset::SideBySide, {}, {{"책장"}, {"책 정보", "달빛 식당 3권", "골목 끝 책방"}});
+        Entries.last().bookSummary_ = Books.Text();
+        Entries.last().current_ = true;
+        const auto Dir = qEnvironmentVariable("HC_BOOK_FULL");
+        const auto Assets = qEnvironmentVariable("HC_BOOK_ASSETS");
+        const bool Dark = qEnvironmentVariableIsSet("HC_BOOK_DARK");
+        UseTheme(Dark);
+        if (!Dir.isEmpty()) {
+            const QStringList Names{"file", "git", "srv", "doc", "books"};
+            for (int I = 0; I < 5; ++I) {
+                Entries[I].picture_ = QPixmap(QDir(Assets).filePath("t-" + Names[I] + ".png"));
+                QVERIFY(!Entries[I].picture_.isNull());
+            }
+            CreateOptions Options;
+            Options.gitAvailable_ = true;
+            Options.connections_ = {{"conn1", "web01", "server"}};
+            Options.nextNumber_ = 5;
+            Options.current_ = Entries.first();
+            Options.bookFolders_ = {"D:/만화", "D:/책", "//NAS/Comics"};
+            CWorkspaceCreateDialog Dialog(Options);
+            Dialog.Choose(Template::Books);
+            Dialog.show();
+            Dialog.findChild<QLineEdit*>("hc.workspace.create.name")->setFocus();
+            QTest::qWait(100);
+            const auto Scale = Dialog.devicePixelRatioF();
+            const QSize Board(968, 824);
+            QPixmap Result(Board * Scale);
+            Result.setDevicePixelRatio(Scale);
+            Result.fill(Dialog.palette().window().color());
+            QPainter P(&Result);
+            const auto Corner = (QRect({}, Board).center() - Dialog.rect().center());
+            QVERIFY(Corner.x() >= 0 && Corner.y() >= 0);
+            P.drawPixmap(Corner, Dialog.grab());
+            P.end();
+            QVERIFY(Result.save(QDir(Dir).filePath("NewWs.png")));
+        }
+        Opened Now(Entries, {1920, 1000}, "ws5");
+        QTest::qWait(100);
+        QVERIFY(Now.Is());
+        auto* Card = Now.board_->findChild<QWidget*>("hc.workspace.card.ws5");
+        QVERIFY(Card && Card->accessibleName().contains(Books.Text()));
+        if (!Dir.isEmpty()) {
+            auto Picture = Now.host_.grab();
+            QPainter P(&Picture);
+            const QPixmap Back(qEnvironmentVariable("HC_BOOK_BACKGROUND"));
+            if (!Back.isNull()) P.drawPixmap(Now.host_.rect(), Back);
+            P.drawPixmap(Now.board_->mapToGlobal(QPoint{}) - Now.host_.mapToGlobal(QPoint{}), Now.board_->grab());
+            P.end();
+            QVERIFY(Picture.save(QDir(Dir).filePath("Switcher.png")));
+        }
+        for (const auto& Title : QStringList{"책장", "책 정보"}) {
+            Now.Find(Title);
+            QTRY_VERIFY(Now.Lines().contains(Title));
+        }
+    }
+
     void createTemplates()
     {
         CreateOptions Options;
@@ -1098,13 +1233,13 @@ private slots:
             return Card() == QString::number(int(Dialog.Result().kind_)) ? Card() : QStringLiteral("어긋남");
         };
         QCOMPARE(Card(), "0");                          // 열자마자 고른 카드에 있다
-        for (const auto* Next : {"1", "2", "3", "4", "5", "5"}) QCOMPARE(Press(Qt::Key_Right), Next);
-        for (const auto* Next : {"4", "3", "2", "1", "0", "0"}) QCOMPARE(Press(Qt::Key_Left), Next);
+        for (const auto* Next : {"1", "2", "3", "6", "4", "5", "5"}) QCOMPARE(Press(Qt::Key_Right), Next);
+        for (const auto* Next : {"4", "6", "3", "2", "1", "0", "0"}) QCOMPARE(Press(Qt::Key_Left), Next);
         QCOMPARE(Press(Qt::Key_Up), "0");
         QCOMPARE(Press(Qt::Key_Down), "3");
-        QCOMPARE(Press(Qt::Key_Down), "3");
+        QCOMPARE(Press(Qt::Key_Down), "5");
         QCOMPARE(Press(Qt::Key_End), "5");
-        QCOMPARE(Press(Qt::Key_Up), "2");
+        QCOMPARE(Press(Qt::Key_Up), "3");
         QCOMPARE(Press(Qt::Key_Home), "0");
         // Tab 은 카드 묶음에 한 번만 머물고, 만들고 열기 · 취소 다음에 카드로 돌아온다. 제목 줄 단추에는 가지 않는다.
         const auto Stops = [&](int Key) {

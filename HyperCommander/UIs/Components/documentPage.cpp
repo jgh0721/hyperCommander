@@ -1,5 +1,6 @@
 ﻿#include "stdafx.h"
 #include "documentPage.hpp"
+#include "../bookBinding.hpp"
 
 /// 고유 라이브러리
 #include "UniqueLibs/workspace/workspaceState.hpp"
@@ -51,8 +52,20 @@ void CDocumentPage::attach( hc::document::DocumentTab* Document )
     connect( Document, &Tab::tabKeyRequested, Page, &CDocumentPage::tabKeyRequested );
 }
 
+QString CDocumentPage::Header() const
+{
+    if (bookTitle_.isEmpty()) return document_->Header();
+    return book_ ? hc::books::BookCaption(bookTitle_,book_->Part()) : bookTitle_;
+}
+
 void CDocumentPage::Capture( hc::workspace::TabState& Tab ) const
 {
+    if (book_) {
+        Tab.view_.remove("hc.book.page");
+        Tab.view_.remove("hc.book.caption");
+        const auto View = book_->View();
+        for (auto It = View.begin(); It != View.end(); ++It) Tab.view_.insert(It.key(),It.value());
+    }
     Tab.location_ = document_->Location();
     Tab.provider_ = QStringLiteral( "hc.document" );
     hc::workspace::SetViewerSession( Tab, document_->SessionId() );

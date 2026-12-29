@@ -396,6 +396,18 @@ DECLARE_CMD( BuiltInCMD_Panel_ShowBoth,           QObject::tr( "패널" ),    "h
 // 두 패널의 자리를 바꾼다. 탭을 좌우로 옮기는 키(쉼표, 마침표) 바로 옆 키를 쓴다.
 DECLARE_CMD( BuiltInCMD_Panel_SwapPosition,       QObject::tr( "패널" ),    "hc.panel.swapPosition",
              Qt::CTRL | Qt::ALT | Qt::Key_Slash,                          QObject::tr( "패널 좌우 위치 교환" ) );
+DECLARE_CMD( BuiltInCMD_Book_open, QObject::tr( "서적" ), "hc.book.open", Qt::Key_unknown, QObject::tr( "책장 열기" ) );
+DECLARE_CMD( BuiltInCMD_Book_info, QObject::tr( "서적" ), "hc.book.info", Qt::Key_unknown, QObject::tr( "책 정보" ) );
+DECLARE_CMD( BuiltInCMD_Book_resume, QObject::tr( "서적" ), "hc.book.resume", Qt::Key_unknown, QObject::tr( "이어 읽기" ) );
+DECLARE_CMD( BuiltInCMD_Book_follow, QObject::tr( "서적" ), "hc.book.follow", Qt::Key_unknown, QObject::tr( "선택 따라가기" ) );
+DECLARE_CMD( BuiltInCMD_Book_separate, QObject::tr( "서적" ), "hc.book.separate", Qt::Key_unknown, QObject::tr( "따로 보기" ) );
+DECLARE_CMD( BuiltInCMD_Book_edit, QObject::tr( "서적" ), "hc.book.edit", Qt::Key_unknown, QObject::tr( "책 정보 편집" ) );
+DECLARE_CMD( BuiltInCMD_Book_folder, QObject::tr( "서적" ), "hc.book.folder", Qt::Key_unknown, QObject::tr( "책이 있는 폴더 열기" ) );
+DECLARE_CMD( BuiltInCMD_Book_remove, QObject::tr( "서적" ), "hc.book.remove", Qt::Key_unknown, QObject::tr( "휴지통으로 보내기" ) );
+DECLARE_CMD( BuiltInCMD_Book_previous, QObject::tr( "서적" ), "hc.book.previous", Qt::Key_unknown, QObject::tr( "이전 권" ) );
+DECLARE_CMD( BuiltInCMD_Book_next, QObject::tr( "서적" ), "hc.book.next", Qt::Key_unknown, QObject::tr( "다음 권" ) );
+DECLARE_CMD( BuiltInCMD_Book_bookmark, QObject::tr( "서적" ), "hc.book.bookmark", Qt::Key_unknown, QObject::tr( "책갈피" ) );
+DECLARE_CMD( BuiltInCMD_Book_settings, QObject::tr( "서적" ), "hc.book.settings", Qt::Key_unknown, QObject::tr( "서적 설정" ) );
 // Git. Ctrl+Alt+G는 레지스트리 보기, Ctrl+Shift+G는 G 드라이브라 쓰지 않는다.
 DECLARE_CMD( BuiltInCMD_Git_OpenCommit, QObject::tr( "Git" ), "hc.git.openCommit",
              Qt::CTRL | Qt::ALT | Qt::Key_H, QObject::tr( "커밋을 폴더로 열기" ) );
@@ -832,6 +844,18 @@ inline const QVector<TyHC_COMMAND> GlobalBuiltInCMDs = [] {
     BuiltInCMD_Panel_SoloRight,
     BuiltInCMD_Panel_ShowBoth,
     BuiltInCMD_Panel_SwapPosition,
+    BuiltInCMD_Book_open,
+    BuiltInCMD_Book_info,
+    BuiltInCMD_Book_resume,
+    BuiltInCMD_Book_follow,
+    BuiltInCMD_Book_separate,
+    BuiltInCMD_Book_edit,
+    BuiltInCMD_Book_folder,
+    BuiltInCMD_Book_remove,
+    BuiltInCMD_Book_previous,
+    BuiltInCMD_Book_next,
+    BuiltInCMD_Book_bookmark,
+    BuiltInCMD_Book_settings,
     BuiltInCMD_Git_OpenCommit,
     BuiltInCMD_Git_History,
     BuiltInCMD_Git_FileHistory,
@@ -2031,6 +2055,9 @@ namespace hc::defaults
                                 { "dopusViewer",             QJsonArray{} } } },
                  { "columns",                 QJsonObject{} },
                  { "automation",              QJsonObject{ { "version", 2 }, { "scripts", QJsonArray{} } } },
+                 { "books", QJsonObject{ { "version", 1 }, { "folders", QJsonArray{} }, { "initialView", "cover" },
+                     { "grouped", true }, { "resume", true }, { "newDays", 14 }, { "direction", "automatic" },
+                     { "finishOnLastPage", true }, { "askNext", true } } },
                  { "tabGroups",               QJsonObject{ { "version", 1 }, { "items", QJsonArray{} } } },
                  { "options",                 Options( ExistingInstallation ) } };
     }
@@ -2329,7 +2356,8 @@ namespace hc::defaults
             {"path.edit", Qt::Key_F2}, {"path.editAlternate", Qt::CTRL | Qt::Key_L},
             {"path.complete", Qt::CTRL | Qt::Key_Space}, {"quickFind.toggleMode", Qt::CTRL | Qt::Key_S}, {"window.systemMenu", Qt::ALT | Qt::Key_Space},
             {"comic.save", Qt::CTRL | Qt::Key_S}, {"comic.switch", Qt::CTRL | Qt::Key_F6},
-            {"git.findCommit", Qt::ALT | Qt::Key_F}};
+            {"book.bookmark", Qt::CTRL | Qt::Key_D}, {"book.previous", Qt::Key_BracketLeft},
+            {"book.next", Qt::Key_BracketRight}, {"git.findCommit", Qt::ALT | Qt::Key_F}};
         if (Id == "quickView.close") return BuiltInCMD_Src_QuickView.Default;
         return Keys.value(Id, QKeyCombination::fromCombined(0));
     }
