@@ -362,13 +362,16 @@ void QMainUI::restoreInputFocus()
         CmpPanel* Source = std::exchange(fileInputPanel_, nullptr);
         if (qobject_cast<CGridView*>(Source->GetFocusView(Source->CurrentTabIndex()))) Panel = Source;
     }
+    // 전체 화면에서는 미리 보기가 목록을 덮어도 목록의 isVisible()은 참이다. 창을 다시 활성화하면 문서에 키보드를 돌려준다.
+    auto* FullscreenPanel = Panel && solo_ && solo_->Fullscreen().Active() ? solo_->Fullscreen().PreviewPanel() : nullptr;
+    if (FullscreenPanel) Panel = FullscreenPanel;
     auto* View = Panel ? Panel->GetFocusView(Panel->CurrentTabIndex()) : nullptr;
     // 셸에 입력 중일 때도 도구 안의 실제 포커스를 지킨다. 늦게 온 활성화가 반대편 목록으로 돌려서는 안 된다.
     const bool SystemInput = View && (View->GetViewMode() == CViewT::VM_SYSTEM || View->GetViewMode() == CViewT::VM_DETAIL
         || View->GetViewMode() == CViewT::VM_TERMINAL);
     const auto* Quick = qobject_cast<CQuickView*>(View);
     // 외부 명령 창에서 돌아왔을 때 문서 탭은 계속 명령을 받는다. 미리 보기만 파일 목록으로 돌려보낸다.
-    if (Panel && !Panel->Document() && !SystemInput && !qobject_cast<CGridView*>(View) && !(Quick && Quick->HasVideo())) {
+    if (Panel && !FullscreenPanel && !Panel->Document() && !SystemInput && !qobject_cast<CGridView*>(View) && !(Quick && Quick->HasVideo())) {
         auto* Other = listBeside(Panel);
         auto* Files = Other ? qobject_cast<CGridView*>(Other->GetFocusView(Other->CurrentTabIndex())) : nullptr;
         if (Files && Files->isVisible()) Panel = Other;

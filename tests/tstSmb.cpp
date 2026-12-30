@@ -615,6 +615,18 @@ private:
         return Host && Entry && Entry->storageEntry_ && Host->OpenFull(std::make_shared<hc::storage::ProviderContentSource>(Model->SnapshotProvider(), *Entry->storageEntry_));
     }
 private:
+    // Sent in one batch, a combination now and then arrives without its Ctrl or Alt (quickPreviewUndoUi counts it). Leave the gaps a person leaves.
+    static bool pressPreviewKeys(std::initializer_list<WORD> Codes) {
+        std::vector<INPUT> Keys;
+        for (const auto Code : Codes) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = Code; Keys.push_back(Key); }
+        for (auto At = std::rbegin(Codes); At != std::rend(Codes); ++At) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = *At; Key.ki.dwFlags = KEYEVENTF_KEYUP; Keys.push_back(Key); }
+        if (Codes.size() == 1) return SendInput(UINT(Keys.size()), Keys.data(), sizeof(INPUT)) == Keys.size();
+        for (auto& Key : Keys) {
+            if (SendInput(1, &Key, sizeof(INPUT)) != 1) return false;
+            if (&Key != &Keys.back()) QTest::qWait(40);
+        }
+        return true;
+    }
 #include "git/panelUi.inl"
 #include "git/panelReview.inl"
 #include "git/panelTabs.inl"
@@ -1396,6 +1408,69 @@ private slots:
     void soloFullscreenUi()
     {
         hc::tests::SoloFullscreenUi(main_, [](const QString& Folder) { return QFileInfo(makeComic(Folder, "book.cbz", 5, {}, {600, 900})).fileName(); });
+    }
+    void soloComicActivationUi()
+    {
+        const auto SyncPanels = qScopeGuard([&] { panels_ = main_->Panels()->Panels(); });
+        hc::tests::SoloHarness H(main_);
+        QVERIFY(!makeComic(H.Folder(0), "book1.cbz", 8, {}, {600, 900}).isEmpty());
+        QVERIFY(!makeComic(H.Folder(0), "book2.cbz", 8, {}, {600, 900}).isEmpty());
+        QVERIFY(H.Prepare());
+        const auto Root = reinterpret_cast<HWND>(main_->winId());
+        QProcess Peer;
+        Peer.start(QCoreApplication::applicationFilePath(), {"--focus-peer"});
+        QTRY_VERIFY(Peer.canReadLine());
+        const auto Other = reinterpret_cast<HWND>(Peer.readLine().trimmed().toULongLong());
+        const auto Stop = qScopeGuard([&] {
+            if (GetForegroundWindow() == Other) SendMessageW(Other, WM_APP + 117, reinterpret_cast<WPARAM>(Root), 0);
+            Peer.kill(); Peer.waitForFinished();
+        });
+        QVERIFY(ActivateTestWindow(Other));
+        QTest::qWait(1000); // Windows가 새 창을 Alt+Tab 목록에 올릴 때까지 기다린다.
+        QVERIFY(SendMessageW(Other, WM_APP + 117, reinterpret_cast<WPARAM>(Root), 0));
+        QTRY_COMPARE(GetForegroundWindow(), Root);
+        QVERIFY(H.OpenPreview(0, "book1.cbz") && H.Ready(1));
+        QPointer<CQuickView> Quick = H.Quick(1);
+        QPointer<QtPluginViewerSurface> Surface = Quick->findChild<QtPluginViewerSurface*>();
+        QVERIFY(Surface);
+        const auto Page = [&] {
+            if (!Surface) return -1;
+            const auto Docs = Surface->Details().documentState_["documents"].toArray();
+            return Docs.isEmpty() ? -1 : Docs.first().toObject()["view"].toObject()["reading"].toObject()["page"].toInt(-1);
+        };
+        const auto Hosted = [&] { return Surface && Surface->Details().documentState_["hostFullscreen"].toBool(); };
+        QTRY_COMPARE(Page(), 0);
+        QVERIFY(pressPreviewKeys({VK_TAB}));
+        QTRY_VERIFY(Quick && Quick->HasKeyboard());
+        for (const bool Alternate : {true, false}) {
+            QVERIFY(Alternate ? pressPreviewKeys({VK_MENU, VK_RETURN}) : pressPreviewKeys({VK_F11}));
+            QTRY_VERIFY(H.Solo()->Fullscreen().Active() && main_->isFullScreen());
+            QTRY_VERIFY(Hosted() && Quick && Quick->HasKeyboard());
+            if (Alternate) {
+                // 전체 화면 전환 직후 뷰어가 단축키를 다시 등록할 시간을 둔다. Alt+Tab 이후에는 추가로 기다리지 않는다.
+                QTest::qWait(300);
+                QVERIFY(pressPreviewKeys({VK_SPACE}));
+                QTRY_VERIFY(Page() > 0);
+            }
+            const int Before = Page();
+            QVERIFY(pressPreviewKeys({VK_MENU, VK_TAB}));
+            QTRY_COMPARE(GetForegroundWindow(), Other);
+            QVERIFY(pressPreviewKeys({VK_MENU, VK_TAB}));
+            QTRY_COMPARE(GetAncestor(GetForegroundWindow(), GA_ROOT), Root);
+            QTest::qWait(250); // 창 활성화 뒤에 예약된 포커스 복원까지 거친다.
+            QVERIFY(pressPreviewKeys({VK_SPACE}));
+            QTRY_VERIFY2(Page() > Before || H.Current(0) != "book1.cbz", Alternate ? "Alt+Enter" : "F11");
+            QCOMPARE(H.Current(0), QString("book1.cbz"));
+            QVERIFY(Page() > Before);
+            QVERIFY(H.Solo()->Fullscreen().Active());
+            QVERIFY(pressPreviewKeys({VK_F11}));
+            QTRY_VERIFY(!H.Solo()->Fullscreen().Active() && !Hosted());
+            QTRY_VERIFY(Quick && Quick->HasKeyboard());
+            QTest::qWait(200); // F11을 처리한 뒤 뷰어 단축키가 다시 등록된다.
+        }
+        QVERIFY(pressPreviewKeys({VK_CONTROL, 'Q'}));
+        QTRY_VERIFY(Quick.isNull());
+        QTRY_VERIFY(H.Grid(0)->isAncestorOf(QApplication::focusWidget()));
     }
     void soloSettingsUi()
     {
@@ -18595,18 +18670,7 @@ private slots:
             const auto Window = Keyboard(); DWORD Id = 0; GetWindowThreadProcessId(Window, &Id);
             return Window && Id != GetCurrentProcessId() && IsChild(Main, Window) && (Process.isEmpty() || ProcessName(Window).compare(Process, Qt::CaseInsensitive) == 0);
         };
-        // Sent in one batch, a combination now and then arrives without its Ctrl or Alt (quickPreviewUndoUi counts it). Leave the gaps a person leaves.
-        const auto Press = [](std::initializer_list<WORD> Codes) {
-            std::vector<INPUT> Keys;
-            for (const auto Code : Codes) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = Code; Keys.push_back(Key); }
-            for (auto At = std::rbegin(Codes); At != std::rend(Codes); ++At) { INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = *At; Key.ki.dwFlags = KEYEVENTF_KEYUP; Keys.push_back(Key); }
-            if (Codes.size() == 1) return SendInput(UINT(Keys.size()), Keys.data(), sizeof(INPUT)) == Keys.size();
-            for (auto& Key : Keys) {
-                if (SendInput(1, &Key, sizeof(INPUT)) != 1) return false;
-                if (&Key != &Keys.back()) QTest::qWait(40);
-            }
-            return true;
-        };
+        const auto Press = pressPreviewKeys;
         const auto Undo = [] {
             for (const int Step : {0, 1, 2, 3}) {
                 INPUT Key{}; Key.type = INPUT_KEYBOARD; Key.ki.wVk = Step == 0 || Step == 3 ? WORD(VK_CONTROL) : WORD('Z'); Key.ki.dwFlags = Step > 1 ? KEYEVENTF_KEYUP : 0;
