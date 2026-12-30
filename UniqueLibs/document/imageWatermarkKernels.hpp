@@ -192,7 +192,7 @@ namespace hc::document::watermark::detail
     // 결은 바탕과 조금만 다른 점들이라, 고른 종이처럼 다루면 한 색으로 뭉개진다. Exact 면 이 책에서 배운 견본이라 남은 자국이 거의 없다.
     QImage Woven(const QImage& Wide, QPoint At, const QImage& Window, const Layer& Ink, const QImage& Skip, bool Exact, std::stop_token Stop);
     // 질감이 있는 바탕에서 표식의 바깥 윤곽을 따라 남은 가는 선을 바로 바깥의 원화로 메운다.
-    void Seam(QImage& Window, const Layer& Ink, const QImage& Skip, std::stop_token Stop);
+    void Seam(QImage& Window, const Layer& Ink, const QImage& Skip, std::stop_token Stop, bool Exact = false);
     // 역계산하며 커진 잡음을 바로 둘레의 결만큼 낮춘다.
     void Grain(QImage& Window, const Layer& Ink, const QImage& Skip, std::stop_token Stop);
     // 견본이 어긋났거나 짙기를 잘못 쟀다는 것만으로는 설명되지 않을 만큼 둘레와 다른 화소. 대사와 칸 선처럼 반드시 남겨야 할 원화다.

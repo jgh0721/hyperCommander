@@ -18,6 +18,7 @@
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
 #include <QByteArray>
 #include <QHash>
+#include <QCache>
 #include <QLineF>
 #include <algorithm>
 #include <cmath>
@@ -77,6 +78,19 @@ namespace hc::document::watermark
                 }
                 for (const auto& E : edges_) threshold_ += std::min(limit_,std::abs(E.value_))*std::abs(E.value_);
             }
+            // 한 줄에서 이웃한 네 자리의 검사를 함께 한다. 주어진 방향의 기울기만 곱한다.
+            int Four(const Slopes& Page, int X, int Y) const
+            {
+                const auto* P = Page.Row(Y)+2*X;
+                const auto High = _mm_set1_epi16(short(limit_)), Low = _mm_set1_epi16(short(-limit_));
+                auto Dot = _mm_setzero_si128();
+                for (const auto& E : edges_) {
+                    const auto V = _mm_max_epi16(Low,_mm_min_epi16(High,_mm_loadu_si128(reinterpret_cast<const __m128i*>(P+E.index_))));
+                    Dot = _mm_add_epi32(Dot,_mm_madd_epi16(V,_mm_set1_epi32(quint16(E.value_))));
+                }
+                const auto Good = _mm_cmpgt_epi32(_mm_add_epi32(Dot,Dot),_mm_set1_epi32(threshold_));
+                return _mm_movemask_ps(_mm_castsi128_ps(Good));
+            }
             bool Promising(const Slopes& Page, int X, int Y, int Factor = 2) const
             {
                 if (X < 0 || Y < 0 || X+slopes_.width_ > Page.width_ || Y+slopes_.height_ > Page.height_) return false;
@@ -105,6 +119,28 @@ namespace hc::document::watermark
             }
             return T;
         }
+        // 같은 크기로 다시 찾을 때는 내장 견본의 기울기를 한 번만 계산한다.
+        // 크기가 같은 보간 결과만 공유한다. 실제 배율은 후보마다 다르다.
+        const Stencil& scaledStencil(const QImage& Gray, double Scale, double Unit)
+        {
+            const auto Size = (QSizeF(Gray.size())*Scale*Unit).toSize();
+            using Key = std::pair<qint64,QSize>;
+            constexpr int Limit = 8*1024*1024;
+            thread_local QCache<Key,Stencil> Cache(Limit);
+            const Key Id{Gray.cacheKey(),Size};
+            if (const auto* Hit = Cache.object(Id)) return *Hit;
+            auto Data = std::make_unique<Stencil>(stencil(Gray,Scale,Unit));
+            const auto Bytes = qsizetype(sizeof(Stencil)+sizeof(qint16)*Data->slopes_.values_.size());
+            if (Bytes > Limit) {
+                thread_local Stencil Large;
+                Large = std::move(*Data);
+                return Large;
+            }
+            const auto* Result = Data.get();
+            Cache.insert(Id,Data.release(),Bytes);
+            return *Result;
+        }
+
         struct Likeness { double score_ = 0, gain_ = 0; };
         // 원화의 짙은 선이 점수를 휘두르지 않게, 견본에서 나올 수 있는 만큼만 기울기를 센다.
         // 한 블록을 벡터로 누적하고 마지막에만 수평 합을 낸다.
@@ -550,13 +586,27 @@ namespace hc::document::watermark
                         }
                         const QPoint P(qRound(C.x()-Half.x())+16,qRound(C.y()-Half.y())+16);
                         const int R = Shifted ? 4 : Alternate ? (S.small_ ? 2 : 1) : S.Reach();
-                        for (int Y = -R; Y <= R; ++Y)
+                        for (int Y = -R; Y <= R; ++Y) {
+                            const int Row = P.y()+Y;
+                            if (Row < 0 || Row+T.slopes_.height_ > Rough.height_) continue;
+                            int Bits = 0, Next = -R;
                             for (int X = -R; X <= R; ++X) {
                                 if (Shifted && std::abs(X) <= 1 && std::abs(Y) <= 1) continue;
-                                if ((Alternate || Shifted) && !T.Promising(Rough,P.x()+X,P.y()+Y)) continue;
-                                const auto L = compare(Rough,T,P.x()+X,P.y()+Y);
-                                if (L.score_ > Best.score_) Best = {&S,Anchor,L.score_,T.scale_,QPointF(P.x()+X-16,P.y()+Y-16)+Half,Alternate,Muted,Shifted};
+                                const int Left = P.x()+X;
+                                if (Alternate || Shifted) {
+                                    if (X >= Next) {
+                                        // 마지막 화소의 세로 기울기부터 읽어도 한 줄 안에 있어야 한다.
+                                        if (Left >= 0 && Left+T.slopes_.width_+4 <= Rough.width_ && X+1 <= R) {
+                                            Bits = T.Four(Rough,Left,Row);
+                                            Next = X+4;
+                                        } else if (!T.Promising(Rough,Left,Row)) continue;
+                                    }
+                                    if (X < Next && !(Bits & (1<<(4+X-Next)))) continue;
+                                }
+                                const auto L = compare(Rough,T,Left,Row);
+                                if (L.score_ > Best.score_) Best = {&S,Anchor,L.score_,T.scale_,QPointF(Left-16,Row-16)+Half,Alternate,Muted,Shifted};
                             }
+                        }
                     }
                     return Best;
                 };
@@ -635,11 +685,19 @@ namespace hc::document::watermark
                     double Scale = H.scale_, Best = 0, Gain = 0;
                     Stencil Chosen;
                     QPoint Spot;
+                    // 같은 크기와 자리를 거듭 지날 때 이미 훑은 범위는 건너뛴다.
+                    struct Search { QSize size_; QRect area_; };
+                    std::vector<Search> Searched;
                     const auto Try = [&](double Size, int Radius) {
-                        auto T = stencil(H.muted_ ? S.midtone_ : S.gray_,Size,Unit);
+                        const auto& T = scaledStencil(H.muted_ ? S.midtone_ : S.gray_,Size,Unit);
                         const QPointF Half(T.slopes_.width_*.5,T.slopes_.height_*.5);
                         const auto From = S.small_ || H.alternate_ || H.shifted_ || Variant ? Center : predict(M,Fine,Size);
                         const QPoint P(qRound(From.x()-Half.x())+16,qRound(From.y()-Half.y())+16);
+                        const QSize Pixels(T.slopes_.width_,T.slopes_.height_);
+                        const QRect Area(P-QPoint(Radius,Radius),P+QPoint(Radius,Radius));
+                        for (const auto& Past : Searched)
+                            if (Past.size_ == Pixels && Past.area_.contains(Area)) return;
+                        Searched.push_back({Pixels,Area});
                         bool Improved = false;
                         for (int Y = -Radius; Y <= Radius; ++Y)
                             for (int X = -Radius; X <= Radius; ++X) {
@@ -651,7 +709,7 @@ namespace hc::document::watermark
                                     Center = QPointF(Spot-QPoint(16,16))+Half;
                                 }
                             }
-                        if (Improved) Chosen = std::move(T);
+                        if (Improved) Chosen = T;
                     };
                     if (Variant) {
                         // 대표가 가리키는 크기에 가까운 판만 원래 격자에서 비교한다.
@@ -967,6 +1025,24 @@ namespace hc::document::watermark
                     Shared[I] = Agree();
                     // 쪽 번호의 앞자리처럼 모든 장에 진하게 인쇄된 것도 있다.
                     if (std::abs(Shared[I]) > Most) Shared[I] = 0;
+                }
+                // 여러 장에서 길게 이어지는 어두운 칸 선은 밀린 글자가 아니다.
+                if (Most > 60 && W < 2*H) {
+                    const auto Before = Shared;
+                    for (size_t I = 0; I < N; ++I) {
+                        if (Before[I] >= -60) continue;
+                        const int X = int(I%W), Y = int(I/W);
+                        int Along = 0, Across = 0;
+                        for (int D = -8; D <= 8; ++D) {
+                            if (X+D >= 0 && X+D < W) Along += Before[I+D] < -30;
+                            if (Y+D >= 0 && Y+D < H) Across += Before[I+D*W] < -30;
+                        }
+                        if (std::max(Along,Across) < 12) continue;
+                        // 밀린 획은 한쪽이 진하고 바로 옆은 옅다.
+                        const auto Row = Before.data()+I-X;
+                        if (std::none_of(Row+std::max(0,X-8),Row+std::min(W,X+9),[](float V) { return V > 30; }))
+                            Shared[I] = 0;
+                    }
                 }
                 // 함께 어긋난 양과 크게 다른 곳과 그 옆은 그 장의 원화다.
                 std::vector<std::vector<uchar>> Drawn;

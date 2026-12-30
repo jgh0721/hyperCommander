@@ -1428,6 +1428,71 @@ private slots:
             return M.anchor_ == 0 && QLineF(M.center_,QRectF(Pos,Ink.size()).center()).length() < 2;
         }));
     }
+    void siteVariants_data()
+    {
+        QTest::addColumn<int>("Number");
+        for (int N : {67,96,97}) QTest::newRow(qPrintable(QString::number(N))) << N;
+    }
+    void siteVariants()
+    {
+        // 위치가 겹쳐도 실제 찍힌 판을 찾는다. 투구 그림은 주소가 다른 두 판을 모두 쓴다.
+        QFETCH(int,Number);
+        QVERIFY(Number > 0 && Number <= int(std::size(Sites)));
+        const auto& Site = Sites[Number-1];
+        const auto Ink = QImage::fromData(QByteArray::fromBase64(Site.pattern_));
+        QVERIFY(!Ink.isNull());
+        QImage Page(Site.reference_,1286,QImage::Format_RGB32);
+        Page.fill(Qt::white);
+        QPainter Pen(&Page);
+        Pen.drawImage((QPointF(Site.x_,Site.y_)-QRectF(Ink.rect()).center()).toPoint(),Ink);
+        Pen.end();
+        const auto Marks = SeekSites(Page,Page.size(),true,{});
+        QCOMPARE(Marks.size(),1);
+        QCOMPARE(Marks.front().id_,QStringLiteral("logo:%1#%2").arg(QString::fromUtf8(Site.name_)).arg(Number));
+    }
+    void helmetColumn_data()
+    {
+        QTest::addColumn<bool>("Slope");
+        QTest::newRow("gray") << false;
+        QTest::newRow("slope") << true;
+    }
+    void helmetColumn()
+    {
+        // 훈련 원본의 칸 선이 없는 인쇄를 양옆의 밝기로 대신한다.
+        QFETCH(bool,Slope);
+        const auto& Site = Sites[95];
+        const auto Ink = QImage::fromData(QByteArray::fromBase64(Site.pattern_));
+        const auto At = (QPointF(Site.x_,Site.y_)-QRectF(Ink.rect()).center()).toPoint();
+        QImage Page(Site.reference_,1286,QImage::Format_RGB32);
+        Page.fill(QColor(184,184,184));
+        const auto Tone = [&](int X, int Y) { return Slope ? 125+(X+Y)/3 : 184; };
+        for (int Y = 0; Y < Ink.height(); ++Y)
+            for (int X = 0; X < Ink.width(); ++X) {
+                const int V = Tone(X,Y);
+                Page.setPixel(At+QPoint(X,Y),qRgb(V,V,V));
+            }
+        QPainter Pen(&Page);
+        Pen.drawImage(At,Ink);
+        Pen.end();
+        for (int Y = 0; Y < Ink.height(); ++Y) {
+            const int L = qGray(Page.pixel(At+QPoint(99,Y))), R = qGray(Page.pixel(At+QPoint(104,Y)));
+            for (int X = 100; X < 104; ++X) {
+                const int V = (L*(104-X)+R*(X-99)+2)/5;
+                Page.setPixel(At+QPoint(X,Y),qRgb(V,V,V));
+            }
+        }
+        const auto Marks = SeekSites(Page,Page.size(),true,{});
+        QCOMPARE(Marks.size(),1);
+        QCOMPARE(Marks.front().id_,QStringLiteral("logo:뉴토끼#96"));
+        const auto Done = RepairMarks(Page,Page.size(),Marks,{});
+        QVERIFY(!Done.image_.isNull());
+        for (int X = 100; X < 104; ++X) {
+            int Bright = 0;
+            for (int Y = 24; Y < 120; ++Y)
+                Bright += qGray(Done.image_.pixel(At+QPoint(X,Y))) > Tone(X,Y)+20;
+            QVERIFY2(Bright < 20,qPrintable(QStringLiteral("%1: %2").arg(X).arg(Bright)));
+        }
+    }
     void siteInkMargin()
     {
         // 옅은 획도 종이색 추정에서 제외한다. 짙은 획을 메울 때는 번짐까지 덮어야 한다.
@@ -1672,6 +1737,37 @@ private slots:
                 }
             QVERIFY2(After < .12*Before,qPrintable(QString("%1: %2 / %3").arg(I).arg(After).arg(Before)));
         }
+    }
+    void opaqueDisc()
+    {
+        // 바깥에는 빗금이 있고 불투명한 원 안에는 없다. 투구 양옆에 남는 회색 원도 함께 채운다.
+        const auto& Data = LogoTable[12];
+        QImage Page(750,1080,QImage::Format_RGB32);
+        Page.fill(Qt::white);
+        const double Unit = Data.unit_*Page.width();
+        const QPointF At(300,700);
+        const auto Center = At+QPointF(Data.discX_+.5,Data.discY_+.5)*Unit;
+        QPainter Pen(&Page);
+        Pen.setPen(QPen(Qt::black,4));
+        for (int X = 100; X < 600; X += 16) Pen.drawLine(X,650,X+140,930);
+        Pen.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+        Pen.setPen(Qt::NoPen);
+        Pen.setBrush(QColor(37,37,37));
+        Pen.drawEllipse(Center,Data.radius_*Unit,Data.radius_*Unit);
+        Pen.drawImage(QRectF(At,QSizeF(Data.width_,Data.height_)*Unit),Emblem(Data));
+        Pen.end();
+        const auto Done = RepairLogos(Page,{});
+        QCOMPARE(Done.items_.size(),1);
+        const int Radius = int(Data.radius_*Unit)-4;
+        int Seen = 0, Left = 0;
+        for (int Y = -Radius; Y < 0; ++Y)
+            for (int X = -Radius; X <= Radius; ++X) {
+                const auto Point = Center.toPoint()+QPoint(X,Y);
+                if (X*X+Y*Y > Radius*Radius || qGray(Page.pixel(Point)) != 37) continue;
+                ++Seen;
+                if (!InHole(Done,Point) && qGray(Done.image_.pixel(Point)) < 60) ++Left;
+            }
+        QVERIFY2(Seen > 1000 && Left*10 < Seen,qPrintable(QString("%1 / %2").arg(Left).arg(Seen)));
     }
     void colorLogo_data()
     {
@@ -3602,18 +3698,104 @@ private slots:
             QCOMPARE(Marks[Places.first().index_].id_,QStringLiteral("clean"));
         }
     }
+    void gapInDisc()
+    {
+        // 학습할 때 있던 칸 선이 이 장에는 없다. 원판 밖까지 이어지는 실제 선은 둔다.
+        const QSize Size(96,96);
+        detail::Layer Ink{Size,{}};
+        Ink.data_.resize(Size.width()*Size.height());
+        for (int Y = 20; Y < 76; ++Y)
+            for (int X = 12; X < 84; ++X)
+                if (X < 50 || X >= 55) Ink.data_[Y*96+X] = {.45f,5,5,5};
+        for (bool Rule : {false,true}) {
+            QImage Page(Size,QImage::Format_RGBA8888);
+            Page.fill(Qt::white);
+            for (int Y = Rule ? 0 : 20; Y < (Rule ? 96 : 76); ++Y)
+                for (int X = 50; X < 55; ++X) Page.setPixel(X,Y,qRgb(145,145,145));
+            detail::Seam(Page,Ink,detail::Plane(Size),{});
+            QCOMPARE(qGray(Page.pixel(52,48)),Rule ? 145 : 255);
+        }
+    }
+    void panelUnderDisc()
+    {
+        // 여러 장에 같은 칸 선이 비쳐도 바로 옆에 반대편 획이 없으면 밀린 글자가 아니다.
+        auto M = Known(Letters);
+        M.pattern_ = M.pattern_.copy(0,0,148,78);
+        M.mask_ = M.mask_.copy(0,0,148,78);
+        M.hole_ = M.mask_;
+        M.frame_ = QRectF(M.pattern_.rect());
+        const auto At = M.center_-M.frame_.center();
+        QList<MarkSample> Book;
+        for (int I = 0; I < 12; ++I) {
+            QImage Clean(M.page_,QImage::Format_RGB32);
+            Clean.fill(Qt::white);
+            QPainter Pen(&Clean);
+            Pen.fillRect(At.x()+32,At.y()+8,80,2,QColor(190,190,190));
+            Pen.end();
+            Book.append({I,Shifted(Clean,M,At,1,1),M.page_});
+        }
+        const auto Probe = M;
+        QVERIFY(detail::Refine(M,Probe,Book,{}));
+        const auto C = M.pattern_.pixelColor(72,8);
+        QVERIFY(C.alpha()*(255-qGray(C.rgb()))/255 < 20);
+    }
+    void paleGradient()
+    {
+        // 옅은 하늘의 밝기가 이웃한 두 곳에서 다르다. 흰 종이처럼 평평하게 칠하지 않는다.
+        const QSize Size(65,65);
+        QImage Image(Size,QImage::Format_RGBA8888);
+        for (int Y = 0; Y < Image.height(); ++Y)
+            for (int X = 0; X < Image.width(); ++X) {
+                const int V = std::min(255,230+X/2);
+                Image.setPixel(X,Y,qRgb(V,V,V));
+            }
+        const auto Ink = Bars(Size,.12f,140,[](int,int) { return true; });
+        const auto Woven = detail::Woven(Image,{},Image,Ink,detail::Plane(Size),true,{});
+        QVERIFY(Woven.constScanLine(32)[32] != 0);
+    }
+    void singleOpacity()
+    {
+        // 한 가지 짙기로 만든 판도 실제로 찍힌 획에 더 잘 맞으면 채택한다.
+        const auto& Face = Sites[58];
+        const auto Pattern = QImage::fromData(QByteArray::fromBase64(Face.pattern_));
+        const QSize Size(Face.reference_,1286);
+        const QPointF At(Face.x_-Pattern.width()/2.,Face.y_-Pattern.height()/2.);
+        QList<MarkSample> Book;
+        for (int I = 0; I < 12; ++I) {
+            QImage Image(Size,QImage::Format_RGB32);
+            Image.fill(Qt::white);
+            QPainter Pen(&Image);
+            Pen.fillRect(20+I*13,40+I*21,90,60,QColor(90,90,90));
+            Pen.drawImage(At,Pattern);
+            Pen.end();
+            Book.append({I,Image,Size});
+        }
+        const auto Marks = detail::AdoptSites(Book,{});
+        QVERIFY(!Marks.isEmpty());
+        QVERIFY(std::any_of(Marks.begin(),Marks.end(),[](const Mark& M) { return M.id_.endsWith(QStringLiteral("#59")); }));
+    }
+    void slippedLetters_data()
+    {
+        QTest::addColumn<bool>("Black");
+        QTest::addColumn<int>("Base");
+        QTest::newRow("paper") << false << 255;
+        QTest::newRow("margin") << true << 255;
+        QTest::newRow("gray") << true << 150;
+    }
     void slippedLetters()
     {
+        QFETCH(bool,Black);
+        QFETCH(int,Base);
         // 주소의 숫자가 다르면 그 옆의 글자도 한두 화소 밀려 찍힌다. 여러 장에서 똑같이 어긋난 획은 견본의 가장 짙은 획만큼까지 고친다.
         auto Real = Known(Letters), M = Real;
-        const auto Print = [](QImage& Image, int Slip) {
+        const auto Print = [Base](QImage& Image, int Slip) {
             Image.fill(Qt::transparent);
             QPainter Pen(&Image);
             Pen.setCompositionMode(QPainter::CompositionMode_Source);
             for (int I = 0; I < 9; ++I) {
                 const int X = 8+I*18+(I >= 5 ? Slip : 0);
-                Pen.fillRect(X,14,3,46,QColor(10,10,10,100));
-                Pen.fillRect(X,14+I%3*18,12,3,QColor(10,10,10,100));
+                Pen.fillRect(X,14,3,46,QColor(10,10,10,Base == 255 ? 100 : 120));
+                Pen.fillRect(X,14+I%3*18,12,3,QColor(10,10,10,Base == 255 ? 100 : 120));
             }
         };
         Print(Real.pattern_,2);
@@ -3627,18 +3809,20 @@ private slots:
         QList<MarkSample> Book;
         for (int I = 0; I < 12; ++I) {
             QImage Clean(M.page_,QImage::Format_RGB32);
-            Clean.fill(Qt::white);
+            Clean.fill(QColor(Base,Base,Base));
             QPainter Pen(&Clean);
             Pen.fillRect(20+I*13,40+I*21,90,60,QColor(90,90,90));
+            // 왼쪽에 먹이 넓게 있어도 오른쪽 흰 바탕과 잿빛 바탕 위의 밀린 획은 배운다.
+            if (Black) Pen.fillRect(QRect(At.toPoint(),QSize(36,M.pattern_.height())),QColor(80,80,80));
             Pen.end();
             Book.append({I,Shifted(Clean,Real,At,1,1),M.page_});
         }
         const auto Probe = M;
-        const auto Differs = [](const Mark& A, const Mark& B) {
+        const auto Differs = [Black,Base](const Mark& A, const Mark& B) {
             int Off = 0;
             for (int Y = 0; Y < A.pattern_.height(); ++Y)
-                for (int X = 0; X < A.pattern_.width(); ++X) {
-                    const auto Shown = [&](const Mark& One) { const auto C = One.pattern_.pixelColor(X,Y); return 255-C.alpha()*(255-qGray(C.rgb()))/255; };
+                for (int X = Black ? 80 : 0; X < A.pattern_.width(); ++X) {
+                    const auto Shown = [&](const Mark& One) { const auto C = One.pattern_.pixelColor(X,Y); return Base-C.alpha()*(Base-qGray(C.rgb()))/255; };
                     Off += std::abs(Shown(A)-Shown(B)) > 24;
                 }
             return Off;

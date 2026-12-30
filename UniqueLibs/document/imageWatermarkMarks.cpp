@@ -1616,6 +1616,7 @@ namespace hc::document::watermark
                     }
                 }
                 if (Stop.stop_requested()) return true;
+                if (M.exact_) Seam(Canvas,Ink,Skip,Stop,true);
                 const auto Tinted = Plain ? Colored(Canvas,Ink,Strokes) : QImage();
                 // 어두운 한 색 위에서는 JPEG 의 색 잡음이 되살리면서 커져 로고 자리가 얼룩진다. 밝은 종이의 옅은 결과 달리 원화로 볼 것이 없다.
                 const bool Night = Paper && qGray(Background) < 64;

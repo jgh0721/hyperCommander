@@ -21,6 +21,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <numeric>
 #include <cstdint>
 #include <numbers>
 
@@ -180,9 +181,9 @@ namespace hc::document::watermark
                     Sum[size_t(Y+1)*(W+1)+X+1] = Sum[size_t(Y)*(W+1)+X+1]+Row;
                 }
             }
-            const auto Mean = [&](int X, int Y, int DX, int DY) {
+            const auto Total = [&](int X, int Y, int DX, int DY) {
                 const auto At = [&](int U, int V) { return Sum[size_t(V)*(W+1)+U]; };
-                return (At(X+DX,Y+DY)-At(X,Y+DY)-At(X+DX,Y)+At(X,Y))/(double(DX)*DY);
+                return At(X+DX,Y+DY)-At(X,Y+DY)-At(X+DX,Y)+At(X,Y);
             };
             std::vector<Spot> Result;
             for (const auto& L : logos()) {
@@ -236,6 +237,9 @@ namespace hc::document::watermark
                         if (Stop.stop_requested()) return {};
                         // 아주 긴 띠는 로고가 붙는 양 끝만 본다.
                         if (H > 1600 && Y > 800 && Y < H-800) { Y = H-800; continue; }
+                        // 이 줄 전체의 색차도 한 칸에 필요한 합보다 작으면 어느 자리도 통과하지 못한다.
+                        const double Least = 9.*DX*DY;
+                        if (Sum[size_t(Y+DY)*(W+1)+W]-Sum[size_t(Y)*(W+1)+W] < Least) continue;
                         for (int Base = 0; Base+DX <= W; Base += 64) {
                             // 옅은 원본 견본은 밑그림 때문에 개별 점의 색차 부호까지 바뀔 수 있다.
                             ColorRows::Word Candidates = 0x5555555555555555ULL;
@@ -261,7 +265,7 @@ namespace hc::document::watermark
                             for (auto Bits = Candidates; Bits; Bits &= Bits-1) {
                                 const int X = Base+std::countr_zero(Bits);
                                 if (X+DX > W) break;
-                                if (Mean(X,Y,DX,DY) < 9 || Score(0,X,Y).first < .5) continue;
+                                if (Total(X,Y,DX,DY) < Least || Score(0,X,Y).first < .5) continue;
                                 Spot Near;
                                 for (int V = std::max(0,Y-1); V <= Y+1; ++V)
                                     for (int U = std::max(0,X-1); U <= X+1; ++U)
@@ -1489,6 +1493,34 @@ namespace hc::document::watermark
                         if (!Hole.constScanLine(Y)[X] && qGray(Out.pixel(Area.x()+X,Area.y()+Y)) < 125) continue;
                         Paint(Area.topLeft()+QPoint(X,Y),Ink);
                         Hole.scanLine(Y)[X] = Saved.scanLine(Y)[X] = 255;
+                    }
+                }
+                // 원판 밖에는 먹과 종이가 함께 보이는데 안쪽은 같은 짙은 회색이면 불투명 인쇄다.
+                // 바탕이 비치는 원판은 역산한 값을 그대로 둔다.
+                if (Disc && !Fine && At.rate_ >= .7 && Shade.amount_ <= 0) {
+                    int Inside = 0, Outside = 0, Dark = 0, Bright = 0;
+                    std::array<int,256> Tones{};
+                    for (int Y = 0; Y < Top && Y < Area.height(); ++Y)
+                        for (int X = 0; X < Area.width(); ++X) {
+                            if (Stamp.constScanLine(Y)[X]) continue;
+                            const double D = Depth(X,Y)*At.unit_;
+                            const int Tone = qGray(RGB.pixel(Area.x()+X,Area.y()+Y));
+                            if (D >= 5 && D < 16) { ++Inside; ++Tones[Tone]; }
+                            if (D > -7 && D <= -2) {
+                                ++Outside;
+                                Dark += Tone < 24;
+                                Bright += Tone > 160;
+                            }
+                        }
+                    if (Inside >= 100 && Outside >= 60 && Dark*20 >= Outside && Bright*3 >= Outside) {
+                        const int Mode = int(std::max_element(Tones.begin(),Tones.end())-Tones.begin());
+                        if (Mode >= 16 && Mode < 80 && std::accumulate(Tones.begin()+Mode-7,Tones.begin()+Mode+8,0)*10 >= Inside*9)
+                            for (int Y = 0; Y < Area.height(); ++Y)
+                                for (int X = 0; X < Area.width(); ++X) {
+                                    if (Depth(X,Y)*At.unit_ < -2) continue;
+                                    Hole.scanLine(Y)[X] = 255;
+                                    if (!Saved.isNull()) Saved.scanLine(Y)[X] = 0;
+                                }
                     }
                 }
                 Result.holes_.append({Area,Hole,Saved});

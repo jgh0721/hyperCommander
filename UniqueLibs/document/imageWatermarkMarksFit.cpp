@@ -15,7 +15,6 @@
 /// 선언 헤더파일들
 
 /// 플랫폼/프레임워크 헤더파일( Windows, Boost, Qt, ... )
-#include <deque>
 #include <numbers>
 #include <numeric>
 #if defined(_M_X64) || defined(__SSE2__)
@@ -750,14 +749,30 @@ namespace detail
                 for (size_t I = 0; I < N; ++I) Sum[I] = .25f*A[I]+.5f*B[I]+.25f*C[I];
                 return Sum;
             };
-            for (int Y = 0; Y < H; ++Y)
-                for (int X = 0; X < W; ++X) {
-                    const auto* Row = Source.data()+size_t(Y)*W;
-                    Rows[size_t(Y)*W+X] = Mix(Row[std::max(0,X-1)],Row[X],Row[std::min(W-1,X+1)]);
+            const auto Line = [&](auto* To, const auto* A, const auto* B, const auto* C, int Count) {
+                int X = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+                const auto Half = _mm_set1_ps(.5f), Quarter = _mm_set1_ps(.25f);
+                for (; X+int(4/N) <= Count; X += int(4/N)) {
+                    const auto L = _mm_mul_ps(Quarter,_mm_loadu_ps(A[X].data()));
+                    const auto M = _mm_mul_ps(Half,_mm_loadu_ps(B[X].data()));
+                    const auto R = _mm_mul_ps(Quarter,_mm_loadu_ps(C[X].data()));
+                    _mm_storeu_ps(To[X].data(),_mm_add_ps(_mm_add_ps(L,M),R));
                 }
+#endif
+                for (; X < Count; ++X) To[X] = Mix(A[X],B[X],C[X]);
+            };
+            static_assert(N == 2 || N == 4);
+            for (int Y = 0; Y < H; ++Y) {
+                const auto* Row = Source.data()+size_t(Y)*W;
+                auto* To = Rows.data()+size_t(Y)*W;
+                if (W == 1) { To[0] = Mix(Row[0],Row[0],Row[0]); continue; }
+                To[0] = Mix(Row[0],Row[0],Row[1]);
+                Line(To+1,Row,Row+1,Row+2,W-2);
+                To[W-1] = Mix(Row[W-2],Row[W-1],Row[W-1]);
+            }
             for (int Y = 0; Y < H; ++Y)
-                for (int X = 0; X < W; ++X)
-                    Out[size_t(Y)*W+X] = Mix(Rows[size_t(std::max(0,Y-1))*W+X],Rows[size_t(Y)*W+X],Rows[size_t(std::min(H-1,Y+1))*W+X]);
+                Line(Out.data()+size_t(Y)*W,Rows.data()+size_t(std::max(0,Y-1))*W,Rows.data()+size_t(Y)*W,Rows.data()+size_t(std::min(H-1,Y+1))*W,W);
             return Out;
         }
         template<size_t N>
@@ -779,16 +794,24 @@ namespace detail
         // 둘레 R 화소에서 가장 큰 값과 가장 작은 값의 차이
         PlaneData Range(const PlaneData& Source, int W, int H, int R)
         {
-            PlaneData Low(Source.size()), High(Source.size()), Out(Source.size());
-            for (int Y = 0; Y < H; ++Y)
-                for (int X = 0; X < W; ++X) {
-                    const auto* Row = Source.data()+size_t(Y)*W;
-                    const auto [A,B] = std::minmax_element(Row+std::max(0,X-R),Row+std::min(W-1,X+R)+1);
-                    Low[size_t(Y)*W+X] = *A;
-                    High[size_t(Y)*W+X] = *B;
-                }
+            PlaneData Low = Source, High = Source, Out(Source.size());
+            // 짧은 반경을 화소마다 다시 훑지 않고 행 전체를 한 칸씩 옮겨 겹친다.
             for (int Y = 0; Y < H; ++Y) {
-                PlaneData Top(W,-1e9f), Bottom(W,1e9f);
+                const auto* Row = Source.data()+size_t(Y)*W;
+                auto *Min = Low.data()+size_t(Y)*W, *Max = High.data()+size_t(Y)*W;
+                for (int I = -R; I <= R; ++I) {
+                    if (!I) continue;
+                    const int End = std::min(W,W-I);
+                    for (int X = std::max(0,-I); X < End; ++X) {
+                        Min[X] = std::min(Min[X],Row[X+I]);
+                        Max[X] = std::max(Max[X],Row[X+I]);
+                    }
+                }
+            }
+            PlaneData Top(W), Bottom(W);
+            for (int Y = 0; Y < H; ++Y) {
+                std::fill(Top.begin(),Top.end(),-1e9f);
+                std::fill(Bottom.begin(),Bottom.end(),1e9f);
                 for (int I = std::max(0,Y-R); I <= std::min(H-1,Y+R); ++I)
                     for (int X = 0; X < W; ++X) {
                         Top[X] = std::max(Top[X],High[size_t(I)*W+X]);
@@ -866,13 +889,72 @@ namespace detail
         return Result;
     }
 
-    void Seam(QImage& Window, const Layer& Ink, const QImage& Skip, std::stop_token Stop)
+    // 학습에서 칸 선으로 비워 둔 열이 이 장에서는 흰 여백일 수 있다.
+    // 양쪽 원판의 예상 회색이 빈 열에 그대로 이어지고 위아래로 뻗는 획이 없어야 한다.
+    static void PaperGap(QImage& Window, const Layer& Ink, const QImage& Skip)
+    {
+        const int W = Window.width(), H = Window.height();
+        const auto White = [&](int X, int Y) {
+            const auto* P = Window.constScanLine(Y)+4*X;
+            return std::min({P[0],P[1],P[2]}) >= 238 && !Skip.constScanLine(Y)[X];
+        };
+        std::vector<int> Runs(W);
+        for (int Y = 0; Y < H; ++Y) {
+            const auto* Row = Ink.data_.data()+size_t(Y)*W;
+            for (int X = 4; X+10 < W; ++X) {
+                if (Row[X][0] > .06f || Row[X-1][0] < .3f) { Runs[X] = 0; continue; }
+                int End = X;
+                while (End-X < 7 && Row[End][0] <= .06f) ++End;
+                const auto Matches = [&] {
+                    if (End-X < 3 || End-X > 6 || Row[End][0] < .3f) return false;
+                    for (int U = X; U < End; ++U) {
+                        const auto* P = Window.constScanLine(Y)+4*U;
+                        for (int C = 0; C < 3; ++C)
+                            for (int Side : {X-1,End})
+                                if (std::abs(255*(1-Row[Side][0])+Row[Side][C+1]-P[C]) > 16) return false;
+                    }
+                    return true;
+                };
+                if (!Matches()) { Runs[X] = 0; continue; }
+                if (++Runs[X] != 8) continue;
+                // 한 쪽씩 번지는 JPEG 잡음도 포함하되 그 바깥 세 열은 양쪽 모두 흰 종이여야 한다.
+                const auto Clear = [&](int V) {
+                    for (int U = X-1; U <= End; ++U) if (!White(U,V)) return false;
+                    return true;
+                };
+                int Top = Y-7, Bottom = Y;
+                while (Top > 0 && !Clear(Top-1)) --Top;
+                while (Bottom+1 < H && !Clear(Bottom+1)) ++Bottom;
+                if (!Top || Bottom+1 == H) continue;
+                bool Blank = true;
+                for (int V = Top; V <= Bottom && Blank; ++V)
+                    for (int U = X-4; U < End+4; ++U) {
+                        if (U < X-1 || U > End) Blank &= White(U,V);
+                        else if (!Skip.constScanLine(V)[U]) {
+                            const auto* P = Window.constScanLine(V)+4*U;
+                            Blank &= std::min({P[0],P[1],P[2]}) > 60 &&
+                                std::max({P[0],P[1],P[2]})-std::min({P[0],P[1],P[2]}) < 12;
+                        }
+                    }
+                if (!Blank) continue;
+                for (int V = Top; V <= Bottom; ++V) {
+                    auto* P = Window.scanLine(V);
+                    for (int U = X-1; U <= End; ++U)
+                        if (!Skip.constScanLine(V)[U]) std::copy_n(P+4*(X-2),3,P+4*U);
+                }
+            }
+        }
+    }
+
+    void Seam(QImage& Window, const Layer& Ink, const QImage& Skip, std::stop_token Stop, bool Exact)
     {
         // 견본과 장이 한 화소보다 작게 어긋나면 표식의 바깥 윤곽을 따라 한두 화소 너비의 선이 남는다. 질감이 있는 바탕에는
         // 되돌릴 한 가지 색이 없으므로, 그 선만 바로 바깥의 원화로 메운다.
         constexpr int R = 4, Long = 10, Gap = 2;
         const int W = Window.width(), H = Window.height();
         if (Ink.size_ != Window.size() || Skip.size() != Window.size() || W < 4*R || H < 4*R) return;
+        PaperGap(Window,Ink,Skip);
+        if (Exact) return;
         const auto Cover = [&](int X, int Y) { return Ink.data_[size_t(Y)*W+X][0]; };
         auto Band = Plane(Window.size());
         for (int Y = 1; Y < H-1; ++Y)
@@ -1236,7 +1318,32 @@ namespace detail
                 }
             }
             double Sum = 0;
-            for (const int J : On) {
+            size_t I = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+            // 이웃한 네 화소만 묶고 배정밀도 합은 원래 순서로 더한다.
+            const auto Squash = [](__m128 V) {
+                const auto Q = _mm_mul_ps(V,V);
+                return _mm_div_ps(Q,_mm_add_ps(_mm_set1_ps(36),Q));
+            };
+            for (; I+4 <= On.size(); ) {
+                const int J = On[I];
+                if (On[I+3] != J+3) {
+                    const float A = (Clean[J+1]-Clean[J])*Rest[J], B = (Clean[J+W]-Clean[J])*Rest[J];
+                    Sum += A*A/(36+A*A)+B*B/(36+B*B);
+                    ++I;
+                    continue;
+                }
+                const auto Here = _mm_loadu_ps(Clean.data()+J), Part = _mm_loadu_ps(Rest.data()+J);
+                const auto A = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(Clean.data()+J+1),Here),Part);
+                const auto B = _mm_mul_ps(_mm_sub_ps(_mm_loadu_ps(Clean.data()+J+W),Here),Part);
+                alignas(16) float Values[4];
+                _mm_store_ps(Values,_mm_add_ps(Squash(A),Squash(B)));
+                for (float V : Values) Sum += V;
+                I += 4;
+            }
+#endif
+            for (; I < On.size(); ++I) {
+                const int J = On[I];
                 const float A = (Clean[J+1]-Clean[J])*Rest[J], B = (Clean[J+W]-Clean[J])*Rest[J];
                 Sum += A*A/(36+A*A)+B*B/(36+B*B);
             }
@@ -1260,8 +1367,13 @@ namespace detail
                         }
             }
         }
+        // 앞에서 비교한 자리는 그 사이 최솟값이 작아져도 다시 이길 수 없다.
+        std::vector<std::array<double,6>> Tried;
         const auto Try = [&](const QRectF& To, double K, double Sharp) {
             if (Sharp < -.8 || Sharp > 3) return false;
+            const std::array Key{To.x(),To.y(),To.width(),To.height(),K,Sharp};
+            if (std::find(Tried.begin(),Tried.end(),Key) != Tried.end()) return false;
+            Tried.push_back(Key);
             Put(To,Sharp);
             const double Value = Cost(K);
             if (Value >= Best.rest_-1e-6) return false;
@@ -1482,12 +1594,13 @@ namespace detail
         // 표식이 한 화소까지 어긋나면 그 자리의 경사만큼, 되살리면서는 불투명도로 나눈 만큼 커진 자국이 남는다. 선의 짙기가 그보다
         // 뚜렷이 크면 믿는다. 고른 원판 밑이나 구멍 바로 곁이 그렇다.
         const auto Calm = [&](QPointF P, float Strength) {
-            const auto J = size_t(std::lround(P.y()))*W+std::lround(P.x());
+            // 내부의 양수 좌표만 들어온다.
+            const auto J = size_t(P.y()+.5)*W+int(P.x()+.5);
             return std::max(CoverStep[J],ToneStep[J])/std::max(.14f,1-Cover[J]/255) <= std::max({8.f,.5f*Strength,Strength-30});
         };
         const auto At = [&](QPointF P) {
-            const int X = int(std::floor(P.x())), Y = int(std::floor(P.y()));
-            if (X < 0 || Y < 0 || X+1 >= W || Y+1 >= H) return None;
+            if (P.x() < 0 || P.y() < 0 || P.x() >= W-1 || P.y() >= H-1) return None;
+            const int X = int(P.x()), Y = int(P.y());
             const auto* G = Gray.data()+size_t(Y)*W+X;
             if (std::min({G[0],G[1],G[W],G[W+1]}) < 0) return None;
             const float U = float(P.x()-X), V = float(P.y()-Y);
@@ -1500,14 +1613,20 @@ namespace detail
             if (Here == None || (A == None && B == None)) return None;
             return std::min(A == None ? 1e9f : Sign*A,B == None ? 1e9f : Sign*B)-Sign*Here;
         };
-        const auto Toward = [](int Turn) { const double Angle = Turn*std::numbers::pi/Turns; return QPointF(std::cos(Angle),std::sin(Angle)); };
+        std::array<QPointF,Turns> Directions;
+        for (int K = -2; K < Turns-2; ++K) {
+            const double Angle = K*std::numbers::pi/Turns;
+            Directions[K+2] = {std::cos(Angle),std::sin(Angle)};
+        }
         const auto Inside = [&](QPointF P) { return P.x() >= 1 && P.y() >= 1 && P.x() < W-2 && P.y() < H-2; };
         auto Seen = Plane(Window.size());
 
         struct Step { QPointF at_, across_; float depth_ = None; bool calm_ = false; };
-        const auto Follow = [&](QPointF P, QPointF D, int Sign, float Mean) {
-            std::vector<Step> Path;
-            std::vector<QPointF> Trail{P};
+        std::vector<Step> Ahead, Behind;
+        std::vector<QPointF> Trail;
+        const auto Follow = [&](std::vector<Step>& Path, QPointF P, QPointF D, int Sign, float Mean) {
+            Path.clear();
+            Trail.assign(1,P);
             const float Least = std::max(4.f,.45f*Mean);
             const int Jump = Mean < Strong ? 45 : 80;
             for (int Missed = 0, Blind = 0, Streak = 0;;) {
@@ -1540,14 +1659,17 @@ namespace detail
             // 선이 끝난 뒤에도 자국을 선으로 잘못 따라간다. 믿을 화소에서 다시 나타나거나, 획 밑에서도 고르게 짙은 만큼만 남긴다.
             struct Tail
             {
-                std::deque<float> last_;
+                std::array<float,Recent> last_{};
+                int count_ = 0, next_ = 0;
                 float sum_ = 0;
                 float Add(float Value)
                 {
-                    last_.push_back(Value);
                     sum_ += Value;
-                    if (last_.size() > Recent) { sum_ -= last_.front(); last_.pop_front(); }
-                    return sum_/last_.size();
+                    if (count_ < Recent) ++count_;
+                    else sum_ -= last_[next_];
+                    last_[next_] = Value;
+                    next_ = (next_+1)%Recent;
+                    return sum_/count_;
                 }
             } All, Known;
             size_t End = 0;
@@ -1558,16 +1680,15 @@ namespace detail
                 const float Level = All.Add(S.depth_);
                 if (!S.calm_) {
                     ++Away;
-                    if (S.depth_ >= Least && Level >= .7f*Mean && (All.last_.size() >= 6 || I < 6)) End = I+1;
+                    if (S.depth_ >= Least && Level >= .7f*Mean && (All.count_ >= 6 || I < 6)) End = I+1;
                     continue;
                 }
                 if (std::exchange(Away,0) > 6) Known = {};
                 const float Now = Known.Add(S.depth_);
-                if (Now < .55f*Mean) { if (Known.last_.size() >= 6) break; continue; }
-                if (S.depth_ >= Least && (Known.last_.size() >= 3 || I < 6)) End = I+1;
+                if (Now < .55f*Mean) { if (Known.count_ >= 6) break; continue; }
+                if (S.depth_ >= Least && (Known.count_ >= 3 || I < 6)) End = I+1;
             }
             Path.resize(End);
-            return Path;
         };
         const auto Mark = [](QImage& Mask, QPointF P, int R) {
             const int X = int(std::lround(P.x())), Y = int(std::lround(P.y()));
@@ -1594,7 +1715,7 @@ namespace detail
                 float Mean = 0;
                 QPointF Best;
                 for (int K = Turn-2; K <= Turn+2; ++K) {
-                    const auto D = Toward(K);
+                    const auto D = Directions[K+2];
                     int Count = 0, Missed = 0;
                     float Sum = 0;
                     for (int T = 0; T <= Reach && Count < Need && Missed <= 4; ++T)
@@ -1614,7 +1735,8 @@ namespace detail
                 }
                 if (Mean < (Loose ? Plainly : 5)) continue;
                 Mark(Seen,Mid,1);
-                const auto Ahead = Follow(Mid,Best,Sign,Mean), Behind = Follow(Mid,-1*Best,Sign,Mean);
+                Follow(Ahead,Mid,Best,Sign,Mean);
+                Follow(Behind,Mid,-1*Best,Sign,Mean);
                 // 견본이 조금 어긋나면 글자의 윗단이 늘어선 자국도 한 줄로 이어진다. 그럴 수 있거나 아주 옅은 선은 표식 밖으로도
                 // 이어져 보여야 원화다. 자국의 줄이 옆을 지나는 원화의 곡선에 옮겨붙기도 하므로 처음 방향과 나란한 데까지만 센다.
                 // 자국은 이만큼(Plain) 짙지 않다.
@@ -1635,8 +1757,10 @@ namespace detail
                         // 두세 화소 굵기의 선은 바로 옆 화소도 선이다.
                         if (P.depth_ == None) continue;
                         const float Base = Sign*At(P.at_)+P.depth_;
-                        for (const int Beside : {1,-1})
-                            if (const auto Q = P.at_+Beside*P.across_; At(Q) != None && Base-Sign*At(Q) >= .35f*Mean) Mark(Out,Q,0);
+                        for (const int Beside : {1,-1}) {
+                            const auto Q = P.at_+Beside*P.across_;
+                            if (const auto V = At(Q); V != None && Base-Sign*V >= .35f*Mean) Mark(Out,Q,0);
+                        }
                     }
             }
         }
@@ -1859,7 +1983,7 @@ namespace detail
             }
             return Sum;
         };
-        const auto Count = [&](const std::vector<int>& Sum, int X, int Y, int R) {
+        const auto Count = [&](const auto& Sum, int X, int Y, int R) {
             const int L = std::max(0,X-R), T = std::max(0,Y-R), E = std::min(W,X+R+1), B = std::min(H,Y+R+1);
             return Sum[size_t(B)*(W+1)+E]-Sum[size_t(T)*(W+1)+E]-Sum[size_t(B)*(W+1)+L]+Sum[size_t(T)*(W+1)+L];
         };
@@ -1875,58 +1999,75 @@ namespace detail
         if (Stop.stop_requested()) return Out;
         constexpr int Full = (2*Near+1)*(2*Near+1);
         auto Blank = Plane(Window.size()), Gaps = Plane(Window.size());
+        // 안쪽은 밝기별로 한 번만 나누고, 바깥의 세 누적표는 한 번에 만든다.
+        std::array<std::vector<QPoint>,256/Bin> Groups;
+        for (int Y = At.y(); Y < At.y()+Window.height(); ++Y) {
+            const auto* Row = Close.constScanLine(Y);
+            for (int X = At.x(); X < At.x()+Window.width(); ++X)
+                if (Row[X]) Groups[Mean[size_t(Y)*W+X]/Bin].emplace_back(X,Y);
+        }
+        for (int Y = 0; Y < H; ++Y) {
+            const auto* Row = Close.constScanLine(Y);
+            for (int X = 0; X < W; ++X) if (Row[X]) Kind[size_t(Y)*W+X] = 0;
+        }
+        // 직사각형을 뺀 뒤의 화소 수만 한 칸에 들어가면 된다. 세 누적표를 한 번에 읽는다.
+        constexpr int Bits = 21, Mask = (1<<Bits)-1;
+        static_assert((2*Far+1)*(2*Far+1) <= Mask);
+        std::vector<quint64> Outer(Used.size());
         for (int Low = 0; Low < 256; Low += Bin) {
             if (Stop.stop_requested()) return Plane(Window.size());
-            bool Any = false;
-            for (int Y = 0; Y < Window.height() && !Any; ++Y)
-                for (int X = 0; X < Window.width() && !Any; ++X)
-                    Any = Close.constScanLine(Y+At.y())[X+At.x()] && Mean[size_t(Y+At.y())*W+X+At.x()]/Bin == Low/Bin;
-            if (!Any) continue;
-            // 표식 바깥에서 밝기가 비슷한 곳만 견준다.
-            const auto Beside = [&](size_t J) { return Kind[J] && !Close.constScanLine(int(J/W))[J%W] && Mean[J] >= Low-10 && Mean[J] < Low+Bin+10; };
-            const auto All = Table([&](size_t J) { return Beside(J); });
-            const auto Rough = Table([&](size_t J) { return Beside(J) && Kind[J]&2; }), Even = Table([&](size_t J) { return Beside(J) && Kind[J]&8; });
-            for (int V = 0; V < Window.height(); ++V)
-                for (int U = 0; U < Window.width(); ++U) {
-                    const int X = U+At.x(), Y = V+At.y();
-                    if (!Close.constScanLine(Y)[X] || Mean[size_t(Y)*W+X]/Bin != Low/Bin) continue;
-                    const int N = Count(Used,X,Y,Near), S = Count(Soft,X,Y,Near), M = Count(All,X,Y,Far);
-                    const double Inside = 5*N >= 2*Full ? double(Count(Busy,X,Y,Near))/N : -1;
-                    const double Flat = 4*S >= Full ? double(Count(Still,X,Y,Near))/S : -1;
-                    const double Outside = M >= 200 ? double(Count(Rough,X,Y,Far))/M : -1, Plain = M >= 200 ? double(Count(Even,X,Y,Far))/M : 1;
-                    // 배운 견본은 화소까지 맞는다. 고른 바탕이 분명한 곳만 다듬고, 결이든 글자든 그 밖의 것은 되살린 값이 가장 낫다.
-                    if (Exact) {
-                        // 견줄 바깥이 없으면 종이와 먹만 고른 바탕으로 친다. 어두운 번짐은 잘게 흔들리지 않아도 한 색이 아니다.
-                        const auto Shade = [&](int A, int B) { return int(Mean[size_t(std::clamp(B,0,H-1))*W+std::clamp(A,0,W-1)]); };
-                        const int Tone = Shade(X,Y);
-                        const bool Fades = Tone < 232 && std::max(std::abs(Shade(X+Near,Y)-Shade(X-Near,Y)),std::abs(Shade(X,Y+Near)-Shade(X,Y-Near))) > 4;
-                        // 획이 빽빽해 견줄 화소가 모자라도, 획에서 떨어진 얼마 안 되는 화소까지 거의 다 흔들리면 옅은 망점이다.
-                        const bool Stirred = Flat < 0 && 10*S >= Full && Inside >= .5 && 5*Count(Still,X,Y,Near) <= S;
-                        const bool Calm = !Fades && !Stirred && (Flat >= 0 ? Flat >= .5 && (Outside < 0 ? Tone >= 240 || Tone < 16 : Plain >= .25) : Outside >= 0 && Plain >= .5);
-                        // 안팎이 함께 흔들리고 바깥이 넉넉히 넓으면 결이 분명하다. 그렇지 않으면 고르지 않다는 것만 안다.
-                        // 안팎이 온통 흔들리는 빗금은 같은 밝기의 바깥이 좁아도 알 수 있다.
-                        const int Enough = std::min(Inside,Outside) >= .8 ? 500 : 1500;
-                        if (!Calm) Out.scanLine(V)[U] = Inside >= .25 && Outside >= .35 && M >= Enough ? 255 : 128;
-                        continue;
-                    }
-                    // 안에서 바로 보이거나, 획이 빽빽해 고른지 알 수 없으면 같은 밝기의 바깥이 온통 결인 곳
-                    // 옅은 망점은 되살리며 커진 잡음에 가려 안에서는 덜 흔들려 보인다. 바깥이 분명히 결이면 안쪽은 그 절반만 되어도 된다.
-                    const bool Woven1 = Outside >= .55 && Plain <= .4;
-                    const bool Sure = Flat >= 0 && ((Inside >= .45 && Flat <= .15 && (Outside < 0 || Outside >= .3)) || (Inside >= .28 && Flat <= .2 && Woven1));
-                    const bool Same = Flat < 0 && ((Outside >= .5 && Plain <= .15) || (Inside >= .25 && Woven1) || (Inside < 0 && Outside >= .7 && Plain <= .25));
-                    // 성긴 망점은 안팎 모두 고른 화소가 많다. 바깥이 결이고 안쪽이 그와 같은 만큼 흔들리고 고르면 이어진 결이다.
-                    const bool Alike = Flat >= 0 && Outside >= .35 && Plain <= .6 && Inside >= .75*Outside && Flat <= Plain+.1;
-                    // 종이에 가까운 옅은 망점은 점 몇 개만 잡음의 한계를 넘는다. 같은 밝기의 바깥이 반 넘게 결이고 안쪽이 바깥보다 고르지 않으면 이어진 결로 본다.
-                    const bool Faint = Flat >= 0 && Outside >= .5 && Plain <= .5 && Inside >= .3*Outside && Flat <= Plain;
-                    // 획이 빽빽해 안에서는 알 수 없는 자리에서, 종이보다 어두운데 고르다는 근거가 없으면 건드리지 않는다.
-                    // 흰 종이에 남은 로고 자국은 종이색에 가깝거나 바깥보다 훨씬 거칠다.
-                    const int Level = Mean[size_t(Y)*W+X];
-                    const bool Unknown = Level >= 16 && Level < 240 && (Outside < 0 ? Inside >= 0 && Inside <= .35 && (Flat < 0 || (Flat <= .35 && Inside >= .15)) :
-                        Flat < 0 && Outside >= .4 && Plain <= .6 && Inside >= .15 && Inside <= Outside);
-                    if (Sure || Same || Alike || Faint || Unknown) Out.scanLine(V)[U] = 255;
-                    else if (Plain >= .6 && Inside < .28) Blank.scanLine(V)[U] = 255;
-                    else if (Level >= 16 && Level < 245 && Inside >= .25 && Flat <= .35) Gaps.scanLine(V)[U] = 255;
+            if (Groups[Low/Bin].empty()) continue;
+            for (int Y = 0; Y < H; ++Y) {
+                quint64 Row = 0;
+                for (int X = 0; X < W; ++X) {
+                    const auto J = size_t(Y)*W+X, K = J+Y+1;
+                    const quint64 Flags = Mean[J] >= Low-10 && Mean[J] < Low+Bin+10 ? Kind[J] : 0;
+                    Row += (Flags&1) | ((Flags&2)<<(Bits-1)) | ((Flags&8)<<(2*Bits-3));
+                    Outer[K+W+1] = Outer[K]+Row;
                 }
+            }
+            for (const auto& Point : Groups[Low/Bin]) {
+                const int X = Point.x(), Y = Point.y(), V = Y-At.y(), U = X-At.x();
+                const auto Counts = Count(Outer,X,Y,Far);
+                const int N = Count(Used,X,Y,Near), S = Count(Soft,X,Y,Near), M = int(Counts&Mask);
+                const double Inside = 5*N >= 2*Full ? double(Count(Busy,X,Y,Near))/N : -1;
+                const double Flat = 4*S >= Full ? double(Count(Still,X,Y,Near))/S : -1;
+                const double Outside = M >= 200 ? double((Counts>>Bits)&Mask)/M : -1, Plain = M >= 200 ? double((Counts>>(2*Bits))&Mask)/M : 1;
+                // 배운 견본은 화소까지 맞는다. 고른 바탕이 분명한 곳만 다듬고, 결이든 글자든 그 밖의 것은 되살린 값이 가장 낫다.
+                if (Exact) {
+                    // 견줄 바깥이 없으면 종이와 먹만 고른 바탕으로 친다. 어두운 번짐은 잘게 흔들리지 않아도 한 색이 아니다.
+                    const auto Shade = [&](int A, int B) { return int(Mean[size_t(std::clamp(B,0,H-1))*W+std::clamp(A,0,W-1)]); };
+                    const int Tone = Shade(X,Y);
+                    // 가로 글자와 달리 원판은 바탕을 넓게 덮는다. 고르다는 근거가 약하면 결을 남긴다.
+                    const bool Disc = Window.width() < 2*Window.height() && Tone < 248;
+                    const bool Fades = (Disc || Tone < 232) && std::max(std::abs(Shade(X+Near,Y)-Shade(X-Near,Y)),std::abs(Shade(X,Y+Near)-Shade(X,Y-Near))) > 4;
+                    // 획이 빽빽해 견줄 화소가 모자라도, 획에서 떨어진 얼마 안 되는 화소까지 거의 다 흔들리면 옅은 망점이다.
+                    const bool Stirred = Flat < 0 && 10*S >= Full && Inside >= .5 && 5*Count(Still,X,Y,Near) <= S;
+                    const bool Calm = !Fades && !Stirred && (Flat >= 0 ? Flat >= (Disc ? .8 : .5) && (Outside < 0 ? Tone >= 240 || Tone < 16 : Plain >= .25) : Outside >= 0 && Plain >= .5);
+                    // 안팎이 함께 흔들리고 바깥이 넉넉히 넓으면 결이 분명하다. 그렇지 않으면 고르지 않다는 것만 안다.
+                    // 안팎이 온통 흔들리는 빗금은 같은 밝기의 바깥이 좁아도 알 수 있다.
+                    const int Enough = std::min(Inside,Outside) >= .8 ? 500 : 1500;
+                    if (!Calm) Out.scanLine(V)[U] = Inside >= .25 && Outside >= .35 && M >= Enough ? 255 : 128;
+                    continue;
+                }
+                // 안에서 바로 보이거나, 획이 빽빽해 고른지 알 수 없으면 같은 밝기의 바깥이 온통 결인 곳
+                // 옅은 망점은 되살리며 커진 잡음에 가려 안에서는 덜 흔들려 보인다. 바깥이 분명히 결이면 안쪽은 그 절반만 되어도 된다.
+                const bool Woven1 = Outside >= .55 && Plain <= .4;
+                const bool Sure = Flat >= 0 && ((Inside >= .45 && Flat <= .15 && (Outside < 0 || Outside >= .3)) || (Inside >= .28 && Flat <= .2 && Woven1));
+                const bool Same = Flat < 0 && ((Outside >= .5 && Plain <= .15) || (Inside >= .25 && Woven1) || (Inside < 0 && Outside >= .7 && Plain <= .25));
+                // 성긴 망점은 안팎 모두 고른 화소가 많다. 바깥이 결이고 안쪽이 그와 같은 만큼 흔들리고 고르면 이어진 결이다.
+                const bool Alike = Flat >= 0 && Outside >= .35 && Plain <= .6 && Inside >= .75*Outside && Flat <= Plain+.1;
+                // 종이에 가까운 옅은 망점은 점 몇 개만 잡음의 한계를 넘는다. 같은 밝기의 바깥이 반 넘게 결이고 안쪽이 바깥보다 고르지 않으면 이어진 결로 본다.
+                const bool Faint = Flat >= 0 && Outside >= .5 && Plain <= .5 && Inside >= .3*Outside && Flat <= Plain;
+                // 획이 빽빽해 안에서는 알 수 없는 자리에서, 종이보다 어두운데 고르다는 근거가 없으면 건드리지 않는다.
+                // 흰 종이에 남은 로고 자국은 종이색에 가깝거나 바깥보다 훨씬 거칠다.
+                const int Level = Mean[size_t(Y)*W+X];
+                const bool Unknown = Level >= 16 && Level < 240 && (Outside < 0 ? Inside >= 0 && Inside <= .35 && (Flat < 0 || (Flat <= .35 && Inside >= .15)) :
+                    Flat < 0 && Outside >= .4 && Plain <= .6 && Inside >= .15 && Inside <= Outside);
+                if (Sure || Same || Alike || Faint || Unknown) Out.scanLine(V)[U] = 255;
+                else if (Plain >= .6 && Inside < .28) Blank.scanLine(V)[U] = 255;
+                else if (Level >= 16 && Level < 245 && Inside >= .25 && Flat <= .35) Gaps.scanLine(V)[U] = 255;
+            }
         }
         if (Exact) return Out;
         // 성긴 망점은 밝기가 종이와 겹쳐 흰 종이와 견주게 되기도 한다. 결에 둘러싸인 거친 틈은 같은 결이다.
