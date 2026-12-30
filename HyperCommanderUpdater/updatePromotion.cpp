@@ -185,8 +185,14 @@ PromotionResult PromoteRootFiles(const Path& InputRoot) {
         }
         if (ProtectedService && CompareStringOrdinal(ExecutableRoot().c_str(), -1, Root.c_str(), -1, TRUE) != CSTR_EQUAL)
             return {PromotionStatus::Failed, {}, "update-index-service-root"};
+        // 이전 업데이터가 모르는 플러그인은 상태 확인 뒤에 처음 설치한다. 이때 이미 최신인
+        // HyperSearch가 자동 실행되어도 막지 않는다. 실행 파일을 바꿀 때는 종전처럼 묶음 전체를 검사한다.
+        const bool PluginsOnly = std::ranges::all_of(Stale, [](const Carried* Item) {
+            return Item->name_.find('/') != std::string::npos;
+        });
         bool IndexerAside = false;
         for (const auto& Item : Bundle) {
+            if (PluginsOnly && Item.name_ == "HyperSearch.exe") continue;
             if (Item.name_ == "hc-indexd.exe") {
                 if (!ChangesIndexer) continue;
                 const bool Stopped = Service != IndexServiceKind::None && IndexServiceStopped(Root);
